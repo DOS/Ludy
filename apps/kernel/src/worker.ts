@@ -151,6 +151,7 @@ import { runAdsLaunch, type AdsLaunchJob } from './ads-launch.ts';
 import { runAdsActivate, type AdsActivateJob } from './ads-activate.ts';
 import { runAdsManage, type AdsManageJob } from './ads-manage.ts';
 import { runAdsStateSync } from './ads-state.ts';
+import { pruneAdsStateReads } from './ads-state-prune.ts';
 import { runAdsPause, type AdsPauseJob } from './ads-pause.ts';
 import { runAdsRevoke } from './ads-revoke.ts';
 import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from './ads-sync.ts';
@@ -1477,6 +1478,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           .catch((error: unknown) => {
             opsAlert('[projects-roadmap-cleanup] ALERT the nightly roadmap OTP cleanup failed; the error is in the worker log', error);
           });
+      }
+      if (deps.runtime.installed('ads')) {
+        await pruneAdsStateReads({ runtime: deps.runtime, workerDb: deps.workerDb }).catch((error: unknown) => {
+          opsAlert('[ads-state-prune] ALERT the nightly ads state-read ledger prune failed; the error is in the worker log', error);
+        });
       }
       await sweepStaging(deps.store);
       await sweepInboundBlobs(deps.store, deps.workerDb);
@@ -2819,7 +2825,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.log(`[social-comment] ${provider} variant ${variantId.slice(0, 8)}: ${done.action} -> ${done.state ?? done.reason}`);
         return;
       }
-      const outcome = await runPublishJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider);
+      const outcome = await runPublishJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, integrityAlert: opsAlert, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider);
       if (outcome.action !== 'none') console.log(`[social-publish] ${provider} variant ${variantId.slice(0, 8)}: ${outcome.action} -> ${outcome.status}`);
     });
   }
@@ -2842,7 +2848,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<SocialEditJob>(QUEUES.socialEdit, { batchSize: 1 }, async ([job]) => {
       if (!job || !channels) return;
       const { orgId, variantId, provider, after } = job.data;
-      const done = await runEditJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider, after);
+      const done = await runEditJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, integrityAlert: opsAlert, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider, after);
       console.log(`[social-edit] ${provider.slice(0, 32)} variant ${variantId.slice(0, 8)}: ${done.action} -> ${done.state ?? done.reason}`);
     });
     // A channel's options for the composer (#1120): the token is opened here and goes to the adapter only. A few lists

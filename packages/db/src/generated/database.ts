@@ -124,6 +124,7 @@ export interface LudyFinanceSchema {
 export interface LudyHrSchema {
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
+  'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
@@ -151,6 +152,7 @@ export interface LudyHrSchema {
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
 }
 
 export interface LudyKernelSchema {
@@ -198,6 +200,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.meeting_platform_recording': KernelMeetingPlatformRecordingTable;
   'ludy_kernel.member_availability': KernelMemberAvailabilityTable;
   'ludy_kernel.member_briefing_table': KernelMemberBriefingTableTable;
+  'ludy_kernel.member_coworker_thread': KernelMemberCoworkerThreadTable;
   'ludy_kernel.member_home_layout': KernelMemberHomeLayoutTable;
   'ludy_kernel.member_invite': KernelMemberInviteTable;
   'ludy_kernel.member_permission_override': KernelMemberPermissionOverrideTable;
@@ -212,6 +215,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.number_series': KernelNumberSeriesTable;
   'ludy_kernel.number_series_policy': KernelNumberSeriesPolicyTable;
   'ludy_kernel.number_void': KernelNumberVoidTable;
+  'ludy_kernel.org_coworker_entitlement': KernelOrgCoworkerEntitlementTable;
   'ludy_kernel.org_usage': KernelOrgUsageTable;
   'ludy_kernel.outbox_event': KernelOutboxEventTable;
   'ludy_kernel.party': KernelPartyTable;
@@ -670,6 +674,7 @@ export interface CrmBookingTable {
   meeting_state: Generated<string>;
   meeting_url: string | null;
   deal_id: string | null;
+  deal_link_source: string | null;
 }
 
 /** ludy_crm.deal_next_step */
@@ -2128,6 +2133,16 @@ export interface HrAttendanceLogTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  geofence_id: string | null;
+  geofence_status: Generated<string>;
+  geofence_distance_meters: number | null;
+  wifi_verified: boolean | null;
+  checkout_geofence_status: string | null;
+  checkout_distance_meters: number | null;
+  checkout_wifi_verified: boolean | null;
+  exception_status: string | null;
+  exception_decided_by: string | null;
+  exception_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_hr.attendance_qr_config */
@@ -2137,6 +2152,38 @@ export interface HrAttendanceQrConfigTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   qr_secret_hash: ColumnType<string, string, NotGranted>;
   active: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.business_trip_expense */
+export interface HrBusinessTripExpenseTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  trip_request_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  department_id: ColumnType<string | null, string | null, NotGranted>;
+  category: string;
+  expense_on: string;
+  amount: string;
+  vendor_name: string | null;
+  invoice_number: string | null;
+  description: string | null;
+  receipt_filename: string | null;
+  receipt_mime_type: string | null;
+  receipt_size_bytes: number | null;
+  receipt_sha256: string | null;
+  ocr_suggested: Generated<boolean>;
+  status: Generated<string>;
+  settlement_mode: string | null;
+  settlement_month: string | null;
+  payroll_run_id: string | null;
+  finance_proposal_id: string | null;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -2697,6 +2744,25 @@ export interface HrShiftTemplateTable {
   grace_early_minutes: Generated<number>;
   crosses_midnight: Generated<boolean>;
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.workplace_geofence */
+export interface HrWorkplaceGeofenceTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  latitude: string | null;
+  longitude: string | null;
+  radius_meters: Generated<number>;
+  wifi_bssid: string | null;
+  wifi_ssid: string | null;
+  enforcement_mode: Generated<string>;
+  require_on_checkout: Generated<boolean>;
+  enabled: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -3399,6 +3465,20 @@ export interface KernelMemberBriefingTableTable {
   adr: ColumnType<string, NotGranted, NotGranted>;
 }
 
+/** ludy_kernel.member_coworker_thread */
+export interface KernelMemberCoworkerThreadTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  member_user_id: ColumnType<string, string, NotGranted>;
+  coworker_key: ColumnType<string, string, NotGranted>;
+  external_agent_id: ColumnType<string, string, NotGranted>;
+  external_session_id: ColumnType<string, string, NotGranted>;
+  title: string | null;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.member_home_layout */
 export interface KernelMemberHomeLayoutTable {
   id: ColumnType<string, string | undefined, NotGranted>;
@@ -3571,6 +3651,18 @@ export interface KernelNumberVoidTable {
   reason: ColumnType<string, NotGranted, NotGranted>;
   voided_by: ColumnType<string | null, NotGranted, NotGranted>;
   voided_at: ColumnType<Date, NotGranted, NotGranted>;
+}
+
+/** ludy_kernel.org_coworker_entitlement */
+export interface KernelOrgCoworkerEntitlementTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  coworker_key: ColumnType<string, string, NotGranted>;
+  status: string;
+  external_agent_id: string | null;
+  external_grant_id: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
 }
 
 /** ludy_kernel.org_usage */
@@ -4937,6 +5029,8 @@ export interface SignEnvelopeObligationTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   next_pending_due_date: string | null;
+  superseded_by_envelope_id: string | null;
+  superseded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_sign.envelope */
@@ -4992,6 +5086,8 @@ export interface SignEnvelopeTable {
   retained_reader_ids: string[] | null;
   source_revision: string | null;
   pending_merge_values_json: ColumnType<unknown, string | null | undefined, string | null>;
+  parent_envelope_id: string | null;
+  relationship_kind: string | null;
 }
 
 /** ludy_sign.field */
@@ -5023,6 +5119,9 @@ export interface SignFieldTable {
   attachment_size_bytes: number | null;
   attachment_sha256: string | null;
   document_id: string | null;
+  field_key: string | null;
+  condition_json: ColumnType<unknown, string | null | undefined, string | null>;
+  formula_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.kyc_check */
@@ -5205,6 +5304,9 @@ export interface SignTemplateFieldTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   options_json: ColumnType<unknown, string | null | undefined, string | null>;
   doc_index: Generated<number>;
+  field_key: string | null;
+  condition_json: ColumnType<unknown, string | null | undefined, string | null>;
+  formula_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.template_role */

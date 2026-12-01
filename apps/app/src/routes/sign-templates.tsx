@@ -26,7 +26,9 @@ import {
   type DocxConversionStatus,
 } from '../components/sign/docx-conversion-notice.tsx';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
+import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
+import type { SignFieldCondition, SignFieldFormula } from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
@@ -56,6 +58,7 @@ import {
   SIGN_FIELD_TYPES,
   SIGN_ROUTING_MODES,
   SIGN_SIGNER_ROLES,
+  autoFieldKeyFromLabel,
   clampFieldBox,
   createPlacedFieldBox,
   isChoiceFieldType,
@@ -130,6 +133,29 @@ function toDraftFields(fields: readonly SignTemplateFieldRecord[]): DraftFieldPl
     proposedByAi: false,
     fontSizePt: f.fontSizePt,
     options: f.options ? [...f.options] : null,
+    fieldKey: f.fieldKey ?? null,
+    condition: f.condition ?? null,
+    formula: f.formula ?? null,
+  }));
+}
+
+function toTemplateFieldsSetPayload(fields: readonly DraftFieldPlacement[]) {
+  return fields.map((f) => ({
+    templateRoleId: f.signerId,
+    docIndex: f.docIndex ?? 1,
+    fieldType: f.fieldType,
+    pageNumber: f.pageNumber,
+    xNorm: f.xNorm,
+    yNorm: f.yNorm,
+    wNorm: f.wNorm,
+    hNorm: f.hNorm,
+    label: f.label,
+    required: f.required,
+    fontSizePt: f.fontSizePt ?? null,
+    options: isChoiceFieldType(f.fieldType) ? normalizeChoiceOptions(f.options) : null,
+    fieldKey: f.fieldKey?.trim() ? f.fieldKey.trim() : null,
+    condition: f.condition ?? null,
+    formula: f.fieldType === 'formula' ? (f.formula ?? { expression: '0', decimals: 0, currency: 'VND' }) : null,
   }));
 }
 
@@ -1655,6 +1681,9 @@ export function SignTemplatesPage() {
         required: boolean;
         fontSizePt: number | null;
         options?: string[] | null;
+        fieldKey?: string | null;
+        condition?: SignFieldCondition | null;
+        formula?: SignFieldFormula | null;
       }>;
     }) => signApi.setTemplateFields(vars.templateId, vars.fields),
     onSuccess: async (res, vars) => {
@@ -1922,21 +1951,30 @@ export function SignTemplatesPage() {
     const curDocIndex = activeDoc?.docIndex ?? 1;
     const samePageCount = fieldsForActiveDoc.filter((f) => f.pageNumber === pageNumber).length;
     const box = createPlacedFieldBox({ fieldType, existingOnPageCount: samePageCount });
-    const next: DraftFieldPlacement = {
-      localId: `tpl-field-${crypto.randomUUID()}`,
-      docIndex: curDocIndex,
-      signerId: activeRoleId,
-      fieldType,
-      pageNumber,
-      ...box,
-      label: fieldType === 'attachment' ? tSign('fields.attachmentPresets.idCard') : null,
-      required: true,
-      proposedByAi: false,
-      fontSizePt: null,
-      options: isChoiceFieldType(fieldType) ? defaultTplChoiceOptions() : null,
-    };
-    updateFieldsDraft((prev) => [...prev, next]);
-    setSelectedFieldId(next.localId);
+    const label = fieldType === 'attachment' ? tSign('fields.attachmentPresets.idCard') : null;
+    const localId = `tpl-field-${crypto.randomUUID()}`;
+    updateFieldsDraft((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(label, fieldType, existingKeys);
+      const next: DraftFieldPlacement = {
+        localId,
+        docIndex: curDocIndex,
+        signerId: activeRoleId,
+        fieldType,
+        pageNumber,
+        ...box,
+        label,
+        required: fieldType === 'formula' ? false : true,
+        proposedByAi: false,
+        fontSizePt: null,
+        options: isChoiceFieldType(fieldType) ? defaultTplChoiceOptions() : null,
+        fieldKey,
+        condition: null,
+        formula: fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
+      };
+      return [...prev, next];
+    });
+    setSelectedFieldId(localId);
   };
 
   const handleInitialAllPrecedingPages = () => {
@@ -1986,20 +2024,7 @@ export function SignTemplatesPage() {
     await fieldsMutation.mutateAsync({
       templateId: detail.template.id,
       fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
-      fields: fieldsDraft.map((f) => ({
-        templateRoleId: f.signerId,
-        docIndex: f.docIndex ?? 1,
-        fieldType: f.fieldType,
-        pageNumber: f.pageNumber,
-        xNorm: f.xNorm,
-        yNorm: f.yNorm,
-        wNorm: f.wNorm,
-        hNorm: f.hNorm,
-        label: f.label,
-        required: f.required,
-        fontSizePt: f.fontSizePt ?? null,
-        options: isChoiceFieldType(f.fieldType) ? normalizeChoiceOptions(f.options) : null,
-      })),
+      fields: toTemplateFieldsSetPayload(fieldsDraft),
     });
   };
 
@@ -2454,20 +2479,7 @@ export function SignTemplatesPage() {
                           fieldsMutation.mutate({
                             templateId: detail.template.id,
                             fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
-                            fields: fieldsDraft.map((f) => ({
-                              templateRoleId: f.signerId,
-                              docIndex: f.docIndex ?? 1,
-                              fieldType: f.fieldType,
-                              pageNumber: f.pageNumber,
-                              xNorm: f.xNorm,
-                              yNorm: f.yNorm,
-                              wNorm: f.wNorm,
-                              hNorm: f.hNorm,
-                              label: f.label,
-                              required: f.required,
-                              fontSizePt: f.fontSizePt ?? null,
-                              options: isChoiceFieldType(f.fieldType) ? normalizeChoiceOptions(f.options) : null,
-                            })),
+                            fields: toTemplateFieldsSetPayload(fieldsDraft),
                           })
                         }
                         data-testid="sign-tpl-save-fields-btn"
@@ -2688,6 +2700,57 @@ export function SignTemplatesPage() {
                             )
                           }
                         />
+                        {fieldsEditable ? (
+                          <FieldLogicEditor
+                            field={{
+                              localId: selectedField.localId,
+                              ownerId: selectedField.signerId,
+                              fieldType: selectedField.fieldType,
+                              label: selectedField.label,
+                              options: selectedField.options,
+                              fieldKey: selectedField.fieldKey ?? null,
+                              condition: selectedField.condition ?? null,
+                              formula: selectedField.formula ?? null,
+                            }}
+                            allFields={fieldsDraft.map((f) => ({
+                              localId: f.localId,
+                              ownerId: f.signerId,
+                              fieldType: f.fieldType,
+                              label: f.label,
+                              options: f.options,
+                              fieldKey: f.fieldKey ?? null,
+                              condition: f.condition ?? null,
+                              formula: f.formula ?? null,
+                            }))}
+                            owners={detail.roles.map((r) => ({
+                              id: r.id,
+                              label: r.roleLabel,
+                              routingOrder: r.routingOrder,
+                            }))}
+                            routingMode={detail.template.routingMode}
+                            onChangeFieldKey={(nextKey) =>
+                              updateFieldsDraft((prev) =>
+                                prev.map((f) =>
+                                  f.localId === selectedField.localId ? { ...f, fieldKey: nextKey } : f,
+                                ),
+                              )
+                            }
+                            onChangeCondition={(nextCond) =>
+                              updateFieldsDraft((prev) =>
+                                prev.map((f) =>
+                                  f.localId === selectedField.localId ? { ...f, condition: nextCond } : f,
+                                ),
+                              )
+                            }
+                            onChangeFormula={(nextFormula) =>
+                              updateFieldsDraft((prev) =>
+                                prev.map((f) =>
+                                  f.localId === selectedField.localId ? { ...f, formula: nextFormula } : f,
+                                ),
+                              )
+                            }
+                          />
+                        ) : null}
                       </div>
                     ) : null}
 

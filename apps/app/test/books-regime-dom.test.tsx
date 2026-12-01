@@ -490,16 +490,19 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${PROP_A}`);
     expect(activeElement()).toBe(closeBtn);
 
-    // Closing the open take-back panel after the opener button unmounted does not throw and falls back cleanly without focusing a detached node.
+    // Closing the open take-back panel after the opener button unmounted does not throw and falls back cleanly onto the entity section instead of document.body.
     await act(async () => {
       clickNode(closeBtn);
       await flushAsync();
     });
     const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
+    const entitySection = enContainer.querySelector('[data-testid="books-regime-entity"]')!;
+    expect(entitySection.getAttribute('tabindex')).toBe('-1');
     expect(enContainer.querySelector('[role="alert"]')).toBeNull();
     expect(findButton(enContainer, en.booksRegime.cancel)).toBeNull();
     expect(enContainer.querySelectorAll('[role="group"]')).toHaveLength(1);
-    expectFocus(docBody, 'close after opener unmount falls back to body');
+    expect(activeElement()).not.toBe(docBody);
+    expectFocus(entitySection, 'close after opener unmount falls back to entity section');
     expect((activeElement() as FakeDomNode).isConnected).toBe(true);
     expect(enContainer.querySelector('[data-testid="books-blocker-PENDING_PROPOSALS"]')).not.toBeNull();
     expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${PROP_A}`);
@@ -540,6 +543,8 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     await waitUntil(() => container.querySelector('form') === null, 'choose step-up dismissed after cancel');
 
     const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
+    expect(testState.setCalls).toHaveLength(1);
+    expect(testState.verifyCalls).toHaveLength(0);
     expect(container.textContent).not.toContain(en.twoFactor.stepUp.title);
     expect(codeInput.isConnected).toBe(false);
     expect(chooseBtn.getAttribute('aria-expanded')).toBe('true');
@@ -552,6 +557,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
       clickNode(closeBtn);
       await flushAsync();
     });
+    expect(testState.setCalls).toHaveLength(1);
     expect(chooseBtn.getAttribute('aria-expanded')).toBe('false');
     expectFocus(chooseBtn, 'choose Close returns focus to opener');
   });
@@ -595,6 +601,8 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     await waitUntil(() => container.querySelector('form') === null, 'take-back step-up dismissed after cancel');
 
     const docBody = (globalThis.document as unknown as { body: FakeDomNode }).body;
+    expect(testState.cancelCalls).toHaveLength(1);
+    expect(testState.verifyCalls).toHaveLength(0);
     expect(container.textContent).not.toContain(en.twoFactor.stepUp.title);
     expect(codeInput.isConnected).toBe(false);
     expect(takeBackBtn.getAttribute('aria-expanded')).toBe('true');
@@ -606,6 +614,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
       clickNode(closeBtn);
       await flushAsync();
     });
+    expect(testState.cancelCalls).toHaveLength(1);
     expect(takeBackBtn.getAttribute('aria-expanded')).toBe('false');
     expectFocus(takeBackBtn, 'take-back Close returns focus to opener');
   });
@@ -650,10 +659,12 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     expect(testState.verifyCalls).toEqual([{ factorId: 'totp-1', code: '000000' }]);
     expect(testState.mfaVerified).toBe(false);
     expect(testState.setCalls).toHaveLength(1);
+    expect(codeInput.isConnected).toBe(true);
     expect(codeInput.value).toBe('');
     expect(codeInput.getAttribute('aria-invalid')).toBe('true');
     expect(codeInput.getAttribute('aria-describedby')).toBe(mfaAlert.getAttribute('id'));
     expect(mfaAlert.textContent).toContain('Invalid TOTP code');
+    expect(container.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
     expectFocus(codeInput, 'MFA input refocused after invalid code');
 
     // Entering a valid code afterward succeeds and retries with the same idempotencyKey.

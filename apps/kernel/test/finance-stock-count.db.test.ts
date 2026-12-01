@@ -403,6 +403,26 @@ suite('the count of stock (#2513, part b)', () => {
     await expect(execute(o, 'finance.stock_count.confirm_empty', { countId: earlyUnrelated })).resolves.toEqual({ id: earlyUnrelated });
   });
 
+  it('refuses creating an earlier-dated count when a later confirmed count already covers an overlapping item (#2682)', async () => {
+    const o = await org();
+    const item = await makeItem(o, 'N1E');
+    const unrelated = await makeItem(o, 'N1EU');
+    await move(o, item, '2026-08-05', '5');
+    await seedClosed(o, '2026-08', item);
+    const later = await count(o, '2026-09-20', [{ itemId: item, countedQuantity: '4' }]);
+    await approve(o, (await ask(o, later)).proposalId);
+    await expect(count(o, '2026-09-10', [{ itemId: item, countedQuantity: '4' }])).rejects.toMatchObject({
+      code: 'STOCK_COUNT_ORDER',
+      status: 409,
+    });
+    expect(await rows<{ id: string }>('SELECT id FROM ludy_finance.stock_count WHERE org_id = $1', [o.orgId])).toEqual([{ id: later }]);
+    const unrelatedDraft = await count(o, '2026-09-10', [{ itemId: unrelated, countedQuantity: '0' }]);
+    expect(unrelatedDraft).toEqual(expect.any(String));
+    expect(await rows<{ id: string; status: string }>('SELECT id, status FROM ludy_finance.stock_count WHERE org_id = $1 AND id = $2', [o.orgId, unrelatedDraft])).toEqual([
+      { id: unrelatedDraft, status: 'draft' },
+    ]);
+  });
+
   it('guards raw ludy_tenant confirmations: refuses forged confirmed_by, nonzero differences without a voucher, and 0-line counts (#2682 N2)', async () => {
     const o = await org();
     const item = await makeItem(o, 'N2');

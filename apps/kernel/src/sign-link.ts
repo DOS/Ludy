@@ -7,12 +7,16 @@ import { inflateSync } from 'node:zlib';
 import { sql } from 'kysely';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
+import { Decimal } from '@ludy/l10n-vn';
 import {
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
+  SIGN_NUMERIC_MAX_LENGTH,
+  SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
+  evaluateSignFieldLogic,
   zSignPublicDeclineInput,
   zSignPublicDelegateInput,
   zSignPublicOtpRequestInput,
@@ -23,7 +27,11 @@ import {
   zSignPublicViewInput,
   zSignToken,
   type SignAttachmentContentType,
+  type SignDependencyFieldValue,
   type SignDepositProofContentType,
+  type SignFieldAnswerInput,
+  type SignFieldCondition,
+  type SignFieldFormula,
   type SignPublicAttachmentUploadResult,
   type SignPublicDeclineResult,
   type SignPublicDelegateResult,
@@ -493,6 +501,20 @@ export async function runSignSubmit(
   ) {
     return { status: 'validation_error', message: 'NUL is not allowed' };
   }
+  if (!parsed.data.consentAccepted) {
+    throw new DomainError(
+      'SIGN_CONSENT_REQUIRED',
+      422,
+      'Electronic signature consent must be accepted before submitting',
+    );
+  }
+  if (resolved.requireEmailOtp && !resolved.otpVerifiedAt) {
+    throw new DomainError(
+      'SIGN_OTP_REQUIRED',
+      403,
+      'Email OTP verification is required before signing',
+    );
+  }
 
   const cleanFields = parsed.data.fields.map((field) => {
     if (field.signaturePngBase64 === undefined) return field;
@@ -500,27 +522,228 @@ export async function runSignSubmit(
     return { ...field, signaturePngBase64: validated.base64 };
   });
 
+  interface SubmitContextField {
+    id: string;
+    fieldKey: string | null;
+    fieldType: string;
+    required: boolean;
+    valueText: string | null;
+    valueChecked: boolean | null;
+    condition: SignFieldCondition | null;
+    formula: SignFieldFormula | null;
+    hasAttachment: boolean;
+  }
+
+  type SubmitContextRow =
+    | { status: 'already_used' }
+    | { status: 'otp_required' }
+    | {
+        status: 'ready';
+        orgId: string;
+        hasLogic: boolean;
+        hasNumber: boolean;
+        dependencyHash: string;
+        dependencyValues: Record<string, SignDependencyFieldValue>;
+        fields: SubmitContextField[];
+      };
+
+  type SubmitContextReady = Extract<SubmitContextRow, { status: 'ready' }>;
+
   type SqlSubmitRow =
     | { status: 'not_found' }
     | { status: 'already_used' }
     | SqlErrorPayload
     | ({ status: 'ok' } & SignPublicSubmitResult);
 
-  const res = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ result: SqlSubmitRow }>`
-      SELECT ludy_sign.public_submit(
-        ${tokenHash},
-        ${parsed.data.consentAccepted},
-        ${parsed.data.signatureKind ?? null},
-        ${parsed.data.signatureTypedText ?? null},
-        ${JSON.stringify(cleanFields)}::jsonb,
-        ${signIpHash(meta.ip)},
-        ${sanitizeSignUserAgent(meta.userAgent)},
-        ${DEFAULT_MESSAGE_ID_DOMAIN}
-      ) AS result
-    `.execute(db);
-    return rows[0]?.result ?? { status: 'not_found' as const };
-  });
+  const loadSubmitContext = async (): Promise<SubmitContextRow | null> =>
+    runtime.orgless(async (db) => {
+      const { rows } = await sql<{ ctx: SubmitContextRow | null }>`
+        SELECT ludy_sign.public_submit_context(${tokenHash}) AS ctx
+      `.execute(db);
+      return rows[0]?.ctx ?? null;
+    });
+
+  const buildEvaluatedSubmission = (
+    submitCtx: SubmitContextReady,
+  ):
+    | {
+        ok: true;
+        fieldsToSend: typeof cleanFields;
+        serverEval: {
+          dependencyHash: string;
+          hiddenFieldIds: string[];
+          computedFormulas: Record<string, string>;
+        } | null;
+      }
+    | { ok: false; message: string } => {
+    const ctxFieldById = new Map(submitCtx.fields.map((f) => [f.id, f]));
+    const submittedById = new Map(cleanFields.map((f) => [f.fieldId, f]));
+
+    // Validate all submitted number fields upfront before evaluating any formulas or conditions.
+    for (const entry of cleanFields) {
+      const meta = ctxFieldById.get(entry.fieldId);
+      if (meta?.fieldType === 'number' && entry.valueText !== undefined) {
+        const trimmed = entry.valueText.trim();
+        if (
+          trimmed.length > 0 &&
+          (trimmed.length > SIGN_NUMERIC_MAX_LENGTH || !SIGN_NUMERIC_VALUE_PATTERN.test(trimmed))
+        ) {
+          return { ok: false, message: 'Number field must contain a valid decimal number' };
+        }
+      }
+    }
+
+    let serverEval: {
+      dependencyHash: string;
+      hiddenFieldIds: string[];
+      computedFormulas: Record<string, string>;
+    } | null = null;
+    let hiddenSet = new Set<string>();
+
+    if (submitCtx.hasLogic) {
+      const answersById: Record<string, SignFieldAnswerInput> = {};
+      for (const f of submitCtx.fields) {
+        const sub = submittedById.get(f.id);
+        const valueText =
+          f.fieldType === 'text'
+            ? sub && sub.valueText !== undefined
+              ? sub.valueText
+              : f.valueText
+            : sub?.valueText;
+        answersById[f.id] = {
+          valueText: valueText ?? null,
+          valueChecked: sub?.valueChecked ?? f.valueChecked ?? null,
+          signaturePngBase64: sub?.signaturePngBase64 ?? null,
+          hasAttachment: f.hasAttachment,
+        };
+      }
+      const evalRes = evaluateSignFieldLogic({
+        fields: submitCtx.fields,
+        answers: answersById,
+        dependencyValues: submitCtx.dependencyValues ?? {},
+        Decimal,
+      });
+      const firstErr = Object.entries(evalRes.formulaErrors)[0];
+      if (firstErr) {
+        const [, errCode] = firstErr;
+        if (errCode === 'DIVISION_BY_ZERO') {
+          return { ok: false, message: 'Formula evaluation failed: division by zero' };
+        }
+        if (errCode === 'NON_NUMERIC_DEPENDENCY') {
+          return { ok: false, message: 'Formula evaluation failed: referenced field is not a valid number' };
+        }
+        if (errCode === 'OVERFLOW') {
+          return { ok: false, message: 'Formula evaluation failed: numeric result exceeds supported range' };
+        }
+        return { ok: false, message: 'Formula evaluation failed' };
+      }
+      hiddenSet = new Set(evalRes.hiddenFieldIds);
+      serverEval = {
+        dependencyHash: submitCtx.dependencyHash,
+        hiddenFieldIds: evalRes.hiddenFieldIds,
+        computedFormulas: evalRes.computedFormulas,
+      };
+    }
+
+    const fieldsToSend = cleanFields
+      .filter((entry) => {
+        if (hiddenSet.has(entry.fieldId)) return false;
+        const meta = ctxFieldById.get(entry.fieldId);
+        if (meta?.fieldType === 'formula') return false;
+        return true;
+      })
+      .map((entry) => {
+        const meta = ctxFieldById.get(entry.fieldId);
+        if (meta?.fieldType === 'number' && entry.valueText !== undefined) {
+          const trimmed = entry.valueText.trim();
+          if (trimmed.length > 0) {
+            return { ...entry, valueText: trimmed };
+          }
+        }
+        return entry;
+      });
+
+    return { ok: true, fieldsToSend, serverEval };
+  };
+
+  const resolveReadySubmitContext = async (): Promise<
+    | { status: 'not_found' }
+    | { status: 'already_used' }
+    | { status: 'ready'; ctx: SubmitContextReady }
+  > => {
+    const ctx = await loadSubmitContext();
+    if (!ctx) return { status: 'not_found' };
+    if (ctx.status === 'already_used') return { status: 'already_used' };
+    if (ctx.status === 'otp_required') {
+      throw new DomainError(
+        'SIGN_OTP_REQUIRED',
+        403,
+        'Email OTP verification is required before signing',
+      );
+    }
+    return { status: 'ready', ctx };
+  };
+
+  const initialCtxRes = await resolveReadySubmitContext();
+  if (initialCtxRes.status === 'not_found') return { status: 'not_found' };
+  if (initialCtxRes.status === 'already_used') return { status: 'already_used' };
+
+  let prepared = buildEvaluatedSubmission(initialCtxRes.ctx);
+  if (!prepared.ok) {
+    return { status: 'validation_error', message: prepared.message };
+  }
+
+  const executeSqlSubmit = async (
+    fieldsToSend: typeof cleanFields,
+    serverEval: {
+      dependencyHash: string;
+      hiddenFieldIds: string[];
+      computedFormulas: Record<string, string>;
+    } | null,
+  ): Promise<SqlSubmitRow> =>
+    runtime.orgless(async (db) => {
+      if (serverEval !== null) {
+        const { rows } = await sql<{ result: SqlSubmitRow }>`
+          SELECT ludy_sign.public_submit_evaluated(
+            ${tokenHash},
+            ${parsed.data.consentAccepted},
+            ${parsed.data.signatureKind ?? null},
+            ${parsed.data.signatureTypedText ?? null},
+            ${JSON.stringify(fieldsToSend)}::jsonb,
+            ${signIpHash(meta.ip)},
+            ${sanitizeSignUserAgent(meta.userAgent)},
+            ${DEFAULT_MESSAGE_ID_DOMAIN},
+            ${JSON.stringify(serverEval)}::jsonb
+          ) AS result
+        `.execute(db);
+        return rows[0]?.result ?? { status: 'not_found' as const };
+      }
+      const { rows } = await sql<{ result: SqlSubmitRow }>`
+        SELECT ludy_sign.public_submit(
+          ${tokenHash},
+          ${parsed.data.consentAccepted},
+          ${parsed.data.signatureKind ?? null},
+          ${parsed.data.signatureTypedText ?? null},
+          ${JSON.stringify(fieldsToSend)}::jsonb,
+          ${signIpHash(meta.ip)},
+          ${sanitizeSignUserAgent(meta.userAgent)},
+          ${DEFAULT_MESSAGE_ID_DOMAIN}
+        ) AS result
+      `.execute(db);
+      return rows[0]?.result ?? { status: 'not_found' as const };
+    });
+
+  let res = await executeSqlSubmit(prepared.fieldsToSend, prepared.serverEval);
+  if (res.status === 'error' && res.code === 'STALE_DEPENDENCY') {
+    const retryCtxRes = await resolveReadySubmitContext();
+    if (retryCtxRes.status === 'not_found') return { status: 'not_found' };
+    if (retryCtxRes.status === 'already_used') return { status: 'already_used' };
+    prepared = buildEvaluatedSubmission(retryCtxRes.ctx);
+    if (!prepared.ok) {
+      return { status: 'validation_error', message: prepared.message };
+    }
+    res = await executeSqlSubmit(prepared.fieldsToSend, prepared.serverEval);
+  }
 
   if (res.status === 'not_found') return { status: 'not_found' };
   if (res.status === 'already_used') return { status: 'already_used' };

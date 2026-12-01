@@ -6,6 +6,15 @@ import { z } from 'zod';
 import { normalizeAccountCode } from './accounts.ts';
 import { zMcpWakeUrl } from './mcp.ts';
 import { zAccountCode, zId } from './schemas.ts';
+import {
+  SIGN_UNCONDITIONAL_FIELD_TYPES,
+  zSignFieldCondition,
+  zSignFieldFormula,
+  zSignFieldKey,
+  type SignDependencyFieldValue,
+  type SignFieldCondition,
+  type SignFieldFormula,
+} from './sign-field-logic.ts';
 
 export const SIGN_PAGE_PATH = '/-/sign';
 export const SIGN_DIRECT_PAGE_PATH = '/-/sign/d';
@@ -189,6 +198,7 @@ export interface SignPublicAttachmentUploadResult {
 export interface SignPublicField {
   id: string;
   documentId?: string | null;
+  fieldKey?: string | null;
   fieldType: (typeof SIGN_FIELD_TYPES)[number];
   pageNumber: number;
   xNorm: string;
@@ -200,6 +210,8 @@ export interface SignPublicField {
   fontSizePt: number | null;
   valueText?: string | null;
   options?: string[] | null;
+  condition?: SignFieldCondition | null;
+  formula?: SignFieldFormula | null;
   attachment?: SignPublicFieldAttachment | null;
 }
 
@@ -285,6 +297,7 @@ export type SignPublicView =
       delegatedFromName?: string | null;
       inPerson?: boolean;
       fields: SignPublicField[];
+      dependencyValues?: Record<string, SignDependencyFieldValue>;
       sharedSummary?: SignSharedSummary | null;
     };
 
@@ -546,6 +559,8 @@ export const SIGN_SOURCE_KINDS = [
   'project_acceptance',
   'meeting_minutes',
 ] as const;
+export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
+export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export const SIGN_SEAL_STATUSES = ['pending', 'sealed', 'failed'] as const;
 export const SIGN_SIGNER_ROLES = ['signer', 'approver', 'cc'] as const;
@@ -558,6 +573,8 @@ export const SIGN_FIELD_TYPES = [
   'stamp',
   'date',
   'text',
+  'number',
+  'formula',
   'checkbox',
   'dropdown',
   'radio',
@@ -574,6 +591,7 @@ export const SIGN_AI_OUTCOME_STATES = ['used', 'off', 'budget', 'busy', 'not_rea
 export const zSignEnvelopeStatus = z.enum(SIGN_ENVELOPE_STATUSES);
 export const zSignRoutingMode = z.enum(SIGN_ROUTING_MODES);
 export const zSignSourceKind = z.enum(SIGN_SOURCE_KINDS);
+export const zSignRelationshipKind = z.enum(SIGN_RELATIONSHIP_KINDS);
 export const zSignInspectStatus = z.enum(SIGN_INSPECT_STATUSES);
 export const zSignSealStatus = z.enum(SIGN_SEAL_STATUSES);
 export const zSignSignerRole = z.enum(SIGN_SIGNER_ROLES);
@@ -661,6 +679,38 @@ function validateSignFieldTypeOptions(
   }
 }
 
+function validateSignFieldLogicProps(
+  item: {
+    fieldType: (typeof SIGN_FIELD_TYPES)[number];
+    condition?: SignFieldCondition | null | undefined;
+    formula?: SignFieldFormula | null | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (item.condition !== undefined && item.condition !== null && SIGN_UNCONDITIONAL_FIELD_TYPES.has(item.fieldType)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['condition'],
+      message: 'Conditional visibility is not allowed on signature, stamp, or initials fields',
+    });
+  }
+  if (item.fieldType === 'formula') {
+    if (!item.formula) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['formula'],
+        message: 'Formula fields require a formula definition',
+      });
+    }
+  } else if (item.formula !== undefined && item.formula !== null) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['formula'],
+      message: 'Only formula fields may define a formula',
+    });
+  }
+}
+
 export const zSignDetectedTag = z
   .strictObject({
     pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
@@ -702,6 +752,8 @@ export const zSignEnvelopeSummary = z.strictObject({
   routingMode: zSignRoutingMode,
   sourceKind: zSignSourceKind,
   sourceId: zId.nullable(),
+  parentEnvelopeId: zId.nullable().optional(),
+  relationshipKind: zSignRelationshipKind.nullable().optional(),
   sourceFileId: zId,
   inspectStatus: zSignInspectStatus,
   sealStatus: zSignSealStatus.nullable(),
@@ -943,6 +995,8 @@ export const zSignEnvelopeDetail = z.strictObject({
     allowDelegation: z.boolean().optional(),
     sourceKind: zSignSourceKind,
     sourceId: zId.nullable(),
+    parentEnvelopeId: zId.nullable().optional(),
+    relationshipKind: zSignRelationshipKind.nullable().optional(),
     sourceFileId: zId,
     sourceSha256: z.string(),
     inspectStatus: zSignInspectStatus,
@@ -1012,6 +1066,7 @@ export const zSignEnvelopeDetail = z.strictObject({
       id: zId,
       documentId: zId.nullable().optional(),
       signerId: zId,
+      fieldKey: zSignFieldKey.nullable().optional(),
       fieldType: zSignFieldType,
       pageNumber: z.number().int(),
       xNorm: z.number(),
@@ -1023,6 +1078,8 @@ export const zSignEnvelopeDetail = z.strictObject({
       proposedByAi: z.boolean(),
       fontSizePt: z.number().int().nullable(),
       options: z.array(z.string()).nullable().optional(),
+      condition: zSignFieldCondition.nullable().optional(),
+      formula: zSignFieldFormula.nullable().optional(),
       valueText: z.string().nullable(),
       valueChecked: z.boolean().nullable(),
       attachmentFileId: zId.nullable().optional(),
@@ -1101,6 +1158,45 @@ export const zSignEnvelopeCreateResult = z.strictObject({
   inspectStatus: zSignInspectStatus,
   version: z.number().int(),
 });
+
+export const zSignEnvelopeCreateFollowupInput = z.strictObject({
+  parentEnvelopeId: zId,
+  relationshipKind: zSignRelationshipKind,
+  title: z.string().trim().min(1).max(300),
+  subject: z.string().trim().min(1).max(300).nullable().optional(),
+  message: z.string().trim().max(5000).nullable().optional(),
+  sourceFileId: zId,
+  sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  copySigners: z.boolean().default(true),
+  routingMode: zSignRoutingMode.optional(),
+  allowDelegation: z.boolean().optional(),
+  autoRemindBeforeExpiry: z.boolean().optional(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeCreateFollowupInput = z.infer<typeof zSignEnvelopeCreateFollowupInput>;
+
+export const zSignEnvelopeLineageNode = z.strictObject({
+  id: zId,
+  title: z.string(),
+  status: zSignEnvelopeStatus,
+  sealStatus: zSignSealStatus.nullable(),
+  sourceKind: zSignSourceKind,
+  parentEnvelopeId: zId.nullable(),
+  relationshipKind: zSignRelationshipKind.nullable(),
+  certificateCode: z.string().nullable(),
+  completedAt: z.string().nullable(),
+  createdAt: z.string(),
+  depth: z.number().int(),
+});
+export type SignEnvelopeLineageNode = z.infer<typeof zSignEnvelopeLineageNode>;
+
+export const zSignEnvelopeLineageResult = z.strictObject({
+  envelopeId: zId,
+  ancestors: z.array(zSignEnvelopeLineageNode),
+  descendants: z.array(zSignEnvelopeLineageNode),
+});
+export type SignEnvelopeLineageResult = z.infer<typeof zSignEnvelopeLineageResult>;
 
 export const zSignEnvelopeUpdateInput = z.strictObject({
   envelopeId: zId,
@@ -1259,6 +1355,7 @@ export const zSignFieldItemInput = z
   .strictObject({
     documentId: zId.nullable().optional(),
     signerId: zId,
+    fieldKey: zSignFieldKey.nullable().optional(),
     fieldType: zSignFieldType,
     pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
     xNorm: z.number().finite().min(0).lt(1),
@@ -1270,9 +1367,12 @@ export const zSignFieldItemInput = z
     proposedByAi: z.boolean().default(false),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
     options: zSignFieldOptions.nullable().optional(),
+    condition: zSignFieldCondition.nullable().optional(),
+    formula: zSignFieldFormula.nullable().optional(),
   })
   .superRefine((item, ctx) => {
     validateSignFieldTypeOptions(item, ctx);
+    validateSignFieldLogicProps(item, ctx);
     validateSignNormBounds(item, ctx);
   });
 
@@ -1342,6 +1442,34 @@ export const zSignAiAnalyzeResult = z.strictObject({
   summaryText: z.string().nullable(),
 });
 
+export const zSignAiSuggestLogicInput = z.strictObject({
+  envelopeId: zId,
+});
+export type SignAiSuggestLogicInput = z.infer<typeof zSignAiSuggestLogicInput>;
+
+export const zSignAiLogicSuggestion = z.strictObject({
+  fieldId: zId,
+  fieldKey: zSignFieldKey,
+  reason: z.string().max(400),
+  condition: zSignFieldCondition.nullable().optional(),
+  formula: zSignFieldFormula.nullable().optional(),
+  proposedByAi: z.literal(true),
+});
+export type SignAiLogicSuggestion = z.infer<typeof zSignAiLogicSuggestion>;
+
+const zSignAiFieldKeyPatch = z.strictObject({
+  fieldId: zId,
+  fieldKey: zSignFieldKey,
+});
+export type SignAiFieldKeyPatch = z.infer<typeof zSignAiFieldKeyPatch>;
+
+export const zSignAiSuggestLogicResult = z.strictObject({
+  ai: zSignAiOutcomeState,
+  suggestions: z.array(zSignAiLogicSuggestion),
+  fieldKeyPatches: z.array(zSignAiFieldKeyPatch).optional(),
+});
+export type SignAiSuggestLogicResult = z.infer<typeof zSignAiSuggestLogicResult>;
+
 // eSign Slice 2a (#3526): reusable templates, Approver/CC template roles, and direct signing link management.
 export const SIGN_TEMPLATE_STATUSES = ['draft', 'active', 'archived'] as const;
 export const zSignTemplateStatus = z.enum(SIGN_TEMPLATE_STATUSES);
@@ -1384,6 +1512,7 @@ export const zSignTemplateFieldRecord = z.strictObject({
   templateRoleId: zId,
   roleKey: zSignTemplateRoleKey,
   docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).optional(),
+  fieldKey: zSignFieldKey.nullable().optional(),
   fieldType: zSignFieldType,
   pageNumber: z.number().int(),
   xNorm: z.number(),
@@ -1394,6 +1523,8 @@ export const zSignTemplateFieldRecord = z.strictObject({
   required: z.boolean(),
   fontSizePt: z.number().int().nullable(),
   options: z.array(z.string()).nullable().optional(),
+  condition: zSignFieldCondition.nullable().optional(),
+  formula: zSignFieldFormula.nullable().optional(),
 });
 
 export const zSignTemplateDocumentSummary = z.strictObject({
@@ -1596,6 +1727,7 @@ export const zSignTemplateFieldItemInput = z
     templateRoleId: zId.optional(),
     roleKey: zSignTemplateRoleKey.optional(),
     docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).default(1),
+    fieldKey: zSignFieldKey.nullable().optional(),
     fieldType: zSignFieldType,
     pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
     xNorm: z.number().finite().min(0).lt(1),
@@ -1606,12 +1738,15 @@ export const zSignTemplateFieldItemInput = z
     required: z.boolean().default(true),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
     options: zSignFieldOptions.nullable().optional(),
+    condition: zSignFieldCondition.nullable().optional(),
+    formula: zSignFieldFormula.nullable().optional(),
   })
   .superRefine((item, ctx) => {
     if (!item.templateRoleId && !item.roleKey) {
       ctx.addIssue({ code: 'custom', path: ['templateRoleId'], message: 'Either templateRoleId or roleKey is required' });
     }
     validateSignFieldTypeOptions(item, ctx);
+    validateSignFieldLogicProps(item, ctx);
     validateSignNormBounds(item, ctx);
   });
 
@@ -1959,6 +2094,59 @@ export const zSignDrafterRenderPdfResult = z.strictObject({
 });
 export type SignDrafterRenderPdfResult = z.infer<typeof zSignDrafterRenderPdfResult>;
 
+// eSign Slice 7b-1 (#5662): follow-up contract PDFs (renewal, addendum, termination) and Vy addendum drafting.
+export const SIGN_FOLLOWUP_TEMPLATE_KINDS = [
+  'contract_renewal',
+  'contract_addendum',
+  'contract_liquidation',
+] as const;
+export type SignFollowupTemplateKind = (typeof SIGN_FOLLOWUP_TEMPLATE_KINDS)[number];
+export const zSignFollowupTemplateKind = z.enum(SIGN_FOLLOWUP_TEMPLATE_KINDS);
+
+export const zSignFollowupClauseInput = z.strictObject({
+  heading: z.string().trim().max(200).optional(),
+  body: z.string().trim().min(1).max(3000),
+  proposedByAi: z.boolean().default(false),
+});
+export type SignFollowupClauseInput = z.infer<typeof zSignFollowupClauseInput>;
+
+export const zSignFollowupRenderPdfInput = z.strictObject({
+  parentEnvelopeId: zId,
+  relationshipKind: zSignRelationshipKind,
+  title: z.string().trim().min(1).max(300).optional(),
+  effectiveDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'effectiveDate must be YYYY-MM-DD'),
+  newExpiryDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'newExpiryDate must be YYYY-MM-DD').nullable().optional(),
+  contractValue: zSignContractDecimalValue.nullable().optional(),
+  currency: zSignContractCurrency.default('VND'),
+  clauses: z.array(zSignFollowupClauseInput).min(1).max(8),
+});
+export type SignFollowupRenderPdfInput = z.infer<typeof zSignFollowupRenderPdfInput>;
+
+export const zSignFollowupDraftAiInput = z.strictObject({
+  parentEnvelopeId: zId,
+  relationshipKind: zSignRelationshipKind,
+  instructions: z.string().trim().max(1500).optional(),
+  effectiveDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'effectiveDate must be YYYY-MM-DD').optional(),
+  newExpiryDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'newExpiryDate must be YYYY-MM-DD').nullable().optional(),
+});
+export type SignFollowupDraftAiInput = z.infer<typeof zSignFollowupDraftAiInput>;
+
+export const zSignFollowupDraftClauseProposal = z.strictObject({
+  heading: z.string(),
+  body: z.string(),
+  proposedByAi: z.literal(true),
+});
+export type SignFollowupDraftClauseProposal = z.infer<typeof zSignFollowupDraftClauseProposal>;
+
+export const zSignFollowupDraftAiResult = z.strictObject({
+  ai: zSignDrafterAiState,
+  suggestedTitle: z.string().nullable(),
+  suggestedEffectiveDate: z.string().nullable(),
+  suggestedExpiryDate: z.string().nullable(),
+  clauses: z.array(zSignFollowupDraftClauseProposal),
+});
+export type SignFollowupDraftAiResult = z.infer<typeof zSignFollowupDraftAiResult>;
+
 // eSign Slice 2c (#3554): Vietnam CA provider connections, #62 legal gate state, and PAdES reconcile_only requests.
 export const SIGN_CA_PROVIDERS = ['sandbox', 'vnpt_smartca', 'viettel_mysign', 'misa_wesign'] as const;
 export type SignCaProvider = (typeof SIGN_CA_PROVIDERS)[number];
@@ -2211,6 +2399,9 @@ export const zSignEnvelopeObligationRecord = z.strictObject({
   promptVersion: z.string().nullable(),
   confirmedBy: zId.nullable(),
   confirmedAt: z.string().nullable(),
+  supersededByEnvelopeId: zId.nullable().optional(),
+  supersededByTitle: z.string().nullable().optional(),
+  supersededAt: z.string().nullable().optional(),
   createdBy: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),

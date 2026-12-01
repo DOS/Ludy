@@ -32,6 +32,8 @@ export const AI_FEATURES = {
   'today.brief': 'kernel',
   // Vy's "Tuần này" on Home (#3257, Vy plan C5): the status of the last 7 days written from figures that code computed in the member's own context, and dropped sentence by sentence when it states a number they do not hold.
   'today.weekly': 'kernel',
+  // Interactive coworker chat routed through an external agent gateway (#5681, #5673): counts against kernel budget and requires withAiScope.
+  'kernel.coworker_chat': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
@@ -207,6 +209,8 @@ export const AI_FEATURES = {
   'hr.executive_digest': 'hr',
   // Ly's pseudonymized team absence coverage summary (#5379 Stage 7B): reads E1..En / D1..Dk aliases, dates, and headcounts only; never approves or rejects requests.
   'hr.absence_coverage_summary': 'hr',
+  // Ly's sandboxed business trip receipt/invoice OCR draft helper (#5420 Stage 8A): reads scrubbed text from ludy-extract, grounds every figure/date deterministically via decimal.js, and returns tainted proposals only.
+  'hr.receipt_ocr': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
@@ -229,6 +233,10 @@ export const AI_FEATURES = {
   'sign.packet_consistency': 'sign',
   // Vy (the general manager) pre-filling {{var_key}} placeholders on a native .docx eSign template from selected CRM contact/sales-order/notes context (#5436): zero tools, tainted values neutralized against {{}}/signing-tag injection, and 100% deterministic CRM mapping fallback when AI is off.
   'sign.template_prefill': 'sign',
+  // Vy (the general manager) suggesting tainted title, dates, and clauses for a follow-up contract (renewal, addendum, or termination) from bounded parent metadata and confirmed obligations (#5662): zero tools, <<< >>> fenced data, 100% deterministic offline PDF templates when AI is off.
+  'sign.addendum_draft': 'sign',
+  // Vy (the general manager) suggesting conditional visibility rules and decimal.js pricing/VAT formulas for placed draft fields (#5695, Slice 7b-2).
+  'sign.logic_suggest': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

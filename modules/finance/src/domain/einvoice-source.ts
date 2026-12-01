@@ -11,18 +11,27 @@ export interface SourceLine {
   vatRate: string;
 }
 
+export interface SourceInvoiceLine {
+  text: string;
+  numbers: readonly string[];
+}
+
 // At most this many lines go to the model: the text the model reads is bounded (packages/agent EINVOICE_DRAFT_TEXT_MAX), and a line past it would be cut off the source anyway.
 export const SOURCE_LINES_MAX = 15;
 
 const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
 
-export function invoiceSourceText(lines: readonly SourceLine[], allowedRates: readonly string[]): string {
-  const rows = lines.slice(0, SOURCE_LINES_MAX).map((l) => {
+export function invoiceSourceLines(lines: readonly SourceLine[], allowedRates: readonly string[]): SourceInvoiceLine[] {
+  return lines.slice(0, SOURCE_LINES_MAX).map((l) => {
     const parts = [oneLine(l.description)];
     if (l.unit !== null && l.unit.trim() !== '') parts.push(`đơn vị ${oneLine(l.unit)}`);
     parts.push(`số lượng ${l.quantity}`, `đơn giá ${l.unitPrice}`);
     if (allowedRates.includes(l.vatRate)) parts.push(`VAT ${l.vatRate}`);
-    return `- ${parts.join(', ')}`;
+    return { text: `- ${parts.join(', ')}`, numbers: [l.quantity, l.unitPrice] };
   });
-  return rows.length === 0 ? '' : `Hóa đơn trước gửi cùng khách:\n${rows.join('\n')}`;
+}
+
+export function invoiceSourceText(lines: readonly SourceLine[], allowedRates: readonly string[]): string {
+  const rows = invoiceSourceLines(lines, allowedRates);
+  return rows.length === 0 ? '' : `Hóa đơn trước gửi cùng khách:\n${rows.map((r) => r.text).join('\n')}`;
 }

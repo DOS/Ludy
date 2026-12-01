@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583):
-// verifies Slices 1 through 7a coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731):
+// verifies Slices 1 through 7b-2 coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,8 +9,8 @@ import { esignVi } from '../src/content/esign-vi';
 
 const WEB_SRC = join(import.meta.dirname, '..', 'src');
 
-describe('Ludy eSign landing page (#4605, #5109, #5583)', () => {
-  it('covers Slices 1 through 7a capabilities in both Vietnamese and English', () => {
+describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731)', () => {
+  it('covers Slices 1 through 7b-2 capabilities and lean nav in both Vietnamese and English', () => {
     const viText = JSON.stringify(esignVi);
     const enText = JSON.stringify(esignEn);
 
@@ -40,7 +40,15 @@ describe('Ludy eSign landing page (#4605, #5109, #5583)', () => {
       'VietQR',
       'CK-',
       'zero escrow',
-      '11 tính năng',
+      '13 tính năng',
+      'sign.addendum_draft',
+      'sign.logic_suggest',
+      'decimal.js',
+      'dependencyHash',
+      'VAT(subtotal, 8)',
+      'Gia hạn, Phụ lục & Thanh lý hợp đồng 1 chạm',
+      'tự động gỡ cảnh báo hết hạn',
+      'theo tab',
       'SHA-256',
       'PAdES-LTV',
       '337/2025/NĐ-CP',
@@ -80,7 +88,15 @@ describe('Ludy eSign landing page (#4605, #5109, #5583)', () => {
       'VietQR',
       'CK-',
       'zero escrow',
-      '11 metered',
+      '13 metered',
+      'sign.addendum_draft',
+      'sign.logic_suggest',
+      'decimal.js',
+      'dependencyHash',
+      'VAT(subtotal, 8)',
+      'Renewal, Addendum & Termination',
+      'auto-cleared',
+      'tabbed',
       'SHA-256',
       'PAdES-LTV',
       '337/2025/ND-CP',
@@ -123,12 +139,14 @@ describe('Ludy eSign landing page (#4605, #5109, #5583)', () => {
         ...copy.fragments.templatesAndDrafting.mergeVarsKeys,
         copy.fragments.templatesAndDrafting.mergeVarsCode,
         copy.fragments.templatesAndDrafting.packetCheckCode,
+        copy.fragments.templatesAndDrafting.logicCode,
         ...copy.fragments.templatesAndDrafting.tagsDetected,
         ...copy.fragments.handoffs.cards.flatMap((card) => (card.code ? [card.code] : [])),
         ...copy.fragments.ceremony.urls,
         copy.fragments.sealing.certCode,
         copy.fragments.sealing.sourceHash,
         copy.fragments.sealing.sealedHash,
+        copy.fragments.obligationsAndPlaybook.lineageCode,
         copy.fragments.integrations.webhookUrl,
         copy.fragments.integrations.webhookSecretPrefix,
         ...copy.fragments.integrations.mcpTools,
@@ -150,6 +168,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583)', () => {
         'f.apiKeyPrefix',
         'f.certCode',
         'f.docxCode',
+        'f.lineageCode',
+        'f.logicCode',
         'f.mergeVarsCode',
         'f.packetCheckCode',
         'f.sealedHash',
@@ -200,14 +220,14 @@ describe('Ludy eSign landing page (#4605, #5109, #5583)', () => {
     expect(trustSource).toContain('sm:text-3xl');
   });
 
-  it('includes a bilingual 4-vendor x 8-row comparison section as a pure Server Component (#5209)', () => {
+  it('includes a bilingual 4-vendor x 9-row comparison section as a pure Server Component (#5209, #5677)', () => {
     expect(esignVi.comparison.vendors).toHaveLength(4);
     expect(esignEn.comparison.vendors).toHaveLength(4);
     expect(esignVi.comparison.vendors.map((v) => v.key)).toEqual(['ludy', 'documenso', 'docusign', 'misa']);
     expect(esignEn.comparison.vendors.map((v) => v.key)).toEqual(['ludy', 'documenso', 'docusign', 'misa']);
 
-    expect(esignVi.comparison.rows).toHaveLength(8);
-    expect(esignEn.comparison.rows).toHaveLength(8);
+    expect(esignVi.comparison.rows).toHaveLength(9);
+    expect(esignEn.comparison.rows).toHaveLength(9);
     expect(esignEn.comparison.rows.map((r) => r.id)).toEqual(esignVi.comparison.rows.map((r) => r.id));
 
     for (const row of esignVi.comparison.rows) {

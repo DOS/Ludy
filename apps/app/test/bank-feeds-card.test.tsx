@@ -69,8 +69,11 @@ const listedAccounts = [
 const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/'/g, '&#x27;').replace(/"/g, '&quot;');
 const rx = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function controlByLabel(html: string, label: string): string {
-  const id = new RegExp(`<label[^>]*\\bfor="([^"]+)"[^>]*>${rx(esc(label))}</label>`).exec(html)?.[1];
+  const match = new RegExp(`<label\\b([^>]*)\\bfor="([^"]+)"[^>]*>${rx(esc(label))}</label>`).exec(html);
+  const id = match?.[2];
   expect(id, `visible <label for="..."> missing for "${label}"`).toBeTruthy();
+  expect(match?.[0]).toContain('data-slot="label"');
+  expect(match?.[0]).toContain('font-normal');
   return html.match(new RegExp(`<(?:input|select)\\b[^>]*\\bid="${rx(id ?? '')}"[^>]*>`))?.[0] ?? '';
 }
 
@@ -111,6 +114,7 @@ describe('BankFeedsCard for an owner or admin', () => {
     expect(html).toContain('>1121.VCB · Vietcombank<');
     expect(html).not.toContain('>111 · Tiền mặt<');
     // One legal entity: nothing to choose.
+    expect(html).not.toContain(`>${en.bankFeeds.legalEntity}</label>`);
     expect(html).not.toContain(`aria-label="${en.bankFeeds.legalEntity}"`);
     expect(html).not.toContain(en.bankFeeds.waiting);
   });
@@ -201,9 +205,35 @@ describe('BankFeedsCard for an owner or admin', () => {
   it('offers the legal entity choice only to an org with several, and locks it on a mapped account', () => {
     const entities = [entity('e1', 'Công ty TNHH Mẫu', true), entity('e2', 'Chi nhánh Hà Nội', false)];
     const html = card('owner', { entities, mapped: [account('m1', 'SBX-001')] });
-    expect(html.match(new RegExp(`aria-label="${en.bankFeeds.legalEntity}"`, 'g'))).toHaveLength(2);
+    expect(html.match(new RegExp(`>${en.bankFeeds.legalEntity}</label>`, 'g'))).toHaveLength(2);
+    expect(html).not.toContain(`aria-label="${en.bankFeeds.legalEntity}"`);
     expect(html).toContain('>Chi nhánh Hà Nội<');
     expect(html).toContain(`title="${en.bankFeeds.entityLocked}"`);
+  });
+
+  it('ties every Label on ConnectForm and AccountRow to a control with data-slot="label", font-normal, and unique IDs (#5720)', () => {
+    const entities = [entity('e1', 'Công ty TNHH Mẫu', true), entity('e2', 'Chi nhánh Hà Nội', false)];
+    const html = card('owner', { entities, mapped: [account('m1', 'SBX-001')] }, { sandbox: true, tingee: true, sepay: true });
+    // ConnectForm (1), ConnectTingeeForm (3), ConnectSepayForm (3), and two AccountRows (3 labels each) = 13 labels total.
+    const labels = [...html.matchAll(/<label\b([^>]*)>/g)];
+    expect(labels).toHaveLength(13);
+    const seenFor = new Set<string>();
+    for (const match of labels) {
+      const attrs = match[1] ?? '';
+      expect(attrs).toContain('data-slot="label"');
+      expect(attrs).toContain('font-normal');
+      const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1] ?? '';
+      expect(forId).toBeTruthy();
+      expect(seenFor.has(forId)).toBe(false);
+      seenFor.add(forId);
+      expect(html).toMatch(new RegExp(`<(?:input|select)\\b[^>]*\\bid="${rx(forId)}"[^>]*>`));
+    }
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(controlByLabel(html, en.bankFeeds.nameLabel)).toContain(`placeholder="${en.bankFeeds.namePlaceholder}"`);
+    expect(controlByLabel(html, en.bankFeeds.feedFromLabel)).toContain('type="date"');
+    expect(controlByLabel(html, en.bankFeeds.bankAccount)).toContain('<select');
+    expect(controlByLabel(html, en.bankFeeds.legalEntity)).toContain('<select');
   });
 
   it('has words for the whole card in both languages and offers nothing to pay', () => {

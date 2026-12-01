@@ -485,6 +485,17 @@ function createStubRuntime() {
         usage: zeroUsage,
       };
     },
+    receiptOcr: async () => ({
+      output: {
+        category: 'transport',
+        vendorName: 'CONG TY TAXI MAI LINH',
+        invoiceNumber: 'ML7788',
+        expenseOn: '2026-10-12',
+        amount: '245000',
+        description: 'Cuoc taxi di cong tac',
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -630,6 +641,34 @@ function createStubRuntime() {
         output: {
           entries: [{ key: 'payment_terms', value: 'Thanh toan trong 15 ngay sau nghiem thu' }],
           summary: 'Da dien cac bien mau tu du lieu CRM va ghi chu.',
+        },
+        usage: zeroUsage,
+      }),
+      addendumDraft: async () => ({
+        output: {
+          suggestedTitle: 'Gia han Hop dong dich vu bao tri 2026',
+          suggestedEffectiveDate: '2027-01-01',
+          suggestedExpiryDate: '2027-12-31',
+          clauses: [
+            {
+              heading: 'Dieu 1. Thoi han gia han',
+              body: 'Hai ben thong nhat gia han hop dong den het ngay 2027-12-31 voi gia tri 10.000.000 VND.',
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      logicSuggest: async () => ({
+        output: {
+          suggestions: [
+            {
+              fieldId: '11111111-1111-4111-8111-111111111102',
+              fieldKey: 'tien_vat',
+              reason: 'Tinh VAT 8% tu o tam tinh.',
+              condition: null,
+              formula: { expression: 'VAT(tam_tinh, 8)', decimals: 0, currency: 'VND' },
+            },
+          ],
         },
         usage: zeroUsage,
       }),

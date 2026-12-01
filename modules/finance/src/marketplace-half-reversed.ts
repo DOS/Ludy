@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The settlements that are half reversed (#3329, option C of the Accounting PO; plan docs/plan/stock-and-marketplaces.md section 8.4): a settlement posts as one voucher per month of delivery and each
 // voucher is reversed on its own, so a settlement can have some vouchers reversed and some still standing. The payout of such a settlement is refused until the rest is reversed too (settlementPosted),
-// and the Sàn screen lists it with the count of months still standing ("đảo dở: còn N tháng chưa đảo") so the accountant finishes it. A settlement with every voucher reversed, or none, is not half
-// reversed. Facts only, read from the books; the row policies keep it to the entities the caller may see.
-import { sql } from 'kysely';
+// and the Sàn screen lists it with the count of months still standing ("đảo dở: còn N tháng chưa đảo") so the accountant finishes it. A settlement with every voucher reversed, or none, or a settlement that has
+// been reversed by a reversal settlement, is not half reversed. Facts only, read from the books; the row policies keep it to the entities the caller may see.
+import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { postingsOf } from './marketplace-settlement-months.ts';
-import { reversedSource } from './source-entry.ts';
 
 export interface HalfReversedSettlement {
   id: string;
@@ -22,28 +21,74 @@ export interface HalfReversedSettlement {
 
 const MAX_HALF_REVERSED = 200;
 
-export async function halfReversedSettlements(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string | undefined): Promise<HalfReversedSettlement[]> {
+// Standing settlement predicate (not a reversal and not reversed by a reversal settlement), scoped by org and optional entity.
+export function standingSettlementWhere(orgId: string, legalEntityId: string | undefined): RawBuilder<SqlBool> {
   const entity = legalEntityId === undefined ? sql`TRUE` : sql`s.legal_entity_id = ${legalEntityId}::uuid`;
-  // Settlements with at least one reversed month voucher that has no live replacement (monthly or whole-settlement, #3106, #5454, #5630)
+  return sql<SqlBool>`s.org_id = ${orgId}::uuid AND ${entity} AND s.reversal_of IS NULL AND NOT EXISTS (SELECT 1 FROM ludy_finance.channel_settlement r WHERE r.org_id = s.org_id AND r.legal_entity_id = s.legal_entity_id AND r.reversal_of = s.id)`;
+}
+
+// Flat voucher reversal status CTE over a `standing` CTE (`id`) so Postgres avoids deeply nested RLS SubPlans and LIMIT-driven Nested Loops on journal_entry.
+export function settlementVoucherStateCte(orgId: string): RawBuilder<unknown> {
+  return sql`voucher_state AS MATERIALIZED (
+    SELECT s.id AS settlement_id,
+           v.id AS voucher_id,
+           v.settlement_month,
+           (pg_catalog.count(o.id) > 0 AND pg_catalog.count(r.id) = pg_catalog.count(o.id)) AS reversed
+    FROM standing s
+    JOIN ludy_finance.journal_voucher v
+      ON v.org_id = ${orgId}::uuid AND v.settlement_id = s.id AND v.settlement_id IS NOT NULL
+    LEFT JOIN ludy_finance.journal_entry o
+      ON o.org_id = ${orgId}::uuid
+     AND o.source_type = ${JOURNAL_VOUCHER_SOURCE}
+     AND o.source_id = v.id
+     AND o.reverses_entry_id IS NULL
+    LEFT JOIN ludy_finance.journal_entry r
+      ON r.org_id = ${orgId}::uuid
+     AND r.reverses_entry_id = o.id
+     AND r.reverses_entry_id IS NOT NULL
+    GROUP BY s.id, v.id, v.settlement_month
+  )`;
+}
+
+// Flat 2-stage voucher and monthly slot state CTEs over a `standing` CTE (`id`).
+export function settlementSlotStateCte(orgId: string): RawBuilder<unknown> {
+  return sql`${settlementVoucherStateCte(orgId)},
+  slot_state AS MATERIALIZED (
+    SELECT vs.settlement_id,
+           vs.settlement_month,
+           pg_catalog.bool_or(NOT vs.reversed) AS has_live,
+           pg_catalog.bool_or(vs.reversed) AS has_reversed
+    FROM voucher_state vs
+    GROUP BY vs.settlement_id, vs.settlement_month
+  )`;
+}
+
+// HAVING predicate on `slot_state AS ss` for settlements with at least one unreplaced reversed month, at least one live voucher, and no live whole-settlement voucher.
+export function halfReversedSlotHaving(): RawBuilder<SqlBool> {
+  return sql<SqlBool>`NOT coalesce(pg_catalog.bool_or(ss.settlement_month IS NULL AND ss.has_live), false)
+    AND coalesce(pg_catalog.bool_or(ss.settlement_month IS NOT NULL AND ss.has_reversed AND NOT ss.has_live), false)
+    AND coalesce(pg_catalog.bool_or(ss.has_live), false)`;
+}
+
+export async function halfReversedSettlements(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string | undefined): Promise<HalfReversedSettlement[]> {
+  // Standing settlements (not a reversal and not reversed by a reversal settlement, #5658) with at least one reversed month voucher that has no live replacement (monthly or whole-settlement, #3106, #5454, #5630)
   const candidates = (
     await sql<{ id: string; legal_entity_id: string; platform: string; period_start: string; period_end: string }>`
+      WITH standing AS MATERIALIZED (
+        SELECT s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
+        FROM ludy_finance.channel_settlement s
+        WHERE ${standingSettlementWhere(ctx.orgId, legalEntityId)}
+      ),
+      ${settlementSlotStateCte(ctx.orgId)},
+      half_reversed AS MATERIALIZED (
+        SELECT ss.settlement_id
+        FROM slot_state ss
+        GROUP BY ss.settlement_id
+        HAVING ${halfReversedSlotHaving()}
+      )
       SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text
-      FROM ludy_finance.channel_settlement s
-      WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND s.reversal_of IS NULL
-        AND EXISTS (
-          SELECT 1 FROM ludy_finance.journal_voucher v
-          WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND v.settlement_month IS NOT NULL
-            AND ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_finance.journal_voucher v_live
-              WHERE v_live.org_id = v.org_id AND v_live.settlement_id = v.settlement_id
-                AND (v_live.settlement_month = v.settlement_month OR v_live.settlement_month IS NULL)
-                AND NOT ${reversedSource('v_live', JOURNAL_VOUCHER_SOURCE)}))
-        -- ... and at least one that still stands (not reversed), so a settlement reversed in full never takes a place among the candidates.
-        AND EXISTS (
-          SELECT 1 FROM ludy_finance.journal_voucher v2
-          WHERE v2.org_id = s.org_id AND v2.settlement_id = s.id
-            AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)})
+      FROM standing s
+      JOIN half_reversed hr ON hr.settlement_id = s.id
       ORDER BY s.period_end DESC, s.id LIMIT ${MAX_HALF_REVERSED}`.execute(ctx.trx)
   ).rows;
   const postings = await postingsOf(ctx, candidates.map((c) => c.id));

@@ -481,9 +481,9 @@ export const bankFeedRecordPull = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', mapped.id)
       .execute();
-    if (!result) ctx.audit({ feedAccountId: mapped.id, lines: 0 });
+    ctx.audit({ feedAccountId: mapped.id, ...(result ? {} : { lines: 0 }) });
     // The lines this link's cut-over day kept out are on the trail whether or not the rest was stored (#4218, #4226); the audit fields merge into this command's one row.
-    if (skippedBefore > 0) ctx.audit({ feedAccountId: mapped.id, feedFrom: cutover, skippedBeforeFeedFrom: skippedBefore });
+    if (skippedBefore > 0) ctx.audit({ feedFrom: cutover, skippedBeforeFeedFrom: skippedBefore });
     if (movedTo !== null) ctx.audit({ feedFromMovedTo: movedTo, feedFromWas: mapped.feed_from });
     return result ?? { importId: null };
   },

@@ -10,6 +10,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { MisaAmisPreviewPanel } from '../components/misa-amis-preview-panel.tsx';
 import { MisaAmisPushList } from '../components/misa-amis-push-panel.tsx';
@@ -155,9 +156,9 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
       <div className="flex flex-wrap items-end gap-2">
         {products.length > 1 && (
           <div className="flex flex-col gap-1">
-            <label htmlFor={productKey} className="text-xs text-muted-foreground">
+            <Label htmlFor={productKey} className="text-xs font-normal text-muted-foreground">
               {t('productLabel')}
-            </label>
+            </Label>
             <NativeSelect id={productKey} className="min-w-48" value={product} onChange={(e) => setChosen(e.target.value as MisaAmisProduct)}>
               {products.map((p) => (
                 <NativeSelectOption key={p} value={p}>
@@ -169,9 +170,9 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
         )}
         {entities.length > 1 ? (
           <div className="flex flex-col gap-1">
-            <label htmlFor={entityKey} className="text-xs text-muted-foreground">
+            <Label htmlFor={entityKey} className="text-xs font-normal text-muted-foreground">
               {t('entity')}
-            </label>
+            </Label>
             <NativeSelect id={entityKey} className="min-w-48" value={entity?.id ?? ''} onChange={(e) => setEntityId(e.target.value)}>
               {entities.map((e) => (
                 <NativeSelectOption key={e.id} value={e.id}>
@@ -190,9 +191,9 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
           )
         )}
         <div className="flex flex-col gap-1">
-          <label htmlFor={codeKey} className="text-xs text-muted-foreground">
+          <Label htmlFor={codeKey} className="text-xs font-normal text-muted-foreground">
             {t(product === 'asp' ? 'accessCodeAsp' : 'accessCode')}
-          </label>
+          </Label>
           <Input id={codeKey} className="min-w-48" maxLength={500} autoComplete="off" type="password" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} />
         </div>
         <Button loading={connect.isPending} disabled={accessCode.trim() === ''} type="submit" variant="outline" size="sm">

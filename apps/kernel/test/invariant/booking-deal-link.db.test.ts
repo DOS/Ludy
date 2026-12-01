@@ -8,10 +8,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb } from '@ludy/db';
+import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { BookingDealChanged, DealBookings } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -37,6 +39,8 @@ suite('a booking never names another org\'s deal on PostgreSQL (#3103)', () => {
   let appUrl = '';
   let workerUrl = '';
   const pools: pg.Pool[] = [];
+  let db!: Db;
+  let runtime!: Runtime;
   let a: OrgRows;
   let b: OrgRows;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -96,8 +100,11 @@ suite('a booking never names another org\'s deal on PostgreSQL (#3103)', () => {
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(pool);
-    const db = createDb(pool);
-    const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] });
+    db = createDb(pool);
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...crmQueries],
+    });
     const make = async (name: string): Promise<OrgRows> => {
       const owner = await upsertIdentity(db, { issuer: 'booking-deal-link', subject: name, email: `${name}@booking-deal-link.test`, name: null });
       const { orgId } = await createOrg(runtime, asUser(owner), `Công ty ${name}`);
@@ -229,5 +236,97 @@ suite('a booking never names another org\'s deal on PostgreSQL (#3103)', () => {
       ['ludy_definer_tenant', false],
       ['public', false],
     ]);
+  });
+
+  it('records deal_link_source = page only when booking_request_deal attaches a deal of the same org (#3116)', async () => {
+    const request = (c: pg.Client, org: OrgRows, deal: string | null) =>
+      c
+        .query<{ id: string | null }>(
+          "SELECT ludy_crm.booking_request_deal($1, 'tu-van', now() + interval '3 days', 'Khách web', 'web2@booking-deal-link.test', NULL, NULL, 'Asia/Ho_Chi_Minh', $2::bytea, $3::uuid) AS id",
+          [org.slug, `\\x${randomBytes(32).toString('hex')}`, deal],
+        )
+        .then((r) => r.rows[0]?.id ?? null);
+    const linkOf = async (c: pg.Client, org: OrgRows, id: string | null) =>
+      (await c.query<{ deal_id: string | null; deal_link_source: string | null }>('SELECT deal_id, deal_link_source FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [org.orgId, id])).rows[0];
+    expect(
+      await inContext(appUrl, null, async (c) => {
+        const own = await request(c, a, a.deal);
+        const foreign = await request(c, a, b.deal);
+        const none = await request(c, a, null);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [a.orgId, contextToken(a.owner, a.orgId)]);
+        return [await linkOf(c, a, own), await linkOf(c, a, foreign), await linkOf(c, a, none)];
+      }),
+    ).toEqual([
+      { deal_id: a.deal, deal_link_source: 'page' },
+      { deal_id: null, deal_link_source: null },
+      { deal_id: null, deal_link_source: null },
+    ]);
+  });
+
+  it('enforces host and role authorization on crm.booking.link_deal, unlink_deal, and crm.deal.bookings mine scope through Runtime (#3116)', async () => {
+    const host = await upsertIdentity(db, { issuer: 'booking-deal-link', subject: 'host-a', email: 'host-a@booking-deal-link.test', name: null });
+    const other = await upsertIdentity(db, { issuer: 'booking-deal-link', subject: 'other-a', email: 'other-a@booking-deal-link.test', name: null });
+    const adminMember = await upsertIdentity(db, { issuer: 'booking-deal-link', subject: 'admin-a', email: 'admin-a@booking-deal-link.test', name: null });
+    const viewer = await upsertIdentity(db, { issuer: 'booking-deal-link', subject: 'viewer-a', email: 'viewer-a@booking-deal-link.test', name: null });
+    const hostBooking = await admin(async (c) => {
+      await c.query(
+        "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'admin'), ($1, $5, 'viewer')",
+        [a.orgId, host, other, adminMember, viewer],
+      );
+      const hostType = (
+        await c.query<{ id: string }>(
+          "INSERT INTO ludy_crm.event_type (org_id, slug, title, duration_min, host_user_id, created_by) VALUES ($1, 'tu-van-host', 'Tư vấn riêng', 30, $2, $2) RETURNING id",
+          [a.orgId, host],
+        )
+      ).rows[0]!.id;
+      const start = new Date(Date.UTC(2032, 0, 1, 2));
+      const hostEvent = (
+        await c.query<{ id: string }>(
+          "INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by) VALUES ($1, $2, $3, $4, 'Asia/Ho_Chi_Minh', 'Tư vấn riêng', 'booking', $2) RETURNING id",
+          [a.orgId, host, start.toISOString(), new Date(start.getTime() + 1_800_000).toISOString()],
+        )
+      ).rows[0]!.id;
+      return (
+        await c.query<{ id: string }>(
+          "INSERT INTO ludy_crm.booking (org_id, event_type_id, starts_at, ends_at, status, calendar_event_id, visitor_name, email, time_zone) VALUES ($1, $2, $3, $4, 'confirmed', $5, 'Khách host', 'khach-host@booking-deal-link.test', 'Asia/Ho_Chi_Minh') RETURNING id",
+          [a.orgId, hostType, start.toISOString(), new Date(start.getTime() + 1_800_000).toISOString(), hostEvent],
+        )
+      ).rows[0]!.id;
+    });
+    const exec = <T>(orgId: string, userId: string, command: string, input: unknown) => runtime.execute<T>(command, input, { actor: asUser(userId), orgId });
+    const query = <T>(orgId: string, userId: string, name: string, input: unknown) => runtime.query<T>(name, input, { actor: asUser(userId), orgId });
+
+    try {
+      // Non-host member and viewer cannot link a booking; a host cannot link a booking hosted by someone else.
+      await expect(exec(a.orgId, other, 'crm.booking.link_deal', { bookingId: hostBooking, dealId: a.deal })).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+      await expect(exec(a.orgId, host, 'crm.booking.link_deal', { bookingId: a.booking, dealId: a.deal })).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+      await expect(exec(a.orgId, viewer, 'crm.booking.link_deal', { bookingId: hostBooking, dealId: a.deal })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      // Cross-org deal and cross-org booking are refused at Runtime level too.
+      await expect(exec(a.orgId, host, 'crm.booking.link_deal', { bookingId: hostBooking, dealId: b.deal })).rejects.toMatchObject({ code: 'DEAL_NOT_FOUND', status: 404 });
+      await expect(exec(b.orgId, b.owner, 'crm.booking.link_deal', { bookingId: hostBooking, dealId: b.deal })).rejects.toMatchObject({ code: 'BOOKING_NOT_FOUND', status: 404 });
+
+      // The host links their own booking; an admin links the owner's booking.
+      expect(await exec<BookingDealChanged>(a.orgId, host, 'crm.booking.link_deal', { bookingId: hostBooking, dealId: a.deal })).toEqual({ bookingId: hostBooking, dealId: a.deal });
+      expect(await exec<BookingDealChanged>(a.orgId, adminMember, 'crm.booking.link_deal', { bookingId: a.booking, dealId: a.deal })).toEqual({ bookingId: a.booking, dealId: a.deal });
+
+      // Non-host member, another host, and viewer cannot unlink a booking they do not host.
+      await expect(exec(a.orgId, other, 'crm.booking.unlink_deal', { bookingId: hostBooking })).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+      await expect(exec(a.orgId, host, 'crm.booking.unlink_deal', { bookingId: a.booking })).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+      await expect(exec(a.orgId, viewer, 'crm.booking.unlink_deal', { bookingId: hostBooking })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      // crm.deal.bookings: owner and admin see all of the deal's bookings; a member sees only bookings they lead or hold (mine scope); viewer is 403; other org is 404.
+      expect((await query<DealBookings>(a.orgId, a.owner, 'crm.deal.bookings', { dealId: a.deal })).upcoming.map((x) => x.id)).toEqual([a.booking, hostBooking]);
+      expect((await query<DealBookings>(a.orgId, adminMember, 'crm.deal.bookings', { dealId: a.deal })).upcoming.map((x) => x.id)).toEqual([a.booking, hostBooking]);
+      expect((await query<DealBookings>(a.orgId, host, 'crm.deal.bookings', { dealId: a.deal })).upcoming.map((x) => x.id)).toEqual([hostBooking]);
+      expect(await query<DealBookings>(a.orgId, other, 'crm.deal.bookings', { dealId: a.deal })).toEqual({ upcoming: [], past: [] });
+      await expect(query(a.orgId, viewer, 'crm.deal.bookings', { dealId: a.deal })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      await expect(query(b.orgId, b.owner, 'crm.deal.bookings', { dealId: a.deal })).rejects.toMatchObject({ code: 'DEAL_NOT_FOUND', status: 404 });
+
+      // Host unlinks their own booking; admin unlinks the owner's booking.
+      expect(await exec<BookingDealChanged>(a.orgId, host, 'crm.booking.unlink_deal', { bookingId: hostBooking })).toEqual({ bookingId: hostBooking, dealId: null });
+      expect(await exec<BookingDealChanged>(a.orgId, adminMember, 'crm.booking.unlink_deal', { bookingId: a.booking })).toEqual({ bookingId: a.booking, dealId: null });
+    } finally {
+      await admin((c) => c.query('UPDATE ludy_crm.booking SET deal_id = NULL, deal_link_source = NULL WHERE org_id = $1', [a.orgId]));
+    }
   });
 });

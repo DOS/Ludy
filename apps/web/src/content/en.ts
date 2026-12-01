@@ -264,7 +264,7 @@ export const en: Dictionary = {
       {
         key: 'sign',
         name: 'Ludy eSign',
-        body: 'Sign 1-5 PDF or .docx bundles via Zalo OA or QR scan-to-sign, with remote VietQR deposits and offline verification.',
+        body: 'Sign 1-5 PDF or .docx bundles with conditional fields and VAT formulas via Zalo OA or QR scan-to-sign, with remote VietQR deposits and offline verification.',
         agent: N.gm,
         page: 'sign',
       },
@@ -617,9 +617,9 @@ export const en: Dictionary = {
       body: 'Draft contracts or upload PDFs and Word (.docx) converted to A4 PDF for signing, bundle 1-5 document packets, hand off from Engage, Teamwork, Projects or HR, place fields with optional AI playbook checks, send via Zalo link, Zalo OA or QR scan-to-sign, attach remote post-sign VietQR deposits and verify sealed files offline.',
       points: [
         'Offline Word (.docx up to 10 MB) to A4 PDF conversion preserving signing tags and rejecting unaccepted Track Changes, isolated PDF safety checks for 1-5 PDF packets (up to 25 MB, 200 pages), 5 SME starter templates, reusable text-tag templates and offline revision diff',
-        '9 field types including red stamps, 1-click initial all pages and verified attachments; 10 optional AI features proposing fields, checking the 6-rule SME playbook and flagging 2-5 PDF cross-document discrepancies for human review',
+        '11 field types including red stamps, 1-click initial all pages, verified attachments, conditional visibility and server-verified pricing/VAT formulas; 13 optional AI features proposing fields, logic rules, template values, renewal/addendum clauses, checking the 6-rule SME playbook and flagging 2-5 PDF cross-document discrepancies for human review',
         'No-referrer Zalo links (inserted into Zalo OA Inbox for human send when connected), desktop-to-phone and counter QR scan-to-sign, optional 6-digit email OTP, direct links, public hub, in-flight recipient fixes and audited delegation',
-        'One-click handoffs from Engage quotes, meeting minutes, project acceptance and HR contracts; remote post-sign VietQR deposits proposed for accountant matching in Ludy Finance, unified certificates on 2-5 PDF packets, Today renewal alerts, offline verify, webhooks and REST API',
+        'One-click handoffs from Engage quotes, meeting minutes, project acceptance and HR contracts; remote post-sign VietQR deposits proposed for accountant matching in Ludy Finance, unified certificates on 2-5 PDF packets, 1-click renewal, addendum and termination chains with auto-cleared alerts, offline verify, webhooks and REST API',
       ],
       soonLabel: 'Coming soon',
       soon: 'Vietnam public CA connections (VNPT SmartCA, Viettel MySign, MISA WeSign) and long-term signature validation for envelopes (awaiting envelope workflow wiring, provider test credentials and legal review)',

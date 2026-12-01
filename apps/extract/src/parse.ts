@@ -18,6 +18,7 @@ import { readMarketplaceColumns } from './marketplace-columns.ts';
 import { readMarketplaceIncome } from './marketplace-income.ts';
 import { readMarketplaceOrders } from './marketplace-orders.ts';
 import { HrIdOcrError, readHrIdOcrDocument } from './id-ocr.ts';
+import { HrReceiptOcrError, readHrReceiptOcrDocument } from './receipt-ocr.ts';
 import { extractPageDeterministicTags, parseDeterministicTagToken } from './pdf-tags.ts';
 import { PdfSignError, inspectPdf, sealPdf } from './seal.ts';
 
@@ -227,6 +228,9 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
     case 'hr_id_ocr':
       // PDPL-safe offline CCCD/BHXH text/QR extraction (#5381 Stage 7D): memory-only, zero disk/network persistence.
       return readHrIdOcrDocument(bytes);
+    case 'hr_receipt_ocr':
+      // Sandboxed offline business trip receipt/invoice extraction (#5420 Stage 8A): memory-only, zero disk/network persistence.
+      return readHrReceiptOcrDocument(bytes);
   }
 }
 
@@ -250,6 +254,7 @@ const UNREADABLE: Record<ExtractKind, string> = {
   marketplace_income: 'Không đọc được báo cáo thu nhập của sàn',
   marketplace_columns: 'Không đọc được các cột của báo cáo đơn hàng của sàn',
   hr_id_ocr: 'Không đọc được tài liệu CCCD/BHXH',
+  hr_receipt_ocr: 'Không đọc được chứng từ / hóa đơn công tác phí',
 };
 
 export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractResponse> {
@@ -273,7 +278,8 @@ export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<Extra
       error instanceof PdfEmbedCmsInputError ||
       error instanceof DocxMergeToPdfInputError ||
       error instanceof MarketplaceColumnsInputError ||
-      error instanceof HrIdOcrError
+      error instanceof HrIdOcrError ||
+      error instanceof HrReceiptOcrError
     ) {
       return failure('invalid', error.message);
     }

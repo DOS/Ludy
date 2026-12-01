@@ -4,7 +4,7 @@
 //   since its quote was sent; for an expiring quote the days left) and the deal's sent quote with its number, its total as a decimal string and its validity. The facts are the books':
 //   code builds them, the model never sees them (packages/agent crm-followup.ts). No customer message, tax code, address, phone or bank account is read.
 // Nothing is written here, no agent runs it, and it leaves no audit row: a read of the member's own records. The link to the quote is made by the person's own command
-// (crm.quote.create_link) when the draft is asked for, so its audit row says who made it; the model is asked outside any transaction, by the API.
+// (crm.quote.create_link) only when the draft is used (copied, mailed or inserted, #3114), so its audit row says who made it; the model is asked outside any transaction, by the API.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { zId, type CrmFollowupReason, type DealNextStepReason } from '@ludy/kernel-contract';

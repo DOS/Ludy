@@ -1,9 +1,18 @@
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { parseExternalAgentEnv, type ExternalAgentHttpConfig } from '@ludy/agent';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
-import { MODULE_IDS, TRANSLATION_FLAGGED_TARGETS, zExtensionId, type ModuleId, type TranslationFlaggedTarget } from '@ludy/kernel-contract';
+import {
+  MODULE_IDS,
+  TRANSLATION_FLAGGED_TARGETS,
+  YOUTUBE_ORG_DAILY_BUDGET_MAX,
+  YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+  zExtensionId,
+  type ModuleId,
+  type TranslationFlaggedTarget,
+} from '@ludy/kernel-contract';
 import type { UsageLimits } from '@ludy/kernel';
 import { parseAllowedEmails } from './auth-access.ts';
 import { checkHostedLoginUrl, hostedLoginName } from './auth-hosted-login.ts';
@@ -152,6 +161,9 @@ const schema = z.object({
   // (it has no POST policy uploads, so Ludy refuses to start with true on an R2 endpoint). It does not switch off the
   // signed reads Zalo OA, Instagram and Threads fetch media by (#2192): those need an https endpoint, not this setting.
   S3_PRESIGNED_URLS: z.enum(['true', 'false']).default('true'),
+  // The signed read URLs platforms fetch media by (Zalo OA, Instagram, Threads; #2192): auto offers them on any https endpoint that is not GCS, off never signs one
+  // (#2208), whatever S3_PRESIGNED_URLS says. With off, a post whose channel needs a media URL is refused by the adapter with nothing posted.
+  S3_PLATFORM_FETCH_URLS: z.enum(['auto', 'off']).default('auto'),
   // The S3 endpoint browsers reach, when it differs from S3_ENDPOINT (presigned URLs are signed for this host). On a
   // public PUBLIC_URL it must be https: it is where browsers send files, and it lands in the CSP connect-src.
   S3_PUBLIC_ENDPOINT: optional.pipe(z.url({ protocol: /^https?$/ }).optional()),
@@ -524,6 +536,9 @@ const schema = z.object({
   // Poll the comments of connected YouTube channels whose owner opted in (#3134). Each connection has its own daily unit budget; the default is on,
   // since nothing is read for a channel without the opt-in.
   CHANNEL_YOUTUBE_HISTORY: z.enum(['true', 'false']).default('true'),
+  // Fair-share daily Google/YouTube Data API quota cap per org across all its YouTube channels (polls, replies, and hides, #3149).
+  // Default 1,000 units/day works out of the box for OPC/SMEs while preventing any single org from exhausting a shared 10,000-unit Google project.
+  CHANNEL_YOUTUBE_ORG_DAILY_BUDGET: z.coerce.number().int().min(1).max(YOUTUBE_ORG_DAILY_BUDGET_MAX).default(YOUTUBE_ORG_DAILY_BUDGET_UNITS),
   CHANNEL_META_GRAPH_VERSION: z.string().regex(/^v\d{1,3}\.\d{1,2}$/).default('v24.0'),
   // WhatsApp Business, Cloud API (conversation core, #3131): the secret of the Meta app the WhatsApp product belongs to, which may be the Pages app's (set the same
   // value) or another app. Set, a business may connect its number by hand on the Channels screen (a system user token, the phone number id and the WABA id,
@@ -898,6 +913,7 @@ export type Config = Omit<z.infer<typeof schema>, 'AUTH_ISSUER' | 'AUTH_SESSION_
   AUTH_SESSION_CHECK: SessionCheckMode;
   EINVOICE_SANDBOX: 'true' | 'false';
   ADS_SANDBOX: 'true' | 'false';
+  externalAgentGateway: ExternalAgentHttpConfig | null;
 };
 
 const RETIRED_MIGRATE_CREDENTIAL_PAIRS: ReadonlyArray<readonly [oldKey: string, newKey: string, localDefault: string | null]> = [
@@ -962,6 +978,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!raw.AUTH_ISSUER) {
     throw new Error('set AUTH_ISSUER to the issuer of your Supabase Auth access tokens (bundled: GOTRUE_JWT_ISSUER)');
   }
+  let externalAgentGateway: ExternalAgentHttpConfig | null;
+  try {
+    externalAgentGateway = parseExternalAgentEnv(env);
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : String(error));
+  }
   const config: Config = {
     ...raw,
     AUTH_ISSUER: raw.AUTH_ISSUER,
@@ -969,6 +991,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     EINVOICE_SANDBOX: raw.EINVOICE_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
     // Same rule as EINVOICE_SANDBOX: compose passes it through empty, so a public URL never inherits a sandbox default.
     ADS_SANDBOX: raw.ADS_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
+    externalAgentGateway,
   };
   // #2503: the MISA adapter is built and off. This is the same refusal as einvoiceProvidersOf's, said at start so a deployment never boots with it half on.
   if (config.EINVOICE_PROVIDERS.split(',').some((id) => id.trim() === 'misa') && misaBlockers().length > 0) {
@@ -1316,6 +1339,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // The same for the OAuth sign-in: its authorize and token endpoints are under PUBLIC_AUTH_URL (issue #4704).
     if (config.AUTH_SIGN_IN === 'oauth' && config.PUBLIC_AUTH_URL !== undefined && isLocalUrl(config.PUBLIC_AUTH_URL)) {
       throw new Error('AUTH_SIGN_IN=oauth: PUBLIC_AUTH_URL is a localhost address on a public PUBLIC_URL; use the identity provider\'s https address');
+    }
+    if (config.externalAgentGateway && isLocalUrl(config.externalAgentGateway.gatewayUrl)) {
+      throw new Error('AGENT_GATEWAY_URL is a localhost address on a public PUBLIC_URL; use the gateway\'s https address');
     }
     if (config.LUDY_CONTEXT_TOKEN_KEY !== undefined) {
       // Compared as bytes, so the unpadded or base64url spelling of the test key is the test key too.
