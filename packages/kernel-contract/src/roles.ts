@@ -36,6 +36,8 @@ export const PROPOSAL_APPROVE_PERMISSION: RolePermission = 'finance.proposal.app
 export const PERIOD_UNLOCK_PERMISSION: RolePermission = 'finance.period.unlock';
 // "Làm việc với Vy" / "Work with Vy" (ADR-0049 decision 10): the one permission a viewer may hold, and the one display gate of the buttons that start Vy for a member.
 export const VY_USE_PERMISSION: RolePermission = 'vy.use';
+// Reading and answering private messages / sending private replies to comments (CV3/CV4, #2306/#2308/#2658).
+export const CONVERSATION_DIRECT_READ_PERMISSION: RolePermission = 'kernel.conversation.direct.read';
 
 // A role the deployment offers (its module is installed), with what it grants.
 export const zRoleCatalogEntry = z.object({

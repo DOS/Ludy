@@ -8675,6 +8675,7 @@ export const vi = {
       emptyUpcoming: 'Chưa có lịch hẹn sắp tới.',
       emptyPast: 'Chưa có lịch hẹn đã qua.',
       linked: 'Cơ hội: {title}',
+      viaLink: 'Qua liên kết đặt lịch của cơ hội',
       unlink: 'Gỡ liên kết',
       unlinkOf: 'Gỡ liên kết cơ hội "{title}" khỏi lịch hẹn này',
       unlinkFrom: 'Gỡ liên kết lịch hẹn {when} khỏi cơ hội này',

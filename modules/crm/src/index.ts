@@ -44,7 +44,7 @@ export { dealSettingGet, dealSettingSet, nextStepCommands, nextStepDone, nextSte
 
 export { loadQuoteDocument, quoteDocument, quoteMailDocument, quotePdfCommands, type QuoteDocumentData, type QuoteLogoFile } from './quote-pdf.ts';
 export { renderQuotePdf, type QuoteDocument, type QuoteParty } from './pdf/quote-document.ts';
-export { readLogoImage, type PdfImage } from './pdf/image.ts';
+export { readLogoImage, type ExifOrientation, type PdfImage } from './pdf/image.ts';
 export { dealHasQuotes, dealQuotes, quoteCommands, quoteDefaults, quoteDeleteDraft, newQuoteToken, quoteGet, quoteLinkCreate, quoteLinkRevoke, quoteList, quoteLogoRemove, quoteLogoSet, quoteQueries, quoteRevise, quoteSave, quoteSend, quoteSettingGet, quoteSettingSet, quoteTokenHash } from './quotes.ts';
 
 export { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, renderQuoteMail, zQuoteMail } from './quote-mail.ts';
