@@ -147,30 +147,39 @@ suite('ads state-read external_call pruning (#3385, #3419)', () => {
         await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true', [orgId])
       ).rows[0]?.id as string;
       await c.query('BEGIN');
-      await c.query('SET LOCAL session_replication_role = replica');
-      await c.query(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by)
-         VALUES ($1, $2, 'sandbox_ads', $3, 'Sandbox Ads', '{}', $4)`,
-        [orgId, connectionId, `act-${connectionId.slice(0, 8)}`, ownerId],
-      );
-      await c.query(
-        `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
-         VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Sandbox Account', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')`,
-        [orgId, accountId, entity, connectionId, `act-${connectionId.slice(0, 8)}`],
-      );
-      await c.query(
-        `INSERT INTO ludy_ads.ad_campaign_draft
-           (org_id, id, ad_account_id, legal_entity_id, name, objective, status, proposal_id, approved_at, created_by)
-         VALUES ($1, $2, $3, $4, 'Retention Launch', 'traffic', 'approved', $5, pg_catalog.now(), $6)`,
-        [orgId, draftId, accountId, entity, proposalId, ownerId],
-      );
-      await c.query(
-        `INSERT INTO ludy_ads.ad_launch
-           (org_id, id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, state, step, currency, daily_budget, start_on, end_on, amount, commit_until, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'live', 'live', 'VND', '100000', '2026-10-01', '2026-10-07', '700000', '2026-10-07', $8)`,
-        [orgId, launchId, accountId, entity, draftId, proposalId, PLAN_HASH, ownerId],
-      );
-      await c.query('COMMIT');
+      try {
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(
+          `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, connected_by)
+           VALUES ($1, $2, 'sandbox_ads', $3, 'Sandbox Ads', '{}', $4)`,
+          [orgId, connectionId, `act-${connectionId.slice(0, 8)}`, ownerId],
+        );
+        await c.query(
+          `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+           VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Sandbox Account', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')`,
+          [orgId, accountId, entity, connectionId, `act-${connectionId.slice(0, 8)}`],
+        );
+        await c.query('ALTER TABLE ludy_ads.ad_campaign_draft DISABLE TRIGGER campaign_draft_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+        await c.query(
+          `INSERT INTO ludy_ads.ad_campaign_draft
+             (org_id, id, ad_account_id, legal_entity_id, name, objective, status, proposal_id, approved_at, created_by)
+           VALUES ($1, $2, $3, $4, 'Retention Launch', 'traffic', 'approved', $5, pg_catalog.now(), $6)`,
+          [orgId, draftId, accountId, entity, proposalId, ownerId],
+        );
+        await c.query(
+          `INSERT INTO ludy_ads.ad_launch
+             (org_id, id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, state, step, currency, daily_budget, start_on, end_on, amount, commit_until, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'live', 'live', 'VND', '100000', '2026-10-01', '2026-10-07', '700000', '2026-10-07', $8)`,
+          [orgId, launchId, accountId, entity, draftId, proposalId, PLAN_HASH, ownerId],
+        );
+        await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_campaign_draft ENABLE ALWAYS TRIGGER campaign_draft_guard');
+        await c.query('COMMIT');
+      } catch (error) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
     });
     return { accountId, draftId, launchId };
   }
