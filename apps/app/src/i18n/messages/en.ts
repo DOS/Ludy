@@ -12352,6 +12352,7 @@ export const en = {
       linesValue: '{lines} lines ({news} new, {duplicates} already there)',
       linesValueWithFeed: '{lines} lines ({news} new, {duplicates} already there, {feedSkipped} skipped by bank feed)',
       feedSkipped: 'Skipped {count, plural, one {# line} other {# lines}} dated {from} or later: this bank account is fed by your bank connection from that day, so they would be booked twice. Lines before that day are imported as usual.',
+      feedLifted: 'This bank account no longer skips lines from {from} for your bank feed: {count, plural, one {# line} other {# lines}} the card listed as skipped will now be imported as usual.',
       source: 'Source',
       sourceEmail: 'Received by email at the org\'s inbound address, on {when}. Nothing in an email proves who sent it.',
       sourceEmailFrom: "Received by email from {from} at the org's inbound address, on {when}. The sender address is what the mail itself claims; nothing proves it.",
@@ -20382,6 +20383,7 @@ export const en = {
         resume: 'Switch a paused ad object back on (an approved request)',
         sync_state: 'Record the review state the platform reports for the ad objects of a launch',
         sync_target: 'See which ad launches have objects to read from the platform',
+        prune_state_reads: 'Prune old platform state-read ledger entries for ad launches',
       },
       launches: {
         prepare_unblock: 'Ask to open ad launches again',

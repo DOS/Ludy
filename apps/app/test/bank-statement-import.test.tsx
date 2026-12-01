@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BankImportPreview, BankImportResult, FileStatus, SkippedStatementRow } from '@ludy/kernel-contract';
+import type { BankImportPreview, BankImportResult, FileStatus, SkippedStatementRow, StatementLines as StatementLinesData } from '@ludy/kernel-contract';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -42,7 +42,7 @@ vi.mock('../src/routes/vouchers.tsx', () => ({ VoucherFormPanel: () => <div data
 vi.mock('../src/lib/toast.ts', () => ({ toast: () => undefined }));
 
 const { StatementImportPreview, StatementImportedNotice } = await import('../src/routes/bank.tsx');
-const { StagedStatements } = await import('../src/components/staged-statements.tsx');
+const { StagedStatements, StatementLines } = await import('../src/components/staged-statements.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -257,5 +257,80 @@ describe('StagedStatements cut-over summary (#4223)', () => {
     const enHtml = render('en', <StagedStatements canDecide={true} refetchMs={false} />);
     expect(enHtml).not.toContain('data-testid="staged-statements-status"');
     expect(enHtml).not.toContain('data-testid="staged-statements-load-more"');
+  });
+});
+
+const statementLinesData = (over: Partial<StatementLinesData> = {}): StatementLinesData => ({
+  lines: [
+    { rowNo: 2, date: '2026-10-16', description: 'Khách trả tiền', amount: '200000', balance: '200000', reference: 'FT-10', status: 'new', clash: null, errors: [] },
+  ],
+  total: 1,
+  conflicts: 0,
+  ...over,
+});
+
+describe('StatementLines live-feed cut-over notices (#4223)', () => {
+  beforeEach(() => client.current.clear());
+
+  it('shows staged-live-feed-skipped and omits lifted notice when live cut-over is newly active or changed', () => {
+    client.current.setQueryData(['bank', 'statementLines'], statementLinesData({ feed: { from: '2026-10-15', leftOut: 2 } }));
+    const enHtml = render('en', <StatementLines fileId="0190a000-0000-7000-8000-0000000000f1" shownConflicts={0} shownFeed={null} />);
+    expect(enHtml).toContain('data-testid="staged-live-feed-skipped"');
+    expect(enHtml).not.toContain('data-testid="staged-live-feed-lifted"');
+    expect(enHtml).toContain('Skipped 2 lines dated 15/10/2026 or later');
+
+    client.current.setQueryData(['bank', 'statementLines'], statementLinesData({ feed: { from: '2026-10-18', leftOut: 1 } }));
+    const viHtml = render(
+      'vi',
+      <StatementLines fileId="0190a000-0000-7000-8000-0000000000f1" shownConflicts={0} shownFeed={{ from: '2026-10-15', leftOut: 2 }} />,
+    );
+    expect(viHtml).toContain('data-testid="staged-live-feed-skipped"');
+    expect(viHtml).not.toContain('data-testid="staged-live-feed-lifted"');
+    expect(viHtml).toContain('Đã bỏ qua 1 dòng từ ngày 18/10/2026 trở đi');
+  });
+
+  it('shows accessible staged-live-feed-lifted notice when shownFeed had skipped lines and live feed is cleared or zero', () => {
+    client.current.setQueryData(['bank', 'statementLines'], statementLinesData());
+    const enSingleHtml = render(
+      'en',
+      <StatementLines fileId="0190a000-0000-7000-8000-0000000000f1" shownConflicts={0} shownFeed={{ from: '2026-10-15', leftOut: 1 }} />,
+    );
+    expect(enSingleHtml).toContain('data-testid="staged-live-feed-lifted"');
+    expect(enSingleHtml).toContain('role="status"');
+    expect(enSingleHtml).not.toContain('data-testid="staged-live-feed-skipped"');
+    expect(enSingleHtml).toContain('This bank account no longer skips lines from 15/10/2026 for your bank feed: 1 line the card listed as skipped will now be imported as usual.');
+
+    client.current.setQueryData(['bank', 'statementLines'], statementLinesData({ feed: { from: '2026-10-15', leftOut: 0 } }));
+    const enPluralHtml = render(
+      'en',
+      <StatementLines fileId="0190a000-0000-7000-8000-0000000000f1" shownConflicts={0} shownFeed={{ from: '2026-10-15', leftOut: 2 }} />,
+    );
+    expect(enPluralHtml).toContain('data-testid="staged-live-feed-lifted"');
+    expect(enPluralHtml).not.toContain('data-testid="staged-live-feed-skipped"');
+    expect(enPluralHtml).toContain('2 lines the card listed as skipped will now be imported as usual.');
+
+    const viHtml = render(
+      'vi',
+      <StatementLines fileId="0190a000-0000-7000-8000-0000000000f1" shownConflicts={0} shownFeed={{ from: '2026-10-15', leftOut: 2 }} />,
+    );
+    expect(viHtml).toContain('data-testid="staged-live-feed-lifted"');
+    expect(viHtml).toContain('role="status"');
+    expect(viHtml).not.toContain('data-testid="staged-live-feed-skipped"');
+    expect(viHtml).toContain('Tài khoản ngân hàng này không còn bỏ qua giao dịch từ ngày 15/10/2026 theo nguồn tự động nữa: 2 dòng mà thẻ từng báo bỏ qua sẽ được nhập như thường.');
+  });
+
+  it('omits both live-feed notices when shownFeed matches live feed or neither skips lines', () => {
+    client.current.setQueryData(['bank', 'statementLines'], statementLinesData({ feed: { from: '2026-10-15', leftOut: 2 } }));
+    const unchangedHtml = render(
+      'en',
+      <StatementLines fileId="0190a000-0000-7000-8000-0000000000f1" shownConflicts={0} shownFeed={{ from: '2026-10-15', leftOut: 2 }} />,
+    );
+    expect(unchangedHtml).not.toContain('data-testid="staged-live-feed-skipped"');
+    expect(unchangedHtml).not.toContain('data-testid="staged-live-feed-lifted"');
+
+    client.current.setQueryData(['bank', 'statementLines'], statementLinesData());
+    const neitherHtml = render('vi', <StatementLines fileId="0190a000-0000-7000-8000-0000000000f1" shownConflicts={0} shownFeed={null} />);
+    expect(neitherHtml).not.toContain('data-testid="staged-live-feed-skipped"');
+    expect(neitherHtml).not.toContain('data-testid="staged-live-feed-lifted"');
   });
 });
