@@ -11,7 +11,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { ErrorText } from './ui.tsx';
 import { PaneError, PanelSkeleton } from './conversation-states.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { ContactOtherRow } from './conversation-contact-others.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { channelKindLabel } from '../lib/conversation-labels.ts';
 import { dismissContactMatch, dismissedContactMatches } from '../lib/conversation-dismissed.ts';
@@ -225,7 +225,6 @@ export function ContactPanel({
   const t = useTranslations('conversations.contact');
   const tc = useTranslations('conversations');
   const tRoadmap = useTranslations('projects.roadmap.admin');
-  const f = useFormat();
   const contactName = useContactName();
   const { canWrite, isAdmin } = useMe();
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
@@ -360,18 +359,7 @@ export function ContactPanel({
           ) : (
             <ul className="divide-y divide-border rounded-md border border-border" data-testid="contact-others">
               {others.map((o) => (
-                <li key={o.id}>
-                  <button type="button" className="flex w-full flex-col gap-0.5 px-2 py-1.5 text-left hover:bg-muted" onClick={() => onOpen(o.id)}>
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="truncate text-foreground">{o.channel.displayName}</span>
-                      <Badge variant="outline">{tc(`status.${o.status}`)}</Badge>
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {tc(`kind.${o.kind}`)}
-                      {o.lastMessageAt ? ` · ${f.dateTime(o.lastMessageAt)}` : ''}
-                    </span>
-                  </button>
-                </li>
+                <ContactOtherRow key={o.id} other={o} onOpen={onOpen} />
               ))}
             </ul>
           )}
