@@ -10,9 +10,10 @@
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; the run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createPool } from '@ludy/db';
+import { createDb, createPool, type Database } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
@@ -96,19 +97,19 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
   type Org = Awaited<ReturnType<typeof org>>;
 
   // A settlement as an importer leaves it: the row and one line per order, every amount a decimal string.
-  async function seed(o: Org, platform: string, start: string, end: string, lines: SeedLine[]): Promise<string> {
+  async function seed(o: Org, platform: string, start: string, end: string, lines: SeedLine[], legalEntityId = o.entity): Promise<string> {
     const id = randomUUID();
     await withAdmin(async (c) => {
       const net = lines.reduce((n, l) => n + netOf(l), 0);
       await c.query('BEGIN');
-      await c.query('INSERT INTO ludy_finance.channel_settlement (org_id, id, platform, period_start, period_end, report_net) VALUES ($1, $2, $3, $4, $5, $6)', [o.orgId, id, platform, start, end, net]);
+      await c.query('INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net) VALUES ($1, $2, $3, $4, $5, $6, $7)', [o.orgId, id, legalEntityId, platform, start, end, net]);
       for (const [i, l] of lines.entries()) {
         const orderId = randomUUID();
-        await c.query('INSERT INTO ludy_finance.channel_order (org_id, id, platform, order_no) VALUES ($1, $2, $3, $4)', [o.orgId, orderId, platform, `MK${randomUUID().slice(0, 12)}`]);
+        await c.query('INSERT INTO ludy_finance.channel_order (org_id, id, legal_entity_id, platform, order_no) VALUES ($1, $2, $3, $4, $5)', [o.orgId, orderId, legalEntityId, platform, `MK${randomUUID().slice(0, 12)}`]);
         if (l.delivered !== null) await c.query("INSERT INTO ludy_finance.channel_order_line (org_id, order_id, line_key, quantity, stage, delivered_at) VALUES ($1, $2, 'L1', 1, 'completed', $3)", [o.orgId, orderId, l.delivered ?? start]);
         await c.query(
-          'INSERT INTO ludy_finance.channel_settlement_line (org_id, id, settlement_id, order_id, line_key, sales, seller_discount, commission, service_fee, payment_fee, shipping, tax_withheld, refund, other, net) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)',
-          [o.orgId, randomUUID(), id, orderId, `K${i}`, l.sales, l.discount ?? '0', l.commission ?? '0', l.service ?? '0', l.payment ?? '0', l.shipping ?? '0', l.tax ?? '0', l.refund ?? '0', l.other ?? '0', netOf(l)],
+          'INSERT INTO ludy_finance.channel_settlement_line (org_id, id, legal_entity_id, settlement_id, order_id, line_key, sales, seller_discount, commission, service_fee, payment_fee, shipping, tax_withheld, refund, other, net) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
+          [o.orgId, randomUUID(), legalEntityId, id, orderId, `K${i}`, l.sales, l.discount ?? '0', l.commission ?? '0', l.service ?? '0', l.payment ?? '0', l.shipping ?? '0', l.tax ?? '0', l.refund ?? '0', l.other ?? '0', netOf(l)],
         );
       }
       await c.query('COMMIT');
@@ -806,5 +807,121 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
     const feeList = await worklist(oFee, rt);
     expect(feeList.settlements.map((s) => [s.id, s.net])).toEqual([[sPost, '50000']]);
     expect(feeList.invoices.map((i) => [i.documentId, i.clearable])).toEqual([[doc, '28000']]);
+  });
+
+  it('reuses entity lookup, today, and booksCache across settlements, postingConfirmed, and salesPostingConfirmed for multi-entity orgs (#5680)', async () => {
+    const recordedSql: string[] = [];
+    const loggedDb = new Kysely<Database>({
+      dialect: new PostgresDialect({ pool }),
+      log(event) {
+        if (event.level === 'query') recordedSql.push(event.query.sql);
+      },
+    });
+    const todayRef = { value: '2026-12-31' };
+    const tt133Confirmed = confirmedMaps();
+    const splitMaps: Record<string, MarketplacePostingMap> = {
+      ...tt133Confirmed,
+      // Shipped TT99 confirms `sales` (511/521/33311) while leaving `payout` and `fee_accrual` commentary.
+      tt99: MARKETPLACE_POSTING_MAPS.tt99 as MarketplacePostingMap,
+    };
+    const makeRt = (maps: Record<string, MarketplacePostingMap>, todayOption?: string | (() => string)) =>
+      new Runtime(loggedDb, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...financeCommands],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...financeQueries.filter((q) => q.name !== 'finance.marketplace.worklist'),
+          createMarketplaceWorklist(todayOption === undefined ? { maps } : { maps, today: todayOption }),
+        ],
+      });
+    const rtSplit = makeRt(splitMaps, () => todayRef.value);
+    const rtTt133Only = makeRt(tt133Confirmed, () => todayRef.value);
+    const rtDefaultToday = makeRt(splitMaps);
+
+    const countEntityQueries = () => recordedSql.filter((q) => /FROM\s+"?ludy_kernel"?\."?legal_entity"?\b/i.test(q)).length;
+    const countBooksQueries = () => recordedSql.filter((q) => /legal_entity_books\b/i.test(q)).length;
+    const countTodayQueries = () => recordedSql.filter((q) => /to_char\s*\(\s*pg_catalog\.now\(/i.test(q)).length;
+
+    const o = await org();
+    const branch = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhanh 2', 'branch', $3)", [o.orgId, branch, o.owner]);
+      await c.query("INSERT INTO ludy_finance.marketplace_vat_rate (org_id, legal_entity_id, effective_from, method) VALUES ($1, $2, '2000-01-01', 'none')", [o.orgId, branch]);
+      await c.query("INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')", [o.orgId, branch]);
+    });
+
+    // Before any settlements exist, postingConfirmed and salesPostingConfirmed share one entity query and one books read per entity.
+    recordedSql.length = 0;
+    const emptyBefore = await worklist(o, rtSplit);
+    expect(emptyBefore.postingConfirmed).toBe(true);
+    expect(emptyBefore.salesPostingConfirmed).toBe(true);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+    expect(countTodayQueries()).toBe(0);
+
+    // Seed settlements across both entities (2026-12 zero-net on branch is empty under TT133; 2027-01 zero-net on branch is kept under TT99).
+    const defaultSale = await seed(o, 'shopee', '2026-12-05', '2026-12-15', [{ sales: '100000' }], o.entity);
+    await seed(o, 'shopee', '2026-12-01', '2026-12-10', [{ sales: '10000', refund: '10000' }], branch);
+    const branchJanZero = await seed(o, 'tiktok_shop', '2027-01-01', '2027-01-10', [{ sales: '10000', refund: '10000' }], branch);
+    const branchJanSale = await seed(o, 'lazada', '2027-01-11', '2027-01-20', [{ sales: '150000' }], branch);
+
+    // On 2026-12-31 both entities are on TT133; booksCache serves 4 settlements + both confirmation flags with 2 books queries total.
+    recordedSql.length = 0;
+    const preSwitch = await worklist(o, rtSplit);
+    expect(preSwitch.postingConfirmed).toBe(true);
+    expect(preSwitch.salesPostingConfirmed).toBe(true);
+    expect(preSwitch.settlements.map((s) => s.id).sort()).toEqual([defaultSale, branchJanZero, branchJanSale].sort());
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+    expect(countTodayQueries()).toBe(0);
+
+    // On 2027-01-01 branch switches to TT99: payout/fee_accrual are commentary while sales stays confirmed.
+    todayRef.value = '2027-01-01';
+    recordedSql.length = 0;
+    const postSwitch = await worklist(o, rtSplit);
+    expect(postSwitch.postingConfirmed).toBe(false);
+    expect(postSwitch.salesPostingConfirmed).toBe(true);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+
+    // Filtering to a single entity queries books only for that entity (shared across its 2026/2027 settlements and both flags).
+    recordedSql.length = 0;
+    const branchOnly = await worklist(o, rtSplit, branch);
+    expect(branchOnly.postingConfirmed).toBe(false);
+    expect(branchOnly.salesPostingConfirmed).toBe(true);
+    expect(branchOnly.settlements.map((s) => s.id).sort()).toEqual([branchJanZero, branchJanSale].sort());
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(1);
+
+    recordedSql.length = 0;
+    const defaultOnly = await worklist(o, rtSplit, o.entity);
+    expect(defaultOnly.postingConfirmed).toBe(true);
+    expect(defaultOnly.salesPostingConfirmed).toBe(true);
+    expect(defaultOnly.settlements.map((s) => s.id)).toEqual([defaultSale]);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(1);
+
+    // When a regime (tt99) has no map entry at all, requireConfirmedMarketplaceMap errors are caught as false for both flags.
+    recordedSql.length = 0;
+    const missingMap = await worklist(o, rtTt133Only);
+    expect(missingMap.postingConfirmed).toBe(false);
+    expect(missingMap.salesPostingConfirmed).toBe(false);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+
+    // Filtering to a non-existent entity yields entities.length === 0 => false without querying books.
+    recordedSql.length = 0;
+    const unknownEntity = await worklist(o, rtSplit, randomUUID());
+    expect(unknownEntity.postingConfirmed).toBe(false);
+    expect(unknownEntity.salesPostingConfirmed).toBe(false);
+    expect(unknownEntity.settlements).toEqual([]);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(0);
+
+    // Without options.today, databaseToday is queried once per request and reused for both confirmation flags.
+    recordedSql.length = 0;
+    await worklist(o, rtDefaultToday);
+    expect(countEntityQueries()).toBe(1);
+    expect(countBooksQueries()).toBe(2);
+    expect(countTodayQueries()).toBe(1);
   });
 });
