@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Adversarial red-team tests for eSign AI module boundaries (#3351):
-// verifies untrusted payloads trying to rewrite signer emails/routing, auto-apply crove_sign.field rows,
+// verifies untrusted payloads trying to rewrite signer emails/routing, auto-apply ludy_sign.field rows,
 // auto-send envelopes, target CC signers, forge proposedByAi: false, inject invalid pages/types/bounds,
 // or smuggle fabricated risk clauses, numbers, or external URLs fail closed inside modules/sign.
 import { describe, expect, it } from 'vitest';
@@ -20,7 +20,6 @@ const ENVELOPE_ID = '00000000-0000-7000-8000-000000000020';
 const SIGNER_1_ID = '00000000-0000-7000-8000-000000000031';
 const CC_SIGNER_ID = '00000000-0000-7000-8000-000000000032';
 const DOC_SHA = 'a'.repeat(64);
-const canonTable = (table?: string) => table?.replace(/^ludy_/, 'crove_');
 
 const INJECTED_PDF_PAGE_1 = [
   'MASTER SERVICES CONTRACT',
@@ -158,22 +157,21 @@ describe('sign AI module red-team invariants', () => {
     expect(bypassProbe.summaryDropped).toBe(true);
   });
 
-  it('writes ONLY crove_sign.ai_analysis via command declarations and blocks non-draft, system-user mixups, or stale hashes', async () => {
-    // Verify write declarations cannot touch crove_sign.field, crove_sign.signer, or crove_sign.envelope.
-    expect(envelopeProposeFields.writes?.map((w) => canonTable(w.table))).toEqual(['crove_sign.ai_analysis']);
-    expect(aiAnalysisRecord.writes?.map((w) => canonTable(w.table))).toEqual(['crove_sign.ai_analysis']);
+  it('writes ONLY ludy_sign.ai_analysis via command declarations and blocks non-draft, system-user mixups, or stale hashes', async () => {
+    // Verify write declarations cannot touch ludy_sign.field, ludy_sign.signer, or ludy_sign.envelope.
+    expect(envelopeProposeFields.writes?.map((w) => w.table)).toEqual(['ludy_sign.ai_analysis']);
+    expect(aiAnalysisRecord.writes?.map((w) => w.table)).toEqual(['ludy_sign.ai_analysis']);
 
     const fakeTrx = (envRow: Record<string, unknown> | undefined) => {
       const state = { inserted: null as Record<string, unknown> | null };
       const mkChain = (table?: string) => {
-        const canon = canonTable(table);
         const chain = {
           select: () => chain,
           where: () => chain,
           forUpdate: () => chain,
           orderBy: () => chain,
           limit: () => chain,
-          executeTakeFirst: async () => (canon === 'crove_kernel.kill_switch' ? undefined : envRow),
+          executeTakeFirst: async () => (table === 'ludy_kernel.kill_switch' ? undefined : envRow),
           execute: async () => [{ id: SIGNER_1_ID, role_label: 'Customer', signer_role: 'signer', routing_order: 1 }],
           values: (vals: Record<string, unknown>) => {
             state.inserted = vals;
@@ -483,10 +481,10 @@ describe('sign AI module red-team invariants', () => {
                 return chain;
               },
               orderBy: () => chain,
-              execute: async () => (canonTable(table) === 'crove_sign.signer' ? [{ id: SIGNER_1_ID }] : []),
+              execute: async () => (table === 'ludy_sign.signer' ? [{ id: SIGNER_1_ID }] : []),
               executeTakeFirst: async () => {
-                if (canonTable(table) === 'crove_sign.envelope') return { id: ENVELOPE_ID, source_sha256: DOC_SHA };
-                if (canonTable(table) === 'crove_sign.ai_analysis' && filters.status === 'completed') return completedRow;
+                if (table === 'ludy_sign.envelope') return { id: ENVELOPE_ID, source_sha256: DOC_SHA };
+                if (table === 'ludy_sign.ai_analysis' && filters.status === 'completed') return completedRow;
                 return null;
               },
             };
@@ -907,11 +905,11 @@ describe('sign AI module red-team invariants', () => {
           orderBy: () => chain,
           limit: () => chain,
           execute: async () =>
-            canonTable(table) === 'crove_sign.signer'
+            table === 'ludy_sign.signer'
               ? [{ id: SIGNER_1_ID, role_label: 'Signer 1', signer_role: 'signer', routing_order: 1 }]
               : [],
           executeTakeFirst: async () => {
-            if (canonTable(table) === 'crove_sign.envelope') {
+            if (table === 'ludy_sign.envelope') {
               return {
                 id: ENVELOPE_ID,
                 version: 1,
@@ -923,7 +921,7 @@ describe('sign AI module red-team invariants', () => {
                 page_dimensions_json: [],
               };
             }
-            if (canonTable(table) === 'crove_kernel.kill_switch') {
+            if (table === 'ludy_kernel.kill_switch') {
               return opts.orgOrModuleStopped ? { id: 'ks-1' } : undefined;
             }
             return undefined;
@@ -969,11 +967,11 @@ describe('sign AI module red-team invariants', () => {
           orderBy: () => chain,
           limit: () => chain,
           execute: async () =>
-            canonTable(table) === 'crove_sign.signer'
+            table === 'ludy_sign.signer'
               ? [{ id: SIGNER_1_ID, role_label: 'Signer 1', signer_role: 'signer', routing_order: 1 }]
               : [],
           executeTakeFirst: async () => {
-            if (canonTable(table) === 'crove_sign.envelope') {
+            if (table === 'ludy_sign.envelope') {
               return {
                 id: ENVELOPE_ID,
                 org_id: ORG_ID,
@@ -984,7 +982,7 @@ describe('sign AI module red-team invariants', () => {
                 page_count: 1,
               };
             }
-            if (canonTable(table) === 'crove_kernel.kill_switch') {
+            if (table === 'ludy_kernel.kill_switch') {
               return opts.orgOrModuleStopped ? { id: 'ks-1' } : undefined;
             }
             return undefined;
@@ -1499,7 +1497,7 @@ describe('sign AI module red-team invariants', () => {
           orderBy: () => chain,
           limit: () => chain,
           execute: async () =>
-            canonTable(table) === 'crove_sign.signer'
+            table === 'ludy_sign.signer'
               ? [
                   {
                     id: SIGNER_1_ID,
@@ -1510,7 +1508,7 @@ describe('sign AI module red-team invariants', () => {
                 ]
               : [],
           executeTakeFirst: async () => {
-            if (canonTable(table) === 'crove_sign.envelope') {
+            if (table === 'ludy_sign.envelope') {
               return {
                 id: ENVELOPE_ID,
                 org_id: ORG_ID,
@@ -1525,7 +1523,7 @@ describe('sign AI module red-team invariants', () => {
                 page_dimensions_json: [],
               };
             }
-            if (canonTable(table) === 'crove_sign.ai_analysis' && filters.status === 'completed') {
+            if (table === 'ludy_sign.ai_analysis' && filters.status === 'completed') {
               return {
                 id: '00000000-0000-7000-8000-000000000155',
                 org_id: ORG_ID,

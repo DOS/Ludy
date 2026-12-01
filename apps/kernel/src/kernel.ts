@@ -31,6 +31,7 @@ import {
   YouTubePublisher,
   YouTubeRefresher,
   GoogleBusinessConnector,
+  CalDavAdapter,
   GoogleCalendarAdapter,
   MicrosoftCalendarAdapter,
   type CalendarAdapter,
@@ -116,7 +117,7 @@ import { amisTransport } from './misa-amis-transport.ts';
 import { createSandboxMarketplaceProvider, isMarketplaceAdapter, type MarketplaceProvider } from '@ludy/mod-finance';
 import { LAZADA_HOSTS, lazadaCaller, lazadaMarketplace } from './marketplace-lazada.ts';
 import { lazadaFinance } from './marketplace-lazada-finance.ts';
-import { withLazadaIncome } from './marketplace-income-leg.ts';
+import { withLazadaIncome, withShopeeIncome } from './marketplace-income-leg.ts';
 import { withLazadaAuthorize } from './marketplace-lazada-authorize.ts';
 import { isMarketplacePushAdapter } from './marketplace-push.ts';
 import { createAuthenticator, type Authenticate } from './auth.ts';
@@ -162,6 +163,11 @@ import { WORKER_LAG_EXIT_MS, WORKER_LAG_SUSTAIN_MS, startLagWatchdog } from './b
 import { bankFeedHostedProviders, bankFeedProviders, type BankFeedProvider } from '@ludy/bank-feed';
 import { hostBoundFetch } from './marketplace-adapter-kit.ts';
 import { LAZADA_TOKEN_HOSTS, LazadaRefresher } from './marketplace-lazada-token.ts';
+import { partnerAppRefresher, withPartnerApp, type PartnerApp } from './marketplace-partner-app.ts';
+import { SHOPEE_HOSTS, shopeeCaller } from './marketplace-shopee.ts';
+import { shopeeAuthorizeUrl, shopeePartnerAuthorizeUrl, withShopeeAuthorize } from './marketplace-shopee-authorize.ts';
+import { shopeeFinance } from './marketplace-shopee-finance.ts';
+import { shopeeMarketplace } from './marketplace-shopee-orders.ts';
 import { SHOPEE_TOKEN_HOSTS, ShopeeRefresher } from './marketplace-shopee-token.ts';
 import { TIKTOK_TOKEN_HOSTS, TiktokRefresher } from './marketplace-tiktok-token.ts';
 import { TIKTOK_HOSTS, tiktokCaller } from './marketplace-tiktok.ts';
@@ -476,7 +482,7 @@ export function serverRuntime(
 // OAuth connectors of the providers this deployment has app credentials for (Social plan S6); a provider without
 // them is not offered.
 type ChannelConfig = Pick<Config, 'CHANNEL_SANDBOX' | 'CHANNEL_BLUESKY' | 'CHANNEL_TELEGRAM' | 'CHANNEL_MASTODON' | 'CHANNEL_DISCORD' | 'CHANNEL_WORDPRESS' | 'CHANNEL_THREADS_APP_ID' | 'CHANNEL_THREADS_APP_SECRET' | 'CHANNEL_LINKEDIN_CLIENT_ID' | 'CHANNEL_LINKEDIN_CLIENT_SECRET' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_BUSINESS' | 'CHANNEL_TIKTOK_CLIENT_KEY' | 'CHANNEL_TIKTOK_CLIENT_SECRET' | 'CHANNEL_TIKTOK_VIDEO_LIST' | 'CHANNEL_TIKTOK_INBOX' | 'CHANNEL_X_CLIENT_ID' | 'CHANNEL_X_CLIENT_SECRET' | 'CHANNEL_PINTEREST_APP_ID' | 'CHANNEL_PINTEREST_APP_SECRET' | 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION' | 'CHANNEL_ZALO_APP_ID' | 'CHANNEL_ZALO_APP_SECRET' | 'MARKETPLACE_PROVIDERS'> &
-  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
+  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
 // The LinkedIn app, for Company Pages too once it has the Community Management API (#1077).
 // The Company Pages app: its own when set (LinkedIn grants the Community Management API only to an app with no other
 // product), the member app otherwise.
@@ -514,8 +520,11 @@ export function meetingPlatformsOf(config: Pick<Config, 'CHANNEL_SANDBOX' | 'ZOO
 
 // The outside calendar providers this deployment has an OAuth app for (#2123), by OAuth provider id; one without
 // credentials is not offered, and with none the connect buttons are hidden.
-export function calendarAdapters(config: Pick<Config, 'CALENDAR_GOOGLE_CLIENT_ID' | 'CALENDAR_GOOGLE_CLIENT_SECRET' | 'CALENDAR_MICROSOFT_CLIENT_ID' | 'CALENDAR_MICROSOFT_CLIENT_SECRET' | 'CALENDAR_MICROSOFT_TENANT'>): Partial<Record<string, CalendarAdapter>> {
+export function calendarAdapters(config: Pick<Config, 'CALENDAR_GOOGLE_CLIENT_ID' | 'CALENDAR_GOOGLE_CLIENT_SECRET' | 'CALENDAR_MICROSOFT_CLIENT_ID' | 'CALENDAR_MICROSOFT_CLIENT_SECRET' | 'CALENDAR_MICROSOFT_TENANT'>, sealing = false): Partial<Record<string, CalendarAdapter>> {
   const adapters: Partial<Record<string, CalendarAdapter>> = {};
+  // CalDAV (C6d, #2126) needs no OAuth app, only a way to seal the member's app password, so it is offered whenever the deployment can. The server address is the member's, so every request goes through
+  // the egress guard: public addresses only, https, the default port, no redirect followed, a deadline and a size cap (the adapter also enforces its own deadline per call, per busy read and per connect).
+  if (sealing) adapters.caldav = new CalDavAdapter(egressFetch({ timeoutMs: 20_000, maxBytes: 4_000_000, overLimit: 'fail', httpsOnly: true, maxRedirects: 0 }));
   if (config.CALENDAR_GOOGLE_CLIENT_ID && config.CALENDAR_GOOGLE_CLIENT_SECRET) adapters.google_calendar = new GoogleCalendarAdapter({ clientId: config.CALENDAR_GOOGLE_CLIENT_ID, clientSecret: config.CALENDAR_GOOGLE_CLIENT_SECRET });
   if (config.CALENDAR_MICROSOFT_CLIENT_ID && config.CALENDAR_MICROSOFT_CLIENT_SECRET) {
     adapters.microsoft_calendar = new MicrosoftCalendarAdapter({ clientId: config.CALENDAR_MICROSOFT_CLIENT_ID, clientSecret: config.CALENDAR_MICROSOFT_CLIENT_SECRET, ...(config.CALENDAR_MICROSOFT_TENANT ? { tenant: config.CALENDAR_MICROSOFT_TENANT } : {}) });
@@ -553,9 +562,14 @@ export function metaConversationSecrets(config: Pick<Config, 'CHANNEL_META_APP_I
 // The e-invoice providers this deployment offers, by adapter id (ADR-0044 point 7): the offline sandbox when EINVOICE_SANDBOX is on, and each real adapter EINVOICE_PROVIDERS names.
 // `misa` (#2503) is built but off: naming it is refused until the issues in MISA_GATES are done and written in the issue (misaBlockers), here and in loadConfig. An id this build
 // does not know is left out, so a typo offers nothing.
-// The real bank feed adapters this deployment offers (ADR-0039, #2045): Tingee when BANK_FEED_TINGEE is on, at its UAT host for the UAT run. The sandbox is not here (bankFeedProviders).
-export function bankFeedHostedOf(config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT'>): Readonly<Record<string, BankFeedProvider>> {
-  return bankFeedHostedProviders({ tingee: config.BANK_FEED_TINGEE === 'true', uat: config.BANK_FEED_TINGEE_UAT === 'true' });
+// The real bank feed adapters this deployment offers (ADR-0039, #2045, S2 of #5492): Tingee when BANK_FEED_TINGEE is on and SePay when BANK_FEED_SEPAY is on, each at its test host for the UAT run. The sandbox is not here (bankFeedProviders).
+export function bankFeedHostedOf(config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT' | 'BANK_FEED_SEPAY' | 'BANK_FEED_SEPAY_SANDBOX'>): Readonly<Record<string, BankFeedProvider>> {
+  return bankFeedHostedProviders({
+    tingee: config.BANK_FEED_TINGEE === 'true',
+    uat: config.BANK_FEED_TINGEE_UAT === 'true',
+    sepay: config.BANK_FEED_SEPAY === 'true',
+    sepaySandbox: config.BANK_FEED_SEPAY_SANDBOX === 'true',
+  });
 }
 
 export function einvoiceProvidersOf(config: Pick<Config, 'EINVOICE_SANDBOX' | 'EINVOICE_PROVIDERS'>, transport = misaTransport()): Readonly<Record<string, EInvoiceProvider>> {
@@ -589,8 +603,62 @@ export function misaAspClientOf(config: Pick<Config, 'MISA_ASP_CLIENT_ID'>, tran
 
 // The marketplace providers this deployment offers, by adapter id (ADR-0045 point 7, #2519): the ones MARKETPLACE_PROVIDERS names. `sandbox` is the offline provider. A real adapter is
 // added here with its own entry when it is built; an id this build does not know is left out, so a typo offers nothing.
+// Ludy's own Lazada partner app (#5491): the deployment's key and secret, both or neither (config.ts refuses one without the other). The key is the app's public id (the consent page's `client_id`); the connection's
+// secret never holds the app secret, the worker's wrapper (marketplace-partner-app.ts) adds it for each call and strips it from everything that is sealed.
+export function lazadaPartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET'>>): PartnerApp | null {
+  const key = config.MARKETPLACE_LAZADA_APP_KEY;
+  const secret = config.MARKETPLACE_LAZADA_APP_SECRET;
+  return key && secret ? { publicField: 'appKey', publicId: key, fill: { appKey: key, appSecret: secret } } : null;
+}
+
+// The adapters whose app-level push is on (MARKETPLACE_APP_PUSH): a list of adapter ids; unset is `lazada` only, empty is none. A listed id this build does not know is left out.
+const appPushAdaptersOf = (config: Partial<Pick<Config, 'MARKETPLACE_APP_PUSH'>>): ReadonlySet<string> =>
+  new Set(
+    (config.MARKETPLACE_APP_PUSH ?? 'lazada')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+
+// The adapters this deployment takes app-level pushes for on Ludy's OWN partner app, with the app (#5491): an adapter that is offered (named in MARKETPLACE_PROVIDERS), has its app's pair set AND is listed in
+// MARKETPLACE_APP_PUSH (unset: `lazada` only). The API verifies the pushes of the app's one callback address with it (slices 4 and 5), the worker resolves a partner connection's push with it and the providers
+// list offers the push card only for these; neither ever returns, logs or stores the app's secret. A listed adapter with no app set, or an app set for an adapter not listed, is off.
+export function marketplacePartnerAppsOf(
+  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> &
+    Partial<Pick<Config, 'MARKETPLACE_APP_PUSH' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY'>>,
+): Readonly<Record<string, PartnerApp>> {
+  const out: Record<string, PartnerApp> = {};
+  const named = new Set(config.MARKETPLACE_PROVIDERS.split(',').map((id) => id.trim()));
+  const listed = appPushAdaptersOf(config);
+  const lazada = lazadaPartnerApp(config);
+  if (lazada && named.has('lazada') && listed.has('lazada')) out.lazada = lazada;
+  // TikTok Shop and Shopee (#5491, slice 5): the same gating, and each only when it is listed in MARKETPLACE_APP_PUSH.
+  const tiktok = tiktokPartnerApp(config);
+  if (tiktok && named.has('tiktok_shop') && listed.has('tiktok_shop')) out.tiktok_shop = tiktok;
+  const shopee = shopeePartnerApp(config);
+  if (shopee && named.has('shopee') && listed.has('shopee')) out.shopee = shopee;
+  return out;
+}
+
+// Ludy's own TikTok Shop partner app (#5491, slice 2): the deployment's app key, secret and Service ID, all or none (config.ts refuses a part). The Service ID is the public id (the consent page's `service_id`, kept in
+// the clear beside the connection); the app key and secret are the deployment's and are filled in by the worker's wrapper for each call and stripped from everything that is sealed.
+export function tiktokPartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID'>>): PartnerApp | null {
+  const key = config.MARKETPLACE_TIKTOK_APP_KEY;
+  const secret = config.MARKETPLACE_TIKTOK_APP_SECRET;
+  const serviceId = config.MARKETPLACE_TIKTOK_SERVICE_ID;
+  return key && secret && serviceId ? { publicField: 'serviceId', publicId: serviceId, fill: { appKey: key, appSecret: secret, serviceId } } : null;
+}
+
+// Ludy's own Shopee partner app (#5491, slice 3): the deployment's partner id and key, both or neither (config.ts refuses one without the other). The partner id is the public id (the consent page's `partner_id`, kept in the
+// clear beside the connection); the key is filled in by the worker's wrapper for each call and stripped from everything that is sealed. The API never signs anything with it: the newer consent address needs no signature.
+export function shopeePartnerApp(config: Partial<Pick<Config, 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY'>>): PartnerApp | null {
+  const id = config.MARKETPLACE_SHOPEE_PARTNER_ID;
+  const key = config.MARKETPLACE_SHOPEE_PARTNER_KEY;
+  return id && key ? { publicField: 'partnerId', publicId: id, fill: { partnerId: id, partnerKey: key } } : null;
+}
+
 export function marketplaceProvidersOf(
-  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS'>>,
+  config: Pick<Config, 'MARKETPLACE_PROVIDERS'> & Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY'>>,
 ): Readonly<Record<string, MarketplaceProvider>> {
   const incomeEnabled = new Set(
     (config.MARKETPLACE_INCOME_PROVIDERS ?? '')
@@ -607,7 +675,28 @@ export function marketplaceProvidersOf(
     if (id === 'tiktok_shop' && isMarketplaceAdapter(id)) {
       const options = { fetch: hostBoundFetch(TIKTOK_HOSTS) };
       const caller = tiktokCaller(options);
-      out[id] = withTiktokAuthorize(tiktokMarketplace(options, caller), { tokenFetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS), caller });
+      const authorized = withTiktokAuthorize(tiktokMarketplace(options, caller), { tokenFetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS), caller });
+      // Ludy's own partner app (#5491, slice 2): with the deployment's app set, the seller types nothing, the connection seals a mark and the Service ID, and the worker fills the deployment's key and secret in for each call.
+      const partner = tiktokPartnerApp(config);
+      out[id] = partner ? withPartnerApp(authorized, partner) : authorized;
+    }
+    // Shopee (#2524, S2 wiring = #5471): named by the deployment, never on its own. The provider and the shop-info call share one signed caller bound to the API host; the token calls go through a fetch bound to the
+    // token host, inside the wrapper. The income leg (#4302) is gated behind MARKETPLACE_INCOME_PROVIDERS like Lazada's, until the live check (#2522). NAMING `shopee` ALSO TURNS ON ITS PUSH ROUTE
+    // (POST /api/marketplace/shopee/webhook/<hookKey>, #4346): `marketplacePush.adapters` is built from the providers offered here, so a deployment that offers Shopee has the route.
+    if (id === 'shopee' && isMarketplaceAdapter(id)) {
+      const options = { fetch: hostBoundFetch(SHOPEE_HOSTS) };
+      const caller = shopeeCaller(options);
+      const base = shopeeMarketplace(options, caller);
+      const provider = incomeEnabled.has(id) ? withShopeeIncome(base, options, shopeeFinance(options, caller)) : base;
+      const authorized = withShopeeAuthorize(provider, { tokenFetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS), caller });
+      // Ludy's own partner app (#5491, slice 3): with the deployment's partner id and key set, the seller types nothing and signs nothing in the browser (the key never reaches it), the connection seals a mark and the
+      // partner id, and the worker fills the key in for each call. The consent address is Shopee's newer one, which needs no signature; the shop comes from the return.
+      const partner = shopeePartnerApp(config);
+      // The consent address is chosen PER CONNECTION by the public id it keeps in the clear (`appKey`): a connection on the deployment's app gets the newer unsigned address; one the seller made with their own app (before the
+      // deployment set its app) keeps the legacy address that their browser signs (#5491 follow-up).
+      out[id] = partner
+        ? { ...withPartnerApp(authorized, partner), authorizeUrl: (input) => (input.appKey === partner.publicId ? shopeePartnerAuthorizeUrl(input) : shopeeAuthorizeUrl(input)) }
+        : authorized;
     }
     // Lazada (#2524, S2 = #4238): named by the deployment, never on its own. Its calls are bound to the hosts the adapter names; the seller's own App Key and Secret are sealed per connection.
     // The income leg (#4302, #4306) is gated behind MARKETPLACE_INCOME_PROVIDERS until the live settlement check passes on a real Lazada shop (#2522).
@@ -616,7 +705,11 @@ export function marketplaceProvidersOf(
       const caller = lazadaCaller(options);
       const base = lazadaMarketplace(options, caller);
       const provider = incomeEnabled.has(id) ? withLazadaIncome(base, options, lazadaFinance(options, caller)) : base;
-      out[id] = withLazadaAuthorize(provider, { tokenFetch: hostBoundFetch(LAZADA_TOKEN_HOSTS) });
+      const authorized = withLazadaAuthorize(provider, { tokenFetch: hostBoundFetch(LAZADA_TOKEN_HOSTS) });
+      // Ludy's own partner app (#5491): with the deployment's key and secret set, the seller types no key, the connection seals no app secret and the worker fills the deployment's in for each call. Without
+      // them nothing changes (the seller's own App Key and Secret are sealed per connection).
+      const partner = lazadaPartnerApp(config);
+      out[id] = partner ? withPartnerApp(authorized, partner) : authorized;
     }
   }
   return out;
@@ -796,14 +889,46 @@ export function channelRefreshers(config: ChannelConfig): Record<string, Refresh
   if (pinterest) refreshers.pinterest = new PinterestRefresher(pinterest);
   // A Lazada connection's tokens (#2524, S3a): the refresher acts only on `marketplace_lazada` connections, which exist only where MARKETPLACE_PROVIDERS names the adapter. It holds no app
   // credential of its own (the seller's App Key and Secret are in each connection's sealed secret) and reaches only the one host its fetch is bound to.
-  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'lazada')) refreshers.marketplace_lazada = new LazadaRefresher({ fetch: hostBoundFetch(LAZADA_TOKEN_HOSTS) });
+  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'lazada')) {
+    const lazada = new LazadaRefresher({ fetch: hostBoundFetch(LAZADA_TOKEN_HOSTS) });
+    // On Ludy's own partner app (#5491) the connection holds no app secret: the wrapper fills the deployment's in for the call and strips it from the renewed secret before it is sealed.
+    const partner = lazadaPartnerApp(config);
+    refreshers.marketplace_lazada = partner ? partnerAppRefresher(lazada, partner) : lazada;
+  }
   // A TikTok Shop connection's tokens (#2524, T1 = #4256): the same, for `marketplace_tiktok_shop`. The seller's own app key and secret are in each connection's sealed secret; the fetch reaches only
   // the token host, and the token URL (which carries the app secret) never leaves the token module.
-  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'tiktok_shop')) refreshers.marketplace_tiktok_shop = new TiktokRefresher({ fetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS) });
+  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'tiktok_shop')) {
+    const tiktok = new TiktokRefresher({ fetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS) });
+    // On Ludy's own partner app (#5491, slice 2) the connection holds no app key or secret: the wrapper fills the deployment's in for the call and strips them from the renewed secret before it is sealed.
+    const partner = tiktokPartnerApp(config);
+    refreshers.marketplace_tiktok_shop = partner ? partnerAppRefresher(tiktok, partner) : tiktok;
+  }
   // A Shopee connection's tokens (#2524, S1 = #4274): the same, for `marketplace_shopee`. The partner id and key are in each connection's sealed secret; the fetch reaches only the one API host, and the refresh
   // token rotates and works once, so the sweep's `ifVersion` re-seal is what keeps the pair.
-  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'shopee')) refreshers.marketplace_shopee = new ShopeeRefresher({ fetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS) });
+  if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'shopee')) {
+    const shopee = new ShopeeRefresher({ fetch: hostBoundFetch(SHOPEE_TOKEN_HOSTS) });
+    // On Ludy's own partner app (#5491, slice 3) the connection holds no partner key: the wrapper fills the deployment's in for the call and strips it from the renewed secret before it is sealed.
+    const partner = shopeePartnerApp(config);
+    refreshers.marketplace_shopee = partner ? partnerAppRefresher(shopee, partner) : shopee;
+  }
   return refreshers;
+}
+
+/** Share one in-flight shutdown promise across concurrent or repeated callers (e.g. SIGTERM then SIGINT). */
+export function singleShutdown(fn: () => Promise<void>): () => Promise<void> {
+  let shutdownPromise: Promise<void> | undefined;
+  return () => {
+    shutdownPromise ??= fn();
+    return shutdownPromise;
+  };
+}
+
+/** Build the reverse-order shutdown runner for `kernel.start()`, sharing one promise across calls. */
+export function createStopAll(stops: Array<() => Promise<void>>): () => Promise<void> {
+  return singleShutdown(async () => {
+    const pending = stops.splice(0).reverse();
+    for (const stop of pending) await stop().catch((e) => console.error(e));
+  });
 }
 
 export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
@@ -913,11 +1038,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
       await flushOpsAlerts(STOP_FLUSH_MS);
       configureOpsAlerts(null);
     });
-    // Safe to call twice (SIGTERM then SIGINT): the second call finds nothing left to stop.
-    const stopAll = async () => {
-      const pending = stops.splice(0).reverse();
-      for (const stop of pending) await stop().catch((e) => console.error(e));
-    };
+    // One shared shutdown promise: concurrent calls (e.g. SIGTERM then SIGINT) await the same in-flight drain.
+    const stopAll = createStopAll(stops);
 
     try {
       if (api) {
@@ -988,7 +1110,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // Meta's data deletion callback for the Ads connection (plan section 9): with the Meta ads app configured.
           ...(config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_SECRET ? { adsDeletion: { appSecret: config.CHANNEL_META_ADS_APP_SECRET } } : {}),
           ...(config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_SECRET ? { adsWriteDeletion: { appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET } } : {}),
-          ...(conversationSecrets ? { conversationsDeletion: { appSecret: conversationSecrets.primary, ...(conversationSecrets.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}) } } : {}),
+          ...(conversationSecrets || threadsWebhookSecret ? { conversationsDeletion: { ...(conversationSecrets ? { appSecret: conversationSecrets.primary } : {}), ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}), ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}) } } : {}),
           // Zoom's webhook of finished cloud recordings (Meetings C3, #3175): with the Zoom app's secret token.
           ...(config.ZOOM_WEBHOOK_SECRET_TOKEN ? { zoomWebhook: { secretToken: config.ZOOM_WEBHOOK_SECRET_TOKEN, secretTokenPrevious: config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS } } : {}),
           // Zalo OA's webhook for customers' messages (conversation core, #2304): with the Zalo app and its OA secret key configured.
@@ -1013,9 +1135,9 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           bankFeedHooks: resolved.broker.id !== 'none' ? Object.fromEntries(Object.entries(bankFeedHostedOf(config)).filter(([, p]) => p.verifyHook && p.hookTimestampFresh)) : {},
           // The marketplaces whose signed push the API stores for the worker (#4346, S2 of #4315): only the adapters this deployment runs (MARKETPLACE_PROVIDERS), and only with a credential broker, as the worker's relay needs one
           // to open the connection's secret: without it the route is not registered and no raw push can be stored.
-          ...(resolved.broker.id !== 'none' ? { marketplacePush: { adapters: Object.keys(marketplaceProvidersOf(config)).filter(isMarketplacePushAdapter) } } : {}),
+          ...(resolved.broker.id !== 'none' ? { marketplacePush: { adapters: Object.keys(marketplaceProvidersOf(config)).filter(isMarketplacePushAdapter), apps: marketplacePartnerAppsOf(config) } } : {}),
           ...(config.GITHUB_APP_WEBHOOK_SECRET ? { githubWebhook: { appWebhookSecret: config.GITHUB_APP_WEBHOOK_SECRET, appWebhookSecretPrevious: config.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS } } : {}),
-          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}) },
+          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}) },
           ...(stream ? { stream } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
           // own worker, so it has none to wait for.
@@ -1070,7 +1192,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             // The audio of a video-only platform recording (C2a, #3306): crove-media extracts it; without MEDIA_URL the extractor is not configured and such a recording fails `no_audio`.
             meetingsImportExtractor: mediaAudioExtractorFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS),
             ...(config.MEDIA_MAX_INPUT_BYTES ? { meetingsImportMediaInputBytes: config.MEDIA_MAX_INPUT_BYTES } : {}),
-            channels: { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), calendars: calendarAdapters(config), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) },
+            channels: { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) },
             publicUrl: config.PUBLIC_URL,
             appUrl: appUrl(config),
             brand: config.BRAND_NAME,

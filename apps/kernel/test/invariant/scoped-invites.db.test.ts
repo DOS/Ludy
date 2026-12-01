@@ -28,7 +28,7 @@ interface Created {
 }
 
 suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
-  const dbName = `crove_test_scoped_invites_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_scoped_invites_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -66,11 +66,11 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     const owner = await person('owner');
     const adminUser = await person('admin');
     const { orgId } = await createOrg(runtime, asUser(owner.id), `Scoped ${randomUUID().slice(0, 6)}`);
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, adminUser.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, adminUser.id]));
     const entity = async (name: string) =>
       admin(
         async (c) =>
-          (await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, $2, 'branch', $3) RETURNING id`, [orgId, name, owner.id]))
+          (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, $2, 'branch', $3) RETURNING id`, [orgId, name, owner.id]))
             .rows[0]?.id as string,
       );
     const [a, b] = [await entity('Chi nhánh A'), await entity('Chi nhánh B')];
@@ -86,21 +86,21 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
       async (c) =>
         (
           await c.query<{ role_key: string; legal_entity_id: string | null; granted_by: string }>(
-            'SELECT role_key, legal_entity_id, granted_by FROM crove_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 ORDER BY legal_entity_id',
+            'SELECT role_key, legal_entity_id, granted_by FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 ORDER BY legal_entity_id',
             [orgId, userId],
           )
         ).rows,
     );
   const membership = (orgId: string, userId: string) =>
-    admin(async (c) => (await c.query<{ role: string }>('SELECT role FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rows[0]?.role ?? null);
+    admin(async (c) => (await c.query<{ role: string }>('SELECT role FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rows[0]?.role ?? null);
   // The legal-entity scope of the user's sealed context in the org, as the API login role derives it.
   async function scopeOf(userId: string, orgId: string): Promise<string[]> {
     const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
       await app.query('BEGIN');
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
-      const { rows } = await app.query<{ scope: string[] }>('SELECT crove_kernel.ctx_le_scope() AS scope');
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      const { rows } = await app.query<{ scope: string[] }>('SELECT ludy_kernel.ctx_le_scope() AS scope');
       await app.query('ROLLBACK');
       return [...(rows[0]?.scope ?? [])].sort();
     } finally {
@@ -108,13 +108,13 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     }
   }
   const inviteStatus = (orgId: string, inviteId: string) =>
-    admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM crove_kernel.member_invite WHERE org_id = $1 AND id = $2', [orgId, inviteId])).rows[0]?.status);
+    admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.member_invite WHERE org_id = $1 AND id = $2', [orgId, inviteId])).rows[0]?.status);
   const acceptAudit = (orgId: string, userId: string) =>
     admin(
       async (c) =>
         (
           await c.query<{ detail: Record<string, unknown> }>(
-            `SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.invite.accept' AND outcome = 'ok' AND actor_id = $2`,
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.invite.accept' AND outcome = 'ok' AND actor_id = $2`,
             [orgId, userId],
           )
         ).rows[0]?.detail,
@@ -130,9 +130,9 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
@@ -158,7 +158,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     await expect(invite(o.orgId, o.owner.id, invitee.email, 'member', [o.a, other.a])).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_FOUND' });
     await expect(invite(o.orgId, o.owner.id, invitee.email, 'member', [o.a, o.a])).rejects.toMatchObject({ code: 'VALIDATION' });
     await expect(invite(o.orgId, o.owner.id, invitee.email, 'member', [])).rejects.toMatchObject({ code: 'VALIDATION' });
-    expect(await admin(async (c) => (await c.query('SELECT 1 FROM crove_kernel.member_invite WHERE org_id = $1', [o.orgId])).rowCount)).toBe(0);
+    expect(await admin(async (c) => (await c.query('SELECT 1 FROM ludy_kernel.member_invite WHERE org_id = $1', [o.orgId])).rowCount)).toBe(0);
 
     // The database refuses a scoped invite row from anyone but an owner of the org naming itself as the inviter, and
     // one naming another org's entity; nobody changes an invite's scope afterwards.
@@ -167,9 +167,9 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
       await app.connect();
       try {
         await app.query('BEGIN');
-        await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(userId, o.orgId)]);
+        await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(userId, o.orgId)]);
         await app.query(
-          `INSERT INTO crove_kernel.member_invite (org_id, email, role, invited_by, legal_entity_ids) VALUES ($1, $2, 'member', $3, $4::uuid[])`,
+          `INSERT INTO ludy_kernel.member_invite (org_id, email, role, invited_by, legal_entity_ids) VALUES ($1, $2, 'member', $3, $4::uuid[])`,
           [o.orgId, `raw-${randomUUID().slice(0, 6)}@scoped.test`, inviter, entities],
         );
         await app.query('COMMIT');
@@ -185,7 +185,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     await expect(raw(o.owner.id, o.owner.id, [other.a])).rejects.toMatchObject({ message: 'LEGAL_ENTITY_NOT_FOUND' });
     const created = await invite(o.orgId, o.owner.id, invitee.email, 'member', [o.a]);
     await expect(
-      admin((c) => c.query("UPDATE crove_kernel.member_invite SET legal_entity_ids = ARRAY[$2]::uuid[] WHERE id = $1", [created.inviteId, o.b])),
+      admin((c) => c.query("UPDATE ludy_kernel.member_invite SET legal_entity_ids = ARRAY[$2]::uuid[] WHERE id = $1", [created.inviteId, o.b])),
     ).rejects.toMatchObject({ message: 'INVITE_IMMUTABLE' });
   });
 
@@ -216,17 +216,17 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
   it('adds nobody when the inviter is no longer an owner or an entity is gone', async () => {
     const o = await org();
     const coOwner = await person('co-owner');
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, coOwner.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, coOwner.id]));
     const late = await person('late');
     const byCoOwner = await invite(o.orgId, coOwner.id, late.email, 'member', [o.a]);
     // Demoted to admin: still allowed to invite a member, no longer to scope one.
-    await admin((c) => c.query("UPDATE crove_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [o.orgId, coOwner.id]));
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [o.orgId, coOwner.id]));
     await expect(accept(tokenOf(byCoOwner), late.id)).rejects.toMatchObject({ code: 'INVITE_SCOPE_STALE', status: 409 });
     expect(await membership(o.orgId, late.id)).toBeNull();
 
     const gone = await person('gone');
     const created = await invite(o.orgId, o.owner.id, gone.email, 'member', [o.a, o.b]);
-    await admin((c) => c.query('DELETE FROM crove_kernel.legal_entity WHERE org_id = $1 AND id = $2', [o.orgId, o.b]));
+    await admin((c) => c.query('DELETE FROM ludy_kernel.legal_entity WHERE org_id = $1 AND id = $2', [o.orgId, o.b]));
     await expect(accept(tokenOf(created), gone.id)).rejects.toMatchObject({ code: 'INVITE_SCOPE_STALE' });
     expect(await membership(o.orgId, gone.id)).toBeNull();
     expect(await assignments(o.orgId, gone.id)).toEqual([]);
@@ -235,7 +235,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
   it('revokes a demoted owner\'s scoped invites in the same command, and keeps the invites an admin may still send (#1458)', async () => {
     const o = await org();
     const coOwner = await person('demoted');
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, coOwner.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [o.orgId, coOwner.id]));
     const scoped = await invite(o.orgId, coOwner.id, (await person('scoped')).email, 'member', [o.a]);
     const plain = await invite(o.orgId, coOwner.id, (await person('plain-member')).email, 'member');
     const asAdmin = await invite(o.orgId, coOwner.id, (await person('admin-to-be')).email, 'admin');
@@ -244,14 +244,14 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     expect(await inviteStatus(o.orgId, asAdmin.inviteId)).toBe('revoked');
     expect(await inviteStatus(o.orgId, plain.inviteId)).toBe('pending');
     const revokedBy = await admin(
-      async (c) => (await c.query<{ revoked_by: string }>('SELECT revoked_by FROM crove_kernel.member_invite WHERE org_id = $1 AND id = $2', [o.orgId, scoped.inviteId])).rows[0]?.revoked_by,
+      async (c) => (await c.query<{ revoked_by: string }>('SELECT revoked_by FROM ludy_kernel.member_invite WHERE org_id = $1 AND id = $2', [o.orgId, scoped.inviteId])).rows[0]?.revoked_by,
     );
     expect(revokedBy).toBe(o.owner.id);
     const audit = await admin(
       async (c) =>
         (
           await c.query<{ detail: { revoked_invites: string[] } }>(
-            `SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'ok' AND target_id = $2`,
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'ok' AND target_id = $2`,
             [o.orgId, coOwner.id],
           )
         ).rows[0]?.detail,
@@ -265,7 +265,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
       async (c) =>
         (
           await c.query<{ detail: { revoked_invites: string[]; role: string } }>(
-            `SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'ok' AND target_id = $2 AND detail->>'role' = 'owner'`,
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.member.change_role' AND outcome = 'ok' AND target_id = $2 AND detail->>'role' = 'owner'`,
             [o.orgId, coOwner.id],
           )
         ).rows[0]?.detail,
@@ -282,7 +282,7 @@ suite('invites scoped to legal entities on PostgreSQL (#1281)', () => {
     // invite still pending, rather than accepted with its scope ignored.
     const second = await person('second');
     const pending = await invite(o.orgId, o.owner.id, second.email, 'viewer', [o.a]);
-    await admin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, second.id]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, second.id]));
     await expect(accept(tokenOf(pending), second.id)).rejects.toMatchObject({ code: 'INVITE_SCOPE_ALREADY_MEMBER', status: 409 });
     expect(await acceptAudit(o.orgId, second.id)).toBeUndefined();
     expect(await inviteStatus(o.orgId, pending.inviteId)).toBe('pending');

@@ -222,7 +222,7 @@ export type PartyTable = Refine<
 // keeps UPDATE only to lock the row (SELECT ... FOR UPDATE), so no column has an update type here.
 // social: an image uploaded for a Social post (#372); import: a spreadsheet for a module's import (#465). Neither is
 // extracted or shown in the Inbox. meeting_audio and meeting_video: encrypted meeting recordings (#2576).
-export const FILE_SOURCES = ['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'agreement'] as const;
+export const FILE_SOURCES = ['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement'] as const;
 type Frozen<T> = ColumnType<SelectType<T>, InsertType<T>, G.NotGranted>;
 export type FileTable = Refine<
   G.KernelFileTable,
@@ -305,6 +305,27 @@ export type AgentTable = Refine<
     kind: Generated<AgentKind>;
     status: Generated<AgentStatus>;
     max_risk: Generated<AgentRisk>;
+  }
+>;
+
+// External coworker entitlements and per-member coworker chat threads (#5681, #5673).
+export const ORG_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
+export type OrgCoworkerKey = (typeof ORG_COWORKER_KEYS)[number];
+export const ORG_COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
+export type OrgCoworkerEntitlementStatus = (typeof ORG_COWORKER_ENTITLEMENT_STATUSES)[number];
+
+export type OrgCoworkerEntitlementTable = Refine<
+  G.KernelOrgCoworkerEntitlementTable,
+  {
+    coworker_key: OrgCoworkerKey;
+    status: OrgCoworkerEntitlementStatus;
+  }
+>;
+
+export type MemberCoworkerThreadTable = Refine<
+  G.KernelMemberCoworkerThreadTable,
+  {
+    coworker_key: OrgCoworkerKey;
   }
 >;
 
@@ -671,9 +692,20 @@ export type MisaAmisTestState = (typeof MISA_AMIS_TEST_STATES)[number];
 // The MISA product a connection is for (#4111, S2 of #4103): AMIS Kế toán (the default) or MISA ASP. Fixed for the row's life; the channel connection's provider must be the product's (a guard).
 export const MISA_AMIS_PRODUCTS = ['amis', 'asp'] as const;
 export type MisaAmisProduct = (typeof MISA_AMIS_PRODUCTS)[number];
+// The browse of a connection's item catalogue (#4153): NULL (no list), requested (the worker has it), ready (the list is there) or failed (with one of the fixed reasons). The CHECKs of migration 20270405180000 hold the same lists.
+export const MISA_AMIS_ITEM_LOOKUP_STATES = ['requested', 'ready', 'failed'] as const;
+export type MisaAmisItemLookupState = (typeof MISA_AMIS_ITEM_LOOKUP_STATES)[number];
+export const MISA_AMIS_ITEM_LOOKUP_FAILURES = ['credentials', 'unreachable', 'invalid_response', 'catalogue_too_large'] as const;
+export type MisaAmisItemLookupFailure = (typeof MISA_AMIS_ITEM_LOOKUP_FAILURES)[number];
 export type MisaAmisConnectionTable = Refine<
   G.FinanceMisaAmisConnectionTable,
-  { last_test_state: MisaAmisTestState | null; product: ColumnType<MisaAmisProduct, MisaAmisProduct | undefined, G.NotGranted>; legal_entity_id: LegalEntityColumn },
+  {
+    last_test_state: MisaAmisTestState | null;
+    product: ColumnType<MisaAmisProduct, MisaAmisProduct | undefined, G.NotGranted>;
+    legal_entity_id: LegalEntityColumn;
+    item_lookup_state: MisaAmisItemLookupState | null;
+    item_lookup_failure: MisaAmisItemLookupFailure | null;
+  },
   'legal_entity_id'
 >;
 // The vouchers pushed to MISA AMIS (#3902, S3b of #3854): one row per AMIS voucher part. queued -> sending -> sent -> accepted | refused; ambiguous after a lost answer; failed when ours could not send.
@@ -750,6 +782,7 @@ export type MarketplaceConnectionTable = Refine<
   'legal_entity_id'
 >;
 export type BankPartyRuleTable = Refine<G.FinanceBankPartyRuleTable, { kind: ColumnType<BankPartyRuleKind, BankPartyRuleKind, never>; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type BankAccountRuleTable = Refine<G.FinanceBankAccountRuleTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
 // Learned account rules (#1399, #1452): the line's whole item description, normalized, or a keyword in it, for
 // purchases or sales. What a rule matches and its direction never change in place.
@@ -1815,6 +1848,8 @@ export const SIGN_SOURCE_KINDS = [
   'meeting_minutes',
 ] as const;
 export type SignSourceKind = (typeof SIGN_SOURCE_KINDS)[number];
+export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
+export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
 export const SIGN_SEAL_STATUSES = ['pending', 'sealed', 'failed'] as const;
@@ -1932,6 +1967,7 @@ export type SignEnvelopeTable = Refine<
     source_kind: Generated<SignSourceKind>;
     inspect_status: Generated<SignInspectStatus>;
     seal_status: SignSealStatus | null;
+    relationship_kind: SignRelationshipKind | null;
   }
 >;
 
@@ -1968,6 +2004,10 @@ export type SignTemplateTable = Refine<
     inspect_status: Generated<SignInspectStatus>;
     status: Generated<SignTemplateStatus>;
   }
+>;
+export type SignTemplateDocumentTable = Refine<
+  G.SignTemplateDocumentTable,
+  { inspect_status: Generated<SignInspectStatus> }
 >;
 export type SignTemplateRoleTable = Refine<
   G.SignTemplateRoleTable,
@@ -2126,6 +2166,7 @@ type Refined = Tables<{
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
+  'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
   'ludy_kernel.calendar_connection': CalendarConnectionTable;
@@ -2182,6 +2223,8 @@ type Refined = Tables<{
   'ludy_kernel.mail_suppression': MailSuppressionTable;
   'ludy_kernel.mail_event': MailEventTable;
   'ludy_kernel.native_push_device': NativePushDeviceTable;
+  'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
+  'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
@@ -2190,6 +2233,7 @@ type Refined = Tables<{
   'ludy_finance.org_account': OrgAccountTable;
   'ludy_finance.cash_voucher': CashVoucherTable;
   'ludy_finance.fixed_asset': FixedAssetTable;
+  'ludy_finance.bank_account_rule': BankAccountRuleTable;
   'ludy_finance.bank_party_rule': BankPartyRuleTable;
   'ludy_finance.bank_feed_account': BankFeedAccountTable;
   'ludy_finance.einvoice_draft': EInvoiceDraftTable;

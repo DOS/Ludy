@@ -6,6 +6,7 @@ import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LegalEntity } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -43,12 +44,12 @@ const entities: LegalEntity[] = [
   },
 ];
 
-function card(): string {
+function card(locale: 'en' | 'vi' = 'en'): string {
   const qc = client.current;
   qc.setQueryData(['legalEntities', 'list'], entities);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <IntlProvider locale="en" messages={catalog('en')}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
         <LegalEntitiesCard />
       </IntlProvider>
     </QueryClientProvider>,
@@ -80,5 +81,17 @@ describe('LegalEntitiesCard', () => {
     expect(html).toContain(`>${en.legalEntities.addTitle}<`);
     // Changing one stays on its row.
     expect(html).toContain(`>${en.legalEntities.edit}<`);
+  });
+
+  it('exposes a region landmark with the localized title (#2127)', () => {
+    for (const [locale, msgs] of [
+      ['en', en],
+      ['vi', viMessages],
+    ] as const) {
+      const html = card(locale);
+      expect(html).toContain('role="region"');
+      expect(html).toContain(`aria-label="${msgs.legalEntities.title}"`);
+      expect(html).toMatch(new RegExp(`<div[^>]*data-slot="card"[^>]*role="region"[^>]*aria-label="${msgs.legalEntities.title}"`));
+    }
   });
 });

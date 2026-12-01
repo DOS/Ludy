@@ -60,7 +60,7 @@ import { runPushJob, type PushSender } from './web-push.ts';
 import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type NativePushJob, type NativePushSender } from './native-push.ts';
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
-import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepInboundBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
@@ -90,14 +90,18 @@ import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-
 import {
   SIGN_DOCX_RETRY_LIMIT,
   isSignDocxConvertJob,
+  isSignDocxMergeJob,
   runSignDocxConvertJob,
+  runSignDocxMergeJob,
   type SignDocxConvertJob,
+  type SignDocxMergeJob,
 } from './sign-docx-worker.ts';
 import {
   SIGN_CLEANUP_CRON,
   SIGN_EXPIRE_SWEEP_CRON,
   SIGN_JOB_RETRY_LIMIT,
   isSignEnvelopeDocumentInspectJob,
+  isSignTemplateDocumentInspectJob,
   isSignTemplateInspectJob,
   runSignCaReconcileJob,
   runSignPdfInspectJob,
@@ -112,6 +116,7 @@ import {
   type SignEnvelopeJob,
   type SignKycAttachmentInspectJob,
   type SignPdfInspectJob,
+  type SignTemplateDocumentInspectJob,
   type SignTemplateInspectJob,
 } from './sign-worker.ts';
 import {
@@ -138,6 +143,7 @@ import { BANK_FEEDS_DUE_PAGE, bankFeedsDue, pruneBankFeedListings, runBankFeedSy
 import { runEInvoiceIssue, type EInvoiceIssueJob } from './einvoice-issue-job.ts';
 import { marketplaceJobKind, runMarketplaceAuthorize, runMarketplacePoll, runMarketplaceTest, zMarketplaceJob, type MarketplacePollJob } from './marketplace-poll-job.ts';
 import { runMarketplaceColumns, type MarketplaceColumnsJob } from './marketplace-columns-job.ts';
+import { runMisaAmisItemLookup, runMisaAmisItemLookupExpire, type MisaAmisItemLookupJob } from './misa-amis-item-lookup-job.ts';
 import { runMisaAmisMatch, type MisaAmisMatchJob } from './misa-amis-match-job.ts';
 import { runMisaAmisTest, type MisaAmisTestJob } from './misa-amis-test-job.ts';
 import { pushFollowUp, pushGiveUp, pushPressKeyTail, runMisaAmisPush, type MisaAmisPushJob } from './misa-amis-push-job.ts';
@@ -155,6 +161,7 @@ import { runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOK_CLAIM, claimBankFeedHookBatch, rejectBankFeedHook, sweepBankFeedHookNotices, verifyBankFeedHookNotices } from './bank-feed-hook.ts';
+import type { PartnerApp } from './marketplace-partner-app.ts';
 import { MARKETPLACE_HOOK_CLAIM, MARKETPLACE_PUSH_SLOT_SECONDS, claimMarketplaceHookNotices, rejectMarketplaceHook, sweepMarketplaceHookNotices, verifyMarketplaceHookNotices } from './marketplace-push-relay.ts';
 import { runAdsDeletions } from './ads-deletion.ts';
 import { runMisaAmisCallbacks } from './misa-amis-callback-relay.ts';
@@ -519,6 +526,24 @@ async function enqueueSignTemplateInspect(boss: JobSender, orgId: string, templa
   );
 }
 
+async function enqueueSignTemplateDocumentInspect(
+  boss: JobSender,
+  orgId: string,
+  templateId: string,
+  documentId: string,
+): Promise<void> {
+  await boss.send(
+    QUEUES.signPdfInspect,
+    { orgId, targetKind: 'template_document', templateId, documentId } satisfies SignTemplateDocumentInspectJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `tpl-doc-${documentId}`),
+      retryLimit: SIGN_JOB_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
 async function enqueueSignKycAttachmentInspect(
   boss: JobSender,
   orgId: string,
@@ -547,6 +572,24 @@ async function enqueueSignDocxConvert(
     { orgId, targetKind: 'docx_convert', ...item } satisfies SignDocxConvertJob,
     {
       singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-${item.jobId}`),
+      retryLimit: SIGN_DOCX_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignDocxMerge(
+  boss: JobSender,
+  orgId: string,
+  item: Omit<SignDocxMergeJob, 'orgId' | 'targetKind'>,
+): Promise<void> {
+  const docSuffix = item.documentId ? `-${item.documentId}` : '';
+  await boss.send(
+    QUEUES.signPdfInspect,
+    { orgId, targetKind: 'docx_merge', ...item } satisfies SignDocxMergeJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-merge-${item.envelopeId}${docSuffix}`),
       retryLimit: SIGN_DOCX_RETRY_LIMIT,
       retryDelay: 20,
       retryBackoff: true,
@@ -591,6 +634,8 @@ const MARKETPLACE_POLL_CRON = '*/15 * * * *';
 const MARKETPLACE_POLL_RETRY_LIMIT = 3;
 // A MISA AMIS connection's test (#3885): queued by the relay when an owner or admin asks, nothing else queues it. The job records its own outcomes, so a retry is for a database failure only.
 const MISA_AMIS_TEST_RETRY_LIMIT = 2;
+// A list of a MISA connection's items is held 10 minutes at most (#4153): the delayed job that empties it runs this many seconds after the request, a little after the list's own time is up.
+const MISA_AMIS_ITEM_LOOKUP_EXPIRE_AFTER_S = 11 * 60;
 // How many more times a catalogue check runs in the same job when its record was dropped because the request was filed again meanwhile (#4124).
 const MISA_AMIS_MATCH_SUPERSEDED_RUNS = 2;
 // The same for the column check of an unrecognised order report (#4036): a record the request time did not match was dropped, and the job runs again a few times at most.
@@ -781,6 +826,8 @@ export interface WorkerDeps {
     einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
     // The marketplace providers this deployment offers (ADR-0045 point 7, #2519), by adapter id; the worker alone uses them, with the credentials it opens.
     marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
+    // The adapters that run on Ludy's own partner app, with the app (#5491): the push relay resolves a partner connection's secret with it. Never logged, stored or returned.
+    marketplacePartnerApps?: Readonly<Record<string, PartnerApp>>;
     // The MISA AMIS Kế toán client (#3854, S2b): built only where the deployment holds the integrator's ClientID, over a transport bound to developer.misa.vn by the egress guard. The test job alone
     // uses it, with the access code it opens.
     misaAmis?: AmisClient;
@@ -1434,6 +1481,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepStaging(deps.store);
       await sweepInboundBlobs(deps.store, deps.workerDb);
       await sweepTmpBlobs(deps.store);
+      await sweepOrgOrphanBlobs(deps.store, deps.workerDb);
       await expireExports(deps.store, deps.runtime, exportRetentionDays);
       // Outbox events past their keep period (#997): archived to the WORM store, then deleted. Needs the archive.
       if (deps.archive) {
@@ -1659,7 +1707,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // stale secret cleanup sweeps run across all active orgs regardless of whether the org turned Sign off.
   if (sign) {
     const signConcurrency = extractWorkers(deps.extract);
-    await boss.work<SignPdfInspectJob | SignDocxConvertJob>(
+    await boss.work<SignPdfInspectJob | SignDocxConvertJob | SignDocxMergeJob>(
       QUEUES.signPdfInspect,
       { batchSize: 1, localConcurrency: signConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS, includeMetadata: true },
       async ([job]) => {
@@ -1675,6 +1723,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           }
           return;
         }
+        if (isSignDocxMergeJob(job.data)) {
+          const done = await runSignDocxMergeJob(
+            { runtime: deps.runtime, store: deps.store, extract: deps.extract },
+            job.data,
+            job.retryCount ?? 0,
+          );
+          if (done.status !== 'skipped_app_off') {
+            console.log(`[sign-docx-merge] ${job.data.envelopeId.slice(0, 8)}: ${done.status}`);
+          }
+          return;
+        }
         const done = await runSignPdfInspectJob(
           { workerDb: deps.workerDb, runtime: deps.runtime, store: deps.store, extract: deps.extract },
           job.data,
@@ -1682,7 +1741,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (done.status !== 'skipped_not_pending') {
           const id = isSignTemplateInspectJob(job.data)
             ? job.data.templateId
-            : isSignEnvelopeDocumentInspectJob(job.data)
+            : isSignTemplateDocumentInspectJob(job.data) || isSignEnvelopeDocumentInspectJob(job.data)
               ? job.data.documentId
               : job.data.envelopeId;
           console.log(`[sign-inspect] ${id.slice(0, 8)}: ${done.status}`);
@@ -2268,6 +2327,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     });
   }
 
+  // Browsing the items of a MISA connection's catalogue to pick its default item (#4153): queued by the relay below when an owner or admin asks. It reads the item catalogue in memory with the client of the
+  // connection's product and records at most 300 active entries for that member; a product the deployment holds no ClientID for is left alone. The delayed expiry queued with each request empties what is still there.
+  if (finance && (misaAmisClient || misaAspClient) && marketplaceBroker) {
+    await boss.work<MisaAmisItemLookupJob>(QUEUES.misaAmisItemLookup, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const done = await runMisaAmisItemLookup({ runtime: deps.runtime, broker: marketplaceBroker, client: misaAmisClient ?? null, aspClient: misaAspClient ?? null }, job.data);
+      console.log(`[misa-amis] items ${job.data.connectionId.slice(0, 8)}: ${done.state}`);
+    });
+  }
+  // The expiry reaches no provider and opens nothing, so it runs wherever the finance module does (a list is emptied even where the connector has since been switched off).
+  if (finance) {
+    await boss.work<MisaAmisItemLookupJob>(QUEUES.misaAmisItemLookupExpire, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMisaAmisItemLookupExpire({ runtime: deps.runtime }, job.data);
+    });
+  }
+
   // The check of a column mapping on a marketplace order report no profile fits (#4036, slice 1c of #3850), queued by the relay below when a member asks. The API cannot reach the extract sandbox: this job reads
   // the file from the blob store, sends it to the sandbox's `marketplace_columns` kind and records the masked sheet and the verdict. Ids only in the job.
   if (finance) {
@@ -2743,7 +2819,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.log(`[social-comment] ${provider} variant ${variantId.slice(0, 8)}: ${done.action} -> ${done.state ?? done.reason}`);
         return;
       }
-      const outcome = await runPublishJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider);
+      const outcome = await runPublishJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, integrityAlert: opsAlert, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider);
       if (outcome.action !== 'none') console.log(`[social-publish] ${provider} variant ${variantId.slice(0, 8)}: ${outcome.action} -> ${outcome.status}`);
     });
   }
@@ -2766,7 +2842,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<SocialEditJob>(QUEUES.socialEdit, { batchSize: 1 }, async ([job]) => {
       if (!job || !channels) return;
       const { orgId, variantId, provider, after } = job.data;
-      const done = await runEditJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider, after);
+      const done = await runEditJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, integrityAlert: opsAlert, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider, after);
       console.log(`[social-edit] ${provider.slice(0, 32)} variant ${variantId.slice(0, 8)}: ${done.action} -> ${done.state ?? done.reason}`);
     });
     // A channel's options for the composer (#1120): the token is opened here and goes to the adapter only. A few lists
@@ -3652,6 +3728,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (sign && row.type === 'sign.template.inspect_queued') {
                 await enqueueSignTemplateInspect(boss, row.org_id, String(row.payload.templateId));
               }
+              if (sign && row.type === 'sign.template.document_inspect_queued') {
+                await enqueueSignTemplateDocumentInspect(
+                  boss,
+                  row.org_id,
+                  String(row.payload.templateId),
+                  String(row.payload.documentId),
+                );
+              }
               if (sign && row.type === 'sign.kyc.inspect_queued') {
                 await enqueueSignKycAttachmentInspect(
                   boss,
@@ -3672,6 +3756,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   storageKey: String(row.payload.storageKey),
                   sha256: String(row.payload.sha256),
                   sizeBytes: Number(row.payload.sizeBytes),
+                });
+              }
+              if (sign && row.type === 'sign.docx_merge.queued') {
+                await enqueueSignDocxMerge(boss, row.org_id, {
+                  envelopeId: String(row.payload.envelopeId),
+                  templateId: String(row.payload.templateId),
+                  ...(typeof row.payload.documentId === 'string' && row.payload.documentId
+                    ? { documentId: row.payload.documentId }
+                    : {}),
+                  ...(typeof row.payload.docIndex === 'number' ? { docIndex: row.payload.docIndex } : {}),
+                  sourceDocxFileId: String(row.payload.sourceDocxFileId),
+                  sourceDocxStorageKey: String(row.payload.sourceDocxStorageKey),
+                  sourceDocxGeneration: String(row.payload.sourceDocxGeneration),
+                  sourceDocxSha256: String(row.payload.sourceDocxSha256),
                 });
               }
               let signDocxRecoveryError: unknown;
@@ -3702,19 +3800,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   signKycRecoveryError = error;
                   console.error('[relay] sign pending kyc on apps_changed', error);
                 });
-                await deps.runtime.query<Array<Omit<SignDocxConvertJob, 'orgId' | 'targetKind'>>>(
-                  'sign.docx_convert.pending',
-                  {},
-                  { actor: { type: 'system', component: 'sign.docx_convert' }, orgId: row.org_id },
-                )
-                  .then((pendingDocx) =>
-                    Promise.all(pendingDocx.map((item) => enqueueSignDocxConvert(boss, row.org_id, item))),
-                  )
-                  .catch((error: unknown) => {
-                    // sign.docx_convert_queued is not parked while sign is off, so preserve failure to retry after releaseHeldOfOrg.
-                    signDocxRecoveryError = error;
-                    console.error('[relay] sign pending docx on apps_changed', error);
-                  });
+                await Promise.all([
+                  deps.runtime
+                    .query<Array<Omit<SignDocxConvertJob, 'orgId' | 'targetKind'>>>(
+                      'sign.docx_convert.pending',
+                      {},
+                      { actor: { type: 'system', component: 'sign.docx_convert' }, orgId: row.org_id },
+                    )
+                    .then((pendingDocx) =>
+                      Promise.all(pendingDocx.map((item) => enqueueSignDocxConvert(boss, row.org_id, item))),
+                    ),
+                  deps.runtime
+                    .query<Array<Omit<SignDocxMergeJob, 'orgId' | 'targetKind' | 'mergeValues'>>>(
+                      'sign.docx_merge.pending',
+                      {},
+                      { actor: { type: 'system', component: 'sign.docx_merge' }, orgId: row.org_id },
+                    )
+                    .then((pendingMerges) =>
+                      Promise.all(pendingMerges.map((item) => enqueueSignDocxMerge(boss, row.org_id, item))),
+                    ),
+                ]).catch((error: unknown) => {
+                  // sign.docx_convert_queued / sign.docx_merge.queued skipped while sign is off are re-queued here on re-enable.
+                  signDocxRecoveryError = error;
+                  console.error('[relay] sign pending docx on apps_changed', error);
+                });
               }
               // An app switched on (ADR-0053, C3b): the events parked while it was off go back on the outbox now, not when the held sweep comes round. A failure here is the sweep's to
               // retry, so it never fails the relay step.
@@ -3822,6 +3931,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 const connectionId = String(row.payload.connection_id);
                 await boss.send(QUEUES.misaAmisMatch, { orgId: row.org_id, connectionId } satisfies MisaAmisMatchJob, {
                   singletonKey: jobKey(row.org_id, QUEUES.misaAmisMatch, connectionId),
+                  retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
+                  retryDelay: 30,
+                  retryBackoff: true,
+                });
+              }
+              // An owner or admin asked for the items of a MISA connection's catalogue (#4153): its job reads them in memory and records the list for that member. Ids only in the job. The delayed expiry is queued whatever
+              // the connector's switch says, one per request, so a list is emptied even if the job never ran.
+              if (finance && row.type === 'finance.misa_amis_item_lookup.requested') {
+                const connectionId = String(row.payload.connection_id);
+                if ((deps.channels?.misaAmis || deps.channels?.misaAsp) && deps.channels.broker) {
+                  await boss.send(QUEUES.misaAmisItemLookup, { orgId: row.org_id, connectionId } satisfies MisaAmisItemLookupJob, {
+                    singletonKey: jobKey(row.org_id, QUEUES.misaAmisItemLookup, `${connectionId}:${row.event_id}`),
+                    retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
+                    retryDelay: 30,
+                    retryBackoff: true,
+                  });
+                }
+                await boss.send(QUEUES.misaAmisItemLookupExpire, { orgId: row.org_id, connectionId } satisfies MisaAmisItemLookupJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.misaAmisItemLookupExpire, `${connectionId}:${row.event_id}`),
+                  startAfter: MISA_AMIS_ITEM_LOOKUP_EXPIRE_AFTER_S,
                   retryLimit: MISA_AMIS_TEST_RETRY_LIMIT,
                   retryDelay: 30,
                   retryBackoff: true,
@@ -4270,7 +4399,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             const refusedHooks: Array<{ hookId: string; generation: number }> = [];
             const claimed = await relayBatch(deps.workerDb, boss, async (trx) => {
               const rows = await claimMarketplaceHookNotices(trx);
-              const verdicts = await verifyMarketplaceHookNotices({ runtime: deps.runtime, broker, adapters, reject: async (hookId, generation) => void refusedHooks.push({ hookId, generation }) }, rows);
+              const verdicts = await verifyMarketplaceHookNotices({ runtime: deps.runtime, broker, adapters, partnerApps: deps.channels?.marketplacePartnerApps, reject: async (hookId, generation) => void refusedHooks.push({ hookId, generation }) }, rows);
               const seen = new Set<string>();
               return rows.map((row, i) => {
                 const verdict = verdicts[i] ?? 'dropped';

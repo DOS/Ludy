@@ -89,6 +89,7 @@ import {
   SAVED_REPLIES_MAX,
   CONVERSATION_DRAFT_MESSAGES,
   CONVERSATION_OTHERS_MAX,
+  CONVERSATION_OTHER_PREVIEW_CHARS,
   CONVERSATION_COMPOSING_EVERY_SECONDS,
   CONVERSATION_COMPOSING_SECONDS,
   zConversationComposing,
@@ -286,10 +287,13 @@ async function connectionOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>, connection
 // else the fallback. What a platform says in words may name a person, so it never lands in a row (ADR-0037).
 const code = (value: string | undefined, fallback: string): string => (value !== undefined && /^[A-Za-z0-9_.:-]{1,60}$/.test(value) ? value : fallback);
 
-const previewOf = (body: string): string => {
+// The last words of a thread on one line, cut to `max` characters with an ellipsis (the list's preview, and the shorter one of the contact panel, #3722).
+const previewOf = (body: string, max: number = CONVERSATION_PREVIEW_CHARS): string => {
   const flat = body.replace(/\s+/g, ' ').trim();
-  return flat.length <= CONVERSATION_PREVIEW_CHARS ? flat : `${flat.slice(0, CONVERSATION_PREVIEW_CHARS - 1)}…`;
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 };
+// How much of another thread's last message the contact panel's read takes from the database (#3722): enough for its short preview after spaces fold.
+const OTHER_PREVIEW_READ_CHARS = 1000;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Telegram Business threads (#3191): a thread `b:<chat id>:<business connection id>` is answered only through the account it came in on, and only
@@ -448,7 +452,8 @@ async function ingestEvents(
       continue;
     }
     const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved);
-    out[result]++;
+    if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
+    else out[result]++;
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
   ctx.audit({ connection_id: connectionId, ...out });
@@ -659,7 +664,27 @@ async function reserveMailImages(ctx: CommandContext, messageId: string, connect
 // of the attempt in flight: a retry and a person's "marked sent" clear the id of the attempt before, in reply_settle), and one the platform never named to us
 // (written outside Ludy) are left alone, so a late or repeated status of an earlier attempt can neither undo a settled answer nor turn an unclear send back into
 // one a button may send again.
-async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, event: ConversationEvent): Promise<'stored' | 'duplicates' | 'ignored'> {
+// One exception to "left alone": a status for a platform id nobody holds yet while a reply of this connection is being sent and has no id (reply_record has not
+// committed the answer's id) is "deferred": the worker keeps the notice and reads it again, by then the id is stored (#3148). Only a send that began in the last
+// DELIVERY_FAILED_DEFER_MS counts, measured from when it began (a retry, or a reply that waited in the queue, counts), so a status for a message written outside
+// Ludy is ignored at once and a lost send ends in the unclear state the stale sweep gives it. The probe is per connection: while any reply of the connection
+// is in flight, an unrelated unmatched status is kept for up to the notice's five claims too, which costs a few reads and, at worst, the dropped-notice alert.
+const DELIVERY_FAILED_DEFER_MS = 15 * 60_000;
+async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, event: ConversationEvent): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
+  // A reply of this connection whose send began (its external call started) in the last DELIVERY_FAILED_DEFER_MS and holds no platform id yet. Read before the
+  // id lookup: a reply_record that commits between the two reads then shows up in the lookup, and one that has not committed shows up here.
+  const { rows: probe } = await sql<{ found: boolean }>`
+    SELECT EXISTS (
+      SELECT 1 FROM ludy_kernel.conversation_message m
+      WHERE m.org_id = ${ctx.orgId} AND m.channel_connection_id = ${connectionId} AND m.direction = 'out' AND m.author_kind = 'member'
+        AND m.send_state = 'sending' AND m.external_message_id IS NULL
+        AND EXISTS (
+          SELECT 1 FROM ludy_kernel.external_call c
+          WHERE c.org_id = m.org_id AND c.key = 'conversation.reply:' || m.id::text || ':' || m.send_attempt::text
+            AND c.state = 'started' AND c.started_at > ${new Date(ctx.now.getTime() - DELIVERY_FAILED_DEFER_MS).toISOString()}::timestamptz
+        )
+    ) AS found`.execute(ctx.trx);
+  const inFlight = probe[0]?.found === true;
   const message = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
     .select(['id', 'direction', 'author_kind', 'send_state'])
@@ -668,7 +693,8 @@ async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, ev
     .where('external_message_id', '=', event.messageId)
     .forUpdate()
     .executeTakeFirst();
-  if (!message || message.direction !== 'out' || message.author_kind !== 'member') return 'ignored';
+  if (!message) return inFlight ? 'deferred' : 'ignored';
+  if (message.direction !== 'out' || message.author_kind !== 'member') return 'ignored';
   if (message.send_state === 'failed') return 'duplicates';
   if (message.send_state !== 'sent') return 'ignored';
   await ctx.trx
@@ -687,7 +713,7 @@ async function ingestEvent(
   windowHours: number | null,
   original: ConversationEvent,
   reserved: MailImageSlot[],
-): Promise<'stored' | 'duplicates' | 'ignored'> {
+): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
   if (original.deliveryFailed) return original.direction === 'out' ? applyDeliveryFailed(ctx, connectionId, original) : 'ignored';
@@ -1369,12 +1395,21 @@ export const conversationGet = defineQuery({
       .executeTakeFirst();
     const lastCustomer = [...messages].find((m) => m.direction === 'in' && m.platform_removed_at === null && m.body.trim() !== '');
     const suggestions = lastCustomer && lastCustomer.seq === row.last_seq ? matchSavedReplies(lastCustomer.body, await savedRepliesOf(ctx), 3) : [];
-    // The customer's other threads that this reader may read (row-level security), for the contact panel: what they are and where they stand.
+    // The customer's other threads that this reader may read (row-level security), for the contact panel: what they are, where they stand, and what tells
+    // them apart (#3722): the email subject, the first words of the last message and the reader's unread mark, read by the list's own rule in the same
+    // statement (at most CONVERSATION_OTHERS_MAX rows, each a seek on the thread's last message and the reader's read mark). The message is read under
+    // its own row-level security like the list's preview, and only its head leaves the database: the preview is far shorter than that.
     const otherRows = row.identity_id
       ? await ctx.trx
           .selectFrom('ludy_kernel.conversation as o')
           .innerJoin('ludy_kernel.channel_connection as oc', (j) => j.onRef('oc.org_id', '=', 'o.org_id').onRef('oc.id', '=', 'o.channel_connection_id'))
-          .select(['o.id', 'o.kind', 'o.status', 'o.channel_connection_id', 'oc.provider', 'oc.display_name', 'o.last_message_at'])
+          .select(['o.id', 'o.kind', 'o.status', 'o.channel_connection_id', 'oc.provider', 'oc.display_name', 'o.last_message_at', 'o.subject', 'o.last_seq'])
+          .select([
+            sql<string | null>`(SELECT pg_catalog.left(m.body, ${OTHER_PREVIEW_READ_CHARS}) FROM ludy_kernel.conversation_message m
+              WHERE m.org_id = o.org_id AND m.conversation_id = o.id ORDER BY m.seq DESC LIMIT 1)`.as('preview'),
+            sql<number | null>`(SELECT r.last_read_seq FROM ludy_kernel.conversation_read r
+              WHERE r.org_id = o.org_id AND r.conversation_id = o.id AND r.user_id = ${me}::uuid)`.as('read_seq'),
+          ])
           .where('o.org_id', '=', ctx.orgId)
           .where('o.identity_id', '=', row.identity_id)
           .where('o.id', '<>', input.conversationId)
@@ -1391,6 +1426,9 @@ export const conversationGet = defineQuery({
         status: o.status as ConversationSummary['status'],
         channel: { connectionId: o.channel_connection_id, provider: o.provider, displayName: o.display_name },
         lastMessageAt: iso(o.last_message_at),
+        subject: o.kind === 'email' ? o.subject : null,
+        preview: previewOf(o.preview ?? '', CONVERSATION_OTHER_PREVIEW_CHARS),
+        unread: o.last_seq > (o.read_seq ?? 0),
       })),
       draft: draftRow ? { id: draftRow.id, state: draftRow.state as 'requested' | 'live', source: draftRow.source, body: draftRow.state === 'live' ? draftRow.body : null, tainted: true as const } : null,
       suggestions,

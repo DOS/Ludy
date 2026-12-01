@@ -135,6 +135,8 @@ services:
     image: ludy:local
     command: ['all']
     restart: unless-stopped
+    # Worker drain needs ~15 s (boss.stop up to 10 s + 5 s alert flush), above Docker's 10 s default (#3981).
+    stop_grace_period: 20s
     environment:
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-local-only-jwt-secret-change-me-0123456789}
       AUTH_AUTOCONFIRM: ${AUTH_AUTOCONFIRM:-true}
@@ -205,6 +207,8 @@ services:
       SUPPORT_URL: ${SUPPORT_URL:-}
       # The browser extension ids that may sign in (#2740); empty keeps the Chrome Web Store build's id (#3010); a list replaces it.
       EXTENSION_IDS: ${EXTENSION_IDS:-}
+      # Ludy Desktop sign-in (#4586): on by default; set to off to refuse desktop sign-in codes and token exchanges.
+      DESKTOP_SIGN_IN: ${DESKTOP_SIGN_IN:-on}
       # The MCP endpoint and its OAuth 2.1 authorization server (ADR-0051, #2975): off unless OAUTH_SERVER=on, which needs OAUTH_JWKS and OAUTH_COOKIE_KEYS
       # (docs/runbooks/mcp-endpoint.md) and APP_URL, when set, to be PUBLIC_URL's own origin.
       OAUTH_SERVER: ${OAUTH_SERVER:-off}
@@ -327,6 +331,8 @@ services:
       # Retention holds on posted invoice files with STORAGE=s3 (#1009, docs/runbooks/evidence-holds.md); 0: none.
       EVIDENCE_LOCK_DAYS: ${EVIDENCE_LOCK_DAYS:-3650}
       S3_PRESIGNED_URLS: ${S3_PRESIGNED_URLS:-true}
+      # auto (default) or off: never sign the 60 second read URLs platforms fetch media by (#2208).
+      S3_PLATFORM_FETCH_URLS: ${S3_PLATFORM_FETCH_URLS:-auto}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-}
       UPLOAD_COMPLETE_CONCURRENCY: ${UPLOAD_COMPLETE_CONCURRENCY:-4}
       MEDIA_UPLOAD_REQUEST_TIMEOUT_S: ${MEDIA_UPLOAD_REQUEST_TIMEOUT_S:-2700}
@@ -364,9 +370,20 @@ services:
       MISA_ASP_PUSH: ${MISA_ASP_PUSH:-}
       MARKETPLACE_PROVIDERS: ${MARKETPLACE_PROVIDERS-sandbox}
       MARKETPLACE_INCOME_PROVIDERS: ${MARKETPLACE_INCOME_PROVIDERS:-}
+      # No colon: an unset variable passes `lazada` (the kernel's default, so nothing changes for Lazada), an empty one passes empty (none).
+      MARKETPLACE_APP_PUSH: ${MARKETPLACE_APP_PUSH-lazada}
+      MARKETPLACE_LAZADA_APP_KEY: ${MARKETPLACE_LAZADA_APP_KEY:-}
+      MARKETPLACE_LAZADA_APP_SECRET: ${MARKETPLACE_LAZADA_APP_SECRET:-}
+      MARKETPLACE_TIKTOK_APP_KEY: ${MARKETPLACE_TIKTOK_APP_KEY:-}
+      MARKETPLACE_TIKTOK_APP_SECRET: ${MARKETPLACE_TIKTOK_APP_SECRET:-}
+      MARKETPLACE_TIKTOK_SERVICE_ID: ${MARKETPLACE_TIKTOK_SERVICE_ID:-}
+      MARKETPLACE_SHOPEE_PARTNER_ID: ${MARKETPLACE_SHOPEE_PARTNER_ID:-}
+      MARKETPLACE_SHOPEE_PARTNER_KEY: ${MARKETPLACE_SHOPEE_PARTNER_KEY:-}
       BANK_FEED_SANDBOX: ${BANK_FEED_SANDBOX:-false}
       BANK_FEED_TINGEE: ${BANK_FEED_TINGEE:-false}
       BANK_FEED_TINGEE_UAT: ${BANK_FEED_TINGEE_UAT:-false}
+      BANK_FEED_SEPAY: ${BANK_FEED_SEPAY:-false}
+      BANK_FEED_SEPAY_SANDBOX: ${BANK_FEED_SEPAY_SANDBOX:-false}
       ADS_SANDBOX: ${ADS_SANDBOX:-}
       BANK_FEED_SANDBOX_WEBHOOK_SECRET: ${BANK_FEED_SANDBOX_WEBHOOK_SECRET:-}
       CHANNEL_BLUESKY: ${CHANNEL_BLUESKY:-true}

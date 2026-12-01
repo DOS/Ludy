@@ -7,7 +7,7 @@
 // An owner also finds here every meeting of the org, the ones they cannot read included, as metadata only, to delete one (#2703).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { PersonalDataResult } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -118,6 +118,157 @@ function meetingsModuleDeployed(): boolean {
   }
 }
 
+// Owner-only PDPL erasure controls: handles both visible erasable matches and the post-search fallback
+// when hidden, expired, or archived items (such as roadmap_signal.quote_excerpt on hidden meetings) may still exist (#4632).
+function PersonalDataEraseSection({
+  mode,
+  value,
+  confirming,
+  onConfirmChange,
+  convLoading,
+  convFailed,
+  linkedConversationsCount,
+  isPending,
+  error,
+  onResetError,
+  onEraseNow,
+}: {
+  mode: 'visible' | 'anyway';
+  value: string;
+  confirming: boolean;
+  onConfirmChange: (next: boolean) => void;
+  convLoading: boolean;
+  convFailed: boolean;
+  linkedConversationsCount: number;
+  isPending: boolean;
+  error: unknown;
+  onResetError: () => void;
+  onEraseNow: () => void;
+}) {
+  const t = useTranslations('personalData');
+  const hintId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const moveFocusToCancelRef = useRef(false);
+  const returnFocusToTriggerRef = useRef(false);
+
+  useEffect(() => {
+    if (confirming && moveFocusToCancelRef.current) {
+      moveFocusToCancelRef.current = false;
+      cancelRef.current?.focus();
+    } else if (!confirming && returnFocusToTriggerRef.current) {
+      returnFocusToTriggerRef.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [confirming]);
+
+  const openConfirm = () => {
+    moveFocusToCancelRef.current = true;
+    onConfirmChange(true);
+  };
+
+  const closeConfirm = () => {
+    returnFocusToTriggerRef.current = true;
+    onResetError();
+    onConfirmChange(false);
+  };
+
+  const isAnyway = mode === 'anyway';
+
+  return (
+    <div
+      className={
+        isAnyway
+          ? 'mt-4 mb-4 max-w-3xl space-y-2 rounded-lg border border-border bg-muted/30 p-3'
+          : 'mb-4 max-w-3xl space-y-2'
+      }
+      data-testid={isAnyway ? 'personal-data-erase-anyway' : 'personal-data-erase-section'}
+    >
+      {isAnyway && (
+        <p id={hintId} className="text-xs text-muted-foreground" data-testid="personal-data-erase-anyway-hint">
+          {t('eraseAnywayHint', { value })}
+        </p>
+      )}
+      {!confirming ? (
+        <Button
+          ref={triggerRef}
+          type="button"
+          variant="destructive"
+          className="max-md:min-h-11"
+          disabled={convLoading}
+          {...(isAnyway ? { 'aria-describedby': hintId } : {})}
+          data-testid={isAnyway ? 'personal-data-erase-anyway-button' : 'personal-data-erase-button'}
+          onClick={openConfirm}
+        >
+          {t(isAnyway ? 'eraseAnyway' : 'erase')}
+        </Button>
+      ) : (
+        <div
+          role="region"
+          aria-label={t(isAnyway ? 'eraseAnyway' : 'erase')}
+          className="space-y-2 rounded-lg border border-destructive bg-background p-3"
+          data-testid="personal-data-erase-confirm"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !isPending) {
+              event.stopPropagation();
+              closeConfirm();
+            }
+          }}
+        >
+          <p className="text-sm text-foreground">{t(isAnyway ? 'eraseAnywayConfirm' : 'eraseConfirm', { value })}</p>
+          {convFailed && (
+            <p className="text-xs font-medium text-warning" data-testid="personal-data-conv-unchecked-warning">
+              {t('eraseConversationsUncheckedWarning')}
+            </p>
+          )}
+          {linkedConversationsCount > 0 && (
+            <p className="text-xs font-medium text-warning" data-testid="personal-data-linked-erase-warning">
+              {t('eraseLinkedConversationsWarning', { count: linkedConversationsCount })}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              loading={isPending}
+              type="button"
+              variant="destructive"
+              className="max-md:min-h-11"
+              data-testid="personal-data-erase-confirm-button"
+              onClick={onEraseNow}
+            >
+              {t('eraseNow')}
+            </Button>
+            <Button
+              ref={cancelRef}
+              type="button"
+              variant="ghost"
+              className="max-md:min-h-11"
+              disabled={isPending}
+              data-testid="personal-data-erase-cancel-button"
+              onClick={closeConfirm}
+            >
+              {t('cancel')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {error ? (
+        isStepUpRequired(error) ? (
+          <StepUpPrompt
+            action={t('stepUpErase')}
+            onVerified={onEraseNow}
+            onCancel={() => {
+              onResetError();
+              cancelRef.current?.focus();
+            }}
+          />
+        ) : (
+          <ErrorText>{errorMessage(error)}</ErrorText>
+        )
+      ) : null}
+    </div>
+  );
+}
+
 export function PersonalDataPage() {
   useModulesVersion(); // the apps of the org can change while this screen is open
   const t = useTranslations('personalData');
@@ -185,6 +336,7 @@ export function PersonalDataPage() {
   const convError = conversations.error && (!found.error || errorMessage(conversations.error) !== errorMessage(found.error)) ? conversations.error : null;
   // Meeting text the owner reads is redacted in place by the erasure; the rest waits for the notice (#2594).
   const hasErasable = (found.data?.matches.some((m) => m.handling === 'erase') ?? false) || hasPrivate || meetingText.length > 0;
+  const searchCompleted = value.length >= 3 && !found.isFetching && !found.error && found.data !== undefined;
   const hasAny = (found.data?.matches.length ?? 0) > 0 || hasPrivate || meetingText.length > 0 || hasConversations;
   const nameOf = (userId: string) => {
     const member = org.data?.members.find((m) => m.userId === userId);
@@ -255,8 +407,11 @@ export function PersonalDataPage() {
         </p>
       )}
       {erase.data && (
-        <div className="mb-4 max-w-3xl space-y-1 rounded-lg border p-3 text-sm">
+        <div className="mb-4 max-w-3xl space-y-1 rounded-lg border p-3 text-sm" data-testid="personal-data-erase-result">
           <p className="font-medium text-foreground">{t('erased')}</p>
+          {erase.data.erased.length === 0 && (erase.data.meetingNotes?.length ?? 0) === 0 && erase.data.kept.length === 0 && (
+            <p className="text-xs text-muted-foreground">{t('erasedNone')}</p>
+          )}
           {erase.data.erased.map((e) => (
             <p key={e.column} className="font-mono text-xs text-muted-foreground">
               {t('erasedRow', { column: e.column, rows: e.rows })}
@@ -276,41 +431,19 @@ export function PersonalDataPage() {
         </div>
       )}
       {isOwner && hasErasable && !erase.data && (
-        <div className="mb-4 max-w-3xl space-y-2">
-          {!confirming ? (
-            <Button variant="destructive" disabled={convLoading} onClick={() => setConfirming(true)}>
-              {t('erase')}
-            </Button>
-          ) : (
-            <div className="space-y-2 rounded-lg border border-destructive p-3">
-              <p className="text-sm text-foreground">{t('eraseConfirm', { value })}</p>
-              {convFailed && (
-                <p className="text-xs font-medium text-warning" data-testid="personal-data-conv-unchecked-warning">
-                  {t('eraseConversationsUncheckedWarning')}
-                </p>
-              )}
-              {linkedConversationsCount > 0 && (
-                <p className="text-xs font-medium text-warning" data-testid="personal-data-linked-erase-warning">
-                  {t('eraseLinkedConversationsWarning', { count: linkedConversationsCount })}
-                </p>
-              )}
-              <div className="flex gap-2">
-                <Button loading={erase.isPending} variant="destructive" onClick={eraseNow}>
-                  {t('eraseNow')}
-                </Button>
-                <Button variant="ghost" disabled={erase.isPending} onClick={() => setConfirming(false)}>
-                  {t('cancel')}
-                </Button>
-              </div>
-            </div>
-          )}
-          {erase.error &&
-            (isStepUpRequired(erase.error) ? (
-              <StepUpPrompt action={t('stepUpErase')} onVerified={eraseNow} onCancel={() => erase.reset()} />
-            ) : (
-              <ErrorText>{errorMessage(erase.error)}</ErrorText>
-            ))}
-        </div>
+        <PersonalDataEraseSection
+          mode="visible"
+          value={value}
+          confirming={confirming}
+          onConfirmChange={setConfirming}
+          convLoading={convLoading}
+          convFailed={convFailed}
+          linkedConversationsCount={linkedConversationsCount}
+          isPending={erase.isPending}
+          error={erase.error}
+          onResetError={() => erase.reset()}
+          onEraseNow={eraseNow}
+        />
       )}
       {found.isFetching ? (
         <TableSkeleton columns={4} />
@@ -372,6 +505,21 @@ export function PersonalDataPage() {
                 </DataTable>
               )}
             </>
+          )}
+          {isOwner && searchCompleted && !hasErasable && !erase.data && (
+            <PersonalDataEraseSection
+              mode="anyway"
+              value={value}
+              confirming={confirming}
+              onConfirmChange={setConfirming}
+              convLoading={convLoading}
+              convFailed={convFailed}
+              linkedConversationsCount={linkedConversationsCount}
+              isPending={erase.isPending}
+              error={erase.error}
+              onResetError={() => erase.reset()}
+              onEraseNow={eraseNow}
+            />
           )}
         </>
       )}

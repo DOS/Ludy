@@ -12,6 +12,7 @@ export interface StoredSession {
   orgSlug: string;
   expiresAt: string;
   scopes?: string[];
+  userId?: string;
 }
 
 export interface SecretBox {
@@ -44,7 +45,9 @@ function isStored(value: unknown): value is StoredSession {
   if (!['ludyUrl', 'token', 'tokenId', 'orgId', 'orgSlug', 'expiresAt'].every((key) => typeof v[key] === 'string' && (v[key] as string).length > 0)) {
     return false;
   }
-  return v.scopes === undefined || (Array.isArray(v.scopes) && v.scopes.every((s) => typeof s === 'string'));
+  const scopesOk = v.scopes === undefined || (Array.isArray(v.scopes) && v.scopes.every((s) => typeof s === 'string'));
+  const userOk = v.userId === undefined || typeof v.userId === 'string';
+  return scopesOk && userOk;
 }
 
 export function createSessionStore(options: { file: string; box: SecretBox; io: FileIO }): SessionStore {

@@ -33,6 +33,9 @@ function fakeS3(
   options: {
     versionId?: string;
     shortBy?: number;
+    shortAfterCopy?: boolean;
+    lastModified?: Date;
+    copyVersionId?: string;
     store?: ConstructorParameters<typeof S3BlobStore>[2];
     omitPartChecksum?: boolean;
     omitCopyChecksum?: boolean;
@@ -104,8 +107,18 @@ function fakeS3(
             ETag: '"overwritten"',
           };
         }
-        const length = !key.startsWith('staging/') && options.postCopyLandedLength !== undefined && copies.length > 0 ? options.postCopyLandedLength : entry.bytes.length;
-        return { ContentLength: length, VersionId: entry.versionId, ETag: entry.etag };
+        const shorted = options.shortAfterCopy && copies.length > 0 && key.startsWith('org/');
+        const length = !key.startsWith('staging/') && options.postCopyLandedLength !== undefined && copies.length > 0
+          ? options.postCopyLandedLength
+          : shorted
+            ? entry.bytes.length - 1
+            : entry.bytes.length;
+        return {
+          ContentLength: length,
+          VersionId: entry.versionId,
+          ETag: entry.etag,
+          ...(options.lastModified ? { LastModified: options.lastModified } : {}),
+        };
       }
       if (command instanceof CopyObjectCommand) {
         copies.push(command.input);
@@ -122,7 +135,7 @@ function fakeS3(
           throw s3Error('PreconditionFailed', 412);
         }
         const destBytes = options.tamperCopyBytes ? Buffer.from(options.tamperCopyBytes) : Buffer.from(source.bytes);
-        const destVersion = options.copiedVersionId ?? options.versionId ?? 'v1';
+        const destVersion = options.copiedVersionId ?? options.copyVersionId ?? options.versionId ?? 'v1';
         objects.set(command.input.Key!, { bytes: destBytes, versionId: destVersion, etag: '"dest-etag"' });
         const checksum =
           options.copyChecksum ??
@@ -311,6 +324,48 @@ describe('S3BlobStore streamed write', () => {
 
   it('refuses a directory that is not an org directory', async () => {
     await expect(fakeS3().store.beginStagedWrite('staging')).rejects.toThrow(/invalid storage directory/);
+  });
+
+  it('refreshes stale (>= 3h) org/ objects during staged commit dedupe and returns the new version without deleting on mismatch (#5009)', async () => {
+    const now = new Date('2026-12-01T10:00:00Z');
+    const staleDate = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+    const { store, objects, copies } = fakeS3({
+      versionId: 'v-old',
+      copyVersionId: 'v-fresh',
+      lastModified: staleDate,
+      store: { now: () => now },
+    });
+    const bytes = randomBytes(128);
+    const key = fileKey(orgId, sha256Hex(bytes));
+    objects.set(key, bytes);
+
+    const write = await store.beginStagedWrite(directory);
+    await write.write(bytes);
+    const committed = await write.commit(place, 'application/pdf');
+    expect(committed).toEqual({
+      key,
+      generation: 's3:v-fresh',
+      sha256: sha256Hex(bytes),
+      size: bytes.length,
+      created: false,
+    });
+    expect(copies).toHaveLength(1);
+    expect([...objects.keys()]).toEqual([key]);
+
+    // When a stale dedupe refresh copy lands with a mismatched ContentLength, the existing live blob is NOT deleted.
+    const mismatch = fakeS3({
+      versionId: 'v-old',
+      copyVersionId: 'v-fresh',
+      lastModified: staleDate,
+      shortAfterCopy: true,
+      store: { now: () => now },
+    });
+    mismatch.objects.set(key, bytes);
+    const write2 = await mismatch.store.beginStagedWrite(directory);
+    await write2.write(bytes);
+    await expect(write2.commit(place, 'application/pdf')).rejects.toThrow(/stored blob has/);
+    expect(mismatch.sent.filter((c) => c === 'DeleteObjectCommand')).toHaveLength(1);
+    expect(mismatch.objects.get(key)?.equals(bytes)).toBe(true);
   });
 
   it('pins CopyObject source (versionId and CopySourceIfMatch), requests SHA256 checksum, and pins post-copy HEAD (#2843 N2)', async () => {

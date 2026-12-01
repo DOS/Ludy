@@ -54,10 +54,15 @@ describe('approvals money formatting without JS float conversion', () => {
     expect(formatMoney('99.1234', 'EUR', 'en')).toBe('99.1234 EUR');
   });
 
-  it('handles empty or non-decimal values safely', () => {
+  it('handles empty, tiny negative truncation, or non-decimal values safely', () => {
     expect(formatMoney(null, 'VND', 'vi')).toBe('');
     expect(formatMoney('', 'VND', 'vi')).toBe('');
     expect(formatMoney('-0.00', 'VND', 'vi')).toBe('0 ₫');
+    expect(formatMoney('-0.00000000001', null, 'en')).toBe('0');
+    expect(formatMoney('-0.00000000001', 'VND', 'vi')).toBe('0 ₫');
+    expect(formatMoney('-0.00000000001', 'USD', 'en')).toBe('0 USD');
+    expect(formatMoney('-0.0000000001', null, 'en')).toBe('-0.0000000001');
+    expect(formatMoney('-1.00000000001', null, 'en')).toBe('-1');
     expect(formatMoney('0.00005', null, 'vi')).toBe('0,00005');
     expect(formatMoney('0.00005', null, 'en')).toBe('0.00005');
     expect(formatMoney('N/A', 'VND', 'vi')).toBe('N/A');

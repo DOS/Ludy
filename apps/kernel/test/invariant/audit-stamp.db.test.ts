@@ -29,7 +29,7 @@ interface Row {
 }
 
 suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => {
-  const dbName = `crove_test_audit_stamp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_audit_stamp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -54,7 +54,7 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
     const owner = await person('owner');
     const member = await person('member');
     const { orgId } = await createOrg(runtime, asUser(owner), `Stamp ${randomUUID().slice(0, 6)}`);
-    await withClient(adminUrl, (c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]));
+    await withClient(adminUrl, (c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]));
     return { orgId, owner, member };
   }
 
@@ -71,7 +71,7 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
       try {
         if (enter) await c.query(enter.sql, enter.params);
         await c.query(
-          `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, occurred_at)
+          `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, occurred_at)
            VALUES ($1, $2, $3, 'kernel.org.set_tax_code', $4, 'ok', repeat('0', 64), now() - interval '1 year')`,
           [orgId, claim.actorType, claim.actorId, command],
         );
@@ -86,14 +86,14 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
       async (c) =>
         (
           await c.query<Row>(
-            `SELECT actor_type, actor_id, occurred_at > now() - interval '1 hour' AS recent FROM crove_kernel.audit_event WHERE org_id = $1 AND command_id = $2`,
+            `SELECT actor_type, actor_id, occurred_at > now() - interval '1 hour' AS recent FROM ludy_kernel.audit_event WHERE org_id = $1 AND command_id = $2`,
             [orgId, command],
           )
         ).rows[0],
     );
   }
-  const userContext = (userId: string, orgId: string) => ({ sql: 'SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', params: [orgId, contextToken(userId, orgId)] });
-  const systemContext = (orgId: string) => ({ sql: 'SELECT crove_kernel.enter_system_context($1::uuid)', params: [orgId] });
+  const userContext = (userId: string, orgId: string) => ({ sql: 'SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', params: [orgId, contextToken(userId, orgId)] });
+  const systemContext = (orgId: string) => ({ sql: 'SELECT ludy_kernel.enter_system_context($1::uuid)', params: [orgId] });
 
   beforeAll(async () => {
     await withClient(ADMIN as string, (c) => c.query(`CREATE DATABASE ${dbName}`));
@@ -102,15 +102,15 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
@@ -161,7 +161,7 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
         await c.query('BEGIN');
         await c.query(enter.sql, enter.params);
         await c.query(
-          `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+          `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
            VALUES ($1, 'system', NULL, 'kernel.org.set_tax_code', $2, 'ok', repeat('0', 64), $3::jsonb)`,
           [o.orgId, command, detail === null ? null : JSON.stringify(detail)],
         );
@@ -172,7 +172,7 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
       return withClient(
         adminUrl,
         async (a) =>
-          (await a.query<{ detail: Record<string, unknown> | null }>('SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command_id = $2', [o.orgId, command]))
+          (await a.query<{ detail: Record<string, unknown> | null }>('SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command_id = $2', [o.orgId, command]))
             .rows[0]?.detail,
       );
     };
@@ -192,7 +192,7 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
     const rows = await withClient(adminUrl, async (c) =>
       (
         await c.query<{ actor_type: string; actor_id: string; recent: boolean }>(
-          `SELECT actor_type, actor_id, occurred_at > now() - interval '1 hour' AS recent FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.org.set_tax_code'`,
+          `SELECT actor_type, actor_id, occurred_at > now() - interval '1 hour' AS recent FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.org.set_tax_code'`,
           [o.orgId],
         )
       ).rows,
@@ -203,13 +203,13 @@ suite('audit rows stamped from the sealed context on PostgreSQL (#1482)', () => 
       withClient(appUrl, async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.member, o.orgId)]);
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.member, o.orgId)]);
           await c.query(
-            `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+            `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
              VALUES ($1, 'user', $2, 'kernel.org.set_tax_code', gen_random_uuid(), 'ok', repeat('0', 64), $3::jsonb)`,
             [o.orgId, o.owner, JSON.stringify({ taxCode: '0398765432' })],
           );
-          await c.query("UPDATE crove_kernel.tenant SET tax_code = '0398765432' WHERE org_id = $1", [o.orgId]);
+          await c.query("UPDATE ludy_kernel.tenant SET tax_code = '0398765432' WHERE org_id = $1", [o.orgId]);
           await c.query('COMMIT');
         } catch (error) {
           await c.query('ROLLBACK').catch(() => {});

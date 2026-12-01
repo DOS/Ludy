@@ -298,7 +298,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             const outcome = await readBackBusinessConnection(deps, deps.businessLookup, lookups, target, parsed.businessConnectionId);
             if (outcome !== 'known' && outcome !== 'limited') log(`a telegram business connection read back: ${outcome}`);
           }
-          const done = await deps.runtime.execute<{ stored: number }>(
+          const done = await deps.runtime.execute<{ stored: number; deferred?: number }>(
             'kernel.conversation.ingest',
             {
               connectionId: target.connectionId,
@@ -309,6 +309,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             { actor: SYSTEM, orgId: target.orgId },
           );
           out.stored += done.stored;
+          // A failed status that arrived before its reply's id was recorded (#3148): the notice stays for its next lease, when the id is stored.
+          if ((done.deferred ?? 0) > 0) failed = true;
         } catch (error) {
           // The notice's own fault is logged by its code only; a transient one leaves the notice to its lease.
           if (isPermanent(error)) log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);

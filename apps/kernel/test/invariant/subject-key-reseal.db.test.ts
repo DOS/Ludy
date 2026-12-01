@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The reseal pass for subject keys (#2643, ADR-0017 section 7) keeps its security properties on a real PostgreSQL 17: its three definers execute for the worker login alone (SECURITY
-// DEFINER, search_path = pg_catalog, pg_temp, nothing for PUBLIC or any other role), no login role holds a privilege on crove_kernel.subject_key itself, the write is the system's in the
+// DEFINER, search_path = pg_catalog, pg_temp, nothing for PUBLIC or any other role), no login role holds a privilege on ludy_kernel.subject_key itself, the write is the system's in the
 // system context of one org (a user, the API login and a call outside a context are refused), and it is a compare and swap on the key id and the bytes the worker read, in that org only,
 // so a stale read, another org's id or a key already resealed changes nothing and a write under the key a row already has is refused.
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
@@ -29,21 +29,21 @@ import {
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const PLACE = 'crove_hr.payroll_employee.national_id_sealed';
+const PLACE = 'ludy_hr.payroll_employee.national_id_sealed';
 const STACK_ROLES = [
-  'crove_app',
-  'crove_worker',
-  'crove_tenant',
-  'crove_prober',
-  'crove_reporter',
-  'crove_auth_reader',
-  'crove_definer_tenant',
-  'crove_definer_einvoice',
+  'ludy_app',
+  'ludy_worker',
+  'ludy_tenant',
+  'ludy_prober',
+  'ludy_reporter',
+  'ludy_auth_reader',
+  'ludy_definer_tenant',
+  'ludy_definer_einvoice',
 ] as const;
 const DEFINERS = ['subject_key_reseal_due(text,text[],integer,uuid,uuid)', 'subject_key_key_counts()', 'subject_key_reseal(uuid,text,bytea,text,bytea)'] as const;
 
 suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)', () => {
-  const dbName = `crove_test_reseal_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_reseal_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -81,9 +81,9 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
     const { orgId } = await createOrg(appRt, asUser(person), `Reseal ${randomUUID().slice(0, 6)}`);
     const ref = `employee:${randomUUID()}`;
     await appRt.execute('t2643i.seal', { ref, value: 'a plain phrase' }, { actor: asUser(person), orgId, idempotencyKey: randomUUID() });
-    const row = await withAdmin(async (c) => (await c.query<{ id: string; key_id: string; wrapped_key: Buffer }>('SELECT id, key_id, wrapped_key FROM crove_kernel.subject_key WHERE org_id = $1 AND ref = $2', [orgId, ref])).rows[0]);
+    const row = await withAdmin(async (c) => (await c.query<{ id: string; key_id: string; wrapped_key: Buffer }>('SELECT id, key_id, wrapped_key FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2', [orgId, ref])).rows[0]);
     if (!row) throw new Error('no subject key');
-    const rowNow = async () => (await withAdmin((c) => c.query<{ key_id: string; wrapped_key: Buffer }>('SELECT key_id, wrapped_key FROM crove_kernel.subject_key WHERE org_id = $1 AND id = $2', [orgId, row.id]))).rows[0];
+    const rowNow = async () => (await withAdmin((c) => c.query<{ key_id: string; wrapped_key: Buffer }>('SELECT key_id, wrapped_key FROM ludy_kernel.subject_key WHERE org_id = $1 AND id = $2', [orgId, row.id]))).rows[0];
     const next = vaultOf(rootNew, rootOld).rewrap(orgId, row.id, row.key_id, row.wrapped_key);
     const item = { id: row.id, fromKeyId: row.key_id, fromWrapped: row.wrapped_key.toString('base64'), keyId: next.keyId, wrapped: next.wrapped.toString('base64') };
     return { orgId, person, row, rowNow, item };
@@ -101,15 +101,15 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
-    pool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 3 }, dbIds);
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 3 }, dbIds);
     appRt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, subjectVault: vaultOf(rootOld) }).register({ commands: [...kernelCommands, SEAL], queries: kernelQueries({ inboundDomain: null }) });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   }, 120_000);
@@ -127,9 +127,9 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
   it('executes the three definers for the worker login alone across all non-system roles and PUBLIC, as SECURITY DEFINER with a pinned search_path, and gives no role the table', async () => {
     await withAdmin(async (c) => {
       const expectedStackRoles = STACK_ROLES.map((r) => (dbIds ? dbIds.roleName(r) : r));
-      const expectedWorkerRole = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
-      const kernelSchema = dbIds ? dbIds.schema('kernel') : 'crove_kernel';
-      const subjectKeyTable = dbIds ? dbIds.table('crove_kernel.subject_key') : 'crove_kernel.subject_key';
+      const expectedWorkerRole = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+      const kernelSchema = dbIds ? dbIds.schema('kernel') : 'ludy_kernel';
+      const subjectKeyTable = dbIds ? dbIds.table('ludy_kernel.subject_key') : 'ludy_kernel.subject_key';
 
       const rows = (
         await rawQuery<{ sig: string; secdef: boolean; config: string[] | null; public_execute: boolean }>(
@@ -154,7 +154,7 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
         expect(row.config, sig).toEqual(['search_path=pg_catalog, pg_temp']);
         expect(row.public_execute, sig).toBe(false);
 
-        const execAudit = await auditRoleFunctionExecute(c, dbIds, `crove_kernel.${sig}`, ['crove_worker'], 'non_system');
+        const execAudit = await auditRoleFunctionExecute(c, dbIds, `ludy_kernel.${sig}`, ['crove_worker'], 'non_system');
         expect(execAudit.rows.length, sig).toBeGreaterThan(0);
         const auditedExecRoles = new Set(execAudit.rows.map((r) => r.rolname));
         for (const role of expectedStackRoles) {
@@ -193,7 +193,7 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
       const tablePrivs = await auditRoleTablePrivileges(
         c,
         dbIds,
-        'crove_kernel.subject_key',
+        'ludy_kernel.subject_key',
         ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'],
         'non_system',
       );
@@ -254,8 +254,8 @@ suite('the reseal pass for subject keys keeps its guards on PostgreSQL (#2643)',
   it('refuses the write to the API login, to a call outside a context, and to a user running the command', async () => {
     const o = await org();
     const args = [o.row.id, o.row.key_id, o.row.wrapped_key, o.item.keyId, Buffer.from(o.item.wrapped, 'base64')];
-    await expect(pool.query('SELECT crove_kernel.subject_key_reseal($1::uuid, $2, $3, $4, $5)', args)).rejects.toMatchObject({ code: '42501' });
-    await expect(workerPool.query('SELECT crove_kernel.subject_key_reseal($1::uuid, $2, $3, $4, $5)', args)).rejects.toMatchObject({ message: 'SUBJECT_KEY_SYSTEM_CONTEXT' });
+    await expect(pool.query('SELECT ludy_kernel.subject_key_reseal($1::uuid, $2, $3, $4, $5)', args)).rejects.toMatchObject({ code: '42501' });
+    await expect(workerPool.query('SELECT ludy_kernel.subject_key_reseal($1::uuid, $2, $3, $4, $5)', args)).rejects.toMatchObject({ message: 'SUBJECT_KEY_SYSTEM_CONTEXT' });
     await expect(appRt.execute('kernel.subject_key.reseal', { items: [o.item] }, { actor: asUser(o.person), orgId: o.orgId, idempotencyKey: randomUUID() })).rejects.toThrow();
     expect((await o.rowNow())?.key_id).toBe(o.row.key_id);
   });

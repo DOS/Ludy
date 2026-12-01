@@ -26,7 +26,7 @@ const CANARY = 'salary canary phrase';
 const SYSTEM = { type: 'system' as const, component: 't2639-worker' };
 
 suite('sensitive queries on PostgreSQL (#2639)', () => {
-  const dbName = `crove_test_sensitive_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sensitive_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -53,7 +53,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
   }
 
   const committedRows = (orgId: string, name: string) =>
-    withAdmin(async (c) => Number((await c.query<{ n: string }>('SELECT count(*) AS n FROM crove_kernel.audit_event WHERE org_id = $1 AND command = $2', [orgId, name])).rows[0]?.n));
+    withAdmin(async (c) => Number((await c.query<{ n: string }>('SELECT count(*) AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2', [orgId, name])).rows[0]?.n));
 
   // Records that the handler ran and how many rows of its own audit were committed when it started.
   async function observe(name: string, input: unknown): Promise<void> {
@@ -126,7 +126,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     const member = await person('member');
     const outsider = await person('outsider');
     const { orgId } = await createOrg(rt, user(owner), `Sensitive ${randomUUID().slice(0, 6)}`);
-    await withAdmin((c) => c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]));
+    await withAdmin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]));
     return { orgId, owner, member, outsider };
   }
 
@@ -153,9 +153,9 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
     pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
@@ -164,7 +164,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32) }).register({ commands: [...commands, NESTED_COMMAND], queries });
     keylessRt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: [...commands, NESTED_COMMAND], queries });
     // The system and agent contexts are entered by the worker's login role only.
-    url.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
     workerPool = createDbPool({ connectionString: url.toString(), max: 2 }, dbIds);
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({ commands: [...commands, NESTED_COMMAND], queries });
@@ -190,7 +190,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
       async (c) =>
         (
           await c.query<{ actor_type: string; actor_id: string; outcome: string; detail: Record<string, unknown>; input_sha256: string; target_type: string | null; target_id: string | null }>(
-            "SELECT actor_type, actor_id, outcome, detail, input_sha256, target_type, target_id FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 't2639.owner_read'",
+            "SELECT actor_type, actor_id, outcome, detail, input_sha256, target_type, target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 't2639.owner_read'",
             [o.orgId],
           )
         ).rows,
@@ -227,7 +227,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
   it('notes a refusal of an established member in security_event (the query and the code only), once, and writes no audit row', async () => {
     const o = await org();
     const events = (caller: string) =>
-      withAdmin(async (c) => (await c.query<{ command: string; code: string; target_org: string; refusals: string }>('SELECT command, code, target_org, refusals FROM crove_kernel.security_event WHERE caller = $1', [caller])).rows);
+      withAdmin(async (c) => (await c.query<{ command: string; code: string; target_org: string; refusals: string }>('SELECT command, code, target_org, refusals FROM ludy_kernel.security_event WHERE caller = $1', [caller])).rows);
     await expect(rt.query('t2639.gated', { orgId: o.orgId, note: CANARY }, { actor: user(o.member), orgId: o.orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     const rows = await events(`user:${o.member}`);
     expect(rows).toEqual([{ command: 't2639.gated', code: 'FORBIDDEN', target_org: o.orgId, refusals: '1' }]);
@@ -238,7 +238,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
   it('stores no hash, not a plain one, when no audit key is configured', async () => {
     const o = await org();
     await keylessRt.query('t2639.owner_read', { orgId: o.orgId, note: 'low entropy' }, { actor: user(o.owner), orgId: o.orgId });
-    const rows = await withAdmin(async (c) => (await c.query<{ input_sha256: string }>("SELECT input_sha256 FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 't2639.owner_read'", [o.orgId])).rows);
+    const rows = await withAdmin(async (c) => (await c.query<{ input_sha256: string }>("SELECT input_sha256 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 't2639.owner_read'", [o.orgId])).rows);
     expect(rows).toEqual([{ input_sha256: 'none' }]);
   });
 
@@ -250,7 +250,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     expect(ranCount(o.orgId, 't2639.owner_read')).toBe(0);
     expect(await committedRows(o.orgId, 't2639.owner_read')).toBe(0);
     // The agent's refusal is a security event of its caller; the system's is not noted (system actors never are).
-    const noted = await withAdmin(async (c) => (await c.query<{ code: string }>('SELECT code FROM crove_kernel.security_event WHERE caller = $1 AND command = $2', [`agent:${agent.agentId}`, 't2639.owner_read'])).rows);
+    const noted = await withAdmin(async (c) => (await c.query<{ code: string }>('SELECT code FROM ludy_kernel.security_event WHERE caller = $1 AND command = $2', [`agent:${agent.agentId}`, 't2639.owner_read'])).rows);
     expect(noted).toEqual([{ code: 'FORBIDDEN' }]);
   });
 
@@ -259,14 +259,14 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     await withAdmin((c) =>
       c.query(`
         CREATE FUNCTION public.t2639_refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit refused' USING ERRCODE = '55000'; END $$;
-        CREATE TRIGGER t2639_refuse BEFORE INSERT ON crove_kernel.audit_event FOR EACH ROW WHEN (NEW.command = 't2639.owner_read') EXECUTE FUNCTION public.t2639_refuse_audit();`),
+        CREATE TRIGGER t2639_refuse BEFORE INSERT ON ludy_kernel.audit_event FOR EACH ROW WHEN (NEW.command = 't2639.owner_read') EXECUTE FUNCTION public.t2639_refuse_audit();`),
     );
     try {
       await expect(rt.query('t2639.owner_read', { orgId: o.orgId }, { actor: user(o.owner), orgId: o.orgId })).rejects.toBeInstanceOf(DomainError);
       expect(ranCount(o.orgId, 't2639.owner_read')).toBe(0);
       expect(await committedRows(o.orgId, 't2639.owner_read')).toBe(0);
     } finally {
-      await withAdmin((c) => c.query('DROP TRIGGER t2639_refuse ON crove_kernel.audit_event; DROP FUNCTION public.t2639_refuse_audit()'));
+      await withAdmin((c) => c.query('DROP TRIGGER t2639_refuse ON ludy_kernel.audit_event; DROP FUNCTION public.t2639_refuse_audit()'));
     }
   });
 
@@ -301,7 +301,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     expect(await committedRows(o.orgId, 't2639.plain')).toBe(0);
     await rt.query('t2639.owner_read', { orgId: o.orgId, note: CANARY }, { actor: user(o.owner), orgId: o.orgId });
     const text = await withAdmin(async (c) =>
-      (await c.query<{ row: string }>("SELECT audit_event::text AS row FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 't2639.owner_read'", [o.orgId])).rows.map((r) => r.row).join('\n'),
+      (await c.query<{ row: string }>("SELECT audit_event::text AS row FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 't2639.owner_read'", [o.orgId])).rows.map((r) => r.row).join('\n'),
     );
     expect(text).not.toContain(CANARY);
   });
@@ -315,7 +315,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
   it('leaves the pre-membership security event of a caller who is no member as it was: one row, once', async () => {
     const o = await org();
     await expect(rt.query('t2639.gated', { orgId: o.orgId }, { actor: user(o.outsider), orgId: o.orgId })).rejects.toBeInstanceOf(DomainError);
-    const rows = await withAdmin(async (c) => (await c.query<{ command: string; code: string; target_org: string; refusals: string }>('SELECT command, code, target_org, refusals FROM crove_kernel.security_event WHERE caller = $1', [`user:${o.outsider}`])).rows);
+    const rows = await withAdmin(async (c) => (await c.query<{ command: string; code: string; target_org: string; refusals: string }>('SELECT command, code, target_org, refusals FROM ludy_kernel.security_event WHERE caller = $1', [`user:${o.outsider}`])).rows);
     expect(rows).toEqual([{ command: 't2639.gated', code: 'NOT_A_MEMBER', target_org: o.orgId, refusals: '1' }]);
   });
 
@@ -336,7 +336,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     } finally {
       await single.end();
     }
-    const noted = await withAdmin(async (c) => (await c.query<{ code: string }>('SELECT code FROM crove_kernel.security_event WHERE caller = $1 AND command = $2', [`user:${o.member}`, 't2639.gated'])).rows);
+    const noted = await withAdmin(async (c) => (await c.query<{ code: string }>('SELECT code FROM ludy_kernel.security_event WHERE caller = $1 AND command = $2', [`user:${o.member}`, 't2639.gated'])).rows);
     expect(noted).toEqual([{ code: 'FORBIDDEN' }]);
   });
 

@@ -2,7 +2,7 @@
 // The model only structures what is printed on the document; every number is re-checked
 // deterministically by @ludy/l10n-vn before anything reaches the Inbox. Output is always tainted.
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { generateText, Output } from 'ai';
+import { generateText, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import { bankAccountRuns, normalizeNumber, normalizeSeries, type ParsedInvoice } from '@ludy/l10n-vn';
 import { stripStealthControls } from './injection-guards.ts';
@@ -15,6 +15,8 @@ export * from './ads-campaign.ts';
 export * from './conversation.ts';
 export * from './errors.ts';
 export * from './eval.ts';
+export * from './external-agent-http.ts';
+export * from './external-agent-port.ts';
 export * from './inbox.ts';
 export * from './reminder.ts';
 export * from './followup.ts';
@@ -177,7 +179,7 @@ export class AiNotConfiguredError extends Error {}
 
 // The chat model for a deployment's endpoint. The extractor and the conformance suite both use it, so the suite
 // checks the exact client configuration production runs.
-export function chatModel(config: AiConfig) {
+export function chatModel(config: AiConfig): LanguageModel {
   const provider = createOpenAICompatible({
     name: 'ludy-ai',
     baseURL: config.baseURL,

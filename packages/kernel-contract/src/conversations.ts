@@ -200,6 +200,8 @@ export const zConversationIngested = z.strictObject({
   stored: z.number().int().min(0),
   duplicates: z.number().int().min(0),
   ignored: z.number().int().min(0),
+  // A WhatsApp failed status that came before its reply's platform id was recorded (#3148): the worker keeps the notice and reads it again.
+  deferred: z.number().int().min(0).optional(),
   // Email images whose bytes the worker still has to write (#2758): the reserved rows of the mail's message, new or left by a worker that died.
   images: z.array(z.strictObject({ attachmentId: zId, storageKey: z.string().min(1).max(200) })).optional(),
 });
@@ -362,14 +364,22 @@ export function fillNamePlaceholder(text: string, name: string | null | undefine
     .trim();
 }
 
-// Another thread of the same customer, as the contact panel lists it: what it is and where it stands, no text.
+// Another thread of the same customer, as the contact panel lists it: what it is and where it stands.
 export const CONVERSATION_OTHERS_MAX = 10;
+// How much of another thread's last message the contact panel shows to tell the threads apart (#3722, Engage audit IN-13).
+export const CONVERSATION_OTHER_PREVIEW_CHARS = 40;
 export const zConversationOther = z.strictObject({
   id: zId,
   kind: zConversationKind,
   status: zConversationStatus,
   channel: z.strictObject({ connectionId: zId, provider: z.string(), displayName: z.string() }),
   lastMessageAt: z.iso.datetime({ offset: true }).nullable(),
+  // What tells the threads apart in the Inbox's contact panel (#3722): an email thread's subject, the first CONVERSATION_OTHER_PREVIEW_CHARS characters of
+  // the last message (the list's preview rule, as the reader's own row-level security shows it), and whether the reader has not read it. Only
+  // kernel.conversation.get fills them; the CRM's lists of a contact's threads carry no text and leave them out.
+  subject: z.string().nullable().optional(),
+  preview: z.string().max(CONVERSATION_OTHER_PREVIEW_CHARS).optional(),
+  unread: z.boolean().optional(),
 });
 export type ConversationOther = z.infer<typeof zConversationOther>;
 

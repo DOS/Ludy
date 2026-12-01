@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What a SECURITY DEFINER function of crove_meetings may return (the rule of meetings-readers.db.test.ts, issue #2575, ADR-0047): metadata scalars only, never meeting text, with ONE narrow and
+// What a SECURITY DEFINER function of ludy_meetings may return (the rule of meetings-readers.db.test.ts, issue #2575, ADR-0047): metadata scalars only, never meeting text, with ONE narrow and
 // locked exception decided by the owner on 2026-11-15 in the Meetings PO's chat (meetings integrations A6, issue #3164, the member's minutes webhook), extended by exactly one function the same day
 // for B4 (issue #3168, minutes posted to Slack and Teams), by one more for #3499 (the term list of names sent with the audio, ADR-0047 point 5 as amended 2026-11-16;
 // owner decision of 2026-11-17 in the Meetings PO session: asked "add a sixth exception to the meetings definer-return rule: one text column `term`, worker login only, behind the audio gate, in two steps", the owner answered "1."),
@@ -8,7 +8,7 @@
 // eight named functions may return named columns of named types, because the delivery job must read the address, the sealed secrets and the stored body of what it sends, the tables are definer-only, the transcription run must read the names it
 // sends behind the audio door, and the recorder's text features must read the org glossary while members cannot read the glossary table directly, and the public minutes page must read the published minutes of one linked meeting for a reader who is no member. The exception is exact:
 // a function name, a column name and a column type, each pinned, and the roles that may execute the function are pinned with it (HOOK_DEFINER_EXECUTORS, asserted by the database test).
-// Anything else in crove_meetings that returns text, jsonb or an array of text still fails. Kept in this directory so the suite stays self-contained.
+// Anything else in ludy_meetings that returns text, jsonb or an array of text still fails. Kept in this directory so the suite stays self-contained.
 
 const ALLOWED_SCALARS = new Set(['void', 'uuid', 'boolean', 'integer', 'bigint', 'smallint', 'timestamp with time zone', 'date', 'bytea']);
 
@@ -29,16 +29,16 @@ export const HOOK_DEFINER_TEXT: Readonly<Record<string, Readonly<Record<string, 
   minutes_link_view: { page: 'jsonb' },
 };
 
-// The roles that may execute each of the eight, and nobody else (PUBLIC, crove_tenant, crove_definer_tenant and the login role of the other side get nothing). The function's owner is not a grantee.
+// The roles that may execute each of the eight, and nobody else (PUBLIC, ludy_tenant, ludy_definer_tenant and the login role of the other side get nothing). The function's owner is not a grantee.
 export const HOOK_DEFINER_EXECUTORS: Readonly<Record<string, readonly string[]>> = {
-  hook_get: ['crove_app'],
-  hook_for_publish: ['crove_app'],
-  hook_delivery_get: ['crove_worker'],
-  hook_target: ['crove_worker'],
-  chat_post_get: ['crove_worker'],
-  terms_for_member_vy: ['crove_worker'],
-  glossary_for_recorder: ['crove_app'],
-  minutes_link_view: ['crove_app'],
+  hook_get: ['ludy_app'],
+  hook_for_publish: ['ludy_app'],
+  hook_delivery_get: ['ludy_worker'],
+  hook_target: ['ludy_worker'],
+  chat_post_get: ['ludy_worker'],
+  terms_for_member_vy: ['ludy_worker'],
+  glossary_for_recorder: ['ludy_app'],
+  minutes_link_view: ['ludy_app'],
 };
 
 // The only two functions that may return a column named `body`, whatever its type.

@@ -35,6 +35,7 @@ export async function suggestBankLineAccount(
 ): Promise<BankAccountSuggestion> {
   const answer = (state: BankAccountSuggestion['ai'], suggestion: BankAccountSuggestion['suggestion'] = null): BankAccountSuggestion => ({ ai: state, suggestion });
   if (!read.eligible || read.options.length === 0) return answer('none');
+  if (read.learned) return answer('none', { account: read.learned.code, name: read.learned.name, source: 'learned' });
   if (read.keyword) return answer('none', { account: read.keyword.code, name: read.keyword.name, source: 'keyword' });
   if (!ai.reader) return answer('off');
   const told: BankLineAccountFacts = { direction: read.direction, description: read.description, options: read.options };

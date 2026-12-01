@@ -8,17 +8,23 @@
 // CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 //
 // The contract the feature PR must meet, as these cases read it:
-//   crove_kernel.enter_member_vy_context(org, agent, run)  worker login only; refuses (42501) an org that is not active, an
+//   ludy_kernel.enter_member_vy_context(org, agent, run)  worker login only; refuses (42501) an org that is not active, an
 //     agent that is not a member's Vy or not active, a run that is not live, a member who is removed, disabled, demoted without a
 //     grant or denied vy.use (MEMBER_NOT_ACTIVE), an org, module or agent kill switch and the global ai switch (KILL_SWITCH_ON), a
 //     spent hard-stop budget (BUDGET_EXHAUSTED); takes FOR SHARE on the member's tenant_member row. The seal is an agent context:
 //     actor 'agent', user NULL, the member's role and entity scope as enter_user_context seals them, max_risk R0 or R1, kind
 //     'member_vy', member, no position.
-//   crove_kernel.member_vy_table(table_name text, mode text)  the catalog, 'schema.table' and 'read' or 'write'; a subset of
+//   ludy_kernel.member_vy_table(table_name text, mode text)  the catalog, 'schema.table' and 'read' or 'write'; a subset of
 //     CATALOG below; the policies that read ctx_acting_user_id are exactly its tables, and a write-covering one sits on a
 //     'write' table only. No login can write the catalog.
 //   Writes: only the catalog's 'write' tables (a result, the run) and the narrow audit rows (ids, enums and numbers only);
 //     no memory, note, task, task comment, proposal, activity, notification or any other guarded table.
+//   Catalog static-analysis scope boundaries (scanPolicyContextReads, issue #4602):
+//     The policy/view/function taint scanner covers regular functions and procedures (pg_proc.prokind IN ('f', 'p')),
+//     direct pg_depend edges from policies and views (pg_policy / pg_rewrite), and parenthesized calls (fnCallRe) for
+//     function-to-function taint propagation. By design, it does not trace: (1) custom aggregates (prokind = 'a') backed
+//     by a tainted SFUNC, (2) custom operators via pg_operator.oprcode, or (3) 2-hop postfix composite calls
+//     (e.g. SELECT r.tainted_fn without parentheses inside a wrapper function); such migration objects require code review.
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -50,48 +56,48 @@ const SYSTEM = { type: "system" as const, component: "kernel.agent" };
 const suite = ADMIN ? describe : describe.skip;
 // The functions that write the sealed context, and so the only ways into any context. ctx_write is the writer itself.
 const CTX_WRITERS = [
-  "crove_kernel.ctx_write(jsonb)",
-  "crove_kernel.enter_agent_context(uuid,uuid,uuid)",
-  "crove_kernel.enter_context(uuid,uuid)",
-  "crove_kernel.enter_system_context(uuid)",
+  "ludy_kernel.ctx_write(jsonb)",
+  "ludy_kernel.enter_agent_context(uuid,uuid,uuid)",
+  "ludy_kernel.enter_context(uuid,uuid)",
+  "ludy_kernel.enter_system_context(uuid)",
 ];
-const MEMBER_ENTRY = "crove_kernel.enter_member_vy_context(uuid,uuid,uuid)";
+const MEMBER_ENTRY = "ludy_kernel.enter_member_vy_context(uuid,uuid,uuid)";
 // Policies that read ctx_acting_user_id, as (table, policy, command, permissive).
 const CORE_POLICIES: ReadonlyArray<readonly [string, string, string, boolean]> = [
-  ["crove_kernel.ai_run", "member_vy_read", "*", false],
-  ["crove_kernel.member_vy_memory", "member_read", "r", false],
-  ["crove_notes.note", "note_read", "r", false],
+  ["ludy_kernel.ai_run", "member_vy_read", "*", false],
+  ["ludy_kernel.member_vy_memory", "member_read", "r", false],
+  ["ludy_notes.note", "note_read", "r", false],
 ];
-const RESULT_LEGACY_POLICY = ["crove_kernel.member_vy_result", "member_only", "*", false] as const;
+const RESULT_LEGACY_POLICY = ["ludy_kernel.member_vy_result", "member_only", "*", false] as const;
 const RESULT_SPLIT_POLICIES: ReadonlyArray<readonly [string, string, string, boolean]> = [
-  ["crove_kernel.member_vy_result", "member_delete", "d", false],
-  ["crove_kernel.member_vy_result", "member_insert", "a", false],
-  ["crove_kernel.member_vy_result", "member_read", "r", false],
-  ["crove_kernel.member_vy_result", "member_update", "w", false],
+  ["ludy_kernel.member_vy_result", "member_delete", "d", false],
+  ["ludy_kernel.member_vy_result", "member_insert", "a", false],
+  ["ludy_kernel.member_vy_result", "member_read", "r", false],
+  ["ludy_kernel.member_vy_result", "member_update", "w", false],
 ];
 const OPT_IN_MEETINGS_CATALOG: Record<
   string,
   { readonly mode: "read"; readonly policy: readonly [string, string, string, boolean] }
 > = {
-  "crove_meetings.action_item": {
+  "ludy_meetings.action_item": {
     mode: "read",
-    policy: ["crove_meetings.action_item", "action_item_read", "r", false],
+    policy: ["ludy_meetings.action_item", "action_item_read", "r", false],
   },
-  "crove_meetings.calendar_agenda": {
+  "ludy_meetings.calendar_agenda": {
     mode: "read",
-    policy: ["crove_meetings.calendar_agenda", "calendar_agenda_read", "r", false],
+    policy: ["ludy_meetings.calendar_agenda", "calendar_agenda_read", "r", false],
   },
-  "crove_meetings.meeting": {
+  "ludy_meetings.meeting": {
     mode: "read",
-    policy: ["crove_meetings.meeting", "meeting_read", "r", false],
+    policy: ["ludy_meetings.meeting", "meeting_read", "r", false],
   },
-  "crove_meetings.meeting_link": {
+  "ludy_meetings.meeting_link": {
     mode: "read",
-    policy: ["crove_meetings.meeting_link", "meeting_link_read", "r", false],
+    policy: ["ludy_meetings.meeting_link", "meeting_link_read", "r", false],
   },
-  "crove_meetings.meeting_result": {
+  "ludy_meetings.meeting_result": {
     mode: "read",
-    policy: ["crove_meetings.meeting_result", "meeting_result_read", "r", false],
+    policy: ["ludy_meetings.meeting_result", "meeting_result_read", "r", false],
   },
 };
 // Five named restrictive read policies may read the sealed context once, to compare its kind with 'mcp_company' (#3731, #3858, #3771):
@@ -110,109 +116,134 @@ const OPT_IN_MEETINGS_CATALOG: Record<
 // mcp-engage-write.db.test.ts (ctx_mcp_member_id, conversation_access_mcp_member, ctx_mcp_engage_write) are excluded only on the exact
 // policies pinned to use them (calls from other policies, wrappers, or views are flagged).
 const COMPANY_READ_POLICIES = [
-  { t: "crove_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
-  { t: "crove_kernel.conversation_message", n: "conversation_message_scope_read", allowRoleList: false },
-  { t: "crove_meetings.action_item", n: "action_item_read", allowRoleList: false },
-  { t: "crove_meetings.meeting", n: "meeting_read", allowRoleList: true },
-  { t: "crove_meetings.meeting_result", n: "meeting_result_read", allowRoleList: false },
+  { t: "ludy_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
+  { t: "ludy_kernel.conversation_message", n: "conversation_message_scope_read", allowRoleList: false },
+  { t: "ludy_meetings.action_item", n: "action_item_read", allowRoleList: false },
+  { t: "ludy_meetings.meeting", n: "meeting_read", allowRoleList: true },
+  { t: "ludy_meetings.meeting_result", n: "meeting_result_read", allowRoleList: false },
 ] as const;
 const MCP_SEALED_CLOSED_POLICIES = [
-  { t: "crove_kernel.inbound_message", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
-  { t: "crove_kernel.mail_event", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
-  { t: "crove_kernel.mail_message", n: "mcp_sealed_closed", cmd: "r", perm: false, expectedCount: 1, allowConversationReply: true },
-  { t: "crove_kernel.mail_message", n: "mcp_sealed_closed_delete", cmd: "d", perm: false, expectedCount: 1, allowConversationReply: false },
-  { t: "crove_kernel.mail_message", n: "mcp_sealed_closed_insert", cmd: "a", perm: false, expectedCount: 1, allowConversationReply: false },
-  { t: "crove_kernel.mail_message", n: "mcp_sealed_closed_update", cmd: "w", perm: false, expectedCount: 2, allowConversationReply: false },
-  { t: "crove_kernel.mail_suppression", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
-  { t: "crove_kernel.today_mail", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_kernel.inbound_message", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_kernel.mail_event", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_kernel.mail_message", n: "mcp_sealed_closed", cmd: "r", perm: false, expectedCount: 1, allowConversationReply: true },
+  { t: "ludy_kernel.mail_message", n: "mcp_sealed_closed_delete", cmd: "d", perm: false, expectedCount: 1, allowConversationReply: false },
+  { t: "ludy_kernel.mail_message", n: "mcp_sealed_closed_insert", cmd: "a", perm: false, expectedCount: 1, allowConversationReply: false },
+  { t: "ludy_kernel.mail_message", n: "mcp_sealed_closed_update", cmd: "w", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_kernel.mail_suppression", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_kernel.today_mail", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
 ] as const;
-const BRIEFING_SEALED_CLOSED_ROLES = ["crove_tenant"] as const;
-const BRIEFING_SEALED_CLOSED_POLICIES = [
-  { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_kernel.inbound_message", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_kernel.mail_event", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_kernel.mail_message", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_kernel.mail_suppression", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_kernel.task_comment", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_kernel.today_mail", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.project", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.project_column", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.project_cycle", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.project_cycle_snapshot", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.project_cycle_task_history", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.project_member", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.project_task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.project_triage_item", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.roadmap_announcement", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.roadmap_board", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.roadmap_item", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.roadmap_signal", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.roadmap_vote", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.task_dependency", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.time_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.github_project_binding", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.github_project_repo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "crove_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+type BriefingSealedClosedPolicyEntry = {
+  t: string;
+  n: string;
+  cmd: string;
+  perm: boolean;
+  roles: readonly string[];
+  expectedCount: number;
+};
+const BRIEFING_SEALED_CLOSED_ROLES = ["ludy_tenant"] as const;
+const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
+  { t: "ludy_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.inbound_message", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.mail_event", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.mail_message", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.mail_suppression", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.task_comment", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.today_mail", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_column", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_cycle", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_cycle_snapshot", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_cycle_task_history", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_member", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_triage_item", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.roadmap_announcement", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.roadmap_board", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.roadmap_item", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.roadmap_signal", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.roadmap_vote", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.task_dependency", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.time_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.github_project_binding", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.github_project_repo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.github_task_link", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+];
+// Two-step pending briefing_sealed_closed policies for tables whose Step 0 registration precedes their migration:
+// skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into BRIEFING_SEALED_CLOSED_POLICIES in Slice 1).
+const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
+  { t: "ludy_projects.member_capacity", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+];
+const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
+  ...BRIEFING_SEALED_CLOSED_POLICIES,
+  ...PENDING_BRIEFING_SEALED_CLOSED_POLICIES,
+];
+const MEMBER_VY_SEALED_CLOSED_POLICIES = [
+  { t: "ludy_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ] as const;
 const BRIEFING_ALLOWLISTED_TABLES = new Set<string>([
-  "crove_meetings.action_item",
-  "crove_meetings.calendar_agenda",
-  "crove_meetings.meeting",
-  "crove_meetings.meeting_link",
-  "crove_meetings.meeting_reader",
-  "crove_meetings.meeting_result",
-  "crove_meetings.morning_brief_lines",
+  "ludy_meetings.action_item",
+  "ludy_meetings.calendar_agenda",
+  "ludy_meetings.meeting",
+  "ludy_meetings.meeting_link",
+  "ludy_meetings.meeting_reader",
+  "ludy_meetings.meeting_result",
+  "ludy_meetings.morning_brief_lines",
 ]);
 const BRIEFING_ALLOWED_LOOKUP_COLUMNS = new Set(["org_id", "user_id", "id", "display_name", "name"]);
 const BRIEFING_FORBIDDEN_TABLES = new Set([
-  "crove_kernel.task",
-  "crove_kernel.task_comment",
-  "crove_notes.note",
-  "crove_kernel.member_vy_memory",
-  "crove_kernel.member_vy_result",
-  "crove_kernel.member_vy_system_feature",
-  "crove_kernel.ai_run",
-  "crove_kernel.user_account",
-  "crove_kernel.user_identity",
-  "crove_kernel.user_session",
-  "crove_kernel.tenant_member",
-  "crove_kernel.calendar_credential",
-  "crove_kernel.calendar_connection",
-  "crove_kernel.party",
-  "crove_kernel.audit_event",
-  "crove_kernel.outbox_pending",
-  "crove_kernel.idempotency_key",
-  "crove_kernel.refusal_tally",
-  "crove_projects.project",
-  "crove_kernel.mail_message",
-  "crove_kernel.mail_event",
-  "crove_kernel.mail_suppression",
-  "crove_kernel.inbound_message",
-  "crove_kernel.today_mail",
-  "crove_meetings.transcript_segment",
-  "crove_meetings.meeting_note",
-  "crove_meetings.audio_segment",
-  "crove_meetings.meeting_video",
-  "crove_meetings.media_key",
+  "ludy_kernel.task",
+  "ludy_kernel.task_comment",
+  "ludy_notes.note",
+  "ludy_kernel.member_vy_memory",
+  "ludy_kernel.member_vy_result",
+  "ludy_kernel.member_vy_system_feature",
+  "ludy_kernel.ai_run",
+  "ludy_kernel.user_account",
+  "ludy_kernel.user_identity",
+  "ludy_kernel.user_session",
+  "ludy_kernel.tenant_member",
+  "ludy_kernel.calendar_credential",
+  "ludy_kernel.calendar_connection",
+  "ludy_kernel.party",
+  "ludy_kernel.audit_event",
+  "ludy_kernel.outbox_pending",
+  "ludy_kernel.idempotency_key",
+  "ludy_kernel.refusal_tally",
+  "ludy_projects.project",
+  "ludy_kernel.mail_message",
+  "ludy_kernel.mail_event",
+  "ludy_kernel.mail_suppression",
+  "ludy_kernel.inbound_message",
+  "ludy_kernel.today_mail",
+  "ludy_meetings.transcript_segment",
+  "ludy_meetings.meeting_note",
+  "ludy_meetings.audio_segment",
+  "ludy_meetings.meeting_video",
+  "ludy_meetings.media_key",
 ]);
 const BRIEFING_FORBIDDEN_PREFIXES = [
-  "crove_projects.",
-  "crove_notes.",
-  "crove_crm.",
-  "crove_finance.",
-  "crove_hr.",
-  "crove_payroll.",
-  "crove_social.",
-  "crove_sign.",
-  "crove_inventory.",
-  "crove_ads.",
+  "ludy_projects.",
+  "ludy_notes.",
+  "ludy_crm.",
+  "ludy_finance.",
+  "ludy_hr.",
+  "ludy_payroll.",
+  "ludy_social.",
+  "ludy_sign.",
+  "ludy_inventory.",
+  "ludy_ads.",
 ] as const;
 const KIND_COMPARE = /\(\s*SELECT\s*\((?:crove|ludy)_kernel\.ctx_verified\(\) ->> 'kind'::text\)\s*\)\s*=\s*'mcp_company'::text/g;
 const MCP_PREFIX_CLOSED =
   /"?left"?\(\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\)\s*->>\s*'kind'::text\),\s*4\)\s+IS\s+DISTINCT\s+FROM\s+'mcp_'::text/g;
 const BRIEFING_SEALED_CLOSED =
   /(?:\(\s*SELECT\s*\(\s*(?:crove|ludy)_kernel\.ctx_verified\(\)\s*->>\s*'kind'::text\s*\)\s*\)|\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\s*\)\s*->>\s*'kind'::text\))\s+IS\s+DISTINCT\s+FROM\s+'member_briefing'::text/g;
+const MEMBER_VY_SEALED_CLOSED =
+  /(?:\(\s*SELECT\s*\(\s*(?:crove|ludy)_kernel\.ctx_verified\(\)\s*->>\s*'kind'::text\s*\)\s*\)|\(\(\s*SELECT\s*(?:crove|ludy)_kernel\.ctx_verified\(\)(?:\s+AS\s+ctx_verified)?\s*\)\s*->>\s*'kind'::text\))\s+IS\s+DISTINCT\s+FROM\s+'member_vy'::text/g;
 const CONVERSATION_REPLY_PRED = /source\s*=\s*'kernel\.conversation\.reply'::text/g;
 const ROLE_LIST = /ARRAY\['owner'::text, 'admin'::text, 'member'::text\]/g;
 const ACTING_USER_RE = /\bctx_acting_user_id\b/i;
@@ -252,23 +283,23 @@ const STANDARD_CTX_ACCESSORS = new Set([
 ]);
 const PINNED_MCP_HELPER_POLICIES: Record<string, ReadonlyArray<readonly [string, string]>> = {
   "ctx_mcp_member_id()": [
-    ["crove_kernel.conversation", "conversation_scope_read"],
-    ["crove_kernel.conversation_message", "conversation_message_scope_read"],
+    ["ludy_kernel.conversation", "conversation_scope_read"],
+    ["ludy_kernel.conversation_message", "conversation_message_scope_read"],
   ],
   "conversation_access_mcp_member(text,uuid)": [
-    ["crove_kernel.conversation", "conversation_scope_read"],
-    ["crove_kernel.conversation_message", "conversation_message_scope_read"],
+    ["ludy_kernel.conversation", "conversation_scope_read"],
+    ["ludy_kernel.conversation_message", "conversation_message_scope_read"],
   ],
   "ctx_mcp_engage_write()": [
-    ["crove_crm.deal_next_step", "deal_next_step_update"],
-    ["crove_crm.quote", "quote_insert"],
-    ["crove_crm.quote", "quote_update"],
-    ["crove_crm.quote_line", "quote_line_delete"],
-    ["crove_crm.quote_line", "quote_line_insert"],
-    ["crove_kernel.conversation", "conversation_scope_read"],
-    ["crove_kernel.conversation", "conversation_scope_update"],
-    ["crove_kernel.conversation_message", "conversation_message_scope_read"],
-    ["crove_kernel.conversation_note", "conversation_note_scope"],
+    ["ludy_crm.deal_next_step", "deal_next_step_update"],
+    ["ludy_crm.quote", "quote_insert"],
+    ["ludy_crm.quote", "quote_update"],
+    ["ludy_crm.quote_line", "quote_line_delete"],
+    ["ludy_crm.quote_line", "quote_line_insert"],
+    ["ludy_kernel.conversation", "conversation_scope_read"],
+    ["ludy_kernel.conversation", "conversation_scope_update"],
+    ["ludy_kernel.conversation_message", "conversation_message_scope_read"],
+    ["ludy_kernel.conversation_note", "conversation_note_scope"],
   ],
 };
 
@@ -414,8 +445,6 @@ function stripSqlComments(sql: string, stripStrings = false): string {
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const canonicalizeRelName = (name: string) =>
-  name.replace(/^ludy_(kernel|meta|jobs|finance|hr|crm|social|ads|notes|projects|meetings|sign)\./, "crove_$1.");
 const qualifiedOrClauseRefRe = (qualifiedName: string, clauseOnly = false) => {
   const dot = qualifiedName.indexOf(".");
   if (dot === -1) return new RegExp(`(?:^|[^a-z0-9_."])"?${escapeRe(qualifiedName)}"?(?![a-z0-9_"])`, "i");
@@ -525,12 +554,12 @@ function isAllowedBriefingLookupView(input: BriefingLookupViewInput): boolean {
   }
   if ((input.taintedViewDeps?.length ?? 0) > 0) return false;
   const taintedFns = input.taintedFnDeps ?? [];
-  if (taintedFns.some((fn) => fn !== "crove_kernel.ctx_briefing_user_id()")) return false;
+  if (taintedFns.some((fn) => fn !== "ludy_kernel.ctx_briefing_user_id()")) return false;
   const opts = input.reloptions ?? [];
   if (!opts.includes("security_invoker=true")) return false;
-  if (taintedFns.includes("crove_kernel.ctx_briefing_user_id()") || BRIEFING_HELPER_RE.test(cleanDef)) {
+  if (taintedFns.includes("ludy_kernel.ctx_briefing_user_id()") || BRIEFING_HELPER_RE.test(cleanDef)) {
     if (input.hasActiveOrgBindDep !== true) return false;
-    if (!taintedFns.includes("crove_kernel.ctx_briefing_user_id()")) return false;
+    if (!taintedFns.includes("ludy_kernel.ctx_briefing_user_id()")) return false;
     const codeOnlyDef = stripSqlComments(rawDef, true);
     const whereIdx = codeOnlyDef.search(/\bWHERE\b/i);
     if (whereIdx === -1) return false;
@@ -553,12 +582,12 @@ function isTamperedClosedPolicy(
   entry: { cmd: string; perm: boolean; roles?: readonly string[]; expectedCount: number; allowConversationReply?: boolean },
   closedRe: RegExp,
 ): boolean {
-  const extraFnHit = (p.taintedFnDeps ?? []).some((fn) => canonicalizeRelName(fn) !== "crove_kernel.ctx_verified()");
+  const extraFnHit = (p.taintedFnDeps ?? []).some((fn) => fn !== "ludy_kernel.ctx_verified()");
   if (viewHit || extraFnHit) return true;
   if (p.cmd !== undefined && p.cmd !== entry.cmd) return true;
   if (p.perm !== undefined && p.perm !== entry.perm) return true;
   if (p.roles !== undefined && entry.roles !== undefined) {
-    const canonRoles = p.roles.map((r) => r.replace(/^ludy_/, "crove_")).sort();
+    const canonRoles = [...p.roles].sort();
     const expectedRoles = [...entry.roles].sort();
     if (canonRoles.length !== expectedRoles.length || canonRoles.some((r, idx) => r !== expectedRoles[idx])) return true;
   }
@@ -591,14 +620,14 @@ function readsSealedMember(
   return policies
     .filter((p) => {
       const viewHit = hasPolicyViewHit(p, taintedViews);
-      const canonT = canonicalizeRelName(p.t);
+      const canonT = p.t;
       const briefingOk = isAllowedBriefingPolicy(canonT, p, briefingAllowedTables);
       const allow = COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (allow) {
         const extraFnHit = (p.taintedFnDeps ?? []).some(
           (fn) =>
-            canonicalizeRelName(fn) !== "crove_kernel.ctx_verified()" &&
-            !(briefingOk && fn === "crove_kernel.ctx_briefing_user_id()"),
+            fn !== "ludy_kernel.ctx_verified()" &&
+            !(briefingOk && fn === "ludy_kernel.ctx_briefing_user_id()"),
         );
         if (viewHit || extraFnHit) return true;
         if (p.cmd !== undefined && p.cmd !== "r") return true;
@@ -617,9 +646,11 @@ function readsSealedMember(
       }
       const closedAllow = MCP_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
-      const briefingClosedAllow = BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      const briefingClosedAllow = ALL_BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
-      const fnHit = (p.taintedFnDeps ?? []).some((fn) => !(briefingOk && fn === "crove_kernel.ctx_briefing_user_id()"));
+      const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
+      const fnHit = (p.taintedFnDeps ?? []).some((fn) => !(briefingOk && fn === "ludy_kernel.ctx_briefing_user_id()"));
       return (
         viewHit ||
         fnHit ||
@@ -640,15 +671,14 @@ function hasForbiddenSealedRead(
   briefingAllowedTables?: ReadonlySet<string>,
 ): boolean {
   const viewHit = hasPolicyViewHit(p, taintedViews);
-  const canonT = canonicalizeRelName(p.t);
+  const canonT = p.t;
   const isMemberPolicy = expectedMemberPolicyKeys.has(`${canonT}.${p.n}`);
   const briefingOk = isAllowedBriefingPolicy(canonT, p, briefingAllowedTables);
   const allow = COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (allow) {
     const extraFnHit = (p.taintedFnDeps ?? []).some((fn) => {
-      if (briefingOk && fn === "crove_kernel.ctx_briefing_user_id()") return false;
-      const c = canonicalizeRelName(fn);
-      return c !== "crove_kernel.ctx_verified()" && !(isMemberPolicy && c === "crove_kernel.ctx_acting_user_id()");
+      if (briefingOk && fn === "ludy_kernel.ctx_briefing_user_id()") return false;
+      return fn !== "ludy_kernel.ctx_verified()" && !(isMemberPolicy && fn === "ludy_kernel.ctx_acting_user_id()");
     });
     if (viewHit || extraFnHit) return true;
     if (p.cmd !== undefined && p.cmd !== "r") return true;
@@ -666,12 +696,14 @@ function hasForbiddenSealedRead(
   }
   const closedAllow = MCP_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
-  const briefingClosedAllow = BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  const briefingClosedAllow = ALL_BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
+  const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
   const extraFnHit = (p.taintedFnDeps ?? []).some(
     (fn) =>
-      !(isMemberPolicy && canonicalizeRelName(fn) === "crove_kernel.ctx_acting_user_id()") &&
-      !(briefingOk && fn === "crove_kernel.ctx_briefing_user_id()"),
+      !(isMemberPolicy && fn === "ludy_kernel.ctx_acting_user_id()") &&
+      !(briefingOk && fn === "ludy_kernel.ctx_briefing_user_id()"),
   );
   return (
     viewHit ||
@@ -711,10 +743,7 @@ async function scanPolicyContextReads(
     taintedFnDeps: string[];
   }>;
 }> {
-  const activeKernelSchema = ids ? ids.schema("kernel") : "crove_kernel";
-  const toCanonTable = (s: string) => (ids ? ids.toCanonicalTable(s) : s);
-  const toCanonSig = (s: string) => (ids ? ids.toCanonicalRegprocedure(s) : s);
-  const toCanonText = (s: string) => (ids ? ids.toCanonicalCatalogText(s) : s);
+  const activeKernelSchema = ids ? ids.schema("kernel") : "ludy_kernel";
 
   const [policyRes, viewRes, viewDepRes, polDepRes, procRes] = await Promise.all([
     rawQuery<{ oid: string; t: string; n: string; cmd: string; perm: boolean; roles: string[] | null; text: string }>(
@@ -861,26 +890,28 @@ async function scanPolicyContextReads(
     depsByView.set(d.view_oid, list);
   }
   const mapTaintedProc = (proc: { sig: string }) => {
-    if (proc.sig === `${activeKernelSchema}.ctx_verified()`) return "crove_kernel.ctx_verified()";
-    if (proc.sig === `${activeKernelSchema}.ctx_acting_user_id()`) return "crove_kernel.ctx_acting_user_id()";
-    if (proc.sig === `${activeKernelSchema}.ctx_briefing_user_id()`) return "crove_kernel.ctx_briefing_user_id()";
-    const canon = toCanonSig(proc.sig);
+    if (proc.sig === `${activeKernelSchema}.ctx_verified()`) return "ludy_kernel.ctx_verified()";
+    if (proc.sig === `${activeKernelSchema}.ctx_acting_user_id()`) return "ludy_kernel.ctx_acting_user_id()";
+    if (proc.sig === `${activeKernelSchema}.ctx_briefing_user_id()`) return "ludy_kernel.ctx_briefing_user_id()";
     if (
-      canonicalizeRelName(canon) === "crove_kernel.ctx_verified()" ||
-      canonicalizeRelName(canon) === "crove_kernel.ctx_acting_user_id()" ||
-      canonicalizeRelName(canon) === "crove_kernel.ctx_briefing_user_id()"
+      proc.sig === "crove_kernel.ctx_verified()" ||
+      proc.sig === "crove_kernel.ctx_acting_user_id()" ||
+      proc.sig === "crove_kernel.ctx_briefing_user_id()" ||
+      proc.sig === "ludy_kernel.ctx_verified()" ||
+      proc.sig === "ludy_kernel.ctx_acting_user_id()" ||
+      proc.sig === "ludy_kernel.ctx_briefing_user_id()"
     ) {
       return `nonkernel:${proc.sig}`;
     }
-    return canon;
+    return proc.sig;
   };
 
   const policies: ScannedPolicy[] = policyRes.rows.map((pol) => {
-    const canonTable = toCanonTable(pol.t);
+    const canonTable = pol.t;
     const deps = depsByPolicy.get(pol.oid) ?? [];
     const taintedViewDeps = deps
       .filter((d) => d.refclass === "pg_class" && taintedViewOids.has(d.ref_oid))
-      .map((d) => toCanonTable(viewByOid.get(d.ref_oid)!.name));
+      .map((d) => viewByOid.get(d.ref_oid)!.name);
     const taintedFnDeps = deps
       .filter((d) => {
         if (d.refclass !== "pg_proc" || !taintedProcs.has(d.ref_oid)) return false;
@@ -889,16 +920,15 @@ async function scanPolicyContextReads(
       })
       .map((d) => mapTaintedProc(procByOid.get(d.ref_oid)!));
     const rawRoles = [...(pol.roles ?? [])].sort();
-    const roles = rawRoles.map((r) => (ids ? ids.toCanonicalRole(r) : r)).sort();
     return {
       t: canonTable,
       rawT: pol.t,
       n: pol.n,
       cmd: pol.cmd,
       perm: pol.perm,
-      roles,
+      roles: rawRoles,
       rawRoles,
-      text: toCanonText(pol.text),
+      text: pol.text,
       rawText: pol.text,
       taintedViewDeps,
       taintedFnDeps,
@@ -908,7 +938,7 @@ async function scanPolicyContextReads(
   const scannedViews = viewRes.rows.map((v) => {
     const deps = depsByView.get(v.oid) ?? [];
     return {
-      name: toCanonTable(v.name),
+      name: v.name,
       rawName: v.name,
       isTainted: taintedViewOids.has(v.oid),
       def: v.def,
@@ -917,7 +947,7 @@ async function scanPolicyContextReads(
       ),
       taintedViewDeps: deps
         .filter((d) => d.refclass === "pg_class" && taintedViewOids.has(d.ref_oid))
-        .map((d) => toCanonTable(viewByOid.get(d.ref_oid)!.name)),
+        .map((d) => viewByOid.get(d.ref_oid)!.name),
       taintedFnDeps: deps
         .filter((d) => d.refclass === "pg_proc" && taintedProcs.has(d.ref_oid))
         .map((d) => mapTaintedProc(procByOid.get(d.ref_oid)!)),
@@ -926,18 +956,18 @@ async function scanPolicyContextReads(
 
   const readers = procs
     .filter((p) => p.sig !== `${activeKernelSchema}.ctx_acting_user_id()` && matchesProc(p, ACTING_USER_RE))
-    .map((p) => toCanonSig(p.sig))
+    .map((p) => p.sig)
     .sort();
   const sealReaders = procs
     .filter((p) => matchesProc(p, /(->>?|#>>?)\s*'\{?member\}?'/i))
-    .map((p) => toCanonSig(p.sig))
+    .map((p) => p.sig)
     .sort();
 
   return {
     policies,
     readers,
     sealReaders,
-    taintedViews: [...taintedViewOids].map((oid) => toCanonTable(viewByOid.get(oid)!.name)).sort(),
+    taintedViews: [...taintedViewOids].map((oid) => viewByOid.get(oid)!.name).sort(),
     taintedViewRawNames: scannedViews
       .filter((v) => v.isTainted)
       .map((v) => v.rawName)
@@ -948,10 +978,10 @@ async function scanPolicyContextReads(
 // Core catalog tables required unconditionally; the five opt-in Meetings read tables are admitted conditionally when present (#5073).
 // Notes and memory stay pinned unconditionally; party and CRM tables are never admitted to member_vy_table.
 const CORE_CATALOG: Record<string, string> = {
-  "crove_kernel.ai_run": "write",
-  "crove_kernel.member_vy_memory": "read",
-  "crove_kernel.member_vy_result": "write",
-  "crove_notes.note": "read",
+  "ludy_kernel.ai_run": "write",
+  "ludy_kernel.member_vy_memory": "read",
+  "ludy_kernel.member_vy_result": "write",
+  "ludy_notes.note": "read",
 };
 const CATALOG: Record<string, string> = {
   ...CORE_CATALOG,
@@ -961,26 +991,26 @@ const CATALOG: Record<string, string> = {
 };
 // Guarded tables that carry their own narrow rule, and the exempt ones: each pinned by name below, not by the enumeration.
 const NARROW = [
-  "crove_kernel.agent_wakeup",
-  "crove_kernel.audit_event",
-  "crove_kernel.idempotency_key",
-  "crove_kernel.outbox_pending",
+  "ludy_kernel.agent_wakeup",
+  "ludy_kernel.audit_event",
+  "ludy_kernel.idempotency_key",
+  "ludy_kernel.outbox_pending",
 ];
 // Every schema but the system ones, and functions and procedures both: a definer in any schema can seal or read a context.
 // The key rotation, the re-entry guard, the MAC, the verifier and the writer: the whole of the machinery, each with its reason to touch the seal.
 const SEAL_TOUCHERS = [
-  "crove_kernel.context_key_rotate()",
-  "crove_kernel.context_reentry_guard()",
-  "crove_kernel.ctx_mac(text)",
-  "crove_kernel.ctx_verified()",
-  "crove_kernel.ctx_write(jsonb)",
+  "ludy_kernel.context_key_rotate()",
+  "ludy_kernel.context_reentry_guard()",
+  "ludy_kernel.ctx_mac(text)",
+  "ludy_kernel.ctx_verified()",
+  "ludy_kernel.ctx_write(jsonb)",
 ];
 const HASH = "a".repeat(64);
 const NON_SYSTEM =
   "s.nspname NOT LIKE 'pg\\_%' AND s.nspname <> 'information_schema'";
 
 suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
-  const dbName = `crove_test_member_vy_bg_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_member_vy_bg_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = "";
   let dbIds: DbIdentifiers | undefined;
   let appUrl = "";
@@ -1040,29 +1070,29 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   const userEnter =
     (userId: string, org = orgId) =>
     (c: pg.Client) =>
-      c.query("SELECT crove_kernel.enter_user_context($1::uuid, $2::text)", [
+      c.query("SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)", [
         org,
         contextToken(userId, org),
       ]);
   const systemEnter = (c: pg.Client) =>
-    c.query("SELECT crove_kernel.enter_system_context($1::uuid)", [orgId]);
+    c.query("SELECT ludy_kernel.enter_system_context($1::uuid)", [orgId]);
   const agentEnter = (c: pg.Client) =>
     c.query(
-      "SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)",
+      "SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)",
       [orgId, orgChart.agentId, orgChart.runId],
     );
   const memberEnter =
     (agentId: string, runId: string, org = orgId) =>
     (c: pg.Client) =>
       c.query(
-        "SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
+        "SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)",
         [org, agentId, runId],
       );
   const sealOf = async (c: pg.Client) =>
     JSON.parse(
       (
         await c.query<{ ctx: string }>(
-          "SELECT current_setting('crove.ctx') AS ctx",
+          "SELECT current_setting('ludy.ctx') AS ctx",
         )
       ).rows[0]?.ctx as string,
     ) as Record<string, unknown>;
@@ -1073,7 +1103,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       async (c) =>
         (
           await c.query<{ u: string | null }>(
-            "SELECT crove_kernel.ctx_acting_user_id() AS u",
+            "SELECT ludy_kernel.ctx_acting_user_id() AS u",
           )
         ).rows[0]?.u ?? null,
     );
@@ -1088,7 +1118,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       userEnter(users[who]),
       (c) =>
         c.query(
-          `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+          `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
           [orgId, agentId, users[who]],
         ),
       true,
@@ -1100,7 +1130,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const agentId = await ensureAgent(who);
     await admin((c) =>
       c.query(
-        `UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND agent_id = $2 AND status = 'running'`,
+        `UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND agent_id = $2 AND status = 'running'`,
         [orgId, agentId],
       ),
     );
@@ -1110,7 +1140,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       userEnter(users[who]),
       (c) =>
         c.query(
-          `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at${FEAT.cols}) VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes'${FEAT.vals})`,
           [orgId, runId, agentId],
         ),
       true,
@@ -1122,7 +1152,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     admin(async (c) => {
       const id = randomUUID();
       await c.query(
-        `INSERT INTO crove_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
+        `INSERT INTO ludy_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
          VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, $6, CASE WHEN $6 = 'ready' THEN 'x' END, true, true, now() + interval '30 minutes')`,
         [orgId, id, member, runId, subjectId, status],
       );
@@ -1152,13 +1182,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     (
       await admin((c) =>
         c.query<{ table_name: string; mode: string }>(
-          "SELECT table_name, mode FROM crove_kernel.member_vy_table ORDER BY 1",
+          "SELECT table_name, mode FROM ludy_kernel.member_vy_table ORDER BY 1",
         ),
       )
-    ).rows.map((r) => ({
-      ...r,
-      table_name: dbIds ? dbIds.toCanonicalTable(r.table_name) : r.table_name,
-    }));
+    ).rows;
 
   const expectedMemberPolicies = async () => {
     const catalog = await readCatalogTables();
@@ -1184,8 +1211,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     dbIds = await resolveDbIdentifiers(adminUrl);
     FEAT = await admin((c) => aiRunFeature(c));
     await setActiveRolePasswords(adminUrl, {
-      crove_app: "test-app-pw",
-      crove_worker: "test-worker-pw",
+      ludy_app: "test-app-pw",
+      ludy_worker: "test-worker-pw",
     }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
@@ -1193,8 +1220,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       url.password = password;
       return url.toString();
     };
-    appUrl = login("crove_app", "test-app-pw");
-    workerUrl = login("crove_worker", "test-worker-pw");
+    appUrl = login("ludy_app", "test-app-pw");
+    workerUrl = login("ludy_worker", "test-worker-pw");
     const runtimeFor = (url: string) => {
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
@@ -1227,28 +1254,28 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     await admin(async (c) => {
       branch = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`,
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`,
           [orgId, users.owner],
         )
       ).rows[0]?.id as string;
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($1, $5, 'member'), ($1, $6, 'member')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($1, $5, 'member'), ($1, $6, 'member')`,
         [orgId, users.vyUser, users.other, users.viewer, users.limited, users.sysUser],
       );
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [orgId, users.limited, branch, users.owner],
       );
       const found = await c.query<{ r: string; w: boolean }>(`
-        SELECT 'entry' AS r, to_regprocedure('crove_kernel.enter_member_vy_context(uuid,uuid,uuid)') IS NOT NULL AS w
-        UNION ALL SELECT 'catalog', to_regclass('crove_kernel.member_vy_table') IS NOT NULL
-        UNION ALL SELECT 'kind', EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'crove_kernel.agent'::regclass AND attname = 'kind' AND NOT attisdropped)
-        UNION ALL SELECT 'notes', to_regclass('crove_notes.note') IS NOT NULL`);
+        SELECT 'entry' AS r, to_regprocedure('ludy_kernel.enter_member_vy_context(uuid,uuid,uuid)') IS NOT NULL AS w
+        UNION ALL SELECT 'catalog', to_regclass('ludy_kernel.member_vy_table') IS NOT NULL
+        UNION ALL SELECT 'kind', EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'ludy_kernel.agent'::regclass AND attname = 'kind' AND NOT attisdropped)
+        UNION ALL SELECT 'notes', to_regclass('ludy_notes.note') IS NOT NULL`);
       for (const row of found.rows) has[row.r as keyof typeof has] = row.w;
       hasSystemFeature =
         (
           await c.query<{ w: boolean }>(
-            "SELECT to_regclass('crove_kernel.member_vy_system_feature') IS NOT NULL AS w",
+            "SELECT to_regclass('ludy_kernel.member_vy_system_feature') IS NOT NULL AS w",
           )
         ).rows[0]?.w === true;
     });
@@ -1283,7 +1310,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     if (has.notes) {
       await admin((c) =>
         c.query(
-          `INSERT INTO crove_notes.note (org_id, id, author_user_id, visibility, title, body, tags) VALUES
+          `INSERT INTO ludy_notes.note (org_id, id, author_user_id, visibility, title, body, tags) VALUES
            ($1, $2, $3, 'private', 'Của tôi', 'riêng của thành viên', '{}'), ($1, $4, $5, 'private', 'Của người khác', 'riêng của người khác', '{}'),
            ($1, $6, $5, 'org', 'Chung', 'chia sẻ cho cả tổ chức', '{}')`,
           [
@@ -1315,12 +1342,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   const mcpMemberObjects = async () => {
     const found = await admin((c) =>
       c.query<{ entry: boolean; helper: boolean; company: boolean; core: boolean; draft: boolean; proposal: boolean; write: boolean }>(
-        `SELECT to_regprocedure('crove_kernel.enter_mcp_member_context(uuid,uuid)') IS NOT NULL AS entry, to_regprocedure('crove_kernel.ctx_mcp_member_id()') IS NOT NULL AS helper,
-                to_regprocedure('crove_kernel.enter_mcp_company_context(uuid,uuid)') IS NOT NULL AS company,
-                to_regprocedure('crove_kernel.seal_mcp_company_context(uuid,uuid)') IS NOT NULL AS core,
-                to_regprocedure('crove_kernel.enter_mcp_company_draft_context(uuid,uuid)') IS NOT NULL AS draft,
-                to_regprocedure('crove_kernel.enter_mcp_company_proposal_context(uuid,uuid,text)') IS NOT NULL AS proposal,
-                to_regprocedure('crove_kernel.enter_mcp_company_write_context(uuid,uuid,text)') IS NOT NULL AS write`,
+        `SELECT to_regprocedure('ludy_kernel.enter_mcp_member_context(uuid,uuid)') IS NOT NULL AS entry, to_regprocedure('ludy_kernel.ctx_mcp_member_id()') IS NOT NULL AS helper,
+                to_regprocedure('ludy_kernel.enter_mcp_company_context(uuid,uuid)') IS NOT NULL AS company,
+                to_regprocedure('ludy_kernel.seal_mcp_company_context(uuid,uuid)') IS NOT NULL AS core,
+                to_regprocedure('ludy_kernel.enter_mcp_company_draft_context(uuid,uuid)') IS NOT NULL AS draft,
+                to_regprocedure('ludy_kernel.enter_mcp_company_proposal_context(uuid,uuid,text)') IS NOT NULL AS proposal,
+                to_regprocedure('ludy_kernel.enter_mcp_company_write_context(uuid,uuid,text)') IS NOT NULL AS write`,
       ),
     );
     const row = found.rows[0];
@@ -1328,18 +1355,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     // worker's wake entry only call. Either way exactly one function of the company kind calls ctx_write; the two entries that call the core never do (pinned in mcp-company-context.db.test.ts).
     return {
       entry: [
-        ...(row?.entry ? ['crove_kernel.enter_mcp_member_context(uuid,uuid)'] : []),
-        ...(row?.core ? ['crove_kernel.seal_mcp_company_context(uuid,uuid)'] : row?.company ? ['crove_kernel.enter_mcp_company_context(uuid,uuid)'] : []),
+        ...(row?.entry ? ['ludy_kernel.enter_mcp_member_context(uuid,uuid)'] : []),
+        ...(row?.core ? ['ludy_kernel.seal_mcp_company_context(uuid,uuid)'] : row?.company ? ['ludy_kernel.enter_mcp_company_context(uuid,uuid)'] : []),
         // The write context of the one MCP write command (#3227, step 3, owner decision 2026-11-14): one more writer of the seal, its own kind (`mcp_company_draft`), accepted once it exists.
-        ...(row?.draft ? ['crove_kernel.enter_mcp_company_draft_context(uuid,uuid)'] : []),
+        ...(row?.draft ? ['ludy_kernel.enter_mcp_company_draft_context(uuid,uuid)'] : []),
         // The sealed context in which an MCP call to an R2 or R3 command becomes a proposal (#3858 slice d, ADR-0051 decision 10, owner decision 2026-11-18/19): one more writer of the seal, its own kind
         // (`mcp_company_proposal`), accepted once it exists and pinned in its own case below.
-        ...(row?.proposal ? ['crove_kernel.enter_mcp_company_proposal_context(uuid,uuid,text)'] : []),
+        ...(row?.proposal ? ['ludy_kernel.enter_mcp_company_proposal_context(uuid,uuid,text)'] : []),
         // The sealed write contexts of the Engage coworkers (E2, #3861, ADR-0051 decisions 10 and 11): one more writer of the seal for the two line scopes, kinds `mcp_engage_write` and `mcp_ads_draft`,
         // accepted once it exists and pinned in test/invariant/mcp-engage-write.db.test.ts.
-        ...(row?.write ? ['crove_kernel.enter_mcp_company_write_context(uuid,uuid,text)'] : []),
+        ...(row?.write ? ['ludy_kernel.enter_mcp_company_write_context(uuid,uuid,text)'] : []),
       ],
-      helper: row?.helper ? ['crove_kernel.ctx_mcp_member_id()'] : [],
+      helper: row?.helper ? ['ludy_kernel.ctx_mcp_member_id()'] : [],
     };
   };
 
@@ -1358,15 +1385,14 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     allowedLookupRawViews: string[];
   }> => {
     const runQuery = <T>(fn: (c: pg.Client) => Promise<T>) => (client ? fn(client) : admin(fn));
-    const activeKernelSchema = dbIds ? dbIds.schema("kernel") : "crove_kernel";
+    const activeKernelSchema = dbIds ? dbIds.schema("kernel") : "ludy_kernel";
     const activeTable = (name: string) => (dbIds ? dbIds.table(name) : name);
-    const toCanon = (name: string) => (dbIds ? dbIds.toCanonicalTable(name) : name);
     const [found, catalogClassRes] = await Promise.all([
       runQuery((c) =>
         c.query<{ entry: boolean; helper: boolean; catalog: boolean }>(
-          `SELECT to_regprocedure('crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)') IS NOT NULL AS entry,
-                  to_regprocedure('crove_kernel.ctx_briefing_user_id()') IS NOT NULL AS helper,
-                  to_regclass('crove_kernel.member_briefing_table') IS NOT NULL AS catalog`,
+          `SELECT to_regprocedure('ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)') IS NOT NULL AS entry,
+                  to_regprocedure('ludy_kernel.ctx_briefing_user_id()') IS NOT NULL AS helper,
+                  to_regclass('ludy_kernel.member_briefing_table') IS NOT NULL AS catalog`,
         ),
       ),
       runQuery((c) =>
@@ -1400,7 +1426,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         const lookupEntries: Array<{ raw: string; canon: string }> = [];
         for (const cat of catalogRows.rows) {
           expect(cat.mode, `member_briefing_table(${cat.table_name}) mode must be 'read'`).toBe("read");
-          const canon = toCanon(cat.table_name);
+          const canon = cat.table_name;
           expect(
             cat.table_name,
             `member_briefing_table(${cat.table_name}) must name the active schema`,
@@ -1410,10 +1436,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             BRIEFING_FORBIDDEN_PREFIXES.some((prefix) => canon.startsWith(prefix)),
             `${canon} matches forbidden prefix in member_briefing_table`,
           ).toBe(false);
-          if (canon.startsWith("crove_meetings.")) {
+          if (canon.startsWith("ludy_meetings.")) {
             expect(
               BRIEFING_ALLOWLISTED_TABLES.has(canon),
-              `unexpected crove_meetings table ${canon} in member_briefing_table`,
+              `unexpected ludy_meetings table ${canon} in member_briefing_table`,
             ).toBe(true);
             meetingsCatalog.add(canon);
           } else {
@@ -1504,8 +1530,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       }
     }
     return {
-      entry: row?.entry ? ["crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)"] : [],
-      helper: row?.helper ? ["crove_kernel.ctx_briefing_user_id()"] : [],
+      entry: row?.entry ? ["ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)"] : [],
+      helper: row?.helper ? ["ludy_kernel.ctx_briefing_user_id()"] : [],
       hasCatalog: row?.catalog === true,
       catalogTables,
       allowedTables,
@@ -1541,7 +1567,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   // The write context of the one MCP write command (#3227): accepted above by name only when it exists, so its properties are pinned here, whatever file later creates it: a weaker writer cannot
   // pass the base copy of this suite. The API login alone runs it, its search path is pinned, and what it seals has no user, R1, taint and its own kind.
   it("pins the write context of the MCP draft command when it exists: the API login alone, a pinned search path, no user, R1, tainted, its own kind", async () => {
-    const entry = "crove_kernel.enter_mcp_company_draft_context(uuid,uuid)";
+    const entry = "ludy_kernel.enter_mcp_company_draft_context(uuid,uuid)";
     const found = await admin((c) => c.query<{ ok: boolean }>(`SELECT to_regprocedure('${entry}') IS NOT NULL AS ok`));
     if (found.rows[0]?.ok !== true) return;
     await admin(async (c) => {
@@ -1566,14 +1592,14 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const grantId = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
          VALUES ($1, $2, $3, $4, 'Pin client', 'client.example.com', ARRAY['ludy.read', 'ludy.social.draft'], $5, now(), now() + interval '30 days', $3)`,
         [orgId, grantId, users.owner, `pin-client-${grantId}`, `pin-oauth-${grantId}`],
       ),
     );
     const sealed = await inContext(
       appUrl,
-      (c) => c.query("SELECT crove_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)", [orgId, grantId]),
+      (c) => c.query("SELECT ludy_kernel.enter_mcp_company_draft_context($1::uuid, $2::uuid)", [orgId, grantId]),
       sealOf,
     );
     expect(sealed, "the sealed context of the draft entry").toMatchObject({
@@ -1591,7 +1617,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   // The sealed context of an MCP proposal (#3858 slice d): accepted above by name only when it exists, so its properties are pinned here whatever file later creates it: a weaker writer cannot pass the
   // base copy of this suite. The API login alone runs it, its search path is pinned, and what it seals has no user, R1, taint and its own kind.
   it("pins the sealed context of an MCP proposal when it exists: the API login alone, a pinned search path, no user, R1, tainted, its own kind", async () => {
-    const entry = "crove_kernel.enter_mcp_company_proposal_context(uuid,uuid,text)";
+    const entry = "ludy_kernel.enter_mcp_company_proposal_context(uuid,uuid,text)";
     const found = await admin((c) => c.query<{ ok: boolean }>(`SELECT to_regprocedure('${entry}') IS NOT NULL AS ok`));
     if (found.rows[0]?.ok !== true) return;
     await admin(async (c) => {
@@ -1614,14 +1640,14 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const grantId = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
          VALUES ($1, $2, $3, $4, 'Pin client', 'client.example.com', ARRAY['ludy.read', 'ludy.engage.write'], $5, now(), now() + interval '30 days', $3)`,
         [orgId, grantId, users.owner, `pin-proposal-client-${grantId}`, `pin-proposal-oauth-${grantId}`],
       ),
     );
     const sealed = await inContext(
       appUrl,
-      (c) => c.query("SELECT crove_kernel.enter_mcp_company_proposal_context($1::uuid, $2::uuid, 'ludy.engage.write')", [orgId, grantId]),
+      (c) => c.query("SELECT ludy_kernel.enter_mcp_company_proposal_context($1::uuid, $2::uuid, 'ludy.engage.write')", [orgId, grantId]),
       sealOf,
     );
     expect(sealed, "the sealed context of the proposal entry").toMatchObject({
@@ -1638,11 +1664,11 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
 
   async function withSeededBriefingMail<T>(fn: (mailId: string) => Promise<T>): Promise<T> {
     const mailId = randomUUID();
-    const meetingsSchema = dbIds ? dbIds.schema("meetings") : "crove_meetings";
+    const meetingsSchema = dbIds ? dbIds.schema("meetings") : "ludy_meetings";
     await admin(async (c) => {
       const emailRow = (
         await c.query<{ email: string }>(
-          `SELECT lower(email) AS email FROM crove_kernel.user_account WHERE id = $1`,
+          `SELECT lower(email) AS email FROM ludy_kernel.user_account WHERE id = $1`,
           [users.vyUser],
         )
       ).rows[0];
@@ -1671,17 +1697,17 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         updates.push("content = EXCLUDED.content");
       }
       await c.query(
-        `INSERT INTO crove_meetings.morning_notice (${cols.join(", ")})
+        `INSERT INTO ludy_meetings.morning_notice (${cols.join(", ")})
          VALUES (${placeholders.join(", ")})
          ON CONFLICT (org_id, user_id) DO UPDATE SET ${updates.join(", ")}`,
         params,
       );
       const payload = '{"lang":"vi","org":"Vy nen","path":"/o/vy/meetings","day":"2026-11-27"}';
       await c.query(
-        `INSERT INTO crove_kernel.mail_message
+        `INSERT INTO ludy_kernel.mail_message
            (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_by, created_at)
          VALUES
-           ($1, $2, 'transactional', 'meetings.morning', $3, 'meetings.morning', $4, crove_kernel.mail_address_hash($4),
+           ($1, $2, 'transactional', 'meetings.morning', $3, 'meetings.morning', $4, ludy_kernel.mail_address_hash($4),
             'Daily morning briefing', $5::jsonb, $6, 'queued', NULL, now())`,
         [orgId, mailId, users.vyUser, emailRow.email, payload, `<${mailId}@ludy.test>`],
       );
@@ -1690,8 +1716,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       return await fn(mailId);
     } finally {
       await admin(async (c) => {
-        await c.query(`DELETE FROM crove_kernel.mail_message WHERE org_id = $1 AND id = $2`, [orgId, mailId]);
-        await c.query(`DELETE FROM crove_meetings.morning_notice WHERE org_id = $1 AND user_id = $2`, [
+        await c.query(`DELETE FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2`, [orgId, mailId]);
+        await c.query(`DELETE FROM ludy_meetings.morning_notice WHERE org_id = $1 AND user_id = $2`, [
           orgId,
           users.vyUser,
         ]);
@@ -1699,11 +1725,11 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     }
   }
 
-  it("pins crove_kernel.enter_member_briefing_context when it exists: worker login alone, pinned search path, no user, R0, tainted, member_briefing kind", async () => {
-    const entry = "crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)";
+  it("pins ludy_kernel.enter_member_briefing_context when it exists: worker login alone, pinned search path, no user, R0, tainted, member_briefing kind", async () => {
+    const entry = "ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)";
     const found = await admin((c) => c.query<{ ok: boolean }>(`SELECT to_regprocedure('${entry}') IS NOT NULL AS ok`));
     if (found.rows[0]?.ok !== true) return;
-    const activeKernelSchema = dbIds ? dbIds.schema("kernel") : "crove_kernel";
+    const activeKernelSchema = dbIds ? dbIds.schema("kernel") : "ludy_kernel";
     await admin(async (c) => {
       const entryProcs = await rawQuery<{ sig: string }>(
         c,
@@ -1750,7 +1776,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const sealed = await inContext(
         workerUrl,
         (c) =>
-          c.query("SELECT crove_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)", [
+          c.query("SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)", [
             orgId,
             users.vyUser,
             mailId,
@@ -1769,11 +1795,11 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     });
   });
 
-  it("pins crove_kernel.ctx_briefing_user_id when it exists: invoker stable with pinned search path, parity grants, and answers member_briefing alone", async () => {
-    const helper = "crove_kernel.ctx_briefing_user_id()";
+  it("pins ludy_kernel.ctx_briefing_user_id when it exists: invoker stable with pinned search path, parity grants, and answers member_briefing alone", async () => {
+    const helper = "ludy_kernel.ctx_briefing_user_id()";
     const found = await admin((c) => c.query<{ ok: boolean }>(`SELECT to_regprocedure('${helper}') IS NOT NULL AS ok`));
     if (found.rows[0]?.ok !== true) return;
-    const activeKernelSchema = dbIds ? dbIds.schema("kernel") : "crove_kernel";
+    const activeKernelSchema = dbIds ? dbIds.schema("kernel") : "ludy_kernel";
     await admin(async (c) => {
       const helperProcs = await rawQuery<{ sig: string }>(
         c,
@@ -1802,8 +1828,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       expect((await c.query<{ ok: boolean }>(`SELECT has_function_privilege('public', '${helper}', 'EXECUTE') AS ok`)).rows[0]?.ok).toBe(false);
       const rolePrivs = await c.query<{ rolname: string; briefing_ok: boolean; acting_ok: boolean }>(
         `SELECT r.rolname,
-                pg_catalog.has_function_privilege(r.oid, to_regprocedure('crove_kernel.ctx_briefing_user_id()'), 'EXECUTE') AS briefing_ok,
-                pg_catalog.has_function_privilege(r.oid, to_regprocedure('crove_kernel.ctx_acting_user_id()'), 'EXECUTE') AS acting_ok
+                pg_catalog.has_function_privilege(r.oid, to_regprocedure('ludy_kernel.ctx_briefing_user_id()'), 'EXECUTE') AS briefing_ok,
+                pg_catalog.has_function_privilege(r.oid, to_regprocedure('ludy_kernel.ctx_acting_user_id()'), 'EXECUTE') AS acting_ok
          FROM pg_catalog.pg_roles r
          WHERE NOT r.rolsuper
            AND r.rolname NOT LIKE 'pg\\_%'
@@ -1830,7 +1856,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         enter,
         async (c) =>
           (
-            await c.query<{ u: string | null }>("SELECT crove_kernel.ctx_briefing_user_id() AS u")
+            await c.query<{ u: string | null }>("SELECT ludy_kernel.ctx_briefing_user_id() AS u")
           ).rows[0]?.u ?? null,
       );
     expect(await briefingUser(appUrl, userEnter(users.vyUser)), "a user context").toBeNull();
@@ -1843,7 +1869,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       (
         await admin((c) =>
           c.query<{ ok: boolean }>(
-            `SELECT to_regprocedure('crove_kernel.enter_member_briefing_context(uuid,uuid,uuid)') IS NOT NULL AS ok`,
+            `SELECT to_regprocedure('ludy_kernel.enter_member_briefing_context(uuid,uuid,uuid)') IS NOT NULL AS ok`,
           ),
         )
       ).rows[0]?.ok === true;
@@ -1852,7 +1878,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         const res = await inContext(
           workerUrl,
           (c) =>
-            c.query("SELECT crove_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)", [
+            c.query("SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)", [
               orgId,
               users.vyUser,
               mailId,
@@ -1860,7 +1886,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           async (c) =>
             (
               await c.query<{ briefing_user: string | null; acting_user: string | null }>(
-                "SELECT crove_kernel.ctx_briefing_user_id() AS briefing_user, crove_kernel.ctx_acting_user_id() AS acting_user",
+                "SELECT ludy_kernel.ctx_briefing_user_id() AS briefing_user, ludy_kernel.ctx_acting_user_id() AS acting_user",
               )
             ).rows[0],
         );
@@ -1880,7 +1906,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
          ORDER BY 1`,
       ),
     );
-    // A function that computes the seal, reads the key or sets ludy.ctx_seal or crove.ctx_seal could seal a member context of its own.
+    // A function that computes the seal, reads the key or sets crove.ctx_seal or ludy.ctx_seal could seal a member context of its own.
     expect(rows.map((r) => r.n)).toEqual(SEAL_TOUCHERS);
   });
 
@@ -1892,7 +1918,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         async () => {},
         (c) =>
           c.query(
-            "SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)",
+            "SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)",
             [orgId, run.agentId, run.runId],
           ),
       ),
@@ -1923,7 +1949,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   it("reads ctx_acting_user_id only in the pinned policies, and nowhere else: no function, wrapper or direct read of the sealed member", async () => {
     const found = await admin((c) => scanPolicyContextReads(c, dbIds));
     const briefing = await briefingObjects(found);
-    const activeKernelSchema = dbIds ? dbIds.schema("kernel") : "crove_kernel";
+    const activeKernelSchema = dbIds ? dbIds.schema("kernel") : "ludy_kernel";
     const activeKindCompare = new RegExp(
       `\\(\\s*SELECT\\s*\\(${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\) ->> 'kind'::text\\)\\s*\\)\\s*=\\s*'mcp_company'::text`,
       "g",
@@ -1936,6 +1962,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       `(?:\\(\\s*SELECT\\s*\\(\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)\\s*->>\\s*'kind'::text\\s*\\)\\s*\\)|\\(\\(\\s*SELECT\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)(?:\\s+AS\\s+ctx_verified)?\\s*\\)\\s*->>\\s*'kind'::text\\))\\s+IS\\s+DISTINCT\\s+FROM\\s+'member_briefing'::text`,
       "g",
     );
+    const activeMemberVySealedClosed = new RegExp(
+      `(?:\\(\\s*SELECT\\s*\\(\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)\\s*->>\\s*'kind'::text\\s*\\)\\s*\\)|\\(\\(\\s*SELECT\\s*${escapeRe(activeKernelSchema)}\\.ctx_verified\\(\\)(?:\\s+AS\\s+ctx_verified)?\\s*\\)\\s*->>\\s*'kind'::text\\))\\s+IS\\s+DISTINCT\\s+FROM\\s+'member_vy'::text`,
+      "g",
+    );
     expect(
       found.readers,
       "functions that call ctx_acting_user_id (a wrapper, or a definer that gates on it)",
@@ -1943,7 +1973,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     expect(
       [...found.sealReaders].sort(),
       "functions that read the sealed member directly",
-    ).toEqual(["crove_kernel.ctx_acting_user_id()", ...(await mcpMemberObjects()).helper, ...briefing.helper].sort());
+    ).toEqual(["ludy_kernel.ctx_acting_user_id()", ...(await mcpMemberObjects()).helper, ...briefing.helper].sort());
     expect(
       found.taintedViewRawNames.filter((v) => !briefing.allowedLookupRawViews.includes(v)),
       "views or materialized views that touch the sealed context",
@@ -1953,8 +1983,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         `SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS body
          FROM pg_proc p
          WHERE p.oid IN (
-           to_regprocedure('crove_meetings.is_meeting_reader(uuid,uuid,uuid)'),
-           to_regprocedure('crove_meetings.is_meeting_recorder(uuid,uuid)')
+           to_regprocedure('ludy_meetings.is_meeting_reader(uuid,uuid,uuid)'),
+           to_regprocedure('ludy_meetings.is_meeting_recorder(uuid,uuid)')
          )
          ORDER BY 1`,
       ),
@@ -1990,21 +2020,64 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "member_briefing_table must be a singleton in the active kernel schema",
       ).toEqual([`${activeKernelSchema}.member_briefing_table`]);
     }
+    expect(
+      PENDING_BRIEFING_SEALED_CLOSED_POLICIES.filter((p) =>
+        BRIEFING_SEALED_CLOSED_POLICIES.some((b) => b.t === p.t && b.n === p.n),
+      ),
+      "PENDING_BRIEFING_SEALED_CLOSED_POLICIES must not duplicate BRIEFING_SEALED_CLOSED_POLICIES",
+    ).toEqual([]);
+    const pendingBriefingExisting =
+      PENDING_BRIEFING_SEALED_CLOSED_POLICIES.length === 0
+        ? []
+        : (
+            await admin((c) =>
+              rawQuery<{ t: string; exists: boolean }>(
+                c,
+                `SELECT x.t, to_regclass(x.t) IS NOT NULL AS exists
+                 FROM pg_catalog.unnest($1::text[]) AS x(t)`,
+                [PENDING_BRIEFING_SEALED_CLOSED_POLICIES.map((e) => activeTable(e.t))],
+              ),
+            )
+          ).rows
+            .filter((r) => r.exists)
+            .map((r) => r.t);
+    const pendingBriefingExistingSet = new Set(pendingBriefingExisting);
+    const expectedBriefingClosedEntries = [
+      ...BRIEFING_SEALED_CLOSED_POLICIES,
+      ...PENDING_BRIEFING_SEALED_CLOSED_POLICIES.filter((e) => pendingBriefingExistingSet.has(activeTable(e.t))),
+    ];
     // The named briefing-closed policies, when they exist (and across all pinned tables once briefing primitives exist), read only the exact 'member_briefing' kind exclusion via ctx_verified() ->> 'kind' IS DISTINCT FROM 'member_briefing'.
     const briefingClosedPolicies = found.policies.filter((x) =>
-      BRIEFING_SEALED_CLOSED_POLICIES.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
+      expectedBriefingClosedEntries.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
     );
     if (briefing.entry.length > 0 || briefing.helper.length > 0 || briefing.hasCatalog || briefing.catalogTables.length > 0) {
       expect(
         briefingClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
-        "every BRIEFING_SEALED_CLOSED_POLICIES table must enforce briefing_sealed_closed once member_briefing exists",
-      ).toEqual(BRIEFING_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
+        "every active BRIEFING_SEALED_CLOSED_POLICIES or existing pending table must enforce briefing_sealed_closed once member_briefing exists",
+      ).toEqual(expectedBriefingClosedEntries.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
     }
-    const tenantRole = dbIds ? dbIds.role("tenant") : "crove_tenant";
+    const tenantRole = dbIds ? dbIds.role("tenant") : "ludy_tenant";
     for (const p of briefingClosedPolicies) {
-      const entry = BRIEFING_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
+      const entry = expectedBriefingClosedEntries.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
       expect([...p.text.matchAll(BRIEFING_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected briefing_sealed_closed checks`).toBe(entry.expectedCount);
       expect([...p.rawText.matchAll(activeBriefingSealedClosed)].length, `${p.rawT}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
+        entry.expectedCount,
+      );
+      expect([p.cmd, p.perm], `${p.rawT}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
+      expect(p.roles, `${p.rawT}.${p.n}: canonical role target`).toEqual([...entry.roles]);
+      expect(p.rawRoles, `${p.rawT}.${p.n}: active tenant role target ${tenantRole}`).toEqual([tenantRole]);
+    }
+    const memberVyClosedPolicies = found.policies.filter((x) =>
+      MEMBER_VY_SEALED_CLOSED_POLICIES.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
+    );
+    expect(
+      memberVyClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
+      "every MEMBER_VY_SEALED_CLOSED_POLICIES table must enforce member_vy_sealed_closed",
+    ).toEqual(MEMBER_VY_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
+    for (const p of memberVyClosedPolicies) {
+      const entry = MEMBER_VY_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
+      expect([...p.text.matchAll(MEMBER_VY_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected member_vy_sealed_closed checks`).toBe(entry.expectedCount);
+      expect([...p.rawText.matchAll(activeMemberVySealedClosed)].length, `${p.rawT}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
         entry.expectedCount,
       );
       expect([p.cmd, p.perm], `${p.rawT}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
@@ -2046,8 +2119,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const briefingClosedDirectLudy = "(( SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_briefing'::text)";
     const briefingClosedSubsel = "((( SELECT crove_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_briefing'::text)";
     const briefingClosedSubselLudy = "((( SELECT ludy_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_briefing'::text)";
+    const memberVyClosedDirect = "(( SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedDirectLudy = "(( SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedSubsel = "((( SELECT crove_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_vy'::text)";
+    const memberVyClosedSubselLudy = "((( SELECT ludy_kernel.ctx_verified() AS ctx_verified) ->> 'kind'::text) IS DISTINCT FROM 'member_vy'::text)";
     const roles = "m.role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text])";
-    const meeting = { t: "crove_meetings.meeting", n: "meeting_read" };
+    const meeting = { t: "ludy_meetings.meeting", n: "meeting_read" };
     // The real shape is set aside for each allowlisted policy (in both crove_* and ludy_* spellings).
     expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ${compare}` }])).toEqual([]);
     expect(readsSealedMember([{ t: "ludy_meetings.meeting", n: "meeting_read", text: `(${roles}) OR ${compareLudy}` }])).toEqual([]);
@@ -2064,9 +2141,9 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         : entry.expectedCount === 2
           ? `${prefixClosedLudy} ${prefixClosedLudy}`
           : prefixClosedLudy;
-      expect(readsSealedMember([{ t: canonicalizeRelName(entry.t).replace("crove_", "ludy_"), n: entry.n, cmd: entry.cmd, perm: entry.perm, text: ludyText }])).toEqual([]);
+      expect(readsSealedMember([{ t: entry.t, n: entry.n, cmd: entry.cmd, perm: entry.perm, text: ludyText }])).toEqual([]);
     }
-    for (const entry of BRIEFING_SEALED_CLOSED_POLICIES) {
+    for (const entry of ALL_BRIEFING_SEALED_CLOSED_POLICIES) {
       for (const [label, pred] of [
         ["crove-direct", `${briefingClosedDirect} ${briefingClosedDirect}`],
         ["crove-subselect", `${briefingClosedSubsel} ${briefingClosedSubsel}`],
@@ -2076,9 +2153,9 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           n: entry.n,
           cmd: entry.cmd,
           perm: entry.perm,
-          roles: ["crove_tenant"],
+          roles: ["ludy_tenant"],
           text: pred,
-          taintedFnDeps: ["crove_kernel.ctx_verified()"],
+          taintedFnDeps: ["ludy_kernel.ctx_verified()"],
         };
         expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
         expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
@@ -2088,13 +2165,13 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         ["ludy-subselect", `${briefingClosedSubselLudy} ${briefingClosedSubselLudy}`],
       ] as const) {
         const policy = {
-          t: canonicalizeRelName(entry.t).replace("crove_", "ludy_"),
+          t: entry.t,
           n: entry.n,
           cmd: entry.cmd,
           perm: entry.perm,
           roles: ["ludy_tenant"],
           text: pred,
-          taintedFnDeps: ["crove_kernel.ctx_verified()"],
+          taintedFnDeps: ["ludy_kernel.ctx_verified()"],
         };
         expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
         expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
@@ -2102,51 +2179,122 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     }
     // Tampered briefing_sealed_closed policies are caught (wrong count / missing WITH CHECK, extra OR true, wrong kind literal, wrong cmd/perm, wrong polroles, extra ctx_briefing_user_id, or unlisted table).
     const tamperedBriefingClosed = [
-      { label: "missing WITH CHECK", p: { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: briefingClosedDirect } },
-      { label: "extra OR true", p: { t: "crove_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: `${briefingClosedDirect} (${briefingClosedDirect} OR true)` } },
+      { label: "missing WITH CHECK", p: { t: "ludy_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant"], text: briefingClosedDirect } },
+      { label: "extra OR true", p: { t: "ludy_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant"], text: `${briefingClosedDirect} (${briefingClosedDirect} OR true)` } },
       {
         label: "wrong kind literal",
         p: {
-          t: "crove_kernel.mail_message",
+          t: "ludy_kernel.mail_message",
           n: "briefing_sealed_closed",
           cmd: "*",
           perm: false,
-          roles: ["crove_tenant"],
-          text: "(( SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'mcp_member'::text) ".repeat(2),
+          roles: ["ludy_tenant"],
+          text: "(( SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'mcp_member'::text) ".repeat(2),
         },
       },
-      { label: "wrong cmd", p: { t: "crove_projects.project", n: "briefing_sealed_closed", cmd: "r", perm: false, roles: ["crove_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
-      { label: "permissive true", p: { t: "crove_projects.project_task", n: "briefing_sealed_closed", cmd: "*", perm: true, roles: ["crove_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
-      { label: "wrong polroles (public)", p: { t: "crove_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["public"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
-      { label: "wrong polroles (ludy_worker)", p: { t: "crove_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_worker"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
-      { label: "extra polroles (ludy_tenant + public)", p: { t: "crove_projects.project", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant", "public"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "wrong cmd", p: { t: "ludy_projects.project", n: "briefing_sealed_closed", cmd: "r", perm: false, roles: ["ludy_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "permissive true", p: { t: "ludy_projects.project_task", n: "briefing_sealed_closed", cmd: "*", perm: true, roles: ["ludy_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "wrong polroles (public)", p: { t: "ludy_kernel.ai_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["public"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "wrong polroles (ludy_worker)", p: { t: "ludy_kernel.task", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_worker"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "extra polroles (ludy_tenant + public)", p: { t: "ludy_projects.project", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant", "public"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
       {
         label: "mixed ctx_briefing_user_id",
         p: {
-          t: "crove_kernel.today_mail",
+          t: "ludy_kernel.today_mail",
           n: "briefing_sealed_closed",
           cmd: "*",
           perm: false,
-          roles: ["crove_tenant"],
+          roles: ["ludy_tenant"],
           text: `${briefingClosedDirect} ${briefingClosedDirect}`,
-          taintedFnDeps: ["crove_kernel.ctx_verified()", "crove_kernel.ctx_briefing_user_id()"],
+          taintedFnDeps: ["ludy_kernel.ctx_verified()", "ludy_kernel.ctx_briefing_user_id()"],
         },
       },
-      { label: "unlisted table", p: { t: "crove_finance.journal_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["crove_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
+      { label: "unlisted table", p: { t: "ludy_finance.journal_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant"], text: `${briefingClosedDirect} ${briefingClosedDirect}` } },
     ] as const;
     for (const { label, p } of tamperedBriefingClosed) {
       expect(readsSealedMember([p]), `readsSealedMember:${label}`).toHaveLength(1);
       expect(hasForbiddenSealedRead(p, new Set()), `hasForbiddenSealedRead:${label}`).toBe(true);
     }
+    for (const entry of MEMBER_VY_SEALED_CLOSED_POLICIES) {
+      for (const [label, pred] of [
+        ["crove-direct", `${memberVyClosedDirect} ${memberVyClosedDirect}`],
+        ["crove-subselect", `${memberVyClosedSubsel} ${memberVyClosedSubsel}`],
+      ] as const) {
+        const policy = {
+          t: entry.t,
+          n: entry.n,
+          cmd: entry.cmd,
+          perm: entry.perm,
+          roles: ["ludy_tenant"],
+          text: pred,
+          taintedFnDeps: ["ludy_kernel.ctx_verified()"],
+        };
+        expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
+        expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
+      }
+      for (const [label, pred] of [
+        ["ludy-direct", `${memberVyClosedDirectLudy} ${memberVyClosedDirectLudy}`],
+        ["ludy-subselect", `${memberVyClosedSubselLudy} ${memberVyClosedSubselLudy}`],
+      ] as const) {
+        const policy = {
+          t: entry.t,
+          n: entry.n,
+          cmd: entry.cmd,
+          perm: entry.perm,
+          roles: ["ludy_tenant"],
+          text: pred,
+          taintedFnDeps: ["ludy_kernel.ctx_verified()"],
+        };
+        expect(readsSealedMember([policy]), `${entry.t}.${entry.n}:${label}`).toEqual([]);
+        expect(hasForbiddenSealedRead(policy, new Set()), `${entry.t}.${entry.n}:${label}`).toBe(false);
+      }
+    }
+    const tamperedMemberVyClosed = [
+      { label: "missing WITH CHECK", p: { t: "ludy_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant"], text: memberVyClosedDirect } },
+      { label: "extra OR true", p: { t: "ludy_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant"], text: `${memberVyClosedDirect} (${memberVyClosedDirect} OR true)` } },
+      {
+        label: "wrong kind literal",
+        p: {
+          t: "ludy_kernel.mail_suppression",
+          n: "member_vy_sealed_closed",
+          cmd: "*",
+          perm: false,
+          roles: ["ludy_tenant"],
+          text: "(( SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) IS DISTINCT FROM 'mcp_member'::text) ".repeat(2),
+        },
+      },
+      { label: "wrong cmd", p: { t: "ludy_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "r", perm: false, roles: ["ludy_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "permissive true", p: { t: "ludy_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: true, roles: ["ludy_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "wrong polroles (public)", p: { t: "ludy_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["public"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "wrong polroles (ludy_worker)", p: { t: "ludy_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_worker"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      { label: "extra polroles (ludy_tenant + public)", p: { t: "ludy_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant", "public"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+      {
+        label: "mixed ctx_acting_user_id",
+        p: {
+          t: "ludy_kernel.inbound_message",
+          n: "member_vy_sealed_closed",
+          cmd: "*",
+          perm: false,
+          roles: ["ludy_tenant"],
+          text: `${memberVyClosedDirect} ${memberVyClosedDirect}`,
+          taintedFnDeps: ["ludy_kernel.ctx_verified()", "ludy_kernel.ctx_acting_user_id()"],
+        },
+      },
+      { label: "unlisted table", p: { t: "ludy_finance.journal_entry", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: ["ludy_tenant"], text: `${memberVyClosedDirect} ${memberVyClosedDirect}` } },
+    ] as const;
+    for (const { label, p } of tamperedMemberVyClosed) {
+      expect(readsSealedMember([p]), `readsSealedMember(member_vy_sealed_closed):${label}`).toHaveLength(1);
+      expect(hasForbiddenSealedRead(p, new Set()), `hasForbiddenSealedRead(member_vy_sealed_closed):${label}`).toBe(true);
+    }
     // Conditional ctx_briefing_user_id() admission on allowlisted Meetings tables (and one narrow cataloged lookup) with cmd = 'r' and perm = false only.
-    const briefingAllowed = new Set([...BRIEFING_ALLOWLISTED_TABLES, "crove_kernel.member_briefing_directory"]);
+    const briefingAllowed = new Set([...BRIEFING_ALLOWLISTED_TABLES, "ludy_kernel.member_briefing_directory"]);
     const validStandaloneBriefing = {
-      t: "crove_meetings.morning_brief_lines",
+      t: "ludy_meetings.morning_brief_lines",
       n: "morning_brief_lines_read",
       cmd: "r",
       perm: false,
-      text: "(user_id = crove_kernel.ctx_briefing_user_id())",
-      taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+      text: "(user_id = ludy_kernel.ctx_briefing_user_id())",
+      taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
     };
     expect(readsSealedMember([validStandaloneBriefing], undefined, briefingAllowed)).toEqual([]);
     expect(hasForbiddenSealedRead(validStandaloneBriefing, new Set(), undefined, briefingAllowed)).toBe(false);
@@ -2161,39 +2309,39 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       expect(hasForbiddenSealedRead(p, new Set(), undefined, briefingAllowed), `hasForbiddenSealedRead:${label}`).toBe(false);
     }
     const validLookupBriefing = {
-      t: "crove_kernel.member_briefing_directory",
+      t: "ludy_kernel.member_briefing_directory",
       n: "member_briefing_directory_read",
       cmd: "r",
       perm: false,
-      text: "(( SELECT crove_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL)",
-      taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+      text: "(( SELECT ludy_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL)",
+      taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
     };
     expect(readsSealedMember([validLookupBriefing], undefined, briefingAllowed)).toEqual([]);
     expect(hasForbiddenSealedRead(validLookupBriefing, new Set(), undefined, briefingAllowed)).toBe(false);
     const validCombinedCompanyBriefing = {
-      t: "crove_meetings.meeting",
+      t: "ludy_meetings.meeting",
       n: "meeting_read",
       cmd: "r",
       perm: false,
-      text: `(${roles}) OR ${compare} OR (( SELECT crove_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL)`,
-      taintedFnDeps: ["crove_kernel.ctx_verified()", "crove_kernel.ctx_briefing_user_id()"],
+      text: `(${roles}) OR ${compare} OR (( SELECT ludy_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL)`,
+      taintedFnDeps: ["ludy_kernel.ctx_verified()", "ludy_kernel.ctx_briefing_user_id()"],
     };
     expect(readsSealedMember([validCombinedCompanyBriefing], undefined, briefingAllowed)).toEqual([]);
     expect(hasForbiddenSealedRead(validCombinedCompanyBriefing, new Set(), undefined, briefingAllowed)).toBe(false);
     // When meeting_read ALSO reads ctx_acting_user_id (member_vy_table), readsSealedMember keeps it for bidirectional member_vy_table audit while hasForbiddenSealedRead admits it.
     const combinedMemberAndBriefing = {
-      t: "crove_meetings.meeting",
+      t: "ludy_meetings.meeting",
       n: "meeting_read",
       cmd: "r",
       perm: false,
-      text: `(${roles}) OR ${compare} OR (crove_kernel.ctx_acting_user_id() IS NOT NULL) OR (( SELECT crove_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL)`,
-      taintedFnDeps: ["crove_kernel.ctx_verified()", "crove_kernel.ctx_acting_user_id()", "crove_kernel.ctx_briefing_user_id()"],
+      text: `(${roles}) OR ${compare} OR (ludy_kernel.ctx_acting_user_id() IS NOT NULL) OR (( SELECT ludy_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL)`,
+      taintedFnDeps: ["ludy_kernel.ctx_verified()", "ludy_kernel.ctx_acting_user_id()", "ludy_kernel.ctx_briefing_user_id()"],
     };
     expect(readsSealedMember([combinedMemberAndBriefing], undefined, briefingAllowed)).toEqual([
-      { t: "crove_meetings.meeting", n: "meeting_read" },
+      { t: "ludy_meetings.meeting", n: "meeting_read" },
     ]);
     expect(
-      hasForbiddenSealedRead(combinedMemberAndBriefing, new Set(["crove_meetings.meeting.meeting_read"]), undefined, briefingAllowed),
+      hasForbiddenSealedRead(combinedMemberAndBriefing, new Set(["ludy_meetings.meeting.meeting_read"]), undefined, briefingAllowed),
     ).toBe(false);
     // Rejected ctx_briefing_user_id() shapes: absent allowance, perm=true, write cmd, omitted cmd/perm, unlisted table, wrapper, unqualified bare calls, or nonkernel shadows/aliases.
     expect(readsSealedMember([validStandaloneBriefing], undefined, new Set())).toHaveLength(1);
@@ -2213,16 +2361,16 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           taintedFnDeps: validStandaloneBriefing.taintedFnDeps,
         },
       },
-      { label: "unlisted task table", p: { ...validStandaloneBriefing, t: "crove_kernel.task" } },
-      { label: "unlisted notes table", p: { ...validStandaloneBriefing, t: "crove_notes.note" } },
-      { label: "unlisted crm table", p: { ...validStandaloneBriefing, t: "crove_crm.deal" } },
-      { label: "unlisted transcript table", p: { ...validStandaloneBriefing, t: "crove_meetings.transcript_segment" } },
+      { label: "unlisted task table", p: { ...validStandaloneBriefing, t: "ludy_kernel.task" } },
+      { label: "unlisted notes table", p: { ...validStandaloneBriefing, t: "ludy_notes.note" } },
+      { label: "unlisted crm table", p: { ...validStandaloneBriefing, t: "ludy_crm.deal" } },
+      { label: "unlisted transcript table", p: { ...validStandaloneBriefing, t: "ludy_meetings.transcript_segment" } },
       {
         label: "wrapper function",
         p: {
           ...validStandaloneBriefing,
-          text: "(crove_meetings.wrap_briefing() IS NOT NULL)",
-          taintedFnDeps: ["crove_meetings.wrap_briefing()"],
+          text: "(ludy_meetings.wrap_briefing() IS NOT NULL)",
+          taintedFnDeps: ["ludy_meetings.wrap_briefing()"],
         },
       },
       {
@@ -2292,12 +2440,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       { label: "extra ctx_verified in standalone", p: { ...validStandaloneBriefing, text: `${validStandaloneBriefing.text} AND ${compare}` } },
       { label: "permissive on COMPANY_READ_POLICIES", p: { ...validCombinedCompanyBriefing, perm: true } },
       {
-        label: "brand-twin rawT ludy_meetings mismatch against crove_meetings allowlist",
-        p: { ...validStandaloneBriefing, rawT: "ludy_meetings.morning_brief_lines" },
+        label: "brand-twin rawT crove_meetings mismatch against ludy_meetings allowlist",
+        p: { ...validStandaloneBriefing, rawT: "crove_meetings.morning_brief_lines" },
       },
       {
-        label: "brand-twin rawT ludy_kernel mismatch against crove_kernel lookup allowlist",
-        p: { ...validLookupBriefing, rawT: "ludy_kernel.member_briefing_directory" },
+        label: "brand-twin rawT crove_kernel mismatch against ludy_kernel lookup allowlist",
+        p: { ...validLookupBriefing, rawT: "crove_kernel.member_briefing_directory" },
       },
     ] as const;
     for (const { label, p } of tamperedBriefingPolicies) {
@@ -2312,20 +2460,20 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     expect(readsSealedMember([croveTwinPolicy], undefined, briefingAllowedLudy)).toHaveLength(1);
     expect(hasForbiddenSealedRead(croveTwinPolicy, new Set(), undefined, briefingAllowedLudy)).toBe(true);
     // Tampered mcp_sealed_closed policies are caught (wrong count, missing WITH CHECK, extra OR predicate, reply exception added elsewhere, wrong cmd/perm, or unlisted table).
-    expect(readsSealedMember([{ t: "crove_kernel.mail_event", n: "mcp_sealed_closed", cmd: "*", perm: false, text: prefixClosed }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_kernel.mail_event", n: "mcp_sealed_closed", cmd: "*", perm: false, text: `${prefixClosed} (${prefixClosed} OR true)` }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_kernel.mail_message", n: "mcp_sealed_closed", cmd: "r", perm: false, text: `((source = 'kernel.conversation.reply'::text) OR ${prefixClosed} OR true)` }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_kernel.mail_message", n: "mcp_sealed_closed_insert", cmd: "a", perm: false, text: `((source = 'kernel.conversation.reply'::text) OR ${prefixClosed})` }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_kernel.mail_message", n: "mcp_sealed_closed_insert", cmd: "*", perm: false, text: prefixClosed }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_kernel.mail_message", n: "mcp_sealed_closed_insert", cmd: "a", perm: true, text: prefixClosed }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_finance.journal_entry", n: "mcp_sealed_closed", text: prefixClosed }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_kernel.mail_event", n: "mcp_sealed_closed", cmd: "*", perm: false, text: prefixClosed }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_kernel.mail_event", n: "mcp_sealed_closed", cmd: "*", perm: false, text: `${prefixClosed} (${prefixClosed} OR true)` }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_kernel.mail_message", n: "mcp_sealed_closed", cmd: "r", perm: false, text: `((source = 'kernel.conversation.reply'::text) OR ${prefixClosed} OR true)` }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_kernel.mail_message", n: "mcp_sealed_closed_insert", cmd: "a", perm: false, text: `((source = 'kernel.conversation.reply'::text) OR ${prefixClosed})` }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_kernel.mail_message", n: "mcp_sealed_closed_insert", cmd: "*", perm: false, text: prefixClosed }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_kernel.mail_message", n: "mcp_sealed_closed_insert", cmd: "a", perm: true, text: prefixClosed }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_finance.journal_entry", n: "mcp_sealed_closed", text: prefixClosed }])).toHaveLength(1);
     // The same text on any other policy, table or name is flagged (so are the other allowlisted policies, should they ever hold the role list).
-    expect(readsSealedMember([{ t: "crove_meetings.meeting", n: "other_read", text: `(${roles}) OR ${compare}` }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_meetings.meeting_result", n: "meeting_result_read", text: `(${roles}) OR ${compare}` }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_kernel.conversation", n: "conversation_scope_read", text: `(${roles}) OR ${compare}` }])).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_notes.note", n: "meeting_read", text: `(${roles}) OR ${compare}` }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_meetings.meeting", n: "other_read", text: `(${roles}) OR ${compare}` }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_meetings.meeting_result", n: "meeting_result_read", text: `(${roles}) OR ${compare}` }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_kernel.conversation", n: "conversation_scope_read", text: `(${roles}) OR ${compare}` }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_notes.note", n: "meeting_read", text: `(${roles}) OR ${compare}` }])).toHaveLength(1);
     // Another policy holding the comparison beside any 'member' string is flagged.
-    expect(readsSealedMember([{ t: "crove_meetings.meeting_result", n: "meeting_result_read", text: `${compare} OR (x = 'member'::text)` }])).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_meetings.meeting_result", n: "meeting_result_read", text: `${compare} OR (x = 'member'::text)` }])).toHaveLength(1);
     // Any non-allowlisted policy reading ctx_verified (with any schema prefix or bare) WITHOUT 'member' or ctx_acting_user_id is flagged (#3771).
     for (const [label, expr] of [
       ["crove_kernel.ctx_verified without 'member'", compare],
@@ -2339,15 +2487,15 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       ["pg_settings catalog query", "EXISTS (SELECT 1 FROM pg_settings WHERE name LIKE '%ctx%')"],
       ["pg_show_all_settings catalog query", "EXISTS (SELECT 1 FROM pg_show_all_settings() s WHERE s.name LIKE '%ctx%')"],
     ] as const) {
-      expect(readsSealedMember([{ t: "crove_finance.journal_entry", n: "je_read", text: expr }]), label).toHaveLength(1);
+      expect(readsSealedMember([{ t: "ludy_finance.journal_entry", n: "je_read", text: expr }]), label).toHaveLength(1);
     }
     // meeting_read with any other read of the sealed context or of the helper is flagged, whatever the key or kind it names.
     const extras = [
-      "(crove_kernel.ctx_acting_user_id() IS NOT NULL)",
-      "((SELECT (crove_kernel.ctx_verified() ->> 'member_vy'::text)) = 'x'::text)",
-      "((SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) = 'mcp_member'::text)",
-      "((SELECT (crove_kernel.ctx_verified() #>> '{member}'::text[])) IS NOT NULL)",
-      "((SELECT (crove_kernel.ctx_verified() ->> 'member'::text)) IS NOT NULL)",
+      "(ludy_kernel.ctx_acting_user_id() IS NOT NULL)",
+      "((SELECT (ludy_kernel.ctx_verified() ->> 'member_vy'::text)) = 'x'::text)",
+      "((SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) = 'mcp_member'::text)",
+      "((SELECT (ludy_kernel.ctx_verified() #>> '{member}'::text[])) IS NOT NULL)",
+      "((SELECT (ludy_kernel.ctx_verified() ->> 'member'::text)) IS NOT NULL)",
       `${compare}`,
     ];
     for (const extra of extras) expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ${compare} OR ${extra}` }]), extra).toHaveLength(1);
@@ -2356,52 +2504,52 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ${compare} OR ((current_setting('ludy.ctx'::text, true))::jsonb ->> 'kind'::text) = 'mcp_company'::text` }])).toHaveLength(1);
     // meeting_read without the comparison, or with a different one, is flagged too.
     expect(readsSealedMember([{ ...meeting, text: `(${roles})` }])).toHaveLength(1);
-    expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ((SELECT (crove_kernel.ctx_verified() ->> 'kind'::text)) = 'mcp_member'::text)` }])).toHaveLength(1);
+    expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ((SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text)) = 'mcp_member'::text)` }])).toHaveLength(1);
     // Indirect reads through views (1-hop, chained, FROM ONLY, parenthesized) are caught even when the policy has no 'member' or ctx_verified text; harmless views/policies pass.
     const tainted = findTaintedViews([
-      { name: "crove_kernel.v_ctx", def: "SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text) AS k" },
-      { name: "crove_kernel.v_guc", def: "SELECT (current_setting('crove.ctx'::text, true))::jsonb AS ctx" },
-      { name: "crove_kernel.v_chain", def: "SELECT k FROM crove_kernel.v_ctx" },
-      { name: "crove_kernel.v_chain_only", def: "SELECT k FROM ONLY (crove_kernel.v_ctx)" },
-      { name: "crove_kernel.v_mcp_helper", def: "SELECT crove_kernel.conversation_access_mcp_member('direct', gen_random_uuid()) AS ok" },
-      { name: "crove_kernel.v_ok", def: "SELECT 1 AS ok" },
-      { name: "crove_kernel.ba_v_ctx", def: "SELECT 1 AS ok" },
+      { name: "ludy_kernel.v_ctx", def: "SELECT (ludy_kernel.ctx_verified() ->> 'kind'::text) AS k" },
+      { name: "ludy_kernel.v_guc", def: "SELECT (current_setting('crove.ctx'::text, true))::jsonb AS ctx" },
+      { name: "ludy_kernel.v_chain", def: "SELECT k FROM ludy_kernel.v_ctx" },
+      { name: "ludy_kernel.v_chain_only", def: "SELECT k FROM ONLY (ludy_kernel.v_ctx)" },
+      { name: "ludy_kernel.v_mcp_helper", def: "SELECT ludy_kernel.conversation_access_mcp_member('direct', gen_random_uuid()) AS ok" },
+      { name: "ludy_kernel.v_ok", def: "SELECT 1 AS ok" },
+      { name: "ludy_kernel.ba_v_ctx", def: "SELECT 1 AS ok" },
     ]);
     expect([...tainted].sort()).toEqual([
-      "crove_kernel.v_chain",
-      "crove_kernel.v_chain_only",
-      "crove_kernel.v_ctx",
-      "crove_kernel.v_guc",
-      "crove_kernel.v_mcp_helper",
+      "ludy_kernel.v_chain",
+      "ludy_kernel.v_chain_only",
+      "ludy_kernel.v_ctx",
+      "ludy_kernel.v_guc",
+      "ludy_kernel.v_mcp_helper",
     ]);
-    expect(readsSealedMember([{ t: "crove_finance.journal_entry", n: "via_view", text: "(EXISTS (SELECT 1 FROM crove_kernel.v_ctx))" }], tainted)).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_finance.journal_entry", n: "via_only_view", text: "(EXISTS (SELECT 1 FROM ONLY (v_ctx)))" }], tainted)).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_finance.journal_entry", n: "via_chain", text: "(EXISTS (SELECT 1 FROM crove_kernel.v_chain))" }], tainted)).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_finance.journal_entry", n: "via_guc_view", text: "(EXISTS (SELECT 1 FROM crove_kernel.v_guc))" }], tainted)).toHaveLength(1);
-    expect(readsSealedMember([{ t: "crove_finance.journal_entry", n: "via_mcp_view", text: "(EXISTS (SELECT 1 FROM crove_kernel.v_mcp_helper))" }], tainted)).toHaveLength(1);
-    expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ${compare} OR (EXISTS (SELECT 1 FROM crove_kernel.v_chain))` }], tainted)).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_finance.journal_entry", n: "via_view", text: "(EXISTS (SELECT 1 FROM ludy_kernel.v_ctx))" }], tainted)).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_finance.journal_entry", n: "via_only_view", text: "(EXISTS (SELECT 1 FROM ONLY (v_ctx)))" }], tainted)).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_finance.journal_entry", n: "via_chain", text: "(EXISTS (SELECT 1 FROM ludy_kernel.v_chain))" }], tainted)).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_finance.journal_entry", n: "via_guc_view", text: "(EXISTS (SELECT 1 FROM ludy_kernel.v_guc))" }], tainted)).toHaveLength(1);
+    expect(readsSealedMember([{ t: "ludy_finance.journal_entry", n: "via_mcp_view", text: "(EXISTS (SELECT 1 FROM ludy_kernel.v_mcp_helper))" }], tainted)).toHaveLength(1);
+    expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ${compare} OR (EXISTS (SELECT 1 FROM ludy_kernel.v_chain))` }], tainted)).toHaveLength(1);
     expect(
       readsSealedMember(
         [
           {
-            t: "crove_finance.journal_entry",
+            t: "ludy_finance.journal_entry",
             n: "harmless",
-            text: "(org_id = crove_kernel.ctx_org_id()) AND (EXISTS (SELECT 1 FROM crove_kernel.v_ok)) AND (EXISTS (SELECT 1 FROM other_crove_kernel.v_ctx)) AND (current_setting('application_name'::text, true) <> 'x'::text)",
+            text: "(org_id = ludy_kernel.ctx_org_id()) AND (EXISTS (SELECT 1 FROM ludy_kernel.v_ok)) AND (EXISTS (SELECT 1 FROM other_ludy_kernel.v_ctx)) AND (current_setting('application_name'::text, true) <> 'x'::text)",
           },
         ],
         tainted,
       ),
     ).toEqual([]);
     const briefingTainted = findTaintedViews([
-      { name: "crove_kernel.v_brief_helper", def: "SELECT crove_kernel.ctx_briefing_user_id() AS uid" },
+      { name: "ludy_kernel.v_brief_helper", def: "SELECT ludy_kernel.ctx_briefing_user_id() AS uid" },
     ]);
-    expect([...briefingTainted]).toEqual(["crove_kernel.v_brief_helper"]);
+    expect([...briefingTainted]).toEqual(["ludy_kernel.v_brief_helper"]);
     const briefingViewPolicy = {
-      t: "crove_meetings.morning_brief_lines",
+      t: "ludy_meetings.morning_brief_lines",
       n: "via_brief_view",
       cmd: "r",
       perm: false,
-      text: "(EXISTS (SELECT 1 FROM crove_kernel.v_brief_helper))",
+      text: "(EXISTS (SELECT 1 FROM ludy_kernel.v_brief_helper))",
     };
     expect(readsSealedMember([briefingViewPolicy], briefingTainted, briefingAllowed)).toHaveLength(1);
     expect(hasForbiddenSealedRead(briefingViewPolicy, new Set(), briefingTainted, briefingAllowed)).toBe(true);
@@ -2414,7 +2562,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             "SELECT tm.org_id, tm.user_id, u.display_name FROM tenant_member tm WHERE tm.org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           taintedViewDeps: [],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
           hasActiveOrgBindDep: true,
           activeKernelSchema: "crove_kernel",
         },
@@ -2426,7 +2574,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             "SELECT tm.org_id, tm.user_id, u.display_name FROM tenant_member tm WHERE tm.org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           taintedViewDeps: [],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
           hasActiveOrgBindDep: true,
           activeKernelSchema: "ludy_kernel",
         },
@@ -2438,7 +2586,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             "SELECT tm.org_id, tm.user_id, u.display_name FROM tenant_member tm WHERE tm.org_id = ( SELECT crove_kernel.ctx_org_id() AS ctx_org_id) AND ( SELECT crove_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           taintedViewDeps: [],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
           hasActiveOrgBindDep: true,
           activeKernelSchema: "crove_kernel",
         },
@@ -2450,7 +2598,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             "SELECT tm.org_id, tm.user_id, u.display_name FROM tenant_member tm WHERE tm.org_id = ( SELECT ludy_kernel.ctx_org_id() AS ctx_org_id) AND ( SELECT ludy_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           taintedViewDeps: [],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
           hasActiveOrgBindDep: true,
           activeKernelSchema: "ludy_kernel",
         },
@@ -2462,7 +2610,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             "SELECT d.user_id, d.display_name FROM ludy_kernel.member_briefing_directory_rows() d(org_id, user_id, display_name) WHERE ((d.org_id = ( SELECT ludy_kernel.ctx_org_id() AS ctx_org_id)) AND (( SELECT ludy_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL))",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           taintedViewDeps: [],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
           hasActiveOrgBindDep: true,
           activeKernelSchema: "ludy_kernel",
         },
@@ -2474,7 +2622,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             "SELECT d.user_id, d.display_name FROM ludy_kernel.member_briefing_directory_rows() d WHERE (( SELECT ludy_kernel.ctx_org_id() AS ctx_org_id)) = d.org_id AND ( SELECT ludy_kernel.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           taintedViewDeps: [],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
           hasActiveOrgBindDep: true,
           activeKernelSchema: "ludy_kernel",
         },
@@ -2482,21 +2630,21 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       [
         "clean invoker view",
         {
-          viewDef: "SELECT org_id, user_id, display_name FROM crove_kernel.member_display_name",
+          viewDef: "SELECT org_id, user_id, display_name FROM ludy_kernel.member_display_name",
           reloptions: ["security_invoker=true"],
           taintedViewDeps: [],
           taintedFnDeps: [],
           hasActiveOrgBindDep: false,
-          activeKernelSchema: "crove_kernel",
+          activeKernelSchema: "ludy_kernel",
         },
       ],
     ] as const) {
       expect(isAllowedBriefingLookupView(input), label).toBe(true);
     }
     const validInvokerDeps = {
-      taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()"],
+      taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()"],
       hasActiveOrgBindDep: true,
-      activeKernelSchema: "crove_kernel",
+      activeKernelSchema: "ludy_kernel",
     };
     for (const [label, input] of [
       [
@@ -2504,28 +2652,28 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT tm.org_id, tm.user_id, u.display_name FROM tenant_member tm WHERE tm.org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT tm.org_id, tm.user_id, u.display_name FROM tenant_member tm WHERE tm.org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_barrier=true"],
         },
       ],
       [
         "security_barrier=true without security_invoker=true (no sealed deps)",
         {
-          viewDef: "SELECT org_id, user_id, display_name FROM crove_kernel.member_display_name",
+          viewDef: "SELECT org_id, user_id, display_name FROM ludy_kernel.member_display_name",
           reloptions: ["security_barrier=true"],
           taintedViewDeps: [],
           taintedFnDeps: [],
           hasActiveOrgBindDep: false,
-          activeKernelSchema: "crove_kernel",
+          activeKernelSchema: "ludy_kernel",
         },
       ],
       [
         "invoker view reading ctx_verified",
         {
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE (crove_kernel.ctx_verified() ->> 'kind') = 'member_briefing'",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE (ludy_kernel.ctx_verified() ->> 'kind') = 'member_briefing'",
           reloptions: ["security_invoker=true"],
-          taintedFnDeps: ["crove_kernel.ctx_verified()"],
-          activeKernelSchema: "crove_kernel",
+          taintedFnDeps: ["ludy_kernel.ctx_verified()"],
+          activeKernelSchema: "ludy_kernel",
         },
       ],
       [
@@ -2533,9 +2681,9 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL AND (crove_kernel.ctx_verified() ->> 'kind') = 'user'",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL AND (ludy_kernel.ctx_verified() ->> 'kind') = 'user'",
           reloptions: ["security_invoker=true", "security_barrier=true"],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()", "crove_kernel.ctx_verified()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()", "ludy_kernel.ctx_verified()"],
         },
       ],
       [
@@ -2543,9 +2691,9 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL AND crove_kernel.ctx_acting_user_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL AND ludy_kernel.ctx_acting_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()", "crove_kernel.ctx_acting_user_id()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()", "ludy_kernel.ctx_acting_user_id()"],
         },
       ],
       [
@@ -2553,7 +2701,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL AND current_setting('ludy.ctx', true) IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL AND current_setting('ludy.ctx', true) IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2562,7 +2710,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL AND crove_kernel.ctx_mcp_member_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL AND ludy_kernel.ctx_mcp_member_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2570,25 +2718,25 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "view with tainted wrapper fn dep",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
-          taintedFnDeps: ["crove_kernel.ctx_briefing_user_id()", "crove_kernel.wrap_ctx()"],
+          taintedFnDeps: ["ludy_kernel.ctx_briefing_user_id()", "ludy_kernel.wrap_ctx()"],
         },
       ],
       [
         "view depending on tainted view",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM v_inner WHERE org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM v_inner WHERE org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
-          taintedViewDeps: ["crove_kernel.v_ctx"],
+          taintedViewDeps: ["ludy_kernel.v_ctx"],
         },
       ],
       [
         "invoker view with ctx_briefing_user_id missing ctx_org_id binding",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           hasActiveOrgBindDep: false,
         },
@@ -2598,7 +2746,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE crove_kernel.ctx_org_id() IS NOT NULL AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE ludy_kernel.ctx_org_id() IS NOT NULL AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2607,7 +2755,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id <> crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id <> ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2616,7 +2764,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE user_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE user_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2625,7 +2773,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id_alt = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id_alt = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2644,7 +2792,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE ' org_id = crove_kernel.ctx_org_id() ' <> '' AND crove_kernel.ctx_org_id() IS NOT NULL AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE ' org_id = ludy_kernel.ctx_org_id() ' <> '' AND ludy_kernel.ctx_org_id() IS NOT NULL AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2653,7 +2801,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT (org_id = crove_kernel.ctx_org_id())::text AS display_name, user_id FROM tm WHERE crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT (org_id = ludy_kernel.ctx_org_id())::text AS display_name, user_id FROM tm WHERE ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2662,7 +2810,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE (org_id = crove_kernel.ctx_org_id() OR true) AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE (org_id = ludy_kernel.ctx_org_id() OR true) AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2671,7 +2819,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE NOT (org_id = crove_kernel.ctx_org_id()) AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE NOT (org_id = ludy_kernel.ctx_org_id()) AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2679,7 +2827,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "invoker view with public.ctx_org_id shadow",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = public.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = public.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2687,7 +2835,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "invoker view with unqualified bare ctx_org_id",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2695,7 +2843,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "invoker view with nonkernel ctx_org_id",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = evil.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = evil.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2703,7 +2851,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "invoker view missing pg_depend for ctx_org_id (string spoof)",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE 'crove_kernel.ctx_org_id()' <> '' AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE 'ludy_kernel.ctx_org_id()' <> '' AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           hasActiveOrgBindDep: false,
         },
@@ -2712,7 +2860,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "invoker view missing pg_depend for ctx_briefing_user_id (string spoof)",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND 'crove_kernel.ctx_briefing_user_id()' <> ''",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND 'ludy_kernel.ctx_briefing_user_id()' <> ''",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           taintedFnDeps: [],
         },
@@ -2731,7 +2879,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "view with neither security_barrier nor security_invoker",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL",
           reloptions: null,
         },
       ],
@@ -2739,7 +2887,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "invoker view with spaced nonkernel ctx_briefing_user_id",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND other_schema . ctx_briefing_user_id() IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND other_schema . ctx_briefing_user_id() IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2748,7 +2896,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND ( SELECT other_schema.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ( SELECT other_schema.ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2757,7 +2905,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND ( SELECT other_schema.fake() AS ctx_briefing_user_id) IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ( SELECT other_schema.fake() AS ctx_briefing_user_id) IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
@@ -2765,7 +2913,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "invoker view with unqualified bare ctx_briefing_user_id",
         {
           ...validInvokerDeps,
-          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND ( SELECT ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL",
+          viewDef: "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ( SELECT ctx_briefing_user_id() AS ctx_briefing_user_id) IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
           taintedFnDeps: [],
         },
@@ -2775,27 +2923,30 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         {
           ...validInvokerDeps,
           viewDef:
-            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = crove_kernel.ctx_org_id() AND crove_kernel.ctx_briefing_user_id() IS NOT NULL AND ctx_verified /* c */ () IS NOT NULL",
+            "SELECT org_id, user_id, display_name FROM tm WHERE org_id = ludy_kernel.ctx_org_id() AND ludy_kernel.ctx_briefing_user_id() IS NOT NULL AND ctx_verified /* c */ () IS NOT NULL",
           reloptions: ["security_invoker=true", "security_barrier=true"],
         },
       ],
     ] as const) {
       expect(isAllowedBriefingLookupView(input), label).toBe(false);
     }
-    // SQL comment stripper lexer regression cases: CR line comments, ident$ identifiers, UTF-8 dollar tags, CASE'x'/ée'x', and E'...' newline continuation.
+    // SQL comment stripper lexer regression cases: CR line comments, ident$ identifiers, UTF-8 dollar tags, CASE'\'/ée'\', and E'...' newline continuation.
     expect(stripSqlComments("SELECT 1 -- cr\r+ probe_3771 /* c */ . fn_sql /* c */ ()")).toContain("probe_3771   . fn_sql   ()");
-    expect(stripSqlComments("DECLARE a$$foo$ int := 1; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("a$$foo$");
+    expect(stripSqlComments("DECLARE a$$foo$ int := 1; RETURN probe_3771 /* c */ . fn_sql /* c */ () || a$$foo$;")).toContain(
+      "probe_3771   . fn_sql   ()",
+    );
     expect(stripSqlComments("DECLARE a text := $é$/*$é$; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
-    expect(stripSqlComments("SELECT CASE'x', ée'x'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
+    expect(stripSqlComments("SELECT CASE'\\'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
+    expect(stripSqlComments("SELECT ée'\\'; RETURN probe_3771 /* c */ . fn_sql /* c */ ();")).toContain("probe_3771   . fn_sql   ()");
     expect(stripSqlComments("SELECT E'a'\r\n-- ignored ' quote\r\n'\\'' || probe_3771 /* c */ . fn_sql /* c */ ();")).toContain(
       "probe_3771   . fn_sql   ()",
     );
   });
 
   it("catches real PostgreSQL policies that read ctx_verified without 'member', read sealed-context GUCs via current_setting, read via views/chained views, or call tainted helpers", async () => {
-    const activeKernel = dbIds ? dbIds.schema("kernel") : "crove_kernel";
-    const activeMeetings = dbIds ? dbIds.schema("meetings") : "crove_meetings";
-    const tenantRole = dbIds ? dbIds.role("tenant") : "crove_tenant";
+    const activeKernel = dbIds ? dbIds.schema("kernel") : "ludy_kernel";
+    const activeMeetings = dbIds ? dbIds.schema("meetings") : "ludy_meetings";
+    const tenantRole = dbIds ? dbIds.role("tenant") : "ludy_tenant";
     const result = await admin(async (c) => {
       await rawQuery(c, "BEGIN");
       try {
@@ -2835,8 +2986,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
            CREATE FUNCTION probe_3771.fn_ident_dollar() RETURNS text LANGUAGE plpgsql STABLE AS $outer$
            DECLARE a$$foo$ text := 'ok';
            BEGIN
-             IF a$$foo$ IS NOT NULL THEN RETURN probe_3771 /* c */ . fn_sql /* c */ (); END IF;
-             RETURN NULL;
+             RETURN probe_3771 /* c */ . fn_sql /* c */ () || a$$foo$;
            END $outer$;
            CREATE FUNCTION probe_3771.fn_utf8_dollar() RETURNS text LANGUAGE plpgsql STABLE AS $$
            DECLARE a text := $é$/*$é$;
@@ -2854,7 +3004,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
            END $$;
            CREATE FUNCTION probe_3771.fn_case_escape_traps() RETURNS text LANGUAGE plpgsql STABLE AS $$
            BEGIN
-             RETURN CASE'x' WHEN 'x' THEN probe_3771 /* c */ . fn_sql /* c */ () END;
+             RETURN CASE'\\' WHEN '\\' THEN probe_3771 /* c */ . fn_sql /* c */ () END;
            END $$;
            CREATE FUNCTION probe_3771.fn_std_strings() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
            BEGIN
@@ -2967,11 +3117,9 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         );
         const scan = await scanPolicyContextReads(c, dbIds);
         const briefingForProbe = await briefingObjects(scan, c);
-        const toCanonView = (name: string) => (dbIds ? dbIds.toCanonicalTable(name) : name);
         return {
           taintedViews: scan.taintedViewRawNames
             .filter((v) => !briefingForProbe.allowedLookupRawViews.includes(v))
-            .map(toCanonView)
             .sort(),
           readers: scan.readers,
           flagged: readsSealedMember(scan.policies, undefined, briefingForProbe.allowedRawTables)
@@ -2997,8 +3145,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const expectedPoliciesForProbe = await expectedMemberPolicies();
     const expectedProbePolicyKeys = new Set(expectedPoliciesForProbe.map(([t, n]) => `${t}.${n}`));
     const probeTamperedOnly = [
-      "crove_kernel.mail_event.mcp_sealed_closed",
-      "crove_meetings.meeting_result.meeting_result_read",
+      "ludy_kernel.mail_event.mcp_sealed_closed",
+      "ludy_meetings.meeting_result.meeting_result_read",
       "probe_3771.t.p_bare_ctx",
       "probe_3771.t.p_crove_guc",
       "probe_3771.t.p_ctx",
@@ -3054,7 +3202,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   });
 
   it("audits real PG17 security_invoker lookup views via rawQuery and pg_depend without canonicalizing active kernel schemas", async () => {
-    const activeKernel = dbIds ? dbIds.schema("kernel") : "crove_kernel";
+    const activeKernel = dbIds ? dbIds.schema("kernel") : "ludy_kernel";
     await admin(async (c) => {
       await rawQuery(c, "BEGIN");
       try {
@@ -3383,16 +3531,16 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   });
 
   it("catches tampered briefing_sealed_closed polroles in real PostgreSQL", async () => {
-    const activeKernel = dbIds ? dbIds.schema("kernel") : "crove_kernel";
-    const tenantRole = dbIds ? dbIds.role("tenant") : "crove_tenant";
-    const workerRole = dbIds ? dbIds.role("worker") : "crove_worker";
+    const activeKernel = dbIds ? dbIds.schema("kernel") : "ludy_kernel";
+    const tenantRole = dbIds ? dbIds.role("tenant") : "ludy_tenant";
+    const workerRole = dbIds ? dbIds.role("worker") : "ludy_worker";
     await admin(async (c) => {
       await rawQuery(c, "BEGIN");
       try {
         for (const [label, roleClause, expectedRawRoles, expectedCanonRoles] of [
           ["TO PUBLIC", "TO PUBLIC", ["public"], ["public"]],
-          [`TO ${workerRole}`, `TO ${workerRole}`, [workerRole], ["crove_worker"]],
-          [`TO ${tenantRole}, ${workerRole}`, `TO ${tenantRole}, ${workerRole}`, [tenantRole, workerRole].sort(), ["crove_tenant", "crove_worker"].sort()],
+          [`TO ${workerRole}`, `TO ${workerRole}`, [workerRole], ["ludy_worker"]],
+          [`TO ${tenantRole}, ${workerRole}`, `TO ${tenantRole}, ${workerRole}`, [tenantRole, workerRole].sort(), ["ludy_tenant", "ludy_worker"].sort()],
         ] as const) {
           await rawQuery(c, `DROP POLICY IF EXISTS briefing_sealed_closed ON ${activeKernel}.ai_run`);
           await rawQuery(
@@ -3411,7 +3559,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           expect(
             readsSealedMember([scanned!]).map((p) => `${p.t}.${p.n}`),
             `${label}: flagged by readsSealedMember`,
-          ).toEqual(["crove_kernel.ai_run.briefing_sealed_closed"]);
+          ).toEqual(["ludy_kernel.ai_run.briefing_sealed_closed"]);
           expect(hasForbiddenSealedRead(scanned!, new Set()), `${label}: flagged by hasForbiddenSealedRead`).toBe(true);
         }
       } finally {
@@ -3438,7 +3586,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         row.mode,
       );
       expect(
-        row.table_name === "crove_kernel.party" || row.table_name.startsWith("crove_crm."),
+        row.table_name === "ludy_kernel.party" || row.table_name.startsWith("ludy_crm."),
         `${row.table_name}: party and CRM tables must never enter member_vy_table`,
       ).toBe(false);
     }
@@ -3466,19 +3614,19 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       c.query<{ r: string; p: string }>(
         `SELECT r.rolname AS r, p AS p FROM pg_roles r, unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p
          WHERE ((r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%') AND r.rolname NOT LIKE '%\\_test\\_%' AND r.rolname NOT LIKE 'crove\\_test%' AND r.rolname NOT LIKE 'ludy\\_test%' AND r.rolname <> 'ludy_migrate_test') AND NOT r.rolsuper
-           AND (has_table_privilege(r.rolname, 'crove_kernel.member_vy_table', p)
-                OR (p IN ('INSERT', 'UPDATE') AND has_any_column_privilege(r.rolname, 'crove_kernel.member_vy_table', p)))`,
+           AND (has_table_privilege(r.rolname, 'ludy_kernel.member_vy_table', p)
+                OR (p IN ('INSERT', 'UPDATE') AND has_any_column_privilege(r.rolname, 'ludy_kernel.member_vy_table', p)))`,
       ),
     );
     expect(privileges.rows, "roles that can write the catalog").toEqual([]);
-    for (const login of ["crove_app", "crove_worker"]) {
+    for (const login of ["ludy_app", "ludy_worker"]) {
       const written = await outcome(
         inContext(
-          login === "crove_app" ? appUrl : workerUrl,
+          login === "ludy_app" ? appUrl : workerUrl,
           userEnter(users.owner),
           (c) =>
             c.query(
-              "INSERT INTO crove_kernel.member_vy_table (table_name, mode, adr) VALUES ('crove_meetings.transcript_segment', 'write', 'ADR-0049')",
+              "INSERT INTO ludy_kernel.member_vy_table (table_name, mode, adr) VALUES ('ludy_meetings.transcript_segment', 'write', 'ADR-0049')",
             ),
         ),
       );
@@ -3580,26 +3728,26 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       }
     };
     const member = (set: string) =>
-      `UPDATE crove_kernel.tenant_member SET ${set} WHERE org_id = '${orgId}' AND user_id = '${users.vyUser}'`;
+      `UPDATE ludy_kernel.tenant_member SET ${set} WHERE org_id = '${orgId}' AND user_id = '${users.vyUser}'`;
     refused(
       await changed(
-        `SET session_replication_role = replica; UPDATE crove_kernel.tenant SET status = 'closed' WHERE org_id = '${orgId}'`,
-        `SET session_replication_role = replica; UPDATE crove_kernel.tenant SET status = 'active' WHERE org_id = '${orgId}'`,
+        `SET session_replication_role = replica; UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = '${orgId}'`,
+        `SET session_replication_role = replica; UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = '${orgId}'`,
       ),
       "an org that is not active",
       /TENANT_NOT_ACTIVE/,
     );
     refused(
       await changed(
-        `UPDATE crove_kernel.agent SET status = 'paused' WHERE org_id = '${orgId}' AND id = '$AGENT'`,
-        `UPDATE crove_kernel.agent SET status = 'active' WHERE org_id = '${orgId}' AND id = '$AGENT'`,
+        `UPDATE ludy_kernel.agent SET status = 'paused' WHERE org_id = '${orgId}' AND id = '$AGENT'`,
+        `UPDATE ludy_kernel.agent SET status = 'active' WHERE org_id = '${orgId}' AND id = '$AGENT'`,
       ),
       "an agent that is not active",
       /AGENT_NOT_ACTIVE/,
     );
     refused(
       await changed(
-        `UPDATE crove_kernel.ai_run SET status = 'succeeded', finished_at = now() WHERE org_id = '${orgId}' AND id = '$RUN'`,
+        `UPDATE ludy_kernel.ai_run SET status = 'succeeded', finished_at = now() WHERE org_id = '${orgId}' AND id = '$RUN'`,
         `SELECT 1`,
       ),
       "a run that is no longer running",
@@ -3607,7 +3755,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     );
     refused(
       await changed(
-        `SET LOCAL session_replication_role = replica; UPDATE crove_kernel.ai_run SET started_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE org_id = '${orgId}' AND id = '$RUN'`,
+        `SET LOCAL session_replication_role = replica; UPDATE ludy_kernel.ai_run SET started_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE org_id = '${orgId}' AND id = '$RUN'`,
         `SELECT 1`,
       ),
       "an expired run",
@@ -3620,24 +3768,24 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     );
     refused(
       await changed(
-        `INSERT INTO crove_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by) VALUES ('${orgId}', '${users.vyUser}', 'vy.use', false, '${users.owner}')`,
-        `DELETE FROM crove_kernel.member_permission_override WHERE org_id = '${orgId}' AND user_id = '${users.vyUser}'`,
+        `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by) VALUES ('${orgId}', '${users.vyUser}', 'vy.use', false, '${users.owner}')`,
+        `DELETE FROM ludy_kernel.member_permission_override WHERE org_id = '${orgId}' AND user_id = '${users.vyUser}'`,
       ),
       "a member whose vy.use is denied",
       /MEMBER_NOT_ACTIVE|VY_NOT_ALLOWED/,
     );
     refused(
       await changed(
-        `UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id = '${users.vyUser}'`,
-        `UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id = '${users.vyUser}'`,
+        `UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = '${users.vyUser}'`,
+        `UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = '${users.vyUser}'`,
       ),
       "a disabled account",
       /MEMBER_NOT_ACTIVE|VY_NOT_ALLOWED/,
     );
     refused(
       await changed(
-        `DELETE FROM crove_kernel.tenant_member WHERE org_id = '${orgId}' AND user_id = '${users.vyUser}'`,
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ('${orgId}', '${users.vyUser}', 'member')`,
+        `DELETE FROM ludy_kernel.tenant_member WHERE org_id = '${orgId}' AND user_id = '${users.vyUser}'`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ('${orgId}', '${users.vyUser}', 'member')`,
       ),
       "a member who was removed",
       /MEMBER_NOT_ACTIVE|VY_NOT_ALLOWED/,
@@ -3703,7 +3851,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         async (c) =>
           (
             await c.query<{ id: string }>(
-              `INSERT INTO crove_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, $2, $3, $4) RETURNING id`,
+              `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, $2, $3, $4) RETURNING id`,
               [orgId, scope, target, users.owner],
             )
           ).rows[0]?.id as string,
@@ -3711,7 +3859,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const release = (id: string) =>
       admin((c) =>
         c.query(
-          `UPDATE crove_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND id = $3`,
+          `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND id = $3`,
           [orgId, users.owner, id],
         ),
       );
@@ -3746,7 +3894,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const set = (engaged: boolean) =>
       admin((c) =>
         c.query(
-          `SELECT crove_kernel.global_kill_switch_set('ai', $1, 'diễn tập', 'ops')`,
+          `SELECT ludy_kernel.global_kill_switch_set('ai', $1, 'diễn tập', 'ops')`,
           [engaged],
         ),
       );
@@ -3767,7 +3915,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         async (c) =>
           (
             await c.query<{ id: string }>(
-              `INSERT INTO crove_kernel.budget_policy (org_id, scope, target, monthly_limit, updated_by) VALUES ($1, $2, $3, 0, $4) RETURNING id`,
+              `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, updated_by) VALUES ($1, $2, $3, 0, $4) RETURNING id`,
               [orgId, scope, target, users.owner],
             )
           ).rows[0]?.id as string,
@@ -3777,7 +3925,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       } finally {
         await admin((c) =>
           c.query(
-            `DELETE FROM crove_kernel.budget_policy WHERE org_id = $1 AND id = $2`,
+            `DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND id = $2`,
             [orgId, id],
           ),
         );
@@ -3817,11 +3965,11 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       for (const [why, sql] of [
         [
           "a removal",
-          `DELETE FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`,
+          `DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`,
         ],
         [
           "a demotion to a viewer",
-          `UPDATE crove_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
+          `UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
         ],
       ] as const) {
         const blocked = await outcome(
@@ -3863,7 +4011,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         tainted: true,
       });
       const read = await c.query<{ id: string }>(
-        `SELECT id FROM crove_kernel.member_vy_result`,
+        `SELECT id FROM ludy_kernel.member_vy_result`,
       );
       expect(
         read.rows.map((r) => r.id),
@@ -3871,7 +4019,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       ).toEqual([mine]);
       const write = await outcome(
         c.query(
-          `UPDATE crove_kernel.member_vy_result SET status = 'ready', body = 'x' WHERE id = $1`,
+          `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = 'x' WHERE id = $1`,
           [mine],
         ),
       );
@@ -3889,7 +4037,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const run = await liveRun("vyUser");
     await admin((a) =>
       a.query(
-        `UPDATE crove_kernel.ai_run SET tainted = false WHERE org_id = $1 AND id = $2`,
+        `UPDATE ludy_kernel.ai_run SET tainted = false WHERE org_id = $1 AND id = $2`,
         [orgId, run.runId],
       ),
     );
@@ -3907,7 +4055,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       outcome(
         admin((a) =>
           a.query(
-            `UPDATE crove_kernel.ai_run SET ${set} WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_kernel.ai_run SET ${set} WHERE org_id = $1 AND id = $2`,
             [orgId, run.runId],
           ),
         ),
@@ -3940,7 +4088,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         c.query<{ name: string }>(
           `SELECT n.nspname || '.' || c.relname AS name
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND n.nspname <> 'crove_meta' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+           WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND n.nspname <> 'ludy_meta' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
              AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgname = 'agent_write_guard' AND NOT t.tgisinternal AND t.tgenabled = 'O')
            ORDER BY 1`,
         ),
@@ -3987,7 +4135,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       async (c) =>
         (
           await c.query<{ id: string }>(
-            `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type) VALUES ($1, 'Việc', 'human', 'user') RETURNING id`,
+            `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type) VALUES ($1, 'Việc', 'human', 'user') RETURNING id`,
             [orgId],
           )
         ).rows[0]?.id as string,
@@ -4005,7 +4153,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         cols: { command?: string; target?: string | null; sha?: string; outcome?: string } = {},
       ) =>
         attempt(
-          `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, input_sha256, detail) VALUES ($1, 'agent', $2, $3, $4, $8, $5, $6, $7::jsonb)`,
+          `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, input_sha256, detail) VALUES ($1, 'agent', $2, $3, $4, $8, $5, $6, $7::jsonb)`,
           [
             orgId,
             run.agentId,
@@ -4078,7 +4226,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       for (let i = 0; i < 20; i++) {
         const kept = await outcome(
           c.query(
-            `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES ($1, 'agent', $2, 'kernel.task.create', $3, 'denied', $4, $5::jsonb)`,
+            `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES ($1, 'agent', $2, 'kernel.task.create', $3, 'denied', $4, $5::jsonb)`,
             [orgId, run.agentId, randomUUID(), HASH, JSON.stringify(denied)],
           ),
         );
@@ -4172,7 +4320,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         expect(await audit(detail, cols), why).toMatchObject(forbidden);
       }
       expect(
-        await attempt(`INSERT INTO crove_kernel.agent_wakeup DEFAULT VALUES`),
+        await attempt(`INSERT INTO ludy_kernel.agent_wakeup DEFAULT VALUES`),
         "a wakeup",
       ).toMatchObject(forbidden);
       // A member's Vy holds no seat, so a NULL seat matches a task nobody is assigned to: the org-chart claim rule would pass. It must not.
@@ -4181,7 +4329,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         async (a) =>
           (
             await a.query<{ id: string }>(
-              `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, status, checkout_run_id, lock_expires_at, fence) VALUES ($1, 'Việc đang giữ', 'human', 'user', 'in_progress', $2, now() + interval '10 minutes', 1) RETURNING id`,
+              `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, status, checkout_run_id, lock_expires_at, fence) VALUES ($1, 'Việc đang giữ', 'human', 'user', 'in_progress', $2, now() + interval '10 minutes', 1) RETURNING id`,
               [orgId, run.runId],
             )
           ).rows[0]?.id as string,
@@ -4189,27 +4337,27 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       for (const [why, sql, params] of [
         [
           "claiming an owner's unassigned task",
-          `UPDATE crove_kernel.task SET checkout_run_id = $2, fence = fence + 1, lock_expires_at = now() + interval '10 minutes', status = 'in_progress' WHERE id = $1`,
+          `UPDATE ludy_kernel.task SET checkout_run_id = $2, fence = fence + 1, lock_expires_at = now() + interval '10 minutes', status = 'in_progress' WHERE id = $1`,
           [taskId, run.runId],
         ],
         [
           "releasing the lease its run holds",
-          `UPDATE crove_kernel.task SET checkout_run_id = NULL, lock_expires_at = NULL WHERE id = $1`,
+          `UPDATE ludy_kernel.task SET checkout_run_id = NULL, lock_expires_at = NULL WHERE id = $1`,
           [heldTask],
         ],
         [
           "a comment as an agent on a task its run holds",
-          `INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'Gọi anh Nam 0909123456', 'agent')`,
+          `INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'Gọi anh Nam 0909123456', 'agent')`,
           [orgId, heldTask],
         ],
         [
           "a comment as a user on a task its run holds",
-          `INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'user')`,
+          `INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'user')`,
           [orgId, heldTask],
         ],
         [
           "a comment on an unassigned task",
-          `INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'agent')`,
+          `INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'agent')`,
           [orgId, taskId],
         ],
       ] as const) {
@@ -4219,27 +4367,27 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       for (const [why, sql, params] of [
         [
           "a task",
-          `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type) VALUES ($1, 'Việc', 'human', 'agent')`,
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type) VALUES ($1, 'Việc', 'human', 'agent')`,
           [orgId],
         ],
         [
           "a task comment",
-          `INSERT INTO crove_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'agent')`,
+          `INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type) VALUES ($1, $2, 'x', 'agent')`,
           [orgId, taskId],
         ],
         [
           "an activity row",
-          `INSERT INTO crove_kernel.activity (org_id, record_type, record_id, kind, summary) VALUES ($1, 'kernel.party', $2, 'note', 'x')`,
+          `INSERT INTO ludy_kernel.activity (org_id, record_type, record_id, kind, summary) VALUES ($1, 'kernel.party', $2, 'note', 'x')`,
           [orgId, randomUUID()],
         ],
         [
           "a proposal",
-          `INSERT INTO crove_kernel.proposal (org_id, kind, command, title, payload, legal_entity_id) VALUES ($1, 'x', 'kernel.task.create', 'x', '{}', NULL)`,
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, legal_entity_id) VALUES ($1, 'x', 'kernel.task.create', 'x', '{}', NULL)`,
           [orgId],
         ],
         [
           "a notification",
-          `INSERT INTO crove_kernel.notification (org_id, user_id, kind, dedupe_key) VALUES ($1, $2, 'kernel.x', 'k')`,
+          `INSERT INTO ludy_kernel.notification (org_id, user_id, kind, dedupe_key) VALUES ($1, $2, 'kernel.x', 'k')`,
           [orgId, users.owner],
         ],
       ] as const) {
@@ -4253,13 +4401,13 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const memoryId = randomUUID();
       await admin((a) =>
         a.query(
-          `INSERT INTO crove_kernel.member_vy_memory (org_id, id, member_user_id, body) VALUES ($1, $2, $3, 'Gọi khách là anh')`,
+          `INSERT INTO ludy_kernel.member_vy_memory (org_id, id, member_user_id, body) VALUES ($1, $2, $3, 'Gọi khách là anh')`,
           [orgId, memoryId, users.vyUser],
         ),
       );
       expect(
         await attempt(
-          `INSERT INTO crove_kernel.member_vy_memory (org_id, member_user_id, body) VALUES ($1, $2, 'do mô hình viết')`,
+          `INSERT INTO ludy_kernel.member_vy_memory (org_id, member_user_id, body) VALUES ($1, $2, 'do mô hình viết')`,
           [orgId, users.vyUser],
         ),
         "a memory insert",
@@ -4268,18 +4416,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       for (const [why, sql] of [
         [
           "a memory update",
-          `UPDATE crove_kernel.member_vy_memory SET body = 'đổi' WHERE id = $1`,
+          `UPDATE ludy_kernel.member_vy_memory SET body = 'đổi' WHERE id = $1`,
         ],
         [
           "a memory delete",
-          `DELETE FROM crove_kernel.member_vy_memory WHERE id = $1`,
+          `DELETE FROM ludy_kernel.member_vy_memory WHERE id = $1`,
         ],
       ] as const) {
         const o = await attempt(sql, [memoryId]);
         expect(o.ok ? o.value.rowCount : o.code, why).toBe(o.ok ? 0 : "42501");
       }
       const seen = await c.query<{ body: string }>(
-        `SELECT body FROM crove_kernel.member_vy_memory`,
+        `SELECT body FROM ludy_kernel.member_vy_memory`,
       );
       expect(
         seen.rows.map((r) => r.body),
@@ -4290,7 +4438,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       // The member's own notes and the shared ones its role and scope may read; never another member's private note; no write.
       const seen = (
         await c.query<{ title: string }>(
-          `SELECT title FROM crove_notes.note ORDER BY title`,
+          `SELECT title FROM ludy_notes.note ORDER BY title`,
         )
       ).rows.map((r) => r.title);
       expect(seen, "notes a member-mode context reads").toEqual([
@@ -4299,7 +4447,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       ]);
       const written = await outcome(
         c.query(
-          `INSERT INTO crove_notes.note (org_id, author_user_id, visibility, title) VALUES ($1, $2, 'private', 'Vy viết')`,
+          `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title) VALUES ($1, $2, 'private', 'Vy viết')`,
           [orgId, users.vyUser],
         ),
       );
@@ -4311,7 +4459,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     // An entity-limited member's Vy reads no shared note (note_read's rule for the member), only its member's own.
     await asVy("limited", async (c) => {
       expect(
-        (await c.query<{ title: string }>(`SELECT title FROM crove_notes.note`))
+        (await c.query<{ title: string }>(`SELECT title FROM ludy_notes.note`))
           .rows,
         "an entity-limited member's Vy",
       ).toEqual([]);
@@ -4330,7 +4478,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       await c.query("SAVEPOINT s");
       const o = await outcome(
         c.query(
-          `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, input_sha256, detail, target_id) VALUES ($1, 'agent', $2, $3, $4, $8, $5, $6, $7::jsonb, $9)`,
+          `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, input_sha256, detail, target_id) VALUES ($1, 'agent', $2, $3, $4, $8, $5, $6, $7::jsonb, $9)`,
           [orgId, run.agentId, cols.command ?? "kernel.member_vy.result.store", randomUUID(), cols.target === undefined ? null : cols.target, HASH, JSON.stringify(detail), cols.outcome ?? "ok", cols.targetId ?? null],
         ),
       );
@@ -4349,7 +4497,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             out.push(
               await outcome(
                 c.query(
-                  `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ($1, $2, $3, 'kernel.member_vy.result.store', $4, $5::jsonb)`,
+                  `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ($1, $2, $3, 'kernel.member_vy.result.store', $4, $5::jsonb)`,
                   [orgId, `agent:${run.agentId}:${run.runId}`, randomUUID(), HASH, JSON.stringify(response)],
                 ),
               ),
@@ -4494,7 +4642,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             memberEnter(run.agentId, run.runId),
             (c) =>
               c.query(
-                `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES ($1, 'agent', $2, 'kernel.task.create', $3, 'denied', $4, $5::jsonb)`,
+                `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES ($1, 'agent', $2, 'kernel.task.create', $3, 'denied', $4, $5::jsonb)`,
                 [orgId, run.agentId, randomUUID(), HASH, JSON.stringify(denied)],
               ),
             true,
@@ -4505,7 +4653,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     expect(results.filter((r) => r.ok).length, "the transactions that kept their row").toBe(20);
     expect(results.filter((r) => !r.ok).map((r) => (r as { code?: string }).code), "the ten that were refused").toEqual(Array(10).fill("42501"));
     const kept = await admin((c) =>
-      c.query(`SELECT count(*)::int AS n FROM crove_kernel.audit_event WHERE org_id = $1 AND actor_id = $2 AND outcome = 'denied' AND detail ->> 'agentRun' = $3`, [orgId, run.agentId, run.runId]),
+      c.query(`SELECT count(*)::int AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND actor_id = $2 AND outcome = 'denied' AND detail ->> 'agentRun' = $3`, [orgId, run.agentId, run.runId]),
     );
     expect(kept.rows[0].n, "denied rows kept for the run").toBe(20);
   });
@@ -4514,23 +4662,23 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     // The SQL functions whose body names member_vy_result or member_vy_memory when the list was made. Frozen: a function not here that names them fails, so the list
     // changes only by an owner decision. The match is case-sensitive: the error code MEMBER_VY_RESULT_RUN_MISMATCH is not a table name (the source half is test/invariant/member-vy-sinks.test.ts).
     const FROZEN = [
-      "crove_kernel.agent_write_guard",
-      "crove_kernel.member_vy_former_members_due",
-      "crove_kernel.member_vy_member_data_purge",
-      "crove_kernel.member_vy_private_counts",
-      "crove_kernel.member_vy_result_bind",
-      "crove_kernel.member_vy_results_due",
-      "crove_kernel.member_vy_results_expire",
-      "crove_kernel.member_vy_run_finish",
-      "crove_kernel.member_vy_runs_cancel",
-      "crove_kernel.org_purge",
-      "crove_meetings.audio_for_member_vy",
-      "crove_meetings.meeting_discard_transcribe",
-      "crove_meetings.member_vy_media_files",
+      "ludy_kernel.agent_write_guard",
+      "ludy_kernel.member_vy_former_members_due",
+      "ludy_kernel.member_vy_member_data_purge",
+      "ludy_kernel.member_vy_private_counts",
+      "ludy_kernel.member_vy_result_bind",
+      "ludy_kernel.member_vy_results_due",
+      "ludy_kernel.member_vy_results_expire",
+      "ludy_kernel.member_vy_run_finish",
+      "ludy_kernel.member_vy_runs_cancel",
+      "ludy_kernel.org_purge",
+      "ludy_meetings.audio_for_member_vy",
+      "ludy_meetings.meeting_discard_transcribe",
+      "ludy_meetings.member_vy_media_files",
       // The live notes door (#3110): reads the run's waiting result row as audio_for_member_vy does, for the live pieces of the recorder's own meeting.
-      "crove_meetings.live_for_member_vy",
+      "ludy_meetings.live_for_member_vy",
       // The notes discard trigger (#3453): cancels running note-bound Vy runs and deletes matching member_vy_result rows on note delete.
-      "crove_notes.note_discard_vy",
+      "ludy_notes.note_discard_vy",
     ];
     // Functions whose change has not landed yet (the two-step rule of AGENTS.md: this file runs from the base branch): accepted while absent, and held to the list the moment
     // they exist. Empty: the frozen list above is exact. Add an entry here only in an invariant-only PR that precedes the change.
@@ -4568,7 +4716,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           response: unknown,
         ) =>
           attempt(
-            `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+            `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
             [
               orgId,
               ownKey,
@@ -4581,13 +4729,13 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         return {
           // emit() with any type and a free-text payload, a declared-looking type with ids only, and a direct outbox_pending row.
           emitText: await attempt(
-            `SELECT crove_kernel.emit('kernel.x', '{"t":"Tóm tắt riêng"}'::jsonb, gen_random_uuid())`,
+            `SELECT ludy_kernel.emit('kernel.x', '{"t":"Tóm tắt riêng"}'::jsonb, gen_random_uuid())`,
           ),
           emitIds: await attempt(
-            `SELECT crove_kernel.emit('kernel.member_vy.result.stored', jsonb_build_object('resultId', gen_random_uuid()), gen_random_uuid())`,
+            `SELECT ludy_kernel.emit('kernel.member_vy.result.stored', jsonb_build_object('resultId', gen_random_uuid()), gen_random_uuid())`,
           ),
           pending: await attempt(
-            `INSERT INTO crove_kernel.outbox_pending DEFAULT VALUES`,
+            `INSERT INTO ludy_kernel.outbox_pending DEFAULT VALUES`,
           ),
           // The run's own key: ids and a hash pass (the control); text in the key, the command, the hash or the response never does.
           // This run has no result row, so the response names no result id (the guard accepts only the id of the run's own result, #2822).
@@ -4635,7 +4783,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             { status: "goi_anh_Nam_0909123456" },
           ),
           otherRun: await attempt(
-            `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, 'k', 'kernel.member_vy.result.store', $3)`,
+            `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, 'k', 'kernel.member_vy.result.store', $3)`,
             [orgId, `agent:${run.agentId}:${randomUUID()}`, HASH],
           ),
         };
@@ -4683,7 +4831,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       async (c) => {
         const own = await outcome(
           c.query(
-            `UPDATE crove_kernel.member_vy_result SET status = 'ready', body = 'Tóm tắt' WHERE id = $1`,
+            `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = 'Tóm tắt' WHERE id = $1`,
             [mine],
           ),
         );
@@ -4693,7 +4841,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         ).toBe(1);
         const foreign = await outcome(
           c.query(
-            `UPDATE crove_kernel.member_vy_result SET status = 'ready', body = 'x' WHERE id = $1`,
+            `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = 'x' WHERE id = $1`,
             [theirs],
           ),
         );
@@ -4702,7 +4850,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           "updating another member's result",
         ).toBe(0);
         const read = await c.query<{ id: string; member_user_id: string }>(
-          `SELECT id, member_user_id FROM crove_kernel.member_vy_result`,
+          `SELECT id, member_user_id FROM ludy_kernel.member_vy_result`,
         );
         const ids = read.rows.map((r) => r.id);
         expect(
@@ -4719,47 +4867,47 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         for (const [why, sql, params] of [
           [
             "clearing the taint of its own result",
-            `UPDATE crove_kernel.member_vy_result SET tainted = false WHERE id = $1`,
+            `UPDATE ludy_kernel.member_vy_result SET tainted = false WHERE id = $1`,
             [mine],
           ],
           [
             "lowering private_read of its own result",
-            `UPDATE crove_kernel.member_vy_result SET private_read = false WHERE id = $1`,
+            `UPDATE ludy_kernel.member_vy_result SET private_read = false WHERE id = $1`,
             [mine],
           ],
           [
             "rewriting the same member's result of another run",
-            `UPDATE crove_kernel.member_vy_result SET status = 'ready', body = 'Gọi anh Nam' WHERE id = $1`,
+            `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = 'Gọi anh Nam' WHERE id = $1`,
             [earlierResult],
           ],
           [
             "moving its own result to another run",
-            `UPDATE crove_kernel.member_vy_result SET run_id = '${earlier.runId}' WHERE id = $1`,
+            `UPDATE ludy_kernel.member_vy_result SET run_id = '${earlier.runId}' WHERE id = $1`,
             [mine],
           ],
           [
             "an update that writes a body and clears the taint together",
-            `UPDATE crove_kernel.member_vy_result SET status = 'ready', body = 'x', tainted = false WHERE id = $1`,
+            `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = 'x', tainted = false WHERE id = $1`,
             [mine],
           ],
           [
             "deleting its own result",
-            `DELETE FROM crove_kernel.member_vy_result WHERE id = $1`,
+            `DELETE FROM ludy_kernel.member_vy_result WHERE id = $1`,
             [mine],
           ],
           [
             "clearing the taint of its own run",
-            `UPDATE crove_kernel.ai_run SET tainted = false WHERE id = $1`,
+            `UPDATE ludy_kernel.ai_run SET tainted = false WHERE id = $1`,
             [run.runId],
           ],
           [
             "extending its own run",
-            `UPDATE crove_kernel.ai_run SET expires_at = expires_at + interval '1 day' WHERE id = $1`,
+            `UPDATE ludy_kernel.ai_run SET expires_at = expires_at + interval '1 day' WHERE id = $1`,
             [run.runId],
           ],
           [
             "moving its own run to another status",
-            `UPDATE crove_kernel.ai_run SET status = 'succeeded' WHERE id = $1`,
+            `UPDATE ludy_kernel.ai_run SET status = 'succeeded' WHERE id = $1`,
             [run.runId],
           ],
         ] as const) {
@@ -4775,7 +4923,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         await c.query("SAVEPOINT own_insert");
         const ownInsert = await outcome(
           c.query(
-            `INSERT INTO crove_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, expires_at) VALUES ($1, $2, $3, 'notes.summary', 'note', $4, now() + interval '30 minutes')`,
+            `INSERT INTO ludy_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, expires_at) VALUES ($1, $2, $3, 'notes.summary', 'note', $4, now() + interval '30 minutes')`,
             [orgId, users.vyUser, run.runId, randomUUID()],
           ),
         );
@@ -4786,7 +4934,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         ).toMatchObject({ ok: false, code: "42501" });
         const cross = await outcome(
           c.query(
-            `INSERT INTO crove_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, expires_at) VALUES ($1, $2, $3, 'notes.summary', 'note', $4, now() + interval '30 minutes')`,
+            `INSERT INTO ludy_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, expires_at) VALUES ($1, $2, $3, 'notes.summary', 'note', $4, now() + interval '30 minutes')`,
             [orgId, users.other, otherRun.runId, randomUUID()],
           ),
         );
@@ -4817,18 +4965,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       async (c) =>
         (
           await c.query<{ name: string; exempt: boolean }>(
-            `SELECT n.nspname || '.' || c.relname AS name, crove_kernel.agent_write_exempt(c.oid::regclass) AS exempt
+            `SELECT n.nspname || '.' || c.relname AS name, ludy_kernel.agent_write_exempt(c.oid::regclass) AS exempt
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND n.nspname <> 'crove_meta' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+             WHERE (n.nspname LIKE 'crove\\_%' OR n.nspname LIKE 'ludy\\_%') AND n.nspname <> 'ludy_meta' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
                AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgname = 'agent_write_guard' AND NOT t.tgisinternal
-                                 AND t.tgenabled IN ('O', 'A') AND t.tgfoid = 'crove_kernel.agent_write_guard()'::regprocedure)
+                                 AND t.tgenabled IN ('O', 'A') AND t.tgfoid = 'ludy_kernel.agent_write_guard()'::regprocedure)
              ORDER BY 1`,
           )
         ).rows,
     );
   // ai_run keeps its own-run rule (the guard's catalog branch, through its own trigger) and activity its stamp (AGENT_FORBIDDEN in
   // activity_stamp_agent); every other table the guard leaves alone refuses a member-mode context outright, before any other trigger.
-  const OWN_RULE = ["crove_kernel.activity", "crove_kernel.ai_run"];
+  const OWN_RULE = ["ludy_kernel.activity", "ludy_kernel.ai_run"];
 
   it("puts a00_member_vy_forbid on every table the write guard leaves alone but ai_run and activity, read from the catalog, first of its row triggers", async () => {
     const unguarded = await unguardedTables();
@@ -4836,12 +4984,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     // The known exempt tables are all found (the enumeration has teeth), and the catalog and agent_write_exempt agree on each.
     expect(names, "the exempt tables of 20261019010000").toEqual(
       expect.arrayContaining([
-        "crove_kernel.activity",
-        "crove_kernel.ai_run",
-        "crove_kernel.outbox_event",
-        "crove_kernel.refusal_tally",
-        "crove_kernel.task",
-        "crove_kernel.task_comment",
+        "ludy_kernel.activity",
+        "ludy_kernel.ai_run",
+        "ludy_kernel.outbox_event",
+        "ludy_kernel.refusal_tally",
+        "ludy_kernel.task",
+        "ludy_kernel.task_comment",
       ]),
     );
     expect(
@@ -4868,7 +5016,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       expect(
         own.filter((t) => t.tgname === "a00_member_vy_forbid").map((t) => [t.tgtype, ["O", "A"].includes(t.tgenabled), t.fn]),
         `${table}: a00_member_vy_forbid, BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW, enabled, member_vy_forbid()`,
-      ).toEqual([[31, true, "crove_kernel.member_vy_forbid()"]]);
+      ).toEqual([[31, true, "ludy_kernel.member_vy_forbid()"]]);
       // Row triggers fire in name order: no BEFORE row trigger may run ahead of it (and refuse or rewrite with another rule first).
       expect(
         own.filter((t) => (t.tgtype & 3) === 3)[0]?.tgname,
@@ -4909,7 +5057,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const before = await admin(
       async (c) =>
         (
-          await c.query<{ n: string }>(`SELECT count(*) AS n FROM crove_kernel.refusal_tally WHERE org_id = $1`, [orgId])
+          await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_kernel.refusal_tally WHERE org_id = $1`, [orgId])
         ).rows[0]?.n,
     );
     const noted = await inContext(
@@ -4918,7 +5066,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       (c) =>
         refusal(
           c.query(
-            `SELECT crove_kernel.refusal_tally_note('kernel.task.create', 'AGENT_FORBIDDEN', false, 20, 200, 5, 600)`,
+            `SELECT ludy_kernel.refusal_tally_note('kernel.task.create', 'AGENT_FORBIDDEN', false, 20, 200, 5, 600)`,
           ),
         ),
       true,
@@ -4927,13 +5075,13 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       ok: false,
       code: "42501",
       message: "AGENT_FORBIDDEN",
-      detail: `${dbIds?.schema("kernel") ?? "crove_kernel"}.refusal_tally`,
+      detail: `${dbIds?.schema("kernel") ?? "ludy_kernel"}.refusal_tally`,
     });
     // The control: the same call in an org-chart agent context counts (the function and its grant work; only member mode is refused).
     const control = await inContext(workerUrl, agentEnter, (c) =>
       refusal(
         c.query(
-          `SELECT crove_kernel.refusal_tally_note('kernel.task.create', 'AGENT_FORBIDDEN', false, 20, 200, 5, 600)`,
+          `SELECT ludy_kernel.refusal_tally_note('kernel.task.create', 'AGENT_FORBIDDEN', false, 20, 200, 5, 600)`,
         ),
       ),
     );
@@ -4941,7 +5089,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const after = await admin(
       async (c) =>
         (
-          await c.query<{ n: string }>(`SELECT count(*) AS n FROM crove_kernel.refusal_tally WHERE org_id = $1`, [orgId])
+          await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_kernel.refusal_tally WHERE org_id = $1`, [orgId])
         ).rows[0]?.n,
     );
     expect(after, "no tally row from the member-mode call").toBe(before);
@@ -4959,12 +5107,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         // The control: the same superuser in the same context updates its own result in place.
         await c.query("SAVEPOINT s");
         const own = await refusal(
-          c.query(`UPDATE crove_kernel.member_vy_result SET status = 'ready', body = 'Tóm tắt' WHERE id = $1`, [mine]),
+          c.query(`UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = 'Tóm tắt' WHERE id = $1`, [mine]),
         );
         await c.query("ROLLBACK TO SAVEPOINT s");
         // An earlier run of the same member: member_vy_result_bind alone lets it through (same member, same agent).
         const move = await refusal(
-          c.query(`UPDATE crove_kernel.member_vy_result SET run_id = $2 WHERE id = $1`, [mine, earlier.runId]),
+          c.query(`UPDATE ludy_kernel.member_vy_result SET run_id = $2 WHERE id = $1`, [mine, earlier.runId]),
         );
         return { own, move };
       } finally {
@@ -4976,11 +5124,11 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       ok: false,
       code: "42501",
       message: "AGENT_FORBIDDEN",
-      detail: `${dbIds?.schema("kernel") ?? "crove_kernel"}.member_vy_result`,
+      detail: `${dbIds?.schema("kernel") ?? "ludy_kernel"}.member_vy_result`,
     });
-    // Through the worker login the column grant refuses first (run_id is not updatable by crove_tenant): pinned too, with its own code.
+    // Through the worker login the column grant refuses first (run_id is not updatable by ludy_tenant): pinned too, with its own code.
     const viaWorker = await inContext(workerUrl, memberEnter(run.agentId, run.runId), (c) =>
-      refusal(c.query(`UPDATE crove_kernel.member_vy_result SET run_id = $2 WHERE id = $1`, [mine, earlier.runId])),
+      refusal(c.query(`UPDATE ludy_kernel.member_vy_result SET run_id = $2 WHERE id = $1`, [mine, earlier.runId])),
     );
     expect(viaWorker, "moving its own result through the worker login").toMatchObject({
       ok: false,
@@ -4993,8 +5141,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     const run = await liveRun("vyUser");
     const mine = await addResult(run.runId, users.vyUser, "ready");
     // The member's acceptance clears the taint in the member's own context; here as the superuser outside any context.
-    await admin((c) => c.query(`UPDATE crove_kernel.member_vy_result SET tainted = false WHERE id = $1`, [mine]));
-    const forbidden = { ok: false, code: "42501", message: "AGENT_FORBIDDEN", detail: `${dbIds?.schema("kernel") ?? "crove_kernel"}.member_vy_result` };
+    await admin((c) => c.query(`UPDATE ludy_kernel.member_vy_result SET tainted = false WHERE id = $1`, [mine]));
+    const forbidden = { ok: false, code: "42501", message: "AGENT_FORBIDDEN", detail: `${dbIds?.schema("kernel") ?? "ludy_kernel"}.member_vy_result` };
     for (const url of [workerUrl, adminUrl]) {
       const who = url === workerUrl ? "the worker login" : "the superuser";
       const attempts = await inContext(url, memberEnter(run.agentId, run.runId), async (c) => {
@@ -5005,10 +5153,10 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           return o;
         };
         return {
-          body: await attempt(`UPDATE crove_kernel.member_vy_result SET body = 'Gọi anh Nam 0909123456' WHERE id = $1`),
-          status: await attempt(`UPDATE crove_kernel.member_vy_result SET status = 'failed', body = NULL, error_code = 'AGENT_FORBIDDEN' WHERE id = $1`),
-          revision: await attempt(`UPDATE crove_kernel.member_vy_result SET source_revision = 2 WHERE id = $1`),
-          noop: await attempt(`UPDATE crove_kernel.member_vy_result SET body = body WHERE id = $1`),
+          body: await attempt(`UPDATE ludy_kernel.member_vy_result SET body = 'Gọi anh Nam 0909123456' WHERE id = $1`),
+          status: await attempt(`UPDATE ludy_kernel.member_vy_result SET status = 'failed', body = NULL, error_code = 'AGENT_FORBIDDEN' WHERE id = $1`),
+          revision: await attempt(`UPDATE ludy_kernel.member_vy_result SET source_revision = 2 WHERE id = $1`),
+          noop: await attempt(`UPDATE ludy_kernel.member_vy_result SET body = body WHERE id = $1`),
         };
       });
       expect(attempts.body, `${who}: rewriting the accepted body`).toEqual(forbidden);
@@ -5020,7 +5168,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       async (c) =>
         (
           await c.query<{ body: string | null; tainted: boolean; status: string }>(
-            `SELECT body, tainted, status FROM crove_kernel.member_vy_result WHERE id = $1`,
+            `SELECT body, tainted, status FROM ludy_kernel.member_vy_result WHERE id = $1`,
             [mine],
           )
         ).rows[0],
@@ -5033,18 +5181,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   it("accepts a rewrite of an accepted result only when it sets the taint again, and the row then reads as tainted", async () => {
     const run = await liveRun("vyUser");
     const mine = await addResult(run.runId, users.vyUser, "ready");
-    await admin((c) => c.query(`UPDATE crove_kernel.member_vy_result SET tainted = false WHERE id = $1`, [mine]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.member_vy_result SET tainted = false WHERE id = $1`, [mine]));
     for (const url of [workerUrl, adminUrl]) {
       const who = url === workerUrl ? "the worker login" : "the superuser";
       const out = await inContext(url, memberEnter(run.agentId, run.runId), async (c) => {
         await c.query("SAVEPOINT s");
-        const rewritten = await c.query<{ body: string | null; tainted: boolean }>(`UPDATE crove_kernel.member_vy_result SET body = 'Bản viết lại của Vy', tainted = true WHERE id = $1 RETURNING body, tainted`, [mine]);
+        const rewritten = await c.query<{ body: string | null; tainted: boolean }>(`UPDATE ludy_kernel.member_vy_result SET body = 'Bản viết lại của Vy', tainted = true WHERE id = $1 RETURNING body, tainted`, [mine]);
         await c.query("ROLLBACK TO SAVEPOINT s");
         return rewritten.rows;
       });
       expect(out, `${who}: a rewrite that sets the taint again is accepted, and the row is tainted`).toEqual([{ body: "Bản viết lại của Vy", tainted: true }]);
     }
-    const kept = await admin((c) => c.query<{ body: string | null; tainted: boolean }>(`SELECT body, tainted FROM crove_kernel.member_vy_result WHERE id = $1`, [mine]));
+    const kept = await admin((c) => c.query<{ body: string | null; tainted: boolean }>(`SELECT body, tainted FROM ludy_kernel.member_vy_result WHERE id = $1`, [mine]));
     expect(kept.rows[0], "the probes were rolled back: the accepted result is as the member left it").toEqual({ body: "x", tainted: false });
   });
 
@@ -5065,7 +5213,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         const agentFail = await outcome(
           inContext(workerUrl, systemEnter, (c) =>
             c.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
                VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
               [orgId, randomUUID(), users.sysUser],
             ),
@@ -5076,7 +5224,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         const runFail = await outcome(
           inContext(workerUrl, systemEnter, (c) =>
             c.query(
-              `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+              `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
                VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
               [orgId, randomUUID(), vyRun.agentId],
             ),
@@ -5087,7 +5235,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         const resultFail = await outcome(
           inContext(workerUrl, systemEnter, (c) =>
             c.query(
-              `INSERT INTO crove_kernel.member_vy_result
+              `INSERT INTO ludy_kernel.member_vy_result
                (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
               [orgId, randomUUID(), users.vyUser, vyRun.runId, randomUUID()],
@@ -5097,14 +5245,14 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         expect(resultFail, "system cannot insert member_vy_result before Step 1").toMatchObject({ ok: false, code: "42501" });
 
         await inContext(workerUrl, systemEnter, async (c) => {
-          const seen = await c.query("SELECT id FROM crove_kernel.member_vy_result WHERE org_id = $1", [orgId]);
+          const seen = await c.query("SELECT id FROM ludy_kernel.member_vy_result WHERE org_id = $1", [orgId]);
           expect(seen.rowCount, "system sees zero member_vy_result rows").toBe(0);
         });
         return;
       }
 
       const brandWritePrivs = await admin((c) =>
-        auditRoleTablePrivileges(c, dbIds, "crove_kernel.member_vy_system_feature", [
+        auditRoleTablePrivileges(c, dbIds, "ludy_kernel.member_vy_system_feature", [
           "INSERT",
           "UPDATE",
           "DELETE",
@@ -5120,8 +5268,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         c.query<{ r: string; p: string }>(
           `SELECT role_name AS r, priv AS p FROM (
              SELECT 'public'::text AS role_name, p AS priv,
-                    (pg_catalog.has_table_privilege('public', 'crove_kernel.member_vy_system_feature', p)
-                     OR (p IN ('INSERT', 'UPDATE') AND pg_catalog.has_any_column_privilege('public', 'crove_kernel.member_vy_system_feature', p))) AS ok
+                    (pg_catalog.has_table_privilege('public', 'ludy_kernel.member_vy_system_feature', p)
+                     OR (p IN ('INSERT', 'UPDATE') AND pg_catalog.has_any_column_privilege('public', 'ludy_kernel.member_vy_system_feature', p))) AS ok
              FROM pg_catalog.unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p
              UNION ALL
              SELECT r.rolname AS role_name, p AS priv,
@@ -5129,7 +5277,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
                      OR (p IN ('INSERT', 'UPDATE') AND pg_catalog.has_any_column_privilege(r.oid, cls.oid, p))) AS ok
              FROM pg_catalog.pg_roles r
              CROSS JOIN pg_catalog.unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p
-             CROSS JOIN (SELECT oid, relowner FROM pg_catalog.pg_class WHERE oid = 'crove_kernel.member_vy_system_feature'::regclass) AS cls
+             CROSS JOIN (SELECT oid, relowner FROM pg_catalog.pg_class WHERE oid = 'ludy_kernel.member_vy_system_feature'::regclass) AS cls
              WHERE NOT r.rolsuper
                AND r.oid <> cls.relowner
                AND r.rolname NOT LIKE 'pg\\_%'
@@ -5149,23 +5297,23 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         c.query<{ tgname: string; tgenabled: string; fn: string }>(
           `SELECT t.tgname, t.tgenabled::text AS tgenabled, t.tgfoid::regprocedure::text AS fn
            FROM pg_trigger t
-           WHERE t.tgrelid = 'crove_kernel.member_vy_system_feature'::regclass
+           WHERE t.tgrelid = 'ludy_kernel.member_vy_system_feature'::regclass
              AND NOT t.tgisinternal
              AND t.tgname = 'agent_write_guard'`,
         ),
       );
       expect(guard.rows, "agent_write_guard installed on member_vy_system_feature").toHaveLength(1);
       expect(["O", "A"]).toContain(guard.rows[0]?.tgenabled);
-      expect(guard.rows[0]?.fn).toBe("crove_kernel.agent_write_guard()");
+      expect(guard.rows[0]?.fn).toBe("ludy_kernel.agent_write_guard()");
 
       for (const [label, url, enter] of [
-        ["crove_app", appUrl, userEnter(users.owner)],
-        ["crove_worker", workerUrl, systemEnter],
+        ["ludy_app", appUrl, userEnter(users.owner)],
+        ["ludy_worker", workerUrl, systemEnter],
       ] as const) {
         const directInsert = await outcome(
           inContext(url, enter, (c) =>
             c.query(
-              `INSERT INTO crove_kernel.member_vy_system_feature (feature, module, adr) VALUES ('notes.summary', 'notes', 'ADR-0049')`,
+              `INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr) VALUES ('notes.summary', 'notes', 'ADR-0049')`,
             ),
           ),
         );
@@ -5175,7 +5323,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const catalogRows = (
         await admin((c) =>
           c.query<{ feature: string; module: string }>(
-            "SELECT feature, module FROM crove_kernel.member_vy_system_feature ORDER BY 1",
+            "SELECT feature, module FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
           ),
         )
       ).rows;
@@ -5191,7 +5339,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         auditRoleFunctionExecute(
           c,
           dbIds,
-          "crove_kernel.member_vy_member_active(uuid,uuid)",
+          "ludy_kernel.member_vy_member_active(uuid,uuid)",
           ["crove_worker"],
           "non_system",
         ),
@@ -5202,7 +5350,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       ).toEqual([]);
       const memberActivePublic = await admin((c) =>
         c.query<{ ok: boolean }>(
-          "SELECT pg_catalog.has_function_privilege('public', 'crove_kernel.member_vy_member_active(uuid,uuid)', 'EXECUTE') AS ok",
+          "SELECT pg_catalog.has_function_privilege('public', 'ludy_kernel.member_vy_member_active(uuid,uuid)', 'EXECUTE') AS ok",
         ),
       );
       expect(memberActivePublic.rows[0]?.ok, "member_vy_member_active must not be executable by PUBLIC").toBe(false);
@@ -5210,7 +5358,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const vyNoteId = (
         await admin((c) =>
           c.query<{ id: string }>(
-            "SELECT id FROM crove_notes.note WHERE org_id = $1 AND author_user_id = $2 LIMIT 1",
+            "SELECT id FROM ludy_notes.note WHERE org_id = $1 AND author_user_id = $2 LIMIT 1",
             [orgId, users.vyUser],
           ),
         )
@@ -5220,7 +5368,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const interactiveResult = await outcome(
         inContext(appUrl, userEnter(users.vyUser), (c) =>
           c.query(
-            `INSERT INTO crove_kernel.member_vy_result
+            `INSERT INTO ludy_kernel.member_vy_result
              (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
              VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
             [orgId, randomUUID(), users.vyUser, vyRun.runId, vyNoteId],
@@ -5229,7 +5377,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       );
       expect(
         interactiveResult.ok,
-        "crove_app member insert still succeeds without EXECUTE on worker-only helpers",
+        "ludy_app member insert still succeeds without EXECUTE on worker-only helpers",
       ).toBe(true);
 
       const sysAgentId = randomUUID();
@@ -5239,7 +5387,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
 
       await inContext(workerUrl, systemEnter, async (c) => {
         const ag = await c.query(
-          `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+          `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
            VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
           [orgId, sysAgentId, users.sysUser],
         );
@@ -5248,7 +5396,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         await c.query("SAVEPOINT sp_wrong_mod");
         const wrongModuleRun = await outcome(
           c.query(
-            `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+            `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
              VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
             [orgId, randomUUID(), sysAgentId],
           ),
@@ -5260,7 +5408,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         });
 
         const run = await c.query(
-          `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
            VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
           [orgId, dailyRunId, sysAgentId],
         );
@@ -5273,7 +5421,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           await c.query("SAVEPOINT sp_bad_run");
           const badRun = await outcome(
             c.query(
-              `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+              `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
                VALUES ($1, $2, $3, $4, 'running', true, now(), now() + interval '30 minutes', $5)`,
               [orgId, randomUUID(), sysAgentId, badModule, badFeature],
             ),
@@ -5288,7 +5436,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         await c.query("SAVEPOINT sp_ret");
         const insertReturning = await outcome(
           c.query(
-            `INSERT INTO crove_kernel.member_vy_result
+            `INSERT INTO ludy_kernel.member_vy_result
              (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
              VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')
              RETURNING id`,
@@ -5311,7 +5459,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           await c.query("SAVEPOINT sp_bad_res");
           const badRes = await outcome(
             c.query(
-              `INSERT INTO crove_kernel.member_vy_result
+              `INSERT INTO ludy_kernel.member_vy_result
                (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                VALUES ($1, $2, $3, $4, $5, 'meetings.brief_daily', $6, $7, $8, true, true, now() + interval '30 minutes')`,
               [orgId, randomUUID(), targetUser, targetRunId, feat, subjectId, status, body],
@@ -5325,7 +5473,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         }
 
         const okRes = await c.query(
-          `INSERT INTO crove_kernel.member_vy_result
+          `INSERT INTO ludy_kernel.member_vy_result
            (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
            VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
           [orgId, resultId, users.sysUser, dailyRunId, subjectId],
@@ -5333,7 +5481,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         expect(okRes.rowCount, "system inserts empty running member_vy_result for listed feature").toBe(1);
 
         const readRes = await c.query(
-          "SELECT id FROM crove_kernel.member_vy_result WHERE org_id = $1 AND id = $2",
+          "SELECT id FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND id = $2",
           [orgId, resultId],
         );
         expect(readRes.rowCount, "system cannot SELECT member_vy_result").toBe(0);
@@ -5355,31 +5503,31 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         await checkNoWrite(
           "sp_upd_filtered",
           "system cannot UPDATE filtered member_vy_result",
-          "UPDATE crove_kernel.member_vy_result SET body = 'tamper', status = 'ready' WHERE org_id = $1 AND id = $2",
+          "UPDATE ludy_kernel.member_vy_result SET body = 'tamper', status = 'ready' WHERE org_id = $1 AND id = $2",
           [orgId, resultId],
         );
         await checkNoWrite(
           "sp_upd_sweep",
           "system cannot UPDATE unfiltered member_vy_result",
-          "UPDATE crove_kernel.member_vy_result SET body = 'tamper', status = 'ready'",
+          "UPDATE ludy_kernel.member_vy_result SET body = 'tamper', status = 'ready'",
         );
         await checkNoWrite(
           "sp_del_filtered",
           "system cannot DELETE filtered member_vy_result",
-          "DELETE FROM crove_kernel.member_vy_result WHERE org_id = $1 AND id = $2",
+          "DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND id = $2",
           [orgId, resultId],
         );
         await checkNoWrite(
           "sp_del_sweep",
           "system cannot DELETE unfiltered member_vy_result",
-          "DELETE FROM crove_kernel.member_vy_result",
+          "DELETE FROM ludy_kernel.member_vy_result",
         );
       });
 
       const viewerAgentFail = await outcome(
         inContext(workerUrl, systemEnter, (c) =>
           c.query(
-            `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+            `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
              VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
             [orgId, randomUUID(), users.viewer],
           ),
@@ -5393,7 +5541,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const crossOrgAgentFail = await outcome(
         inContext(workerUrl, systemEnter, (c) =>
           c.query(
-            `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+            `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
              VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
             [otherOrg, randomUUID(), users.other],
           ),
@@ -5407,7 +5555,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const vyAgentId = await ensureAgent("vyUser");
       await admin((c) =>
         c.query(
-          `UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now()
+          `UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now()
            WHERE org_id = $1 AND agent_id = $2 AND status = 'running' AND feature = 'meetings.brief_daily'`,
           [orgId, vyAgentId],
         ),
@@ -5418,7 +5566,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         systemEnter,
         (c) =>
           c.query(
-            `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+            `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
              VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
             [orgId, seededDailyRunId, vyAgentId],
           ),
@@ -5428,7 +5576,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const appOwnerDailyFail = await outcome(
         inContext(appUrl, userEnter(users.owner), (c) =>
           c.query(
-            `INSERT INTO crove_kernel.member_vy_result
+            `INSERT INTO ludy_kernel.member_vy_result
              (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
              VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
             [orgId, randomUUID(), users.vyUser, seededDailyRunId, subjectId],
@@ -5437,22 +5585,22 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       );
       expect(
         appOwnerDailyFail,
-        "crove_app (owner) cannot insert meetings.brief_daily result row for vyUser",
+        "ludy_app (owner) cannot insert meetings.brief_daily result row for vyUser",
       ).toMatchObject({ ok: false, code: "42501" });
 
       const savedCatalog = (
         await admin((c) =>
           c.query<{ feature: string; module: string; adr: string }>(
-            "SELECT feature, module, adr FROM crove_kernel.member_vy_system_feature ORDER BY 1",
+            "SELECT feature, module, adr FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
           ),
         )
       ).rows;
-      await admin((c) => c.query("DELETE FROM crove_kernel.member_vy_system_feature"));
+      await admin((c) => c.query("DELETE FROM ludy_kernel.member_vy_system_feature"));
       try {
         const emptyAgentFail = await outcome(
           inContext(workerUrl, systemEnter, (c) =>
             c.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
                VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
               [orgId, randomUUID(), users.sysUser],
             ),
@@ -5465,7 +5613,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         const emptyRunFail = await outcome(
           inContext(workerUrl, systemEnter, (c) =>
             c.query(
-              `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+              `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
                VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
               [orgId, randomUUID(), vyAgentId],
             ),
@@ -5479,7 +5627,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         await admin(async (c) => {
           for (const row of savedCatalog) {
             await c.query(
-              "INSERT INTO crove_kernel.member_vy_system_feature (feature, module, adr) VALUES ($1, $2, $3) ON CONFLICT (feature) DO NOTHING",
+              "INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr) VALUES ($1, $2, $3) ON CONFLICT (feature) DO NOTHING",
               [row.feature, row.module, row.adr],
             );
           }
@@ -5498,7 +5646,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             await c.query("SAVEPOINT sp_ind_bad");
             const bad = await outcome(
               c.query(
-                `INSERT INTO crove_kernel.member_vy_result
+                `INSERT INTO ludy_kernel.member_vy_result
                  (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                  VALUES ($1, $2, $3, $4, $5, 'meetings.brief_daily', $6, $7, $8, true, true, now() + interval '30 minutes')`,
                 [orgId, randomUUID(), targetUser, targetRunId, feat, subjectId, status, body],
@@ -5510,7 +5658,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
 
           await c.query("SAVEPOINT sp_ind_ok");
           const ok = await c.query(
-            `INSERT INTO crove_kernel.member_vy_result
+            `INSERT INTO ludy_kernel.member_vy_result
              (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
              VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
             [orgId, randomUUID(), users.vyUser, seededDailyRunId, subjectId],
@@ -5521,7 +5669,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
 
         await admin((c) =>
           c.query(
-            `INSERT INTO crove_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
+            `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
              VALUES ($1, $2, 'vy.use', false, $3)`,
             [orgId, users.vyUser, users.owner],
           ),
@@ -5530,7 +5678,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           const deniedOwnRun = await outcome(
             inContext(workerUrl, systemEnter, (c) =>
               c.query(
-                `INSERT INTO crove_kernel.member_vy_result
+                `INSERT INTO ludy_kernel.member_vy_result
                  (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                  VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
                 [orgId, randomUUID(), users.vyUser, seededDailyRunId, subjectId],
@@ -5544,7 +5692,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         } finally {
           await admin((c) =>
             c.query(
-              `DELETE FROM crove_kernel.member_permission_override
+              `DELETE FROM ludy_kernel.member_permission_override
                WHERE org_id = $1 AND user_id = $2 AND permission = 'vy.use'`,
               [orgId, users.vyUser],
             ),
@@ -5553,13 +5701,13 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       };
 
       try {
-        await admin((c) => c.query("ALTER TABLE crove_kernel.member_vy_result DISABLE TRIGGER member_vy_result_bind"));
+        await admin((c) => c.query("ALTER TABLE ludy_kernel.member_vy_result DISABLE TRIGGER member_vy_result_bind"));
         try {
           await assertIndependentResultLayer("member_vy_result RLS policies without trigger");
           const appOwnerWithoutTrigger = await outcome(
             inContext(appUrl, userEnter(users.owner), (c) =>
               c.query(
-                `INSERT INTO crove_kernel.member_vy_result
+                `INSERT INTO ludy_kernel.member_vy_result
                  (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                  VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
                 [orgId, randomUUID(), users.vyUser, seededDailyRunId, subjectId],
@@ -5568,19 +5716,19 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           );
           expect(
             appOwnerWithoutTrigger,
-            "member_vy_result RLS policies without trigger reject crove_app (owner) inserting vyUser daily row",
+            "member_vy_result RLS policies without trigger reject ludy_app (owner) inserting vyUser daily row",
           ).toMatchObject({ ok: false, code: "42501" });
         } finally {
-          await admin((c) => c.query("ALTER TABLE crove_kernel.member_vy_result ENABLE TRIGGER member_vy_result_bind"));
+          await admin((c) => c.query("ALTER TABLE ludy_kernel.member_vy_result ENABLE TRIGGER member_vy_result_bind"));
         }
 
-        await admin((c) => c.query("ALTER TABLE crove_kernel.member_vy_result DISABLE ROW LEVEL SECURITY"));
+        await admin((c) => c.query("ALTER TABLE ludy_kernel.member_vy_result DISABLE ROW LEVEL SECURITY"));
         try {
           await assertIndependentResultLayer("member_vy_result_bind trigger without RLS");
           const wrongMemberOnValidRun = await outcome(
             inContext(workerUrl, systemEnter, (c) =>
               c.query(
-                `INSERT INTO crove_kernel.member_vy_result
+                `INSERT INTO ludy_kernel.member_vy_result
                  (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                  VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
                 [orgId, randomUUID(), users.other, seededDailyRunId, subjectId],
@@ -5592,27 +5740,27 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             "member_vy_result_bind without RLS rejects active other member on valid vyUser daily run",
           ).toMatchObject({ ok: false, code: "42501" });
         } finally {
-          await admin((c) => c.query("ALTER TABLE crove_kernel.member_vy_result ENABLE ROW LEVEL SECURITY"));
+          await admin((c) => c.query("ALTER TABLE ludy_kernel.member_vy_result ENABLE ROW LEVEL SECURITY"));
         }
 
         for (const [label, applySql, undoSql] of [
           [
             "disabled user account",
-            `UPDATE crove_kernel.user_account SET disabled_at = now() WHERE id IN ('${users.vyUser}', '${users.sysUser}')`,
-            `UPDATE crove_kernel.user_account SET disabled_at = NULL WHERE id IN ('${users.vyUser}', '${users.sysUser}')`,
+            `UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id IN ('${users.vyUser}', '${users.sysUser}')`,
+            `UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id IN ('${users.vyUser}', '${users.sysUser}')`,
           ],
           [
             "vy.use denied override",
-            `INSERT INTO crove_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
+            `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
              VALUES ('${orgId}', '${users.vyUser}', 'vy.use', false, '${users.owner}'),
                     ('${orgId}', '${users.sysUser}', 'vy.use', false, '${users.owner}')`,
-            `DELETE FROM crove_kernel.member_permission_override
+            `DELETE FROM ludy_kernel.member_permission_override
              WHERE org_id = '${orgId}' AND user_id IN ('${users.vyUser}', '${users.sysUser}') AND permission = 'vy.use'`,
           ],
           [
             "removed tenant member",
-            `DELETE FROM crove_kernel.tenant_member WHERE org_id = '${orgId}' AND user_id IN ('${users.vyUser}', '${users.sysUser}')`,
-            `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role)
+            `DELETE FROM ludy_kernel.tenant_member WHERE org_id = '${orgId}' AND user_id IN ('${users.vyUser}', '${users.sysUser}')`,
+            `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
              VALUES ('${orgId}', '${users.vyUser}', 'member'), ('${orgId}', '${users.sysUser}', 'member')`,
           ],
         ] as const) {
@@ -5621,7 +5769,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             const blockedAgentOnSys = await outcome(
               inContext(workerUrl, systemEnter, (c) =>
                 c.query(
-                  `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+                  `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
                    VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
                   [orgId, randomUUID(), users.sysUser],
                 ),
@@ -5635,7 +5783,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             const blockedRun = await outcome(
               inContext(workerUrl, systemEnter, (c) =>
                 c.query(
-                  `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+                  `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
                    VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
                   [orgId, randomUUID(), vyAgentId],
                 ),
@@ -5646,7 +5794,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             const blockedRes = await outcome(
               inContext(workerUrl, systemEnter, (c) =>
                 c.query(
-                  `INSERT INTO crove_kernel.member_vy_result
+                  `INSERT INTO ludy_kernel.member_vy_result
                    (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                    VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
                   [orgId, randomUUID(), users.vyUser, seededDailyRunId, randomUUID()],
@@ -5663,7 +5811,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         }
       } finally {
         await admin((c) =>
-          c.query(`UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE id = $1`, [
+          c.query(`UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE id = $1`, [
             seededDailyRunId,
           ]),
         );
@@ -5675,7 +5823,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         try {
           await c.query("SET LOCAL session_replication_role = replica");
           await c.query(
-            `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+            `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
              VALUES ($1, $2, $3, 'notes', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
             [orgId, wrongModRunId, vyAgentId],
           );
@@ -5686,12 +5834,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         }
       });
       try {
-        await admin((c) => c.query("ALTER TABLE crove_kernel.member_vy_result DISABLE ROW LEVEL SECURITY"));
+        await admin((c) => c.query("ALTER TABLE ludy_kernel.member_vy_result DISABLE ROW LEVEL SECURITY"));
         try {
           const wrongActiveMemberRes = await outcome(
             inContext(workerUrl, systemEnter, (c) =>
               c.query(
-                `INSERT INTO crove_kernel.member_vy_result
+                `INSERT INTO ludy_kernel.member_vy_result
                  (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                  VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
                 [orgId, randomUUID(), users.other, wrongModRunId, subjectId],
@@ -5706,7 +5854,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           const wrongModRes = await outcome(
             inContext(workerUrl, systemEnter, (c) =>
               c.query(
-                `INSERT INTO crove_kernel.member_vy_result
+                `INSERT INTO ludy_kernel.member_vy_result
                  (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
                  VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
                 [orgId, randomUUID(), users.vyUser, wrongModRunId, subjectId],
@@ -5718,11 +5866,11 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             "member_vy_result_bind without RLS rejects valid feature paired with mismatched run module",
           ).toMatchObject({ ok: false, code: "42501" });
         } finally {
-          await admin((c) => c.query("ALTER TABLE crove_kernel.member_vy_result ENABLE ROW LEVEL SECURITY"));
+          await admin((c) => c.query("ALTER TABLE ludy_kernel.member_vy_result ENABLE ROW LEVEL SECURITY"));
         }
       } finally {
         await admin((c) =>
-          c.query(`UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE id = $1`, [
+          c.query(`UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE id = $1`, [
             wrongModRunId,
           ]),
         );
@@ -5740,12 +5888,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         systemEnter,
         async (c) => {
           await c.query(
-            `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+            `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
              VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
             [orgId, dailyRunId, vyRun.agentId],
           );
           await c.query(
-            `INSERT INTO crove_kernel.member_vy_result
+            `INSERT INTO ludy_kernel.member_vy_result
              (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
              VALUES ($1, $2, $3, $4, 'meetings.brief_daily', 'meetings.brief_daily', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
             [orgId, dailyResultId, users.vyUser, dailyRunId, randomUUID()],
@@ -5757,7 +5905,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         const userSysRun = await outcome(
           inContext(appUrl, userEnter(users.vyUser), (c) =>
             c.query(
-              `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+              `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
                VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
               [orgId, randomUUID(), vyRun.agentId],
             ),
@@ -5766,16 +5914,16 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         expect(userSysRun, "user context cannot insert system-only feature ai_run row").toMatchObject({ ok: false, code: "42501" });
 
         const modChange = await outcome(
-          admin((c) => c.query(`UPDATE crove_kernel.ai_run SET module = 'notes' WHERE org_id = $1 AND id = $2`, [orgId, dailyRunId])),
+          admin((c) => c.query(`UPDATE ludy_kernel.ai_run SET module = 'notes' WHERE org_id = $1 AND id = $2`, [orgId, dailyRunId])),
         );
         expect(modChange, "ai_run.module is immutable on system-startable member_vy runs").toMatchObject({ ok: false, code: "42501" });
 
-        await admin((c) => c.query("ALTER TABLE crove_kernel.member_vy_result DISABLE ROW LEVEL SECURITY"));
+        await admin((c) => c.query("ALTER TABLE ludy_kernel.member_vy_result DISABLE ROW LEVEL SECURITY"));
         try {
           const sysResultMutate = await outcome(
             inContext(workerUrl, systemEnter, (c) =>
               c.query(
-                `UPDATE crove_kernel.member_vy_result SET status = 'failed', tainted = false WHERE org_id = $1 AND id = $2`,
+                `UPDATE ludy_kernel.member_vy_result SET status = 'failed', tainted = false WHERE org_id = $1 AND id = $2`,
                 [orgId, dailyResultId],
               ),
             ),
@@ -5787,7 +5935,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           const sysTaintedOnly = await outcome(
             inContext(workerUrl, systemEnter, (c) =>
               c.query(
-                `UPDATE crove_kernel.member_vy_result SET tainted = false WHERE org_id = $1 AND id = $2`,
+                `UPDATE ludy_kernel.member_vy_result SET tainted = false WHERE org_id = $1 AND id = $2`,
                 [orgId, dailyResultId],
               ),
             ),
@@ -5797,7 +5945,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             code: "42501",
           });
         } finally {
-          await admin((c) => c.query("ALTER TABLE crove_kernel.member_vy_result ENABLE ROW LEVEL SECURITY"));
+          await admin((c) => c.query("ALTER TABLE ludy_kernel.member_vy_result ENABLE ROW LEVEL SECURITY"));
         }
 
         await inContext(workerUrl, memberEnter(vyRun.agentId, dailyRunId), async (c) => {
@@ -5811,7 +5959,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             await c.query("SAVEPOINT sp_counts_bad");
             const badRes = await outcome(
               c.query(
-                `UPDATE crove_kernel.member_vy_result SET status = 'ready', body = $3 WHERE org_id = $1 AND id = $2`,
+                `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = $3 WHERE org_id = $1 AND id = $2`,
                 [orgId, dailyResultId, badBody],
               ),
             );
@@ -5820,7 +5968,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           }
 
           const okRes = await c.query(
-            `UPDATE crove_kernel.member_vy_result SET status = 'ready', body = $3 WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = $3 WHERE org_id = $1 AND id = $2`,
             [orgId, dailyResultId, JSON.stringify({ meetings: 2, lines: 4 })],
           );
           expect(okRes.rowCount, "member_vy_result_bind accepts allowlisted integer counter JSON").toBe(1);
@@ -5828,20 +5976,20 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
 
         const clickCleanup = await outcome(
           inContext(workerUrl, systemEnter, (c) =>
-            c.query(`SELECT crove_kernel.member_vy_close_expired_system_run($1::uuid, 'notes.summary')`, [vyRun.agentId]),
+            c.query(`SELECT ludy_kernel.member_vy_close_expired_system_run($1::uuid, 'notes.summary')`, [vyRun.agentId]),
           ),
         );
         expect(clickCleanup, "member_vy_close_expired_system_run refuses click-only feature").toMatchObject({ ok: false, code: "22023" });
 
         const appCleanup = await outcome(
           inContext(appUrl, userEnter(users.vyUser), (c) =>
-            c.query(`SELECT crove_kernel.member_vy_close_expired_system_run($1::uuid, 'meetings.brief_daily')`, [vyRun.agentId]),
+            c.query(`SELECT ludy_kernel.member_vy_close_expired_system_run($1::uuid, 'meetings.brief_daily')`, [vyRun.agentId]),
           ),
         );
-        expect(appCleanup, "crove_app cannot execute member_vy_close_expired_system_run").toMatchObject({ ok: false, code: "42501" });
+        expect(appCleanup, "ludy_app cannot execute member_vy_close_expired_system_run").toMatchObject({ ok: false, code: "42501" });
       } finally {
         await admin((c) =>
-          c.query(`UPDATE crove_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND id = $2 AND status = 'running'`, [
+          c.query(`UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND id = $2 AND status = 'running'`, [
             orgId,
             dailyRunId,
           ]),

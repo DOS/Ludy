@@ -122,7 +122,7 @@ function assertNoReferrerNoStore(res: Response) {
 }
 
 suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
-  const dbName = `crove_test_sign_http_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_http_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let tmpWebDist = '';
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
@@ -277,7 +277,7 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
     await runtime.execute('sign.field.set', { envelopeId: created.envelopeId, fields: fieldsInput }, { actor: asUser, orgId });
 
     const fieldRows = await admin(async (c) =>
-      (await c.query<{ id: string; signer_id: string }>('SELECT id, signer_id FROM crove_sign.field WHERE org_id = $1 AND envelope_id = $2', [orgId, created.envelopeId])).rows,
+      (await c.query<{ id: string; signer_id: string }>('SELECT id, signer_id FROM ludy_sign.field WHERE org_id = $1 AND envelope_id = $2', [orgId, created.envelopeId])).rows,
     );
     const fieldIdsBySigner = new Map<string, string[]>();
     for (const row of fieldRows) {
@@ -316,7 +316,7 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'http-app-pw', crove_worker: 'http-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'http-app-pw', ludy_worker: 'http-worker-pw' }, dbIds);
 
     const login = (u: string, pw: string) => {
       const url = new URL(adminUrl);
@@ -325,8 +325,8 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
       return url.toString();
     };
 
-    const appUrl = login('crove_app', 'http-app-pw');
-    const workerUrl = login('crove_worker', 'http-worker-pw');
+    const appUrl = login('ludy_app', 'http-app-pw');
+    const workerUrl = login('ludy_worker', 'http-worker-pw');
 
     pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     workerPool = createDbPool({ connectionString: workerUrl, max: 3 }, dbIds);
@@ -449,7 +449,7 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
     };
     const drainQueuedMails = async () => {
       const due = await admin(async (c) =>
-        (await c.query<{ id: string; template_key: string }>("SELECT id, template_key FROM crove_kernel.mail_message WHERE org_id = $1 AND status IN ('queued', 'ambiguous') ORDER BY created_at ASC", [orgId])).rows,
+        (await c.query<{ id: string; template_key: string }>("SELECT id, template_key FROM ludy_kernel.mail_message WHERE org_id = $1 AND status IN ('queued', 'ambiguous') ORDER BY created_at ASC", [orgId])).rows,
       );
       for (const row of due) {
         const jobArgs = {
@@ -465,7 +465,7 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
         let finalRes = first;
         if (first.action === 'recorded' && first.outcome === 'ambiguous') {
           await admin(async (c) => {
-            await c.query("UPDATE crove_kernel.mail_message SET updated_at = now() - interval '10 minutes' WHERE org_id = $1 AND id = $2", [
+            await c.query("UPDATE ludy_kernel.mail_message SET updated_at = now() - interval '10 minutes' WHERE org_id = $1 AND id = $2", [
               orgId,
               row.id,
             ]);
@@ -563,13 +563,13 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
     const otpMail2Row = await admin(async (c) =>
       (
         await c.query<{ otp_id: string }>(
-          "SELECT payload->>'otpId' AS otp_id FROM crove_kernel.mail_message WHERE org_id = $1 AND template_key = 'sign.otp' ORDER BY created_at DESC LIMIT 1",
+          "SELECT payload->>'otpId' AS otp_id FROM ludy_kernel.mail_message WHERE org_id = $1 AND template_key = 'sign.otp' ORDER BY created_at DESC LIMIT 1",
           [orgId],
         )
       ).rows[0]!,
     );
     await admin(async (c) => {
-      await c.query("UPDATE crove_sign.signing_otp SET expires_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2", [
+      await c.query("UPDATE ludy_sign.signing_otp SET expires_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2", [
         orgId,
         otpMail2Row.otp_id,
       ]);
@@ -724,7 +724,7 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
 
     // Verify raw signing tokens and OTP codes never persisted in mail_message table.
     const mailDump = await admin(async (c) =>
-      JSON.stringify((await c.query('SELECT payload, subject FROM crove_kernel.mail_message WHERE org_id = $1', [orgId])).rows),
+      JSON.stringify((await c.query('SELECT payload, subject FROM ludy_kernel.mail_message WHERE org_id = $1', [orgId])).rows),
     );
     expect(mailDump).not.toContain(rawToken!);
     expect(mailDump).not.toContain(code1!);
@@ -822,7 +822,7 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
     assertNoReferrerNoStore(oversizedValueSubmit);
     await expect(oversizedValueSubmit.json()).resolves.toMatchObject({ code: 'VALIDATION' });
     const sqlOversized = await pool!.query<{ res: { status: string; code: string; httpStatus: number } }>(
-      'SELECT crove_sign.public_submit($1, true, $2, NULL, $3::jsonb, NULL, NULL, NULL) AS res',
+      'SELECT ludy_sign.public_submit($1, true, $2, NULL, $3::jsonb, NULL, NULL, NULL) AS res',
       [
         hashSigningToken(token2),
         'draw',
@@ -865,7 +865,7 @@ suite('eSign Slice 1b HTTP edge security invariants (#3324)', () => {
 
   function appPoolUrl(): string {
     const u = new URL(adminUrl);
-    u.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    u.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     u.password = 'http-app-pw';
     return u.toString();
   }

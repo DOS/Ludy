@@ -45,12 +45,21 @@ const OID = 'b935e675-5e67-48b9-8d45-249d5f88e964';
 const ACCESS = 'teams-access-not-real-0001';
 const REFRESH = 'teams-refresh-not-real-0001';
 const GRAPH_HOST = 'graph.microsoft.com';
-// The fixtures' meetings are of 2026-11-10 to 2026-11-17: the sweep and the adapter both ask "what is the last 14 days" of this day.
-const FIXTURE_NOW = new Date('2026-11-18T12:00:00Z');
+// The recorded fixtures span 2026-11-10 to 2026-11-18 relative to 2026-11-18T12:00:00Z; shift both fixture timestamps and FIXTURE_NOW by whole UTC days so finished suggestions stay inside PostgreSQL's 14-day sweep window while the still-running call stays past FIXTURE_NOW.
+const BASE_NOW_MS = Date.parse('2026-11-18T12:00:00Z');
+const DAY_MS = 86_400_000;
+// Shift fixture dates by whole UTC days so FIXTURE_NOW lands in [Date.now() - 24h, Date.now()] (never ahead of real PostgreSQL now(), while keeping all 1..8-day fixtures safely inside the 14-day SQL sweep window and older-than-14d fixtures outside it).
+const SHIFT_DAYS = Math.floor((Date.now() - BASE_NOW_MS) / DAY_MS);
+const SHIFT_MS = SHIFT_DAYS * DAY_MS;
+const FIXTURE_NOW = new Date(BASE_NOW_MS + SHIFT_MS);
+const shiftTimestamp = (base: string, frac = '', z = '') =>
+  `${new Date(Date.parse(`${base}Z`) + SHIFT_MS).toISOString().slice(0, 19)}${frac}${z}`;
+const shiftFixtureDates = (raw: string) =>
+  raw.replace(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z?)/g, (_, base: string, frac: string | undefined, z: string | undefined) => shiftTimestamp(base, frac ?? '', z ?? ''));
 // The online meeting objects of the fixtures (calendar-view.json names their join addresses).
 const IDS = { AAAA: 'MSo1N2Y5ZGFjYy1BQUFB', BBBB: 'MSo1N2Y5ZGFjYy1CQkJC', EEEE: 'MSo1N2Y5ZGFjYy1FRUVF', FFFF: 'MSo1N2Y5ZGFjYy1GRkZG', SSSS: 'MSo1N2Y5ZGFjYy1TU1NT' } as const;
 // What the list calls an occurrence: the online meeting object and the occurrence's start and end in whole seconds.
-const occ = (meeting: string, start: string, end: string) => `${meeting}~${Date.parse(`${start}Z`) / 1000}~${Date.parse(`${end}Z`) / 1000}`;
+const occ = (meeting: string, start: string, end: string) => `${meeting}~${(Date.parse(`${start}Z`) + SHIFT_MS) / 1000}~${(Date.parse(`${end}Z`) + SHIFT_MS) / 1000}`;
 const OCC = {
   A: occ(IDS.AAAA, '2026-11-17T02:00:00', '2026-11-17T03:00:00'),
   B: occ(IDS.BBBB, '2026-11-16T07:00:00', '2026-11-16T08:00:00'),
@@ -91,7 +100,7 @@ function teams() {
   const unexpected: string[] = [];
   // Per test: an answer that replaces the script for one `host/path`, as a fresh Response for every call.
   const forced = new Map<string, () => Response>();
-  const json = (name: string) => new Response(fixture(name), { status: 200, headers: { 'content-type': 'application/json' } });
+  const json = (name: string) => new Response(shiftFixtureDates(fixture(name)), { status: 200, headers: { 'content-type': 'application/json' } });
   const lookups: Record<string, string> = { AAAA: 'online-meeting-AAAA.json', BBBB: 'online-meeting-BBBB.json', EEEE: 'online-meeting-EEEE.json', FFFF: 'online-meeting-FFFF.json', SSSS: 'online-meeting-SSSS.json', HHHH: 'online-meeting-none.json' };
   // A recording is asked for only where the member organized the meeting: the meeting of someone else (BBBB) has no entry, so a call for it is an unexpected one.
   const recordings: Record<string, string> = { [IDS.AAAA]: 'recordings-one.json', [IDS.EEEE]: 'recordings-two.json', [IDS.FFFF]: 'recordings-none.json', [IDS.SSSS]: 'recordings-series.json' };
@@ -183,8 +192,7 @@ suite('a Microsoft Teams recording from the connect to the staged bytes (meeting
   }
   const sent: MeetingsImportJob[] = [];
   const sweepOnly = () => runMeetingsImportSweep({ runtime: worker, workerDb, broker: vault, store, adapters: { microsoft_teams: adapter }, send: async (job: MeetingsImportJob) => void sent.push(job), now: () => FIXTURE_NOW } as never);
-  // The member's own "list again": it clears the connection's last listing time, so the next pass lists at once. The database's sweep step deletes a suggestion older than 14 days by the REAL clock, and the
-  // fixtures are dated 2026-11-10 to 2026-11-17: a pass that does not list would drop them, so every pass below that needs the suggestions lists again in the same pass.
+  // The member's own "list again": it clears the connection's last listing time, so the next pass lists at once. Shifted fixture dates stay within 1 to 9 days of PostgreSQL now(), so the database's 14-day sweep leaves them intact even when a pass does not re-list.
   const sweep = async () => {
     expect((await rpc('meetingPlatform/refresh', member, { connectionId })).body).toEqual({ refreshed: 1 });
     return sweepOnly();
@@ -365,7 +373,7 @@ suite('a Microsoft Teams recording from the connect to the staged bytes (meeting
     const transcriptOnly = shown.find((r) => r.title === 'Product review (organized by someone else)');
     expect(transcriptOnly).toMatchObject({ hasAudio: false, hasVideo: false, hasTranscript: true, lengthSeconds: 3000 });
     // It starts when its transcript started (07:05), not at the calendar slot's 07:00: the start and the length come from the same file (#4867).
-    expect(new Date(String(transcriptOnly?.startedAt)).toISOString()).toBe('2026-11-16T07:05:00.000Z');
+    expect(new Date(String(transcriptOnly?.startedAt)).toISOString()).toBe(new Date(Date.parse('2026-11-16T07:05:00.000Z') + SHIFT_MS).toISOString());
     expect(shown.filter((r) => r.hasVideo).map((r) => r.title)).toEqual(['Họp tuần (Teams)', 'Weekly sync (second time)', 'Weekly sync (first time)']);
   });
 
@@ -539,8 +547,7 @@ suite('a Microsoft Teams recording from the connect to the staged bytes (meeting
   });
 
   it('keeps the old suggestions when Graph is busy (429): platform_unavailable, the connection stays active and waits for its next turn', async () => {
-    // The suggestions of this connection are dated like the fixtures; moved to today so the database's own 14 day cut by the real clock leaves them in place.
-    await sqlAdmin("UPDATE ludy_kernel.meeting_platform_recording SET started_at = now() WHERE connection_id = $1 AND status = 'suggested'", [connectionId]);
+    // Shifted suggestions are naturally 1 to 9 days old, so PostgreSQL's 14-day sweep leaves them in place when Graph returns 429 and prevents re-listing.
     const suggested = async () => (await recordings()).filter((r) => r.status === 'suggested').map((r) => r.id).sort();
     const before = await suggested();
     // What is left to suggest: the transcript row of the imported video (A), the transcript row refused behind the first one in flight (S1), and the other occurrence of the series with its transcript row.

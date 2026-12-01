@@ -212,7 +212,27 @@ const launchSelect = (db: Db['trx']) =>
     sql<string>`l.end_on::text`.as('end_on'),
     sql<string | null>`l.commit_until::text`.as('commit_until'),
   ]);
-type LaunchRow = Awaited<ReturnType<ReturnType<typeof launchSelect>['execute']>>[number];
+export interface LaunchRow {
+  id: string;
+  draft_id: string;
+  ad_account_id: string;
+  state: string;
+  step: string | null;
+  attempt: number;
+  currency: string;
+  tag: string | null;
+  stop_reason: string | null;
+  retry_requested_at: Date | null;
+  created_at: Date;
+  finished_at: Date | null;
+  wound_down_at: Date | null;
+  wind_down_code: string | null;
+  daily_budget: string;
+  amount: string;
+  start_on: string;
+  end_on: string;
+  commit_until: string | null;
+}
 
 // When Ludy last asked the platform about a launch's objects, and whether that read worked (#3419).
 export type StatesRead = { at: string; ok: boolean };

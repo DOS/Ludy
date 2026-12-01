@@ -32,13 +32,13 @@ export function useLegalEntity(slug: string): { entities: readonly VisibleEntity
   return { entities, entityId: chooseEntity(entities, kept), settled };
 }
 
-// The entity a finance screen sends as legalEntityId, in the org of the current route. Calls wait for ready, so they
-// are not made once for no entity and again when the list arrives; legalEntityId stays undefined when the list
-// failed or is empty (the server then answers for the default entity).
-export function useChosenEntity(): { ready: boolean; legalEntityId: string | undefined } {
+// The entity a finance screen sends as legalEntityId, in the org of the current route, together with the visible
+// entities list. Calls wait for ready, so they are not made once for no entity and again when the list arrives;
+// legalEntityId stays undefined when the list failed or is empty (the server then answers for the default entity).
+export function useChosenEntity(): { ready: boolean; legalEntityId: string | undefined; entities: readonly VisibleEntity[] } {
   const { slug } = useParams({ strict: false }) as { slug?: string };
-  const { entityId, settled } = useLegalEntity(slug ?? '');
-  return { ready: settled, legalEntityId: entityId ?? undefined };
+  const { entities, entityId, settled } = useLegalEntity(slug ?? '');
+  return { ready: settled, legalEntityId: entityId ?? undefined, entities };
 }
 
 // Where uploaded documents are booked (#1764), on the Inbox, with several entities: the shell's choice, the same one

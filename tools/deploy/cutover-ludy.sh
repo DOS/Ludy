@@ -1557,10 +1557,10 @@ do_inspect() {
   fi
 
   log 'Docker volumes matching ^(crove|ludy)_:'
-  docker volume ls --format '  {{.Name}}' | grep -E '^  (crove|ludy)_' | sort || log '  (none)'
+  docker volume ls --format '{{.Name}}' | grep -E '^(crove|ludy)_' | sort | sed 's/^/  /' || log '  (none)'
 
   log 'Docker db images local:'
-  docker images --format '  {{.Repository}}:{{.Tag}}' | grep -E '^  (crove|ludy)-db:' || log '  (none)'
+  docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(crove|ludy)-db:' | sed 's/^/  /' || log '  (none)'
 
   log "Compose services status (project=$proj):"
   dc_proj "$proj" ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' || true
@@ -2716,8 +2716,12 @@ do_cutover_stack() {
   LUDY_VOLUMES_COMMITTED=1
   bring_up_stack ludy 0 "$pre_cluster_id" "$proj"
 
-  local has_caddy=0 defer_smoke_url=0
-  if dc_proj ludy config --services | grep -x caddy >/dev/null; then
+  local has_caddy=0 defer_smoke_url=0 ludy_services=''
+  ludy_services="$(dc_proj ludy config --services)" || \
+    die "$EXIT_FAILED" 'cannot list compose services for project ludy'
+  [ -n "$ludy_services" ] || \
+    die "$EXIT_FAILED" 'compose config --services returned an empty service list for project ludy'
+  if printf '%s\n' "$ludy_services" | grep -qx caddy; then
     has_caddy=1
   fi
   if ((has_caddy)) && [ -n "$SMOKE_URL" ] && ! is_loopback_url "$SMOKE_URL"; then
@@ -2919,6 +2923,59 @@ do_switch_wal() {
   log 'switch-wal SUCCEEDED: stanza ludy is active and checked'
 }
 
+# Verifies a completed cold/logical backup.sh run for project ludy in BACKUP_DIR (non-WAL safety gate).
+COLD_BACKUP_RUN_ID=''
+verify_cold_ludy_backup() {
+  local backup_dir='' last_success='' line='' run_id='' run_dir=''
+  local run_id_re='^RUN_ID=([0-9]{8}T[0-9]{6}Z)$'
+  local sha_re='^([0-9a-f]{64})[[:space:]]+(\./)?db\.dump$'
+  local expected_sha='' actual_sha=''
+
+  COLD_BACKUP_RUN_ID=''
+  backup_dir="$(eval_dotenv_key "$ENV_FILE" BACKUP_DIR 0 1 2>/dev/null)" || return 1
+  [ -n "$backup_dir" ] || backup_dir="$DEPLOY_DIR/.data/backups"
+  if [[ "$backup_dir" != /* ]]; then
+    backup_dir="$DEPLOY_DIR/$backup_dir"
+  fi
+  [[ "$backup_dir" != *..* ]] || return 1
+
+  last_success="$backup_dir/last-success"
+  [ ! -L "$last_success" ] && [ -f "$last_success" ] && [ -r "$last_success" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ $run_id_re ]]; then
+      run_id="${BASH_REMATCH[1]}"
+      break
+    fi
+  done <"$last_success"
+  [ -n "$run_id" ] || return 1
+
+  run_dir="$backup_dir/$run_id"
+  [ ! -L "$run_dir" ] && [ -d "$run_dir" ] || return 1
+  [ ! -L "$run_dir/meta.env" ] && [ -f "$run_dir/meta.env" ] && [ -r "$run_dir/meta.env" ] || return 1
+  [ ! -L "$run_dir/SHA256SUMS" ] && [ -f "$run_dir/SHA256SUMS" ] && [ -r "$run_dir/SHA256SUMS" ] || return 1
+  [ ! -L "$run_dir/db.dump" ] && [ -f "$run_dir/db.dump" ] && [ -s "$run_dir/db.dump" ] || return 1
+
+  grep -Fx 'COMPOSE_PROJECT=ludy' "$run_dir/meta.env" >/dev/null || return 1
+  grep -Fx "RUN_ID=$run_id" "$run_dir/meta.env" >/dev/null || return 1
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ $sha_re ]]; then
+      expected_sha="${BASH_REMATCH[1]}"
+      break
+    fi
+  done <"$run_dir/SHA256SUMS"
+  [ -n "$expected_sha" ] || return 1
+
+  actual_sha="$(hash_stdin_sha256 <"$run_dir/db.dump")" || return 1
+  [ "$actual_sha" = "$expected_sha" ] || return 1
+
+  dc_proj ludy exec -T db pg_restore --list <"$run_dir/db.dump" >/dev/null 2>&1 || return 1
+  COLD_BACKUP_RUN_ID="$run_id"
+  return 0
+}
+
 do_prune_old_volumes() {
   require_paths 0
   require_docker_compose
@@ -2940,7 +2997,11 @@ do_prune_old_volumes() {
     [ -n "$cid" ] && ids_arr+=("$cid")
   done <<<"$ids"
   if ((${#ids_arr[@]} > 0)); then
-    mounted="$(docker inspect -f '{{range .Mounts}}{{println .Name}}{{end}}' "${ids_arr[@]}" | grep -E '^crove_' | sort -u || true)"
+    local inspect_mounts=''
+    if ! inspect_mounts="$(docker inspect -f '{{range .Mounts}}{{println .Name}}{{end}}' "${ids_arr[@]}")"; then
+      die "$EXIT_FAILED" 'refusing to prune: cannot inspect container mounts'
+    fi
+    mounted="$(printf '%s\n' "$inspect_mounts" | grep -E '^crove_' | sort -u || true)"
   fi
   if [ -n "$mounted" ]; then
     die "$EXIT_FAILED" "refusing to prune: container(s) still reference crove_* volume(s): $mounted"
@@ -2995,12 +3056,14 @@ do_prune_old_volumes() {
   fi
 
   # L1: When WAL archiving is active, refuse to prune without a verified healthy backup under stanza ludy.
-  local wal_probe='' wal_probe_rc=0
+  # When WAL archiving is off, check for a verified cold backup.sh run before deleting temporary db.dump files.
+  local wal_probe='' wal_probe_rc=0 wal_active=0 cold_backup_ok=0
   wal_probe="$(resolve_wal_compose_file)" || wal_probe_rc=$?
   if ((wal_probe_rc == 2)); then
     die "$EXIT_FAILED" "cannot resolve compose.wal.yml from $ENV_FILE; refusing to prune crove_* volumes while WAL configuration is unreadable or missing"
   fi
   if [ -n "$wal_probe" ] || env_compose_file_lists compose.wal.yml; then
+    wal_active=1
     [ "$ENV_FILE" = "$DEPLOY_DIR/.env" ] || die "$EXIT_USAGE" "prune-old-volumes with WAL requires --env-file to be $DEPLOY_DIR/.env (wal.sh reads LUDY_DIR/.env)"
     [ -n "$OVERLAY_DIR" ] && [ -f "$OVERLAY_DIR/backup/wal.sh" ] || die "$EXIT_USAGE" 'prune-old-volumes requires --overlay-dir with backup/wal.sh when compose.wal.yml is active'
     local stanza wal_info wal_backups
@@ -3013,6 +3076,9 @@ do_prune_old_volumes() {
     wal_backups="$(printf '%s\n' "$wal_info" | grep -cE '(full|diff|incr) backup:' || true)"
     ((wal_backups > 0)) || die "$EXIT_FAILED" 'refusing to prune: no verified backup exists on stanza ludy yet'
     log "WAL backup gate passed (stanza=ludy status=ok backups=$wal_backups)"
+  elif verify_cold_ludy_backup; then
+    cold_backup_ok=1
+    log "cold backup check passed (run=$COLD_BACKUP_RUN_ID project=ludy)"
   fi
 
   if ((${#old_vols[@]} > 0)); then
@@ -3031,14 +3097,26 @@ do_prune_old_volumes() {
     fi
   fi
 
-  # L2: Remove temporary unencrypted logical dumps once old volumes are safely pruned.
-  local dump dumps_removed=0
+  # L2: Remove temporary unencrypted logical dumps only once a verified post-cutover backup exists
+  # (WAL stanza ludy backup when WAL is active, or verified cold backup.sh run when WAL is off).
+  local dump dumps_removed=0 dumps_retained=0
   for dump in "$(state_dir)"/cutover-backup-*/db.dump; do
     [ -f "$dump" ] || continue
-    rm -f "$dump"
-    dumps_removed=$((dumps_removed + 1))
+    if ((wal_active == 1)) || ((cold_backup_ok == 1)); then
+      rm -f "$dump"
+      dumps_removed=$((dumps_removed + 1))
+    else
+      chmod 0600 "$dump" 2>/dev/null || true
+      dumps_retained=$((dumps_retained + 1))
+    fi
   done
-  log "removed $dumps_removed temporary cutover db.dump file(s)"
+  if ((wal_active == 1)) || ((cold_backup_ok == 1)); then
+    log "removed $dumps_removed temporary cutover db.dump file(s)"
+  elif ((dumps_retained > 0)); then
+    log "retained $dumps_retained cutover db.dump file(s): WAL archiving is off and no verified ludy cold backup exists in BACKUP_DIR; run backup.sh and verify before removing manually"
+  else
+    log 'no temporary cutover db.dump file(s) to remove'
+  fi
 
   log 'prune-old-volumes SUCCEEDED'
 }

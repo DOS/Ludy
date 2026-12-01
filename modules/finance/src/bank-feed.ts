@@ -24,7 +24,7 @@ import type { MemberRole } from '@ludy/db';
 import { acquireAdvisoryXactLock, advisoryLockKey } from '@ludy/kernel';
 import { BANK_FEED_FIRST_PULL_DAYS, isBankFeedProviderId, vietnamToday, zBankFeedDisconnect, zBankFeedPullOutcome, zBankFeedHookSet, zBankFeedMap, zBankFeedRecordAccounts, zBankFeedRecordOutcome, zBankFeedRecordPull, zId, type BankFeedAccountView, type BankFeedConnectionView, type BankFeedHookCreated, type BankFeedHookStatus, type BankFeedListedAccount, type BankImportResult } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
-import { accountNumberDigits, feedAccountDigits } from './account-number.ts';
+import { feedAccountNumber, listedAccountNumber } from './account-number.ts';
 import { bankAccount, ingestFeedLines } from './bank.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -56,7 +56,8 @@ function firstDayStillFetched(provider: string, cursor: string): string | null {
     const day = iso ? calendarDay(iso[1] as string, iso[2] as string, iso[3] as string) : null;
     return day === null ? null : addDay(day);
   }
-  if (provider === 'bank_tingee') {
+  // Tingee's cursor and SePay's are the same form: a Vietnam time stamp yyyyMMddHHmmss.
+  if (provider === 'bank_tingee' || provider === 'bank_sepay') {
     const stamp = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(cursor);
     if (!stamp) return null;
     const [, y, mo, d, h, mi, sec] = stamp as unknown as [string, string, string, string, string, string, string];
@@ -101,7 +102,7 @@ export const bankFeedMap = defineCommand({
     // Only an account the connection reaches, as the worker listed it with the credential.
     const listed = await ctx.trx
       .selectFrom('ludy_finance.bank_feed_listed_account')
-      .select('id')
+      .select(['id', 'account_number'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connection.id)
       .where('external_account_id', '=', input.externalAccountId)
@@ -112,7 +113,9 @@ export const bankFeedMap = defineCommand({
     // such as SBX-7770001111 counts as the number 7770001111. The lock is the recording's own (bank-account-number.ts), so
     // the two cannot race. Owners and admins, the only callers, always hold the org-wide entity scope (enter_context seals
     // '*' for them), so no recorded number of another entity is hidden from this lookup.
-    const feedDigits = accountNumberDigits(feedAccountDigits(input.externalAccountId));
+    // A provider that names its accounts by an opaque id (SePay's UUID) reports the number apart: the listing stored it (listedAccountNumber), and it is the
+    // number here, never the digits of the id. When it reported none, there is no number to hold the account to.
+    const feedDigits = feedAccountNumber(listed.account_number, input.externalAccountId, connection.provider);
     if (feedDigits !== null) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.bank_account_number:${ctx.orgId}:${feedDigits}`}, 0))`.execute(ctx.trx);
       const recorded = await ctx.trx
@@ -148,7 +151,12 @@ export const bankFeedMap = defineCommand({
       if (existing.legal_entity_id !== legalEntityId) throw accountMapped();
       await ctx.trx
         .updateTable('ludy_finance.bank_feed_account')
-        .set({ bank_account: input.bankAccount, ...(input.feedFrom !== undefined ? { feed_from: input.feedFrom } : {}) })
+        .set({
+          bank_account: input.bankAccount,
+          ...(input.feedFrom !== undefined ? { feed_from: input.feedFrom } : {}),
+          // The number the listing now reports (a remap takes the latest); a provider whose id is the number stores none.
+          ...(listed.account_number !== null ? { account_number: listed.account_number } : {}),
+        })
         .where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
       feedAccountId = existing.id;
     } else {
@@ -164,6 +172,7 @@ export const bankFeedMap = defineCommand({
           external_account_id: input.externalAccountId,
           bank_account: input.bankAccount,
           feed_from: input.feedFrom ?? null,
+          account_number: listed.account_number,
           created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
         })
         .onConflict((oc) => oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doNothing())
@@ -206,12 +215,14 @@ export const bankFeedPruneListed = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId.toLowerCase() }),
   handler: async (ctx, input): Promise<{ removed: number }> => {
+    const connectionId = input.connectionId.toLowerCase();
     const connection = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'provider', 'status'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.connectionId)
+      .where('id', '=', connectionId)
       .forShare()
       .executeTakeFirst();
     if (!connection || !isBankFeedProviderId(connection.provider) || (connection.status !== 'revoked' && connection.status !== 'expired')) {
@@ -220,7 +231,7 @@ export const bankFeedPruneListed = defineCommand({
     const deleted = await ctx.trx
       .deleteFrom('ludy_finance.bank_feed_listed_account')
       .where('org_id', '=', ctx.orgId)
-      .where('channel_connection_id', '=', connection.id)
+      .where('channel_connection_id', '=', connectionId)
       .returning('id')
       .execute();
     ctx.audit({ connectionId: connection.id, provider: connection.provider, status: connection.status, removed: deleted.length });
@@ -367,8 +378,10 @@ export const bankFeedRecordAccounts = defineCommand({
     for (const account of input.accounts) {
       await ctx.trx
         .insertInto('ludy_finance.bank_feed_listed_account')
-        .values({ org_id: ctx.orgId, channel_connection_id: connection.id, external_account_id: account.externalAccountId, display_name: account.displayName })
-        .onConflict((oc) => oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doUpdateSet({ display_name: account.displayName, listed_at: ctx.now }))
+        .values({ org_id: ctx.orgId, channel_connection_id: connection.id, external_account_id: account.externalAccountId, display_name: account.displayName, account_number: listedAccountNumber(account.accountNumber) })
+        .onConflict((oc) =>
+          oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doUpdateSet({ display_name: account.displayName, listed_at: ctx.now, account_number: listedAccountNumber(account.accountNumber) }),
+        )
         .execute();
     }
     let gone = ctx.trx.deleteFrom('ludy_finance.bank_feed_listed_account').where('org_id', '=', ctx.orgId).where('channel_connection_id', '=', connection.id);
@@ -468,9 +481,9 @@ export const bankFeedRecordPull = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', mapped.id)
       .execute();
-    if (!result) ctx.audit({ feedAccountId: mapped.id, lines: 0 });
+    ctx.audit({ feedAccountId: mapped.id, ...(result ? {} : { lines: 0 }) });
     // The lines this link's cut-over day kept out are on the trail whether or not the rest was stored (#4218, #4226); the audit fields merge into this command's one row.
-    if (skippedBefore > 0) ctx.audit({ feedAccountId: mapped.id, feedFrom: cutover, skippedBeforeFeedFrom: skippedBefore });
+    if (skippedBefore > 0) ctx.audit({ feedFrom: cutover, skippedBeforeFeedFrom: skippedBefore });
     if (movedTo !== null) ctx.audit({ feedFromMovedTo: movedTo, feedFromWas: mapped.feed_from });
     return result ?? { importId: null };
   },
@@ -523,10 +536,23 @@ export const bankFeedHook = defineQuery({
   },
 });
 
+function isBankFeedHookNotFound(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+    const pgError = current as { code?: unknown; message?: unknown; cause?: unknown };
+    if (pgError.code === '22023' && typeof pgError.message === 'string' && pgError.message.includes('BANK_FEED_HOOK_NOT_FOUND')) {
+      return true;
+    }
+    current = pgError.cause;
+  }
+  return false;
+}
+
 // Disconnects a bank feed connection (#4382): owners and admins only. Acquires the channel advisory lock first, rotates
-// any existing webhook key to a discarded hash (dropping waiting notices and retiring the old key hash before revoking),
-// revokes the channel connection (dropping its sealed credential), and prunes cached listed accounts while leaving mapped
-// accounts and imported bank lines untouched.
+// any existing webhook key to a discarded hash inside a SAVEPOINT (preserving the bank_feed_hook -> channel_connection
+// lock order with ludy_finance.bank_feed_hook_put_notice while recovering cleanly if a concurrent mark_expired flips
+// status before bank_feed_hook_set runs, #5443), revokes the channel connection (dropping its sealed credential), and
+// prunes cached listed accounts while leaving mapped accounts and imported bank lines untouched.
 export const bankFeedDisconnect = defineCommand({
   name: 'finance.bank_feed.disconnect',
   input: zBankFeedDisconnect,
@@ -551,6 +577,8 @@ export const bankFeedDisconnect = defineCommand({
         : `${advisoryLockKey('crove.channel', ctx.orgId, target.provider)}:`;
       await acquireAdvisoryXactLock(ctx.trx, channelKey);
     }
+    // Keep this read unlocked (no FOR UPDATE) so bank_feed_hook_set locks bank_feed_hook before kernel.channel.disconnect
+    // locks channel_connection FOR UPDATE, matching ludy_finance.bank_feed_hook_put_notice and preventing 40P01 deadlocks.
     const row = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['status'])
@@ -558,6 +586,7 @@ export const bankFeedDisconnect = defineCommand({
       .where('id', '=', input.connectionId)
       .executeTakeFirst();
     if (!row) throw new DomainError('BANK_FEED_NOT_FOUND', 404, 'Không tìm thấy kết nối nguồn giao dịch ngân hàng');
+    let previousStatus = row.status;
     let hookInvalidated = false;
     if (row.status === 'active') {
       const { rows: hookRows } = await sql<{ created_at: Date | string }>`
@@ -566,13 +595,33 @@ export const bankFeedDisconnect = defineCommand({
         // Rotate to a freshly generated random hash whose plaintext is discarded immediately: overwrites the stored
         // SHA-256 and fires bank_feed_hook_rotate_cleanup_trg to drop waiting notices before status becomes revoked.
         const discardedHash = bankFeedHookKeyHash(bankFeedHookKey());
-        await sql`SELECT ludy_finance.bank_feed_hook_set(${input.connectionId}::uuid, ${discardedHash})`.execute(ctx.trx);
-        hookInvalidated = true;
+        await sql`SAVEPOINT bank_feed_disconnect_hook`.execute(ctx.trx);
+        try {
+          await sql`SELECT ludy_finance.bank_feed_hook_set(${input.connectionId}::uuid, ${discardedHash})`.execute(ctx.trx);
+          await sql`RELEASE SAVEPOINT bank_feed_disconnect_hook`.execute(ctx.trx);
+          hookInvalidated = true;
+        } catch (error: unknown) {
+          try {
+            await sql`ROLLBACK TO SAVEPOINT bank_feed_disconnect_hook`.execute(ctx.trx);
+            await sql`RELEASE SAVEPOINT bank_feed_disconnect_hook`.execute(ctx.trx);
+          } catch {
+            // Keep the original failure if the connection or transaction can no longer roll back.
+          }
+          if (!isBankFeedHookNotFound(error)) throw error;
+          const rechecked = await ctx.trx
+            .selectFrom('ludy_kernel.channel_connection')
+            .select(['status'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.connectionId)
+            .executeTakeFirst();
+          if (!rechecked || rechecked.status === 'active') throw error;
+          previousStatus = rechecked.status;
+        }
       }
     }
     const disconnected = await ctx.run<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', { connectionId: input.connectionId });
     await ctx.run<{ removed: number }>('finance.bank_feed.prune_listed', { connectionId: input.connectionId });
-    ctx.audit({ connectionId: input.connectionId, provider: target.provider, previousStatus: row.status, hookInvalidated });
+    ctx.audit({ connectionId: input.connectionId, provider: target.provider, previousStatus, hookInvalidated });
     return disconnected;
   },
 });

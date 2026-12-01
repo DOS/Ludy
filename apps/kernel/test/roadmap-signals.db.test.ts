@@ -2315,4 +2315,358 @@ describe.skipIf(!ADMIN)('Projects #4492: Omnichannel Roadmap Signals (PG17)', ()
     );
     expect(dbSig2.rows[0]).toEqual({ account_label: null, source_party_id: null });
   }, 60_000);
+
+  it('enforces text_retention_date in meeting_export_rows for roadmap_signal export and distinguishes conversation vs deal partyDealSignals reasons (#4601)', async () => {
+    const owner7 = await person('owner-4601');
+    const org7 = await createOrg(rt, asUser(owner7.userId), 'Cong ty Retention 4601');
+    const exec7 = <T>(cmd: string, input: unknown) =>
+      rt.execute<T>(cmd, input, { actor: asUser(owner7.userId), orgId: org7.orgId });
+
+    const { board: board7 } = await exec7<{ board: RoadmapBoardSummary }>('projects.roadmap.board.create', {
+      title: 'Board 4601',
+      slug: 'board-4601',
+    });
+    const item7 = (
+      await exec7<{ item: RoadmapAdminItem }>('projects.roadmap.item.create', {
+        boardId: board7.id,
+        publicTitle: 'Item 4601',
+        publicSummary: null,
+        category: null,
+      })
+    ).item;
+    const item7Party = (
+      await exec7<{ item: RoadmapAdminItem }>('projects.roadmap.item.create', {
+        boardId: board7.id,
+        publicTitle: 'Item 4601 Party',
+        publicSummary: null,
+        category: null,
+      })
+    ).item;
+
+    // 1. Expired org-visible meetings (text_retention_date <= today VN) must be excluded from meetings.meeting export
+    //    and have their quote_excerpt scrubbed to NULL in projects.roadmap_signal export even before meeting_text_purge runs.
+    const { meetingId: expTodayMeetingId } = await exec7<{ meetingId: string }>('meetings.meeting.create', {
+      title: 'Expired Today Org Meeting 4601',
+      consentMethod: 'told_at_start',
+      visibility: 'org',
+    });
+    const { meetingId: expYesterdayMeetingId } = await exec7<{ meetingId: string }>('meetings.meeting.create', {
+      title: 'Expired Yesterday Org Meeting 4601',
+      consentMethod: 'told_at_start',
+      visibility: 'org',
+    });
+    const { meetingId: keepForeverMeetingId } = await exec7<{ meetingId: string }>('meetings.meeting.create', {
+      title: 'Keep Forever Org Meeting 4601',
+      consentMethod: 'told_at_start',
+      visibility: 'org',
+    });
+    const { meetingId: activeFutureMeetingId } = await exec7<{ meetingId: string }>('meetings.meeting.create', {
+      title: 'Active Future Org Meeting 4601',
+      consentMethod: 'told_at_start',
+      visibility: 'org',
+    });
+    const { meetingId: attendeesMeetingId } = await exec7<{ meetingId: string }>('meetings.meeting.create', {
+      title: 'Attendees Only Meeting 4601',
+      consentMethod: 'told_at_start',
+      visibility: 'attendees',
+    });
+
+    await exec7('projects.roadmap.signal.create', {
+      boardId: board7.id,
+      roadmapItemId: item7.id,
+      sourceType: 'meetings.meeting',
+      sourceId: expTodayMeetingId,
+      accountLabel: 'Exp Today Co',
+      quoteExcerpt: 'EXPIRED_TODAY_MEETING_QUOTE_4601',
+    });
+    await exec7('projects.roadmap.signal.create', {
+      boardId: board7.id,
+      roadmapItemId: item7.id,
+      sourceType: 'meetings.meeting',
+      sourceId: expYesterdayMeetingId,
+      accountLabel: 'Exp Yesterday Co',
+      quoteExcerpt: 'EXPIRED_YESTERDAY_MEETING_QUOTE_4601',
+    });
+    await exec7('projects.roadmap.signal.create', {
+      boardId: board7.id,
+      roadmapItemId: item7.id,
+      sourceType: 'meetings.meeting',
+      sourceId: keepForeverMeetingId,
+      accountLabel: 'Forever Co',
+      quoteExcerpt: 'KEEP_FOREVER_MEETING_QUOTE_4601',
+    });
+    await exec7('projects.roadmap.signal.create', {
+      boardId: board7.id,
+      roadmapItemId: item7.id,
+      sourceType: 'meetings.meeting',
+      sourceId: activeFutureMeetingId,
+      accountLabel: 'Future Co',
+      quoteExcerpt: 'ACTIVE_FUTURE_MEETING_QUOTE_4601',
+    });
+    await exec7('projects.roadmap.signal.create', {
+      boardId: board7.id,
+      roadmapItemId: item7.id,
+      sourceType: 'meetings.meeting',
+      sourceId: attendeesMeetingId,
+      accountLabel: 'Attendees Co',
+      quoteExcerpt: 'ATTENDEES_ONLY_MEETING_QUOTE_4601',
+    });
+
+    // 2. partyDealSignals reason differentiation: conversation source_party_id vs crm.deal party_id vs meetings.meeting source_party_id.
+    const connection7Id = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'sandbox', $3, 'OA Channel 4601', $4)`,
+      [org7.orgId, connection7Id, `acct-4601-${randomUUID().slice(0, 8)}`, owner7.userId],
+    );
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: connection7Id,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'dm-4601-undoc',
+            messageId: 'm-4601-undoc',
+            direction: 'in',
+            contact: { id: 'u-4601-undoc', name: 'Khach Undoc' },
+            text: 'Can tinh nang cho conv undoc.',
+            at: '2026-11-18T09:00:00.000Z',
+          } satisfies ConversationEvent,
+          {
+            kind: 'direct',
+            threadId: 'dm-4601-doc',
+            messageId: 'm-4601-doc',
+            direction: 'in',
+            contact: { id: 'u-4601-doc', name: 'Khach Doc' },
+            text: 'Can tinh nang cho conv doc.',
+            at: '2026-11-18T09:05:00.000Z',
+          } satisfies ConversationEvent,
+        ],
+      },
+      { actor: SYSTEM, orgId: org7.orgId },
+    );
+    const convUndocId = (
+      await sqlAdmin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'dm-4601-undoc'`,
+        [org7.orgId],
+      )
+    ).rows[0]!.id;
+    const convDocId = (
+      await sqlAdmin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'dm-4601-doc'`,
+        [org7.orgId],
+      )
+    ).rows[0]!.id;
+
+    const convUndocEmail = 'conv.undoc@p4601.test';
+    const convDocEmail = 'conv.doc@p4601.test';
+    const dealUndocEmail = 'deal.undoc@p4601.test';
+    const dealDocEmail = 'deal.doc@p4601.test';
+    const meetingPartyEmail = 'meeting.party@p4601.test';
+
+    const insertParty = async (name: string, email: string) =>
+      (
+        await sqlAdmin<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, name, email, kind) VALUES ($1, $2, $3, 'organization') RETURNING id`,
+          [org7.orgId, name, email],
+        )
+      ).rows[0]!.id;
+
+    const convUndocPartyId = await insertParty('Conv Undoc Party 4601', convUndocEmail);
+    const convDocPartyId = await insertParty('Conv Doc Party 4601', convDocEmail);
+    const dealUndocPartyId = await insertParty('Deal Undoc Party 4601', dealUndocEmail);
+    const dealDocPartyId = await insertParty('Deal Doc Party 4601', dealDocEmail);
+    const meetingPartyId = await insertParty('Meeting Party 4601', meetingPartyEmail);
+
+    const docInsertClient = await adminPool!.connect();
+    try {
+      await docInsertClient.query('BEGIN');
+      await docInsertClient.query(`SET LOCAL session_replication_role = 'replica'`);
+      await docInsertClient.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
+         VALUES ($1, $2, 'C26TAA', '46011', '2026-09-01', 100, 10, 110),
+                ($1, $3, 'C26TAA', '46012', '2026-09-01', 200, 20, 220)`,
+        [org7.orgId, convDocPartyId, dealDocPartyId],
+      );
+      await docInsertClient.query('COMMIT');
+    } catch (e) {
+      await docInsertClient.query('ROLLBACK');
+      throw e;
+    } finally {
+      docInsertClient.release();
+    }
+
+    const sigConvUndoc = (
+      await exec7<RoadmapSignalCreateResult>('projects.roadmap.signal.create', {
+        boardId: board7.id,
+        roadmapItemId: item7.id,
+        sourceType: 'kernel.conversation',
+        sourceId: convUndocId,
+        accountLabel: 'Conv Undoc Label',
+        quoteExcerpt: 'CONV_UNDOC_QUOTE_4601',
+      })
+    ).signal;
+    await sqlAdmin(`UPDATE ludy_projects.roadmap_signal SET source_party_id = $3 WHERE org_id = $1 AND id = $2`, [
+      org7.orgId,
+      sigConvUndoc.id,
+      convUndocPartyId,
+    ]);
+
+    const sigConvDoc = (
+      await exec7<RoadmapSignalCreateResult>('projects.roadmap.signal.create', {
+        boardId: board7.id,
+        roadmapItemId: item7.id,
+        sourceType: 'kernel.conversation',
+        sourceId: convDocId,
+        accountLabel: 'Conv Doc Label',
+        quoteExcerpt: 'CONV_DOC_QUOTE_4601',
+      })
+    ).signal;
+    await sqlAdmin(`UPDATE ludy_projects.roadmap_signal SET source_party_id = $3 WHERE org_id = $1 AND id = $2`, [
+      org7.orgId,
+      sigConvDoc.id,
+      convDocPartyId,
+    ]);
+
+    const dealUndoc = await exec7<Deal>('crm.deal.create', {
+      partyId: dealUndocPartyId,
+      title: 'Deal Undoc 4601',
+      amount: '1000000',
+      expectedClose: null,
+    });
+    const sigDealUndoc = (
+      await exec7<RoadmapSignalCreateResult>('projects.roadmap.signal.create', {
+        boardId: board7.id,
+        roadmapItemId: item7.id,
+        sourceType: 'crm.deal',
+        sourceId: dealUndoc.id,
+        quoteExcerpt: 'DEAL_UNDOC_QUOTE_4601',
+      })
+    ).signal;
+
+    const dealDoc = await exec7<Deal>('crm.deal.create', {
+      partyId: dealDocPartyId,
+      title: 'Deal Doc 4601',
+      amount: '2000000',
+      expectedClose: null,
+    });
+    const sigDealDoc = (
+      await exec7<RoadmapSignalCreateResult>('projects.roadmap.signal.create', {
+        boardId: board7.id,
+        roadmapItemId: item7.id,
+        sourceType: 'crm.deal',
+        sourceId: dealDoc.id,
+        quoteExcerpt: 'DEAL_DOC_QUOTE_4601',
+      })
+    ).signal;
+
+    const sigMeetingParty = (
+      await exec7<RoadmapSignalCreateResult>('projects.roadmap.signal.create', {
+        boardId: board7.id,
+        roadmapItemId: item7Party.id,
+        sourceType: 'meetings.meeting',
+        sourceId: activeFutureMeetingId,
+        accountLabel: 'Meeting Party Label',
+        quoteExcerpt: 'MEETING_PARTY_QUOTE_4601',
+      })
+    ).signal;
+    await sqlAdmin(`UPDATE ludy_projects.roadmap_signal SET source_party_id = $3 WHERE org_id = $1 AND id = $2`, [
+      org7.orgId,
+      sigMeetingParty.id,
+      meetingPartyId,
+    ]);
+
+    // Apply retention dates AFTER creating signals (meetings.meeting.get hides expired meetings).
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting
+          SET text_retention_date = (pg_catalog.timezone('Asia/Ho_Chi_Minh', pg_catalog.now()))::date
+        WHERE org_id = $1 AND id = $2`,
+      [org7.orgId, expTodayMeetingId],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting
+          SET text_retention_date = (pg_catalog.timezone('Asia/Ho_Chi_Minh', pg_catalog.now()))::date - 1
+        WHERE org_id = $1 AND id = $2`,
+      [org7.orgId, expYesterdayMeetingId],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting
+          SET text_retention_date = NULL
+        WHERE org_id = $1 AND id = $2`,
+      [org7.orgId, keepForeverMeetingId],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting
+          SET text_retention_date = (pg_catalog.timezone('Asia/Ho_Chi_Minh', pg_catalog.now()))::date + 30
+        WHERE org_id = $1 AND id = $2`,
+      [org7.orgId, activeFutureMeetingId],
+    );
+
+    // Verify offboarding snapshot exports only unexpired org meetings and scrubs quote_excerpt for expired & attendees-only meetings,
+    // while preserving quote_excerpt on unexpired org meetings, conversations, and CRM deals without duplicating rows.
+    const streamTable = async <T>(table: 'meetings.meeting' | 'projects.roadmap_signal'): Promise<T[]> => {
+      const out: T[] = [];
+      await worker.stream(
+        'kernel.org.export.snapshot',
+        { table },
+        { actor: WORKER_SYSTEM, orgId: org7.orgId },
+        async (batch) => {
+          const typed = batch as { lines: string[] };
+          for (const line of typed.lines) {
+            out.push(JSON.parse(line) as T);
+          }
+        },
+      );
+      return out;
+    };
+
+    const exportedMeetings = await streamTable<{ id: string }>('meetings.meeting');
+    expect(exportedMeetings.map((m) => m.id).sort()).toEqual([keepForeverMeetingId, activeFutureMeetingId].sort());
+
+    const exportedSignals = await streamTable<{ id: string; source_type: string; source_id: string; quote_excerpt: string | null }>(
+      'projects.roadmap_signal',
+    );
+    expect(exportedSignals).toHaveLength(10);
+    expect(exportedSignals.find((r) => r.source_id === expTodayMeetingId)?.quote_excerpt).toBeNull();
+    expect(exportedSignals.find((r) => r.source_id === expYesterdayMeetingId)?.quote_excerpt).toBeNull();
+    expect(exportedSignals.find((r) => r.source_id === attendeesMeetingId)?.quote_excerpt).toBeNull();
+    expect(exportedSignals.find((r) => r.source_id === keepForeverMeetingId)?.quote_excerpt).toBe('KEEP_FOREVER_MEETING_QUOTE_4601');
+    expect(exportedSignals.find((r) => r.source_id === activeFutureMeetingId && r.id !== sigMeetingParty.id)?.quote_excerpt).toBe(
+      'ACTIVE_FUTURE_MEETING_QUOTE_4601',
+    );
+    expect(exportedSignals.find((r) => r.id === sigConvUndoc.id)?.quote_excerpt).toBe('CONV_UNDOC_QUOTE_4601');
+    expect(exportedSignals.find((r) => r.id === sigDealUndoc.id)?.quote_excerpt).toBe('DEAL_UNDOC_QUOTE_4601');
+
+    // Verify personal_data.find partyDealSignals reason wording per source_type and documented status.
+    const findSignalAccountMatch = async (email: string, signalId: string) => {
+      const res = await rt.execute<PersonalDataResult>(
+        'kernel.personal_data.find',
+        { value: email },
+        { actor: asUser(owner7.userId), orgId: org7.orgId },
+      );
+      return res.matches.find((m) => m.column === 'ludy_projects.roadmap_signal.account_label' && m.rowId === signalId);
+    };
+
+    expect(await findSignalAccountMatch(convUndocEmail, sigConvUndoc.id)).toMatchObject({
+      handling: 'erase',
+      reason: 'Conversation roadmap signal customer label copied from a matched party',
+    });
+    expect(await findSignalAccountMatch(convDocEmail, sigConvDoc.id)).toMatchObject({
+      handling: 'keep_org',
+      reason: 'Conversation roadmap signal customer label for a party named on accounting records',
+    });
+    expect(await findSignalAccountMatch(dealUndocEmail, sigDealUndoc.id)).toMatchObject({
+      handling: 'erase',
+      reason: 'CRM deal roadmap signal customer label copied from a matched party',
+    });
+    expect(await findSignalAccountMatch(dealDocEmail, sigDealDoc.id)).toMatchObject({
+      handling: 'keep_org',
+      reason: 'CRM deal roadmap signal customer label for a party named on accounting records',
+    });
+    expect(await findSignalAccountMatch(meetingPartyEmail, sigMeetingParty.id)).toMatchObject({
+      handling: 'erase',
+      reason: 'Meeting roadmap signal customer label copied from a matched party',
+    });
+  }, 60_000);
 });

@@ -12,14 +12,14 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 const FUNCTIONS = [
-  'crove_kernel.outbox_hold(uuid[], uuid[], text[])',
-  'crove_kernel.outbox_hold_pairs(integer, uuid, text)',
-  'crove_kernel.outbox_release(uuid, text, integer)',
-  'crove_kernel.outbox_held_expire(uuid, date, integer)',
+  'ludy_kernel.outbox_hold(uuid[], uuid[], text[])',
+  'ludy_kernel.outbox_hold_pairs(integer, uuid, text)',
+  'ludy_kernel.outbox_release(uuid, text, integer)',
+  'ludy_kernel.outbox_held_expire(uuid, date, integer)',
 ];
 
 suite('the held-event definers (ADR-0053, C3b)', () => {
-  const dbName = `crove_test_heldinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_heldinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appPool: pg.Pool;
@@ -35,15 +35,15 @@ suite('the held-event definers (ADR-0053, C3b)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, pw: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds ? dbIds.roleName(user) : user;
       u.password = pw;
       return u.toString();
     };
-    appPool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 2 }, dbIds);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
   }, 120_000);
 
   afterAll(async () => {
@@ -67,20 +67,20 @@ suite('the held-event definers (ADR-0053, C3b)', () => {
         [FUNCTIONS],
       );
       expect(rows).toHaveLength(FUNCTIONS.length);
-      for (const g of rows) expect(g.grantees, g.fn).toEqual(['crove_worker']);
+      for (const g of rows) expect(g.grantees, g.fn).toEqual(['ludy_worker']);
     } finally {
       await admin.end();
     }
   });
 
   it('refuses the app login, a malformed call, and any read of the table', async () => {
-    await expect(appPool.query('SELECT * FROM crove_kernel.outbox_hold_pairs(10, NULL, NULL)')).rejects.toMatchObject({ code: '42501' });
-    await expect(appPool.query("SELECT * FROM crove_kernel.outbox_held_expire(gen_random_uuid(), '2020-01-01', 30)")).rejects.toMatchObject({ code: '42501' });
-    await expect(workerPool.query('SELECT crove_kernel.outbox_hold(ARRAY[]::uuid[], ARRAY[gen_random_uuid()], ARRAY[]::text[])')).rejects.toMatchObject({ code: '22023' });
-    await expect(workerPool.query('SELECT crove_kernel.outbox_release(NULL, NULL, 10)')).rejects.toMatchObject({ code: '22023' });
-    await expect(workerPool.query('SELECT * FROM crove_kernel.outbox_hold_pairs(10, gen_random_uuid(), NULL)')).rejects.toMatchObject({ code: '22023' });
-    await expect(workerPool.query("SELECT * FROM crove_kernel.outbox_held_expire(gen_random_uuid(), current_date, 30)")).rejects.toMatchObject({ code: '22023' });
-    await expect(workerPool.query('SELECT * FROM crove_kernel.outbox_held')).rejects.toMatchObject({ code: '42501' });
-    await expect(appPool.query('SELECT * FROM crove_kernel.outbox_held')).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT * FROM ludy_kernel.outbox_hold_pairs(10, NULL, NULL)')).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query("SELECT * FROM ludy_kernel.outbox_held_expire(gen_random_uuid(), '2020-01-01', 30)")).rejects.toMatchObject({ code: '42501' });
+    await expect(workerPool.query('SELECT ludy_kernel.outbox_hold(ARRAY[]::uuid[], ARRAY[gen_random_uuid()], ARRAY[]::text[])')).rejects.toMatchObject({ code: '22023' });
+    await expect(workerPool.query('SELECT ludy_kernel.outbox_release(NULL, NULL, 10)')).rejects.toMatchObject({ code: '22023' });
+    await expect(workerPool.query('SELECT * FROM ludy_kernel.outbox_hold_pairs(10, gen_random_uuid(), NULL)')).rejects.toMatchObject({ code: '22023' });
+    await expect(workerPool.query("SELECT * FROM ludy_kernel.outbox_held_expire(gen_random_uuid(), current_date, 30)")).rejects.toMatchObject({ code: '22023' });
+    await expect(workerPool.query('SELECT * FROM ludy_kernel.outbox_held')).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT * FROM ludy_kernel.outbox_held')).rejects.toMatchObject({ code: '42501' });
   });
 });

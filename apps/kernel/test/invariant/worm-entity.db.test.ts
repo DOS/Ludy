@@ -42,7 +42,7 @@ const byRef = (a: Row, b: Row) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
 const suite = ADMIN ? describe : describe.skip;
 
 suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
-  const dbName = `crove_test_worm_entity_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_worm_entity_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -77,13 +77,13 @@ suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
   // A journal entry in the org's default entity, through the posting path.
   async function post(amount: string): Promise<string> {
     const id = await db.transaction().execute(async (trx) => {
-      await sql`SELECT crove_kernel.enter_user_context(${orgId}::uuid, ${contextToken(userId, orgId)}::text)`.execute(trx);
+      await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${contextToken(userId, orgId)}::text)`.execute(trx);
       const lines = [
         { line_no: 1, account_code: '6422', debit: amount, credit: '0' },
         { line_no: 2, account_code: '331', debit: '0', credit: amount },
       ];
       const { rows } = await sql<{ id: string }>`
-        SELECT crove_finance.post_journal_entry('2026-10-01', 'worm entity test', 'test', ${randomUUID()}::uuid, ${JSON.stringify(lines)}::jsonb) AS id`.execute(trx);
+        SELECT ludy_finance.post_journal_entry('2026-10-01', 'worm entity test', 'test', ${randomUUID()}::uuid, ${JSON.stringify(lines)}::jsonb) AS id`.execute(trx);
       return rows[0]?.id as string;
     });
     entries.push(id);
@@ -97,7 +97,7 @@ suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
       await c.query(
-        `INSERT INTO crove_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, description, amount, legal_entity_id)
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, description, amount, legal_entity_id)
          VALUES ($1, $2, 'cash_receipt', $3, '2026-10-01', '1111', 'thu tiền', $4, $5)`,
         [orgId, id, number, amount, defaultEntity],
       );
@@ -111,8 +111,8 @@ suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
     await admin(async (c) => {
       await c.query(`SET session_replication_role = replica`);
       const recent = `> now() - interval '10 minutes'`;
-      await c.query(`UPDATE crove_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
-      for (const table of ['crove_finance.journal_entry', 'crove_finance.cash_voucher', 'crove_finance.journal_voucher', 'crove_finance.purchase_document_void']) {
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - make_interval(mins => $1) WHERE occurred_at ${recent}`, [minutes]);
+      for (const table of ['ludy_finance.journal_entry', 'ludy_finance.cash_voucher', 'ludy_finance.journal_voucher', 'ludy_finance.purchase_document_void']) {
         await c.query(`UPDATE ${table} SET created_at = created_at - make_interval(mins => $1) WHERE created_at ${recent}`, [minutes]);
       }
     });
@@ -131,16 +131,16 @@ suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    pool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     worker = createDb(workerPool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'worm-entity', email: 'worm-entity@example.com', name: null });
     ({ orgId } = await createOrg(runtime, { type: 'user', userId, aal: 'aal1' }, 'Org entity'));
     defaultEntity = await admin(
-      async (c) => (await c.query<{ id: string }>(`SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default`, [orgId])).rows[0]?.id as string,
+      async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [orgId])).rows[0]?.id as string,
     );
     dir = mkdtempSync(join(tmpdir(), 'crove-worm-entity-'));
     store = new LocalArchiveStore(dir);
@@ -160,13 +160,13 @@ suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
   it('lets only the worker run the entity hashes', async () => {
     const allowed = await admin(async (c) => {
       const { rows } = await c.query<{ role: string }>(
-        `SELECT r AS role FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober']) r
-         WHERE has_function_privilege(r, 'crove_kernel.archive_entity_hashes(timestamptz,timestamptz)', 'EXECUTE')`,
+        `SELECT r AS role FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober']) r
+         WHERE has_function_privilege(r, 'ludy_kernel.archive_entity_hashes(timestamptz,timestamptz)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
-    expect(allowed).toEqual(['crove_worker']);
-    await expect(sql`SELECT * FROM crove_kernel.archive_entity_hashes('epoch', now())`.execute(db)).rejects.toThrow(/permission denied/);
+    expect(allowed).toEqual(['ludy_worker']);
+    await expect(sql`SELECT * FROM ludy_kernel.archive_entity_hashes('epoch', now())`.execute(db)).rejects.toThrow(/permission denied/);
   });
 
   it('anchors the entities of rows made before the switch in the first version 3 batch, and later ones in their own window', async () => {
@@ -176,7 +176,7 @@ suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
     await age(120);
     const v2To = new Date(Date.now() - 90 * 60_000).toISOString();
     const hashes = async (fn: 'archive_row_hashes' | 'archive_number_hashes') =>
-      (await sql<{ ref: string; row_sha256: string }>`SELECT ref, row_sha256 FROM ${sql.raw(`crove_kernel.${fn}`)}(${EPOCH}::timestamptz, ${v2To}::timestamptz)`.execute(worker)).rows.map(
+      (await sql<{ ref: string; row_sha256: string }>`SELECT ref, row_sha256 FROM ${sql.raw(`ludy_kernel.${fn}`)}(${EPOCH}::timestamptz, ${v2To}::timestamptz)`.execute(worker)).rows.map(
         (r): Row => [r.ref, r.row_sha256],
       );
     const v2Rows = [...(await hashes('archive_row_hashes')), ...(await hashes('archive_number_hashes'))].sort(byRef);
@@ -193,7 +193,7 @@ suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
       chainSha256: chainSha256(GENESIS_SHA256, 1, EPOCH, v2To, v2Hash),
     };
     await store.put(archiveKey(1), new TextEncoder().encode(JSON.stringify(v2)));
-    await sql`SELECT crove_kernel.archive_record(1, ${EPOCH}::timestamptz, ${v2To}::timestamptz, ${v2Rows.length}::int, ${v2Hash}, ${v2.chainSha256}, ${archiveKey(1)})`.execute(worker);
+    await sql`SELECT ludy_kernel.archive_record(1, ${EPOCH}::timestamptz, ${v2To}::timestamptz, ${v2Rows.length}::int, ${v2Hash}, ${v2.chainSha256}, ${archiveKey(1)})`.execute(worker);
     expect(v2Rows.some(([ref]) => ref.startsWith('entity:'))).toBe(false);
 
     // After the switch: another entry and voucher.
@@ -241,19 +241,19 @@ suite('WORM fact stream: legal entities on PostgreSQL (#1489)', () => {
     const [movedVoucher] = vouchers;
     await admin(async (c) => {
       const branch = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Cần Thơ', 'branch', $2) RETURNING id`, [
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Cần Thơ', 'branch', $2) RETURNING id`, [
           orgId,
           userId,
         ])
       ).rows[0]?.id;
-      for (const table of ['crove_finance.journal_entry', 'crove_finance.journal_line', 'crove_finance.cash_voucher']) {
+      for (const table of ['ludy_finance.journal_entry', 'ludy_finance.journal_line', 'ludy_finance.cash_voucher']) {
         await c.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
       }
-      await c.query(`UPDATE crove_finance.journal_entry SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, movedEntry, branch]);
-      await c.query(`UPDATE crove_finance.journal_line SET legal_entity_id = $3 WHERE org_id = $1 AND entry_id = $2`, [orgId, movedEntry, branch]);
-      await c.query(`UPDATE crove_finance.journal_line SET legal_entity_id = $3 WHERE org_id = $1 AND entry_id = $2 AND line_no = 2`, [orgId, lineEntry, branch]);
-      await c.query(`UPDATE crove_finance.cash_voucher SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, movedVoucher, branch]);
-      for (const table of ['crove_finance.journal_entry', 'crove_finance.journal_line', 'crove_finance.cash_voucher']) {
+      await c.query(`UPDATE ludy_finance.journal_entry SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, movedEntry, branch]);
+      await c.query(`UPDATE ludy_finance.journal_line SET legal_entity_id = $3 WHERE org_id = $1 AND entry_id = $2`, [orgId, movedEntry, branch]);
+      await c.query(`UPDATE ludy_finance.journal_line SET legal_entity_id = $3 WHERE org_id = $1 AND entry_id = $2 AND line_no = 2`, [orgId, lineEntry, branch]);
+      await c.query(`UPDATE ludy_finance.cash_voucher SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, movedVoucher, branch]);
+      for (const table of ['ludy_finance.journal_entry', 'ludy_finance.journal_line', 'ludy_finance.cash_voucher']) {
         await c.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
       }
     });

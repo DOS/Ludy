@@ -14,10 +14,16 @@ export function BankAccountSuggestion({ bankLineId, currentAccount, onUse }: { b
   const suggestion = answer.data?.suggestion ?? null;
   if (!suggestion || suggestion.account === currentAccount) return null;
   const values = { code: suggestion.account, name: suggestion.name };
+  const label =
+    suggestion.source === 'learned'
+      ? t('form.accountSuggestLearned', values)
+      : suggestion.source === 'ai'
+        ? t('form.accountSuggestAi', values)
+        : t('form.accountSuggestKeyword', values);
   return (
     <div role="note" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground" data-testid="bank-account-suggestion">
-      <p className="min-w-0 flex-1">{suggestion.source === 'ai' ? t('form.accountSuggestAi', values) : t('form.accountSuggestKeyword', values)}</p>
-      <Button type="button" variant="outline" onClick={() => onUse(suggestion.account)}>
+      <p className="min-w-0 flex-1">{label}</p>
+      <Button type="button" variant="outline" className="pointer-coarse:min-h-11" onClick={() => onUse(suggestion.account)}>
         {t('form.accountSuggestUse', { code: suggestion.account })}
       </Button>
     </div>

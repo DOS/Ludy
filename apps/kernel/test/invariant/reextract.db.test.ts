@@ -59,7 +59,7 @@ interface Detail {
 const suite = ADMIN ? describe : describe.skip;
 
 suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
-  const dbName = `crove_test_reex_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_reex_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl: string;
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -146,7 +146,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
   const versions = (fileId: string) =>
     withAdmin(async (admin) => {
       const { rows } = await admin.query<{ version: number; status: string; result: unknown; completed_at: Date | null }>(
-        'SELECT version, status, result, completed_at FROM crove_kernel.extraction WHERE file_id = $1 ORDER BY version',
+        'SELECT version, status, result, completed_at FROM ludy_kernel.extraction WHERE file_id = $1 ORDER BY version',
         [fileId],
       );
       return rows;
@@ -162,7 +162,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     adminUrl = url.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds ? dbIds.roleName(username) : username;
@@ -174,10 +174,10 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries],
       });
-    pool = createDbPool({ connectionString: loginUrl('crove_app', 'test-app-pw'), max: 6 }, dbIds);
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 6 }, dbIds);
     db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: loginUrl('crove_worker', 'test-worker-pw'), max: 6 }, dbIds);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 6 }, dbIds);
     workerRuntime = register(createDb(workerPool));
     for (const name of Object.keys(users) as Array<keyof typeof users>) {
       users[name] = await upsertIdentity(db, { issuer: 'test', subject: `reex-${name}`, email: `reex-${name}@example.com`, name: null });
@@ -219,7 +219,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     await expect(reextract(fileId, users.member)).resolves.toEqual({ fileId, version: 2 });
     const audit = await withAdmin(async (admin) => {
       const { rows } = await admin.query<{ actor_id: string; outcome: string; target_id: string }>(
-        `SELECT actor_id, outcome, target_id FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.file.reextract' ORDER BY occurred_at`,
+        `SELECT actor_id, outcome, target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.file.reextract' ORDER BY occurred_at`,
         [orgA],
       );
       return rows;
@@ -233,14 +233,14 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     // Through the outbox, never parsed in the API.
     const events = await withAdmin(async (admin) => {
       const { rows } = await admin.query<{ payload: { fileId: string; version: number } }>(
-        `SELECT payload FROM crove_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.file.reextract_requested'`,
+        `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.file.reextract_requested'`,
         [orgA],
       );
       return rows.map((r) => r.payload);
     });
     expect(events).toContainEqual({ fileId, version: 2 });
     for (const role of ['admin', 'owner'] as const) {
-      await withAdmin((admin) => admin.query(`UPDATE crove_kernel.extraction SET status = 'failed', completed_at = now() WHERE file_id = $1 AND status = 'pending'`, [fileId]));
+      await withAdmin((admin) => admin.query(`UPDATE ludy_kernel.extraction SET status = 'failed', completed_at = now() WHERE file_id = $1 AND status = 'pending'`, [fileId]));
       await expect(reextract(fileId, users[role])).resolves.toMatchObject({ fileId });
     }
   });
@@ -312,7 +312,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
 
     // Authors accumulate: the uploader, the editor and the member who asked for the re-read. The admin is none of them.
     const authors = await withAdmin(async (admin) => {
-      const { rows } = await admin.query<{ authors: Array<{ type: string; id?: string }> }>('SELECT authors FROM crove_kernel.proposal WHERE id = $1', [proposalId]);
+      const { rows } = await admin.query<{ authors: Array<{ type: string; id?: string }> }>('SELECT authors FROM ludy_kernel.proposal WHERE id = $1', [proposalId]);
       return rows[0]?.authors.filter((a) => a.type === 'user').map((a) => a.id);
     });
     expect(new Set(authors)).toEqual(new Set([users.owner, users.member]));
@@ -355,23 +355,23 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     // Not even the runtime roles can rewrite a finished version or delete one.
     const asApp = (statement: string) =>
       db.transaction().execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${orgA}::uuid, ${contextToken(users.owner, orgA)}::text)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${orgA}::uuid, ${contextToken(users.owner, orgA)}::text)`.execute(trx);
         await sql.raw(statement).execute(trx);
       });
-    await expect(asApp(`UPDATE crove_kernel.extraction SET result = '{}'::jsonb WHERE file_id = '${fileId}' AND version = 1`)).rejects.toThrow(/EXTRACTION_IMMUTABLE/);
-    await expect(asApp(`UPDATE crove_kernel.extraction SET status = 'pending', completed_at = NULL WHERE file_id = '${fileId}'`)).rejects.toThrow(/EXTRACTION_IMMUTABLE/);
-    await expect(asApp(`UPDATE crove_kernel.extraction SET version = 7 WHERE file_id = '${fileId}'`)).rejects.toThrow(/permission denied/);
-    await expect(asApp(`DELETE FROM crove_kernel.extraction WHERE file_id = '${fileId}'`)).rejects.toThrow(/permission denied/);
+    await expect(asApp(`UPDATE ludy_kernel.extraction SET result = '{}'::jsonb WHERE file_id = '${fileId}' AND version = 1`)).rejects.toThrow(/EXTRACTION_IMMUTABLE/);
+    await expect(asApp(`UPDATE ludy_kernel.extraction SET status = 'pending', completed_at = NULL WHERE file_id = '${fileId}'`)).rejects.toThrow(/EXTRACTION_IMMUTABLE/);
+    await expect(asApp(`UPDATE ludy_kernel.extraction SET version = 7 WHERE file_id = '${fileId}'`)).rejects.toThrow(/permission denied/);
+    await expect(asApp(`DELETE FROM ludy_kernel.extraction WHERE file_id = '${fileId}'`)).rejects.toThrow(/permission denied/);
     // A runtime role cannot choose a row's number or requester either: the trigger assigns both (rolled back).
     const inserted = await db
       .transaction()
       .execute(async (trx) => {
-        await sql`SELECT crove_kernel.enter_user_context(${orgA}::uuid, ${contextToken(users.owner, orgA)}::text)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${orgA}::uuid, ${contextToken(users.owner, orgA)}::text)`.execute(trx);
         const { rows: made } = await sql<{ version: number; requested_by: string | null }>`
-          INSERT INTO crove_kernel.extraction (org_id, file_id, version, status, requested_by)
+          INSERT INTO ludy_kernel.extraction (org_id, file_id, version, status, requested_by)
           VALUES (${orgA}::uuid, ${fileId}::uuid, 1, 'pending', ${users.admin}::uuid) RETURNING version, requested_by`.execute(trx);
         const { rows: done } = await sql<{ version: number; requested_by: string | null }>`
-          INSERT INTO crove_kernel.extraction (org_id, file_id, version, status, method, requested_by)
+          INSERT INTO ludy_kernel.extraction (org_id, file_id, version, status, method, requested_by)
           VALUES (${orgA}::uuid, ${fileId}::uuid, 1, 'done', 'image_ai', ${users.admin}::uuid) RETURNING version, requested_by`.execute(trx);
         throw Object.assign(new Error('rollback'), { made: made[0], done: done[0] });
       })
@@ -449,7 +449,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     // Age the pending run past the stale window (as the superuser, with triggers off for this session only).
     await withAdmin(async (admin) => {
       await admin.query(`SET session_replication_role = replica`);
-      await admin.query(`UPDATE crove_kernel.extraction SET created_at = now() - interval '1 hour' WHERE file_id = $1 AND status = 'pending'`, [fileId]);
+      await admin.query(`UPDATE ludy_kernel.extraction SET created_at = now() - interval '1 hour' WHERE file_id = $1 AND status = 'pending'`, [fileId]);
     });
     // A stale run no longer blocks decisions, and a new request closes it and takes the next number.
     expect(await get(proposalId, users.admin)).toMatchObject({
@@ -475,7 +475,7 @@ suite('re-extraction invariants on PostgreSQL (issue #40)', () => {
     const { version } = await reextract(fileId);
     await withAdmin(async (admin) => {
       await admin.query(`SET session_replication_role = replica`);
-      await admin.query(`UPDATE crove_kernel.extraction SET created_at = now() - interval '1 hour' WHERE file_id = $1 AND status = 'pending'`, [fileId]);
+      await admin.query(`UPDATE ludy_kernel.extraction SET created_at = now() - interval '1 hour' WHERE file_id = $1 AND status = 'pending'`, [fileId]);
     });
     const line1 = (await get(proposalId)).payload?.lines[0];
     if (!line1) throw new Error('no line');

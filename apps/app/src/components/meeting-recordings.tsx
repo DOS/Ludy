@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { IMPORT_CONSENT_NOTICE_VERSION, MEETING_SUMMARY_TEMPLATES, meetingPlatformNeedsPick, type MeetingLanguage, type MeetingPlatformRecordingView, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
+import { IMPORT_CONSENT_NOTICE_VERSION, MEETING_SUMMARY_TEMPLATES, importConsentMethodsFor, meetingPlatformNeedsPick, type ImportConsentMethod, type MeetingLanguage, type MeetingPlatformRecordingView, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
 import { IMPORT_NOTICE, noticeLanguageFor } from '@ludy/meeting-recorder';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -45,11 +45,19 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
   const platform = tp(`provider.${recording.provider}`);
   const policy = useConsentPolicy();
   const strict = policy === 'strict';
+  const methods = importConsentMethodsFor(policy);
   const [title, setTitle] = useState(recording.title);
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   const [template, setTemplate] = useState<BuiltInSummaryTemplate>('general');
+  const [consentMethod, setConsentMethod] = useState<ImportConsentMethod | ''>(() => (strict ? '' : 'platform_notice'));
   const [ticked, setTicked] = useState(false);
+  useEffect(() => {
+    if (strict && consentMethod === 'platform_notice') {
+      setConsentMethod('');
+      setTicked(false);
+    }
+  }, [strict, consentMethod]);
   const start = useMutation({
     mutationFn: () =>
       orpc.meetings.importStart.call({
@@ -58,7 +66,7 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
         language,
         visibility,
         summaryTemplate: template,
-        consentMethod: 'platform_notice',
+        consentMethod: consentMethod as ImportConsentMethod,
         consentNoticeVersion: IMPORT_CONSENT_NOTICE_VERSION,
         consentConfirmed: true,
       }),
@@ -67,13 +75,18 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
       await refreshRecordings();
       onDone();
     },
+    onError: (err) => {
+      if ((err as { code?: string }).code === 'CONSENT_METHOD_NOT_ALLOWED') {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
+      }
+    },
   });
-  const can = canSubmitImport({ consentTicked: ticked, title, strict, pending: start.isPending });
+  const can = canSubmitImport({ consentMethod, consentTicked: ticked, title, policy, pending: start.isPending });
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (can) start.mutate();
   };
-  // A strict org refuses this method (CONSENT_METHOD_NOT_ALLOWED); the general wording of that code talks about the live recording, so this dialog says its own.
+  // A strict org refuses `platform_notice` (CONSENT_METHOD_NOT_ALLOWED); show the dialog's own strict-policy guidance.
   const refused = start.error && (start.error as { code?: string }).code === 'CONSENT_METHOD_NOT_ALLOWED';
   const notice = IMPORT_NOTICE.text[noticeLanguageFor(locale)];
   return (
@@ -121,18 +134,44 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
           {notice}
         </p>
         <p className="text-xs text-muted-foreground">{t('noticeDraft')}</p>
-        <div className="flex items-start gap-2 pt-1">
-          <Checkbox id="import-consent" checked={ticked} disabled={strict} onCheckedChange={(c) => setTicked(Boolean(c))} />
-          <Label htmlFor="import-consent" className="cursor-pointer text-xs font-medium leading-snug text-foreground">
-            {t('consent')}
+        <div className="space-y-1">
+          <Label htmlFor="import-consent-method" className="text-xs">
+            {tm('form.consentMethod')}
+          </Label>
+          <NativeSelect
+            id="import-consent-method"
+            className="w-full"
+            value={consentMethod}
+            onChange={(e) => {
+              setConsentMethod(e.target.value as ImportConsentMethod);
+              setTicked(false);
+            }}
+            required
+          >
+            {strict && (
+              <NativeSelectOption value="" disabled>
+                {tm('form.selectConsentMethod')}
+              </NativeSelectOption>
+            )}
+            {methods.map((method) => (
+              <NativeSelectOption key={method} value={method}>
+                {method === 'platform_notice' ? t('consentMethodPlatform') : method === 'in_invite' ? tm('form.inInvite') : tm('form.inWriting')}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          {strict && (
+            <p className="text-xs text-muted-foreground" data-testid="meeting-import-strict">
+              {t('strict')}
+            </p>
+          )}
+        </div>
+        <div className="flex max-md:min-h-11 items-start gap-2 pt-1">
+          <Checkbox id="import-consent" checked={ticked} onCheckedChange={(c) => setTicked(Boolean(c))} />
+          <Label htmlFor="import-consent" className="cursor-pointer max-md:min-h-11 text-xs font-medium leading-snug text-foreground">
+            {consentMethod === 'platform_notice' ? t('consent') : t('consentWritten')}
           </Label>
         </div>
       </div>
-      {strict && (
-        <p className="text-xs text-destructive" role="alert" data-testid="meeting-import-strict">
-          {t('strict')}
-        </p>
-      )}
       {start.error && <ErrorText>{refused ? t('strict') : errorMessage(start.error)}</ErrorText>}
       <DialogFooter>
         <Button type="button" variant="outline" disabled={start.isPending} onClick={onCancel}>

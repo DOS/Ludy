@@ -1,6 +1,6 @@
 // Invariant suite (Decision 7): a notification's invalidation hint reaches only its recipient's streams (issue #1702),
 // on a real PostgreSQL 17 with the NOTIFY triggers, one LISTEN connection and the HTTP API.
-//   - The hint of a crove_kernel.notification row names its recipient last on the channel,
+//   - The hint of a ludy_kernel.notification row names its recipient last on the channel,
 //     `<org> notification <id> <legal_entity_id> @<user_id>`; other hints name nobody.
 //   - Member B's stream gets no hint about member A's notification, when it arrives or when A reads it, and A's stream
 //     gets it; org-wide hints still reach both. The recipient is never sent to a client: an `invalidate` is {type, id}.
@@ -40,7 +40,7 @@ interface SseEvent {
 }
 
 suite("invariant: a notification's hint reaches only its recipient", () => {
-  const dbName = `crove_test_stream_rcpt_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_stream_rcpt_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -143,7 +143,7 @@ suite("invariant: a notification's hint reaches only its recipient", () => {
       async (a) =>
         (
           await a.query<{ id: string }>(
-            `INSERT INTO crove_kernel.notification (org_id, user_id, kind, dedupe_key, legal_entity_id) VALUES ($1, $2, 'kernel.approval_waiting', $3, $4) RETURNING id`,
+            `INSERT INTO ludy_kernel.notification (org_id, user_id, kind, dedupe_key, legal_entity_id) VALUES ($1, $2, 'kernel.approval_waiting', $3, $4) RETURNING id`,
             [orgId, userIds.get(name), `stream-rcpt:${randomUUID()}`, entity],
           )
         ).rows[0]?.id as string,
@@ -151,7 +151,7 @@ suite("invariant: a notification's hint reaches only its recipient", () => {
   }
 
   async function markRead(id: string): Promise<void> {
-    await admin((a) => a.query('UPDATE crove_kernel.notification SET read_at = now() WHERE org_id = $1 AND id = $2', [orgId, id]));
+    await admin((a) => a.query('UPDATE ludy_kernel.notification SET read_at = now() WHERE org_id = $1 AND id = $2', [orgId, id]));
   }
 
   // A file recorded in the org through execute(): an org-wide row, whose hint reaches every stream.
@@ -184,9 +184,9 @@ suite("invariant: a notification's hint reaches only its recipient", () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     const db = createDb(pool);
@@ -240,7 +240,7 @@ suite("invariant: a notification's hint reaches only its recipient", () => {
     expect(accepted.status).toBe(200);
     userIds.set('bob', String((await rpc('me/get', 'bob', undefined, null)).body.userId));
     entity = await admin(
-      async (a) => (await a.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string,
+      async (a) => (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string,
     );
   }, 120_000);
 
@@ -259,9 +259,9 @@ suite("invariant: a notification's hint reaches only its recipient", () => {
     await listener.connect();
     const payloads: string[] = [];
     listener.on('notification', (m) => {
-      if (m.channel === (dbIds?.streamChannel ?? 'crove_stream') && m.payload) payloads.push(m.payload);
+      if (m.channel === (dbIds?.streamChannel ?? 'ludy_stream') && m.payload) payloads.push(m.payload);
     });
-    await listener.query('LISTEN crove_stream');
+    await listener.query('LISTEN ludy_stream');
     try {
       const forAlice = await notify('alice');
       await markRead(forAlice);

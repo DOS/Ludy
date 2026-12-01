@@ -255,12 +255,13 @@ export function PortalListPage() {
   const entity = useChosenEntity();
   const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
   const setChoice = (next: PeriodChoice) => void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
-  const activeEntityId = search.legalEntityId ?? entity.legalEntityId;
+  const searchEntityValid = Boolean(search.legalEntityId && entity.entities?.some((e) => e.id === search.legalEntityId));
+  const activeEntityId = searchEntityValid ? search.legalEntityId : entity.legalEntityId;
   useEffect(() => {
     if (!entity.ready || !search.legalEntityId) return;
-    keepEntity(slug, search.legalEntityId);
+    if (searchEntityValid) keepEntity(slug, search.legalEntityId);
     void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: portalSearch(period, fallbackKey, direction), replace: true });
-  }, [entity.ready, search.legalEntityId, slug, navigate, period, fallbackKey, direction]);
+  }, [entity.ready, search.legalEntityId, searchEntityValid, slug, navigate, period, fallbackKey, direction]);
   const sales = direction === 'sale';
   const sx = sales ? 'sale.' : '';
   const report = useQuery({
@@ -340,7 +341,7 @@ export function PortalListPage() {
               importList.reset();
               setProblem(null);
               setSyncOpen(false);
-              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, periodKey(fallback), d), ...pendingEntity } });
+              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, d), ...pendingEntity } });
             }}
           >
             {t(`tabs.${d}`)}

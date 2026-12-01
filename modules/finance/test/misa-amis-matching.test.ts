@@ -3,7 +3,7 @@
 // unknown, several ambiguous, and nothing in the result that is not the matched entry's code and id. Plus (#4124, S3b) how young a check must be for a confirmation and when a stored match no longer holds.
 import { describe, expect, it } from 'vitest';
 import { sameBatch } from '../src/misa-amis-match.ts';
-import { catalogueItems, catalogueParties, catalogueStocks, catalogueUnits, matchStocks, matchUnits, normalizeUnitName, checkIsFresh, confirmedStillHold, hasNoTaxCode, matchItems, matchNames, matchParties, MISA_AMIS_CHECK_MAX_AGE_MS, normalizeName, normalizeTaxCode, relied, staleMatches } from '../src/misa-amis-matching.ts';
+import { catalogueItems, catalogueParties, catalogueStocks, catalogueUnits, matchStocks, matchUnits, normalizeUnitName, checkIsFresh, confirmedStillHold, hasNoTaxCode, lookupItems, matchItems, matchNames, matchParties, MISA_AMIS_CHECK_MAX_AGE_MS, normalizeName, normalizeTaxCode, relied, staleMatches } from '../src/misa-amis-matching.ts';
 
 const ID1 = '0194a1c2-8f3e-7b10-9d4a-1e2f3a4b5c6d';
 const ID2 = '0194A1C2-8F3E-7B10-9D4A-1E2F3A4B5C6E';
@@ -303,5 +303,52 @@ describe('what an ASP send relies on (#4125)', () => {
     expect(staleMatches(stored, [item(ID2)])).toBe(true);
     // An AMIS check is never judged by ids it did not store for a line.
     expect(staleMatches(amisStored, [unit('unknown', null), stock('unknown', null), item(ID2)])).toBe(false);
+  });
+});
+
+describe('the item entries a person may pick from (#4153)', () => {
+  const rows = [
+    { inventory_item_code: 'DV_B', inventory_item_name: 'Dịch vụ tư vấn' },
+    { inventory_item_code: 'CA_PHE', inventory_item_name: 'Cà phê hạt' },
+    { inventory_item_code: 'CU', inventory_item_name: 'Cũ', inactive: true },
+    { inventory_item_code: 'DV_B', inventory_item_name: 'Trùng mã' },
+    { inventory_item_code: 'KHONG_TEN' },
+    { inventory_item_code: ' ' },
+    { inventory_item_name: 'Không mã' },
+    { inventory_item_code: 'X'.repeat(51), inventory_item_name: 'Mã quá dài' },
+  ];
+
+  it('lists the active entries in code order, none of a code two active entries share, a code alone when there is no name', () => {
+    expect(lookupItems(rows, null)).toEqual({
+      items: [
+        { code: 'CA_PHE', name: 'Cà phê hạt' },
+        { code: 'KHONG_TEN', name: null },
+      ],
+      truncated: false,
+    });
+    // An inactive duplicate does not make a code ambiguous.
+    expect(lookupItems([{ inventory_item_code: 'A1', inventory_item_name: 'Một' }, { inventory_item_code: 'A1', inactive: true }], null).items).toEqual([{ code: 'A1', name: 'Một' }]);
+  });
+
+  it('narrows by a term in the code or the name, without regard to case or Vietnamese marks, never an inactive entry', () => {
+    expect(lookupItems(rows, 'ca phe').items.map((i) => i.code)).toEqual(['CA_PHE']);
+    expect(lookupItems(rows, 'TU VAN').items).toEqual([]);
+    expect(lookupItems(rows, 'ca_').items.map((i) => i.code)).toEqual(['CA_PHE']);
+    expect(lookupItems(rows, 'cu').items).toEqual([]);
+    expect(lookupItems(rows, 'nothing like it')).toEqual({ items: [], truncated: false });
+  });
+
+  it('keeps at most 300 entries, the first by code, and says there were more; names are cut at 128 characters', () => {
+    const many = Array.from({ length: 450 }, (_, i) => ({ inventory_item_code: `SP${String(i).padStart(4, '0')}`, inventory_item_name: 'N'.repeat(200) }));
+    const list = lookupItems(many.reverse(), null);
+    expect(list.items).toHaveLength(300);
+    expect(list.items[0]?.code).toBe('SP0000');
+    expect(list.items[299]?.code).toBe('SP0299');
+    expect(list.truncated).toBe(true);
+    expect(list.items[0]?.name).toHaveLength(128);
+    expect(lookupItems(many.slice(0, 300), null).truncated).toBe(false);
+    // A name is not cut in the middle of a surrogate pair.
+    const cut = lookupItems([{ inventory_item_code: 'E', inventory_item_name: `${'a'.repeat(127)}\u{1F600}` }], null);
+    expect(cut.items[0]?.name).toBe('a'.repeat(127));
   });
 });

@@ -4,7 +4,7 @@
 // union limit at 317 tables); this pins that definition, so reverting `Db` to Kysely<Database> alone fails the typecheck.
 import type { Kysely, Transaction } from 'kysely';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { Db } from '../src/index.ts';
+import type { Db, KyselyDb } from '../src/cells.ts';
 import type { Database } from '../src/schema.ts';
 
 function takesDb(_db: Db): void {}
@@ -16,8 +16,11 @@ function compileOnly(tx: Transaction<Database>, pool: Kysely<Database>) {
 }
 
 describe('Db', () => {
-  it('is the union of the pool handle and the transaction', () => {
-    expectTypeOf<Db>().toEqualTypeOf<Kysely<Database> | Transaction<Database>>();
+  it('accepts both Transaction and Kysely without triggering TS2590', () => {
+    expectTypeOf<Db>().toEqualTypeOf<Transaction<Database> | KyselyDb>();
+    expectTypeOf<Db>().not.toEqualTypeOf<Kysely<Database>>();
+    expectTypeOf<Transaction<Database>>().toExtend<Db>();
+    expectTypeOf<Kysely<Database>>().toExtend<Db>();
     expect(typeof compileOnly).toBe('function');
   });
 });

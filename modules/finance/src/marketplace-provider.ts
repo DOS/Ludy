@@ -9,7 +9,7 @@
 //
 // Each provider declares static capability data (page size, window and rate per platform), its hosts and the fields the org types to connect. The offline provider reaches no host,
 // asks for no field and serves a small recorded set of orders for each platform: made-up SKUs and names, no buyer data of any kind, amounts as decimal strings, dates as ISO days.
-// A real adapter (a later issue, one per platform with its own review) reaches its platform only through guardedRequest of @ludy/kernel-runtime (egress.ts), never with a bare fetch.
+// A real adapter (lazada, tiktok_shop, shopee in apps/kernel/src) reaches its platform only through hostBoundFetch (apps/kernel/src/marketplace-adapter-kit.ts, backed by allowlistedFetch of @ludy/bank-feed), never with a bare fetch.
 import { z } from 'zod';
 import { MARKETPLACE_PLATFORM_KEYS } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
@@ -24,8 +24,8 @@ export type MarketplaceAdapterId = (typeof MARKETPLACE_ADAPTERS)[number];
 // The platforms each adapter serves, as static data: the commands check a connection against it before anything is sealed, and the adapter's capabilities are built from it.
 export const MARKETPLACE_ADAPTER_PLATFORMS: Readonly<Record<MarketplaceAdapterId, readonly MarketplacePlatformKey[]>> = { sandbox: MARKETPLACE_PLATFORM_KEYS, lazada: ['lazada'], tiktok_shop: ['tiktok_shop'], shopee: ['shopee'] };
 
-// The adapters whose connection the seller authorizes on the platform's own page after typing their app's key and secret (Lazada): the connection holds no access token until they do.
-export const MARKETPLACE_AUTHORIZED_ADAPTERS: readonly MarketplaceAdapterId[] = ['lazada', 'tiktok_shop'];
+// The adapters whose connection the seller authorizes on the platform's own page after typing their app's key and secret (Lazada, TikTok Shop, Shopee): the connection holds no access token until they do.
+export const MARKETPLACE_AUTHORIZED_ADAPTERS: readonly MarketplaceAdapterId[] = ['lazada', 'tiktok_shop', 'shopee'];
 
 export function isMarketplaceAdapter(value: string): value is MarketplaceAdapterId {
   return (MARKETPLACE_ADAPTERS as readonly string[]).includes(value);
@@ -168,9 +168,16 @@ export type MarketplaceAuthorizeResult =
   | { refused: string }
   | { failed: string };
 
+// What the platform's return address carried besides the one-time code, read by the return page and handed to the worker with the code (#5491, slice 3). Optional in every part: an adapter that needs nothing
+// more than the code (Lazada, TikTok Shop) ignores it. `shopId`: Shopee names the shop that authorized, which is the only way Ludy's own partner app (where the seller types no shop id) learns it; the code is
+// bound to that shop on Shopee's side. NOT confirmed by a live check (#2522).
+export interface MarketplaceAuthorizeReturned {
+  readonly shopId?: string;
+}
+
 export interface MarketplaceProvider {
   readonly id: MarketplaceAdapterId;
-  // The hosts this adapter's calls are bound to (through guardedRequest).
+  // The hosts this adapter's calls are bound to (through hostBoundFetch, backed by allowlistedFetch).
   readonly hosts: readonly string[];
   // The fields the org types to connect its own seller account: their names, in the order the form shows them. They are sealed together at the edge and reach the adapter only as
   // the opaque secret of a call; the offline provider needs none.
@@ -178,11 +185,14 @@ export interface MarketplaceProvider {
   readonly capabilities: MarketplaceCapabilities;
   // Only an adapter the seller authorizes on the platform's own page (Lazada): the address of that page for an app key, a return address and a state, and the trade of the code the page returns. The
   // trade runs in the worker, with the seller's own secret; the API only builds the address.
-  // The connect field whose clear value is the public id of the consent page (Lazada: `appKey`, TikTok Shop: `serviceId`); the API stores it beside the sealed secret, in the `app_key` column (printable
+  // The connect field whose clear value is the public id of the consent page (Lazada: `appKey`, TikTok Shop: `serviceId`, Shopee: `partnerId`); the API stores it beside the sealed secret, in the `app_key` column (printable
   // ASCII, 1 to 100 characters, which both ids fit). A closed value, never a free field name. Absent: `appKey`.
-  readonly authorizePublicField?: 'appKey' | 'serviceId';
+  readonly authorizePublicField?: 'appKey' | 'serviceId' | 'partnerId';
+  // Set only where this deployment runs the platform on Ludy's OWN partner app (#5491): the connect form then asks for no key and the connection seals a mark and the app's public id; the app's secret stays
+  // in the deployment's environment. Its public id is what the consent page and the `app_key` column hold for every such connection.
+  readonly partnerApp?: { readonly publicId: string };
   authorizeUrl?(input: { appKey: string; redirectUri: string; state: string }): string;
-  authorize?(secret: string, code: string): Promise<MarketplaceAuthorizeResult>;
+  authorize?(secret: string, code: string, returned?: MarketplaceAuthorizeReturned): Promise<MarketplaceAuthorizeResult>;
   testConnection(secret: string): Promise<MarketplaceTestResult>;
   // The orders changed since the cursor (null: from the start of the platform's window), at most one page.
   listOrders(secret: string, platform: MarketplacePlatformKey, since: string | null): Promise<MarketplaceOrderPage>;

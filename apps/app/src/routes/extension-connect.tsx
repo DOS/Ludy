@@ -3,7 +3,7 @@
 // a browser window; the member, signed in as usual, chooses the org and says whether the extension may work with it. The
 // extension never sees a password or a session: it gets a one-time code, which it trades for its own token.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ORG_HEADER, type ExtensionScopeId } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -11,23 +11,49 @@ import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { apiFetch, errorMessage, orpc } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { connectRedirect, filterScopesForModules, forgetConnect, pendingConnect, type ConnectRequest } from '../lib/extension-connect.ts';
+import {
+  connectRedirect,
+  filterScopesForModules,
+  forgetConnect,
+  forgetDesktopSignInOff,
+  isDesktopSignInOffRequest,
+  pendingConnect,
+  pendingDesktopSignInOff,
+  type ConnectRequest,
+} from '../lib/extension-connect.ts';
 
 // Which roles may connect a device: a viewer holds no feature's permission (the kernel refuses them as well).
 const CONNECTORS = new Set(['owner', 'admin', 'member']);
 
-export function ExtensionConnectPage() {
+// `initialSearch` is for tests; the router strips `window.location.search` in `beforeLoad` and persists pending state.
+export function ExtensionConnectPage({ initialSearch }: { initialSearch?: string } = {}) {
   const t = useTranslations('extensionConnect');
+  const cfg = getConfig();
+  const desktopSignIn = cfg.desktopSignIn !== false;
   // Read once: the request was moved from the address bar to this tab's storage before sign-in.
-  const read = useRef<ConnectRequest | null | undefined>(undefined);
-  if (read.current === undefined) read.current = pendingConnect(getConfig().extensionIds ?? [], Date.now(), { desktopCapture: Boolean(getConfig().meetingsDesktopCapture) });
-  const request = read.current;
-  const me = useQuery(orpc.me.get.queryOptions());
+  const read = useRef<{ request: ConnectRequest | null; desktopSignInOff: boolean } | undefined>(undefined);
+  if (read.current === undefined) {
+    const request = pendingConnect(cfg.extensionIds ?? [], Date.now(), {
+      desktopSignIn,
+      desktopCapture: Boolean(cfg.meetingsDesktopCapture),
+    });
+    const currentSearch = initialSearch ?? (typeof window !== 'undefined' ? window.location.search : '');
+    const desktopSignInOff =
+      !request &&
+      (isDesktopSignInOffRequest(currentSearch, { desktopSignIn }) ||
+        pendingDesktopSignInOff(Date.now(), { desktopSignIn }));
+    read.current = { request, desktopSignInOff };
+  }
+  const { request, desktopSignInOff } = read.current;
+  useEffect(() => {
+    if (desktopSignInOff) forgetDesktopSignInOff();
+  }, [desktopSignInOff]);
+  const serverScopes = request ? filterScopesForModules(request.scopes, cfg.modules) : [];
+  const needsModule = request !== null && request.scopes.length > 0 && serverScopes.length === 0;
+  const me = useQuery({ ...orpc.me.get.queryOptions(), enabled: Boolean(request && !needsModule) });
   const [chosen, setChosen] = useState<string | null>(null);
   const orgs = (me.data?.orgs ?? []).filter((org) => CONNECTORS.has(org.role));
   const org = orgs.find((o) => o.slug === chosen) ?? (orgs.length === 1 ? orgs[0] : undefined);
-  const serverScopes = request ? filterScopesForModules(request.scopes, getConfig().modules) : [];
-  const needsModule = request !== null && request.scopes.length > 0 && serverScopes.length === 0;
 
   // Query the selected org's effective modules (ADR-0053) so disabling Meetings or Notes in one org narrows the grant
   // cleanly instead of failing /api/extension/authorize with 404.
@@ -80,14 +106,14 @@ export function ExtensionConnectPage() {
     window.location.assign(connectRedirect(request, { error: 'access_denied' }));
   };
 
-  const desktop = request?.client === 'desktop';
-  const noFeature = org && orgApps.isSuccess && effectiveScopes.length === 0 && (!desktop || request.scopes.length > 0);
+  const desktop = request?.client === 'desktop' || desktopSignInOff;
+  const noFeature = Boolean(request && org && orgApps.isSuccess && effectiveScopes.length === 0 && (!desktop || request.scopes.length > 0));
   return (
     <main className="flex min-h-screen w-full items-center justify-center bg-background px-4 py-8">
       <Card className="block w-full max-w-md space-y-4 p-6">
         <ScreenTitle name={desktop ? t('desktop.title') : t('title')} />
         <h1 className="text-lg font-semibold text-foreground">{desktop ? t('desktop.title') : t('title')}</h1>
-        {!request && <ErrorText>{t('lost')}</ErrorText>}
+        {!request && <ErrorText>{desktopSignInOff ? t('desktop.signInOff') : t('lost')}</ErrorText>}
         {request && needsModule && <ErrorText>{t('noFeature')}</ErrorText>}
         {request && !needsModule && me.isPending && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">

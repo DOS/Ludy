@@ -265,6 +265,18 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The provider's id of a bank account a bank feed reaches, which may be its number; the next listing replaces it and disconnecting removes it",
   },
+  // The number a provider that names its accounts by an opaque id (SePay) reported for an account a bank feed reaches (#5492, #2183): the digits of the account number, or '' when none was reported. The listing keeps the last one,
+  // the mapping the one it was made with. Both go with the connection (the listing when it is revoked, the mapping when it is removed) and with the org; the next listing replaces the listing's.
+  'ludy_finance.bank_feed_listed_account.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: "The account number a bank feed provider reported for an account it reaches (digits, or empty when none was reported); the next listing replaces it and disconnecting removes it",
+  },
+  'ludy_finance.bank_feed_account.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: "The account number a bank feed mapping was made with, copied from the provider's listing (digits, or empty when none was reported); an unmap removes the mapping and with it the number",
+  },
   // Finance records.
   'ludy_finance.cash_voucher.person_name': {
     kind: 'name',
@@ -275,6 +287,7 @@ export const PERSONAL_DATA_COLUMNS = {
   // An e-invoice provider connection (#2501): the tax code of the entity it issues for, which is a household's owner's national ID when the entity is a household. The row
   // is deleted when the connection is closed and with the org's working rows, so there is nothing to keep.
   'ludy_finance.einvoice_connection.seller_tax_code': { kind: 'tax_code', handling: 'erase', reason: "The tax code of the legal entity an e-invoice provider connection issues for; a household's is its owner's national ID number. Deleted when the connection is closed" },
+  'ludy_finance.einvoice_draft.pinned_seller_name': { kind: 'name', handling: 'keep_legal', reason: 'The seller legal entity name pinned at approval on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_name': { kind: 'name', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_address': { kind: 'address', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
@@ -1212,6 +1225,20 @@ function roadmapSignalRowExpr(alias: 't' | 's'): RawBuilder<Record<string, unkno
   END`;
 }
 
+// Maps roadmap_signal.source_type to its human-readable customer label prefix for party-matched personal-data findings.
+const PARTY_SIGNAL_SOURCE_LABEL: Readonly<Record<string, string>> = {
+  'crm.deal': 'CRM deal roadmap signal customer label',
+  'kernel.conversation': 'Conversation roadmap signal customer label',
+  'meetings.meeting': 'Meeting roadmap signal customer label',
+};
+
+function partySignalReason(sourceType: string, documented: boolean): string {
+  const prefix = PARTY_SIGNAL_SOURCE_LABEL[sourceType] ?? 'Roadmap signal customer label';
+  return documented
+    ? `${prefix} for a party named on accounting records`
+    : `${prefix} copied from a matched party`;
+}
+
 // Every row of the org that holds the value, column by column (the finder's answer), and, when privateCounts, per author
 // how many of their private notes and to-dos mention it (ADR-0037: counted, never shown, whoever runs the finder).
 async function findPersonalData(
@@ -1436,8 +1463,9 @@ async function findPersonalData(
     documentedPartyIds.length > 0
       ? sql<boolean>`(${partySignalMatch} OR p.id = ANY(${documentedPartyIds}::uuid[]))`
       : partySignalMatch;
-  const partyDealSignals = await sql<{ id: string; documented: boolean; row: Record<string, unknown> }>`
+  const partyDealSignals = await sql<{ id: string; source_type: string; documented: boolean; row: Record<string, unknown> }>`
     SELECT s.id,
+           s.source_type,
            pg_catalog.bool_or(
              EXISTS (SELECT 1 FROM ludy_finance.purchase_document pd WHERE pd.org_id = p.org_id AND pd.party_id = p.id)
              OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
@@ -1461,9 +1489,7 @@ async function findPersonalData(
     matches.push({
       column: 'ludy_projects.roadmap_signal.account_label',
       handling: r.documented ? 'keep_org' : 'erase',
-      reason: r.documented
-        ? 'CRM deal roadmap signal customer label for a party named on accounting records'
-        : 'CRM deal roadmap signal customer label copied from a matched party',
+      reason: partySignalReason(r.source_type, r.documented),
       rowId: r.id,
       row: r.row,
     });
@@ -1640,6 +1666,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.github_task_link.external_title',
   'ludy_projects.github_task_link.author_login',
   'ludy_hr.candidate.notes',
+  'ludy_hr.candidate.cv_filename',
+  'ludy_hr.interview_scorecard.notes',
+  'ludy_hr.job_offer.notes',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
 const SHORT_NUMBER_MEETING_COLUMNS = new Set([

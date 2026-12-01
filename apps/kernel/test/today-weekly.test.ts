@@ -14,10 +14,16 @@ const figures: WeeklyFigures = {
   to: '2026-11-16',
   before: '2026-11-09',
   deals: { won: { count: 3, amount: '45000000' }, open: 12 },
-  money: { cash: { amount: '120000000', previous: '100000000' }, receivables: { amount: '30000000', previous: '35500000' }, payables: { amount: '8000000', previous: '8000000' } },
-  tasks: { late: 2 },
+  money: {
+    cash: { amount: '120000000', previous: '100000000' },
+    receivables: { amount: '30000000', previous: '35500000' },
+    payables: { amount: '8000000', previous: '8000000' },
+    flows: { in: '50000000', out: '30000000' },
+  },
+  tasks: { late: 2, done: 4 },
+  posts: { published: 5 },
 };
-const nothing: WeeklyFigures = { ...figures, deals: null, money: null, tasks: null };
+const nothing: WeeklyFigures = { ...figures, deals: null, money: null, tasks: null, posts: null };
 const ticket = (allowed = true) => {
   const released: number[] = [];
   return { take: (): DraftTicket => (allowed ? { allowed: true, release: () => void released.push(1) } : { allowed: false, retryAfterSeconds: 5, reason: 'busy' }), released };
@@ -48,7 +54,7 @@ describe('weeklyAnswer', () => {
     let seen: WeeklyFacts | undefined;
     const answer = await weeklyAnswer(figures, 'en', async (facts) => ((seen = facts), vy), t.take);
     expect(answer).toEqual({ figures, writtenBy: 'vy', sentences: ['Tuần qua có 3 deal thắng.'], budgetSpent: false, final: true });
-    expect(seen).toEqual({ language: 'en', deals: figures.deals, money: figures.money, tasks: figures.tasks });
+    expect(seen).toEqual({ language: 'en', deals: figures.deals, money: figures.money, tasks: figures.tasks, posts: figures.posts });
     expect(t.released).toEqual([1]);
   });
 
@@ -102,17 +108,35 @@ describe('kernel.today_weekly.figures with reads cut by their caps', () => {
     expect((await run({ 'crm.signals.won_deals': won(500, '2026-11-12') })).deals).toBeNull();
   });
 
-  it('gives no open count when the open list reached its cap, and no task count when the task list did', async () => {
-    const f = await run({ 'crm.signals.won_deals': [], 'crm.signals.open_deals': open(500), 'kernel.task.list': tasks(200, '2026-11-01T00:00:00Z') });
+  it('gives no open count when the open list reached its cap, and no task late count when the task list did', async () => {
+    const f = await run({
+      'crm.signals.won_deals': [],
+      'crm.signals.open_deals': open(500),
+      'kernel.task.list': tasks(200, '2026-11-01T00:00:00Z'),
+    });
     expect(f.deals).toEqual({ won: { count: 0, amount: '0' }, open: null });
     expect(f.tasks).toBeNull();
-    const ok = await run({ 'crm.signals.won_deals': [], 'crm.signals.open_deals': open(499), 'kernel.task.list': tasks(199, '2026-11-01T00:00:00Z') });
-    expect(ok.deals?.open).toBe(499);
-    expect(ok.tasks).toEqual({ late: 199 });
+    const withDone = await run({
+      'crm.signals.won_deals': [],
+      'crm.signals.open_deals': open(499),
+      'kernel.task.list': tasks(199, '2026-11-01T00:00:00Z'),
+      'kernel.task.done_count': { count: 3 },
+      'social.post.published_count': { count: 2 },
+    });
+    expect(withDone.deals?.open).toBe(499);
+    expect(withDone.tasks).toEqual({ late: 199, done: 3 });
+    expect(withDone.posts).toEqual({ published: 2 });
   });
 
   it('gives null for every group whose read is missing or outside its contract', async () => {
-    const f = await run({ 'crm.signals.won_deals': [{ nope: 1 }], 'finance.overview': { nope: 1 }, 'kernel.task.list': { nope: 1 } });
-    expect([f.deals, f.money, f.tasks]).toEqual([null, null, null]);
+    const f = await run({
+      'crm.signals.won_deals': [{ nope: 1 }],
+      'finance.overview': { nope: 1 },
+      'finance.cash_flows': { nope: 1 },
+      'kernel.task.list': { nope: 1 },
+      'kernel.task.done_count': { nope: 1 },
+      'social.post.published_count': { nope: 1 },
+    });
+    expect([f.deals, f.money, f.tasks, f.posts]).toEqual([null, null, null, null]);
   });
 });

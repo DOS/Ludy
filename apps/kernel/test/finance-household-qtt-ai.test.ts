@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The finance coworker's plain-words explanation of 02/CNKD-TNCN-QTT on the API side (#5293), with a stand-in reader: zero PII reaches the model, every AI state without usable text returns null text
-// (leaving the worksheet and Excel export unchanged), caching keys by org/language/facts, and errors/refusals never quote worksheet figures or model output in logs.
+// (leaving the worksheet and Excel export unchanged), caching keys by org/entity/language/facts, and errors/refusals never quote worksheet figures or model output in logs.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError, householdQttFactsText, type HouseholdQttFacts, type HouseholdQttNoteResult } from '@ludy/agent';
 import type { HouseholdQtt } from '@ludy/kernel-contract';

@@ -396,6 +396,22 @@ suite('Marketplace push hook (#4316)', () => {
       await rows("UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = (SELECT channel_connection_id FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2)", [orgId, pushConnectionId]);
       expect((await pushSet(owner, randomUUID())).body).toMatchObject({ code: 'MARKETPLACE_CONNECTION_NOT_FOUND' });
     });
+
+    it('never makes or replaces a key address for a connection made on Ludy\'s own partner app, at the definer and through the command, and takes it once the marker is cleared (#5550, L5)', async () => {
+      // The connection of this describe, marked as made on the deployment's partner app (the marker the connect command writes). This deployment runs no partner app in its config, so the route's own refusal does not
+      // stand in: the SQL does the refusing. Its hook (made by the first test) must stay exactly as it was.
+      const before = await rows<{ key_sha256: string; generation: number }>('SELECT key_sha256, generation FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [pushConnectionId]);
+      expect(before).toHaveLength(1);
+      await rows('UPDATE ludy_finance.marketplace_connection SET partner_app = true WHERE org_id = $1 AND id = $2', [orgId, pushConnectionId]);
+      const hash = sha(randomBytes(16).toString('base64url'));
+      await expect(asSealedApp(owner, orgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [pushConnectionId, hash])).rejects.toMatchObject({ code: '22023', message: expect.stringContaining('MARKETPLACE_HOOK_PARTNER') });
+      expect(await pushSet(owner)).toMatchObject({ status: 422, body: { code: 'MARKETPLACE_PUSH_UNSUPPORTED' } });
+      await expect(runtime.execute('finance.marketplace_connection.push_hook_set', { id: pushConnectionId }, { actor: { type: 'user', userId: owner.userId, aal: 'aal1', sessionId: owner.session }, orgId })).rejects.toMatchObject({ code: 'MARKETPLACE_PUSH_UNSUPPORTED', status: 422 });
+      expect(await rows('SELECT key_sha256, generation FROM ludy_finance.marketplace_hook WHERE marketplace_connection_id = $1', [pushConnectionId])).toEqual(before);
+      // A connection that is not marked (made on the seller's own app, or reconnected on it, which clears the marker) takes its address as before (here: the rotation of the one it has).
+      await rows('UPDATE ludy_finance.marketplace_connection SET partner_app = false WHERE org_id = $1 AND id = $2', [orgId, pushConnectionId]);
+      expect(await pushSet(owner)).toMatchObject({ status: 200, body: { adapter: 'tiktok_shop', created: false } });
+    });
   });
 
   it('finds a hook only for its own adapter and a real key: an unknown key, another adapter, the offline adapter and a malformed hash all find nothing', async () => {

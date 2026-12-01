@@ -3,9 +3,9 @@
 // module (the sources are erasable TypeScript), rewrites relative imports from .ts to .js, and copies the one workspace
 // package @ludy/meeting-recorder to <out>/shared/. Stamps version (--version) and origin overrides (--origin, or
 // --app-origin / --api-origin) into ludy-address.js and manifest.json.
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_API_ADDRESS, DEFAULT_APP_ADDRESS, originPattern, parseAddress } from '../src/ludy-address.ts';
 
@@ -71,8 +71,44 @@ function stampAddresses(code) {
     throw new Error('Could not stamp DEFAULT_APP_ADDRESS / DEFAULT_API_ADDRESS in ludy-address.ts');
   }
   return code
-    .replace(appRe, `$1${JSON.stringify(appOrigin)};`)
-    .replace(apiRe, `$1${JSON.stringify(apiOrigin)};`);
+    .replace(appRe, (_m, prefix) => `${prefix}${JSON.stringify(appOrigin)};`)
+    .replace(apiRe, (_m, prefix) => `${prefix}${JSON.stringify(apiOrigin)};`);
+}
+
+const repoRoot = resolve(root, '..', '..');
+const resolveExistingRealPath = (targetPath) => {
+  const abs = resolve(targetPath);
+  const missing = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    missing.unshift(basename(cur));
+    cur = parent;
+  }
+  return join(realpathSync.native(cur), ...missing);
+};
+const isSameOrAncestor = (candidate, target) => {
+  const rel = relative(candidate, target);
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
+};
+const realDist = resolveExistingRealPath(dist);
+const protectedInputDirs = [
+  src,
+  join(root, 'icons'),
+  join(root, '_locales'),
+  join(root, 'scripts'),
+  ...Object.values(PACKAGES).map((file) => dirname(file)),
+].map(resolveExistingRealPath);
+const protectedTargets = [repoRoot, root, join(root, 'manifest.json'), join(root, 'package.json'), ...Object.values(PACKAGES)]
+  .map(resolveExistingRealPath)
+  .concat(protectedInputDirs);
+if (
+  realDist === dirname(realDist) ||
+  protectedTargets.some((target) => isSameOrAncestor(realDist, target)) ||
+  protectedInputDirs.some((inputDir) => isSameOrAncestor(inputDir, realDist))
+) {
+  throw new Error(`Refusing to write build output into "${dist}": path is a filesystem root, contains repository or build inputs, or sits inside build inputs`);
 }
 
 rmSync(dist, { recursive: true, force: true });

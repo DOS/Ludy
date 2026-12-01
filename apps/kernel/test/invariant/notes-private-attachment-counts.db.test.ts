@@ -44,10 +44,9 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const SYSTEM = { type: 'system' as const, component: 'kernel.agent' };
 const SEARCH_PATH = 'search_path=pg_catalog, pg_temp';
 const HELPERS = [
-  'crove_notes.private_pending_attachment_count()',
-  'crove_notes.private_failed_attachment_count()',
+  'ludy_notes.private_pending_attachment_count()',
+  'ludy_notes.private_failed_attachment_count()',
 ] as const;
-const canonical = (role: string): string => role.replace(/^(crove|ludy)_/, 'crove_');
 const suite = ADMIN ? describe : describe.skip;
 
 interface Actor {
@@ -93,7 +92,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -103,7 +102,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
   }
 
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -133,7 +132,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
@@ -141,13 +140,13 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
 
     const runtimeFor = (url: string) => {
       // Runtime executes schema-aware queries returning column keys such as ludy_notes.attachment.filename; keep
       // catalog strings unrewritten on returned rows so pg_catalog queries inside SQL do not rename col_key.
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -179,24 +178,24 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     await admin(async (c) => {
       const branch = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhanh', 'branch', $2) RETURNING id`,
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhanh', 'branch', $2) RETURNING id`,
           [orgId, users.owner],
         )
       ).rows[0]!.id;
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role)
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
          VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer'), ($1, $6, 'member'),
                 ($7, $8, 'admin')`,
         [orgId, users.admin, users.author, users.member, users.viewer, users.limited, otherOrgId, users.otherAdmin],
       );
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [orgId, users.limited, branch, users.owner],
       );
 
       await c.query(
-        `INSERT INTO crove_notes.note (org_id, id, author_user_id, visibility, title, body)
+        `INSERT INTO ludy_notes.note (org_id, id, author_user_id, visibility, title, body)
          VALUES ($1, $2, $5, 'private', 'Ghi chu rieng', ''),
                 ($1, $3, $5, 'org', 'Ghi chu chung', ''),
                 ($4, $6, $7, 'private', 'Ghi chu rieng org khac', '')`,
@@ -212,7 +211,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
       ) => {
         const id = randomUUID();
         await c.query(
-          `INSERT INTO crove_notes.attachment (org_id, id, note_id, author_user_id, filename, content_type, size_bytes, sha256, storage_key, extract_status)
+          `INSERT INTO ludy_notes.attachment (org_id, id, note_id, author_user_id, filename, content_type, size_bytes, sha256, storage_key, extract_status)
            VALUES ($1, $2, $3, $4, $5, 'application/pdf', 128, $6, $7, $8)`,
           [targetOrgId, id, noteId, authorId, filename, 'a'.repeat(64), `notes/${targetOrgId}/${id}`, status],
         );
@@ -248,12 +247,12 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
-        `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
          VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
         [orgId, vyAgentId, users.author],
       );
       await c.query(
-        `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
          VALUES ($1, $2, $3, 'notes', 'running', now(), now() + interval '2 hours'${feat.vals})`,
         [orgId, vyRunId, vyAgentId],
       );
@@ -275,7 +274,6 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     await admin(async (c) => {
       const tenantRole = dbIds.role('tenant');
       for (const signature of HELPERS) {
-        const activeSig = dbIds.rewriteSql(signature);
         const proc = await c.query<{
           secdef: boolean;
           volatile: string;
@@ -292,7 +290,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
                   p.proconfig AS config
              FROM pg_catalog.pg_proc p
             WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid`,
-          [activeSig],
+          [signature],
         );
         expect(proc.rows, `${signature} exists`).toHaveLength(1);
         expect(proc.rows[0]).toMatchObject({
@@ -314,14 +312,14 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
               AND a.privilege_type = 'EXECUTE'
               AND a.grantee <> p.proowner
             ORDER BY 1`,
-          [activeSig],
+          [signature],
         );
-        expect(acl.rows.map((r) => [canonical(r.grantee), r.grantable]), signature).toEqual([['crove_tenant', false]]);
+        expect(acl.rows.map((r) => [r.grantee, r.grantable]), signature).toEqual([['ludy_tenant', false]]);
 
         // Public and every non-superuser role outside ludy_tenant membership cannot execute the helper.
         const publicExec = await c.query<{ ok: boolean }>(
           `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`,
-          [activeSig],
+          [signature],
         );
         expect(publicExec.rows[0]?.ok, `${signature} PUBLIC execute`).toBe(false);
 
@@ -332,7 +330,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
               AND r.rolname !~ '^pg_'
               AND NOT pg_catalog.pg_has_role(r.oid, $2::name, 'MEMBER')
               AND pg_catalog.has_function_privilege(r.oid, $1::regprocedure, 'EXECUTE')`,
-          [activeSig, tenantRole],
+          [signature, tenantRole],
         );
         expect(nonTenantExec.rows, `${signature} unexpected non-tenant EXECUTE`).toEqual([]);
       }
@@ -350,17 +348,17 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     const systemActor: Actor = {
       name: 'system context',
       url: () => workerUrl,
-      enter: (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
+      enter: (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]),
     };
     const orgAgentActor: Actor = {
       name: 'agent context',
       url: () => workerUrl,
-      enter: (c) => c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]),
+      enter: (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]),
     };
     const vyActor: Actor = {
       name: 'Member Vy context',
       url: () => workerUrl,
-      enter: (c) => c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, vyAgent.agentId, vyAgent.runId]),
+      enter: (c) => c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, vyAgent.agentId, vyAgent.runId]),
     };
 
     const validRefusedActors: Actor[] = [
@@ -378,7 +376,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
 
     // Establish each valid context first (must succeed), then assert the helper SELECT itself raises 42501 NOTES_FORBIDDEN.
     for (const signature of HELPERS) {
-      const fnCall = dbIds.rewriteSql(`SELECT ${signature}::text AS n`);
+      const fnCall = `SELECT ${signature}::text AS n`;
       for (const actor of validRefusedActors) {
         const res = await run(actor, (c) => outcome(c.query(fnCall)));
         expect(res, `${actor.name} -> ${signature}`).toMatchObject({
@@ -399,30 +397,30 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     const otherOwnerActor = userActor('other org owner', otherOrgId, users.otherOwner);
 
     const ownerPending = await run(ownerActor, (c) =>
-      c.query<{ n: string }>(dbIds.rewriteSql('SELECT crove_notes.private_pending_attachment_count()::text AS n')),
+      c.query<{ n: string }>('SELECT ludy_notes.private_pending_attachment_count()::text AS n'),
     );
     expect(ownerPending.fields.map((f) => f.name)).toEqual(['n']);
     expect(ownerPending.rows).toEqual([{ n: '2' }]);
 
     const ownerFailed = await run(ownerActor, (c) =>
-      c.query<{ n: string }>(dbIds.rewriteSql('SELECT crove_notes.private_failed_attachment_count()::text AS n')),
+      c.query<{ n: string }>('SELECT ludy_notes.private_failed_attachment_count()::text AS n'),
     );
     expect(ownerFailed.fields.map((f) => f.name)).toEqual(['n']);
     expect(ownerFailed.rows).toEqual([{ n: '1' }]);
 
     // Cross-org isolation: otherOwner only sees otherOrgId's counts (1 pending, 1 failed).
     const otherPending = await run(otherOwnerActor, (c) =>
-      c.query<{ n: string }>(dbIds.rewriteSql('SELECT crove_notes.private_pending_attachment_count()::text AS n')),
+      c.query<{ n: string }>('SELECT ludy_notes.private_pending_attachment_count()::text AS n'),
     );
     const otherFailed = await run(otherOwnerActor, (c) =>
-      c.query<{ n: string }>(dbIds.rewriteSql('SELECT crove_notes.private_failed_attachment_count()::text AS n')),
+      c.query<{ n: string }>('SELECT ludy_notes.private_failed_attachment_count()::text AS n'),
     );
     expect(otherPending.rows).toEqual([{ n: '1' }]);
     expect(otherFailed.rows).toEqual([{ n: '1' }]);
 
     // Underlying attachment RLS stays strict: owner still reads zero private attachments directly.
     const ownerVisibleAttachments = await run(ownerActor, (c) =>
-      c.query<{ filename: string }>(dbIds.rewriteSql('SELECT filename FROM crove_notes.attachment ORDER BY filename')),
+      c.query<{ filename: string }>('SELECT filename FROM ludy_notes.attachment ORDER BY filename'),
     );
     expect(ownerVisibleAttachments.rows.map((r) => r.filename)).toEqual(['chung-failed-1.pdf', 'chung-pending-1.pdf']);
   });
@@ -438,13 +436,13 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     // pending/failed rows) and in an owner-owned private done attachment: only the shared row may appear in matches.
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_notes.note (org_id, id, author_user_id, visibility, title, body)
+        `INSERT INTO ludy_notes.note (org_id, id, author_user_id, visibility, title, body)
          VALUES ($1, $2, $3, 'org', 'Ghi chu chung match', ''),
                 ($1, $4, $5, 'private', 'Ghi chu rieng owner', '')`,
         [orgId, sharedMatchNoteId, users.member, ownerPrivNoteId, users.owner],
       );
       await c.query(
-        `INSERT INTO crove_notes.attachment (org_id, id, note_id, author_user_id, filename, content_type, size_bytes, sha256, storage_key, extract_status)
+        `INSERT INTO ludy_notes.attachment (org_id, id, note_id, author_user_id, filename, content_type, size_bytes, sha256, storage_key, extract_status)
          VALUES ($1, $2, $3, $4, $5, 'application/pdf', 128, $6, $7, 'done'),
                 ($1, $8, $9, $10, $11, 'application/pdf', 128, $6, $12, 'done')`,
         [
@@ -527,7 +525,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
       (
         await c.query<{ org_id: string; detail: Record<string, unknown> }>(
           `SELECT org_id, detail
-             FROM crove_kernel.audit_event
+             FROM ludy_kernel.audit_event
             WHERE org_id = ANY($1::uuid[])
               AND command = 'kernel.personal_data.find'
               AND outcome = 'ok'`,
@@ -575,7 +573,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
       (
         await c.query<{ detail: { kept?: Record<string, number> } }>(
           `SELECT detail
-             FROM crove_kernel.audit_event
+             FROM ludy_kernel.audit_event
             WHERE org_id = $1
               AND command = 'kernel.personal_data.erase'
               AND outcome = 'ok'
@@ -594,12 +592,12 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     const failedOnlyAttId = randomUUID();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_notes.note (org_id, id, author_user_id, visibility, title, body)
+        `INSERT INTO ludy_notes.note (org_id, id, author_user_id, visibility, title, body)
          VALUES ($1, $2, $3, 'private', 'Ghi chu rieng loi', '')`,
         [failedOnlyOrgId, failedOnlyNoteId, users.otherOwner],
       );
       await c.query(
-        `INSERT INTO crove_notes.attachment (org_id, id, note_id, author_user_id, filename, content_type, size_bytes, sha256, storage_key, extract_status)
+        `INSERT INTO ludy_notes.attachment (org_id, id, note_id, author_user_id, filename, content_type, size_bytes, sha256, storage_key, extract_status)
          VALUES ($1, $2, $3, $4, 'inv-only-fail.pdf', 'application/pdf', 128, $5, $6, 'failed')`,
         [failedOnlyOrgId, failedOnlyAttId, failedOnlyNoteId, users.otherOwner, 'b'.repeat(64), `notes/${failedOnlyOrgId}/${failedOnlyAttId}`],
       );
@@ -622,7 +620,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
       (
         await c.query<{ detail: { kept?: Record<string, number> } }>(
           `SELECT detail
-             FROM crove_kernel.audit_event
+             FROM ludy_kernel.audit_event
             WHERE org_id = $1
               AND command = 'kernel.personal_data.erase'
               AND outcome = 'ok'

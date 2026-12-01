@@ -15,7 +15,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { auditValue, zBankAccountNumberSet, zId, type BankAccountNumberView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
-import { accountNumberDigits } from './account-number.ts';
+import { accountNumberDigits, feedAccountNumberSql } from './account-number.ts';
 import { bankAccount } from './bank.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { financeManifest } from './manifest.ts';
@@ -65,7 +65,7 @@ export const bankAccountNumberSet = defineCommand({
       .selectFrom('ludy_finance.bank_feed_account')
       .select(['bank_account', 'legal_entity_id'])
       .where('org_id', '=', ctx.orgId)
-      .where(sql<boolean>`pg_catalog.regexp_replace(external_account_id, '[^0-9]', '', 'g') = ${digits}`)
+      .where(sql<boolean>`${feedAccountNumberSql} = ${digits}`)
       .execute();
     if (fed.some((f) => f.bank_account !== input.bankAccount || f.legal_entity_id !== legalEntityId)) throw taken();
     // A new record only while the card can still list them all (counted after the lookups, so the same number again is a

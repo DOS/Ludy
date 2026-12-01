@@ -30,8 +30,8 @@ const noDatabase = (): never => {
 };
 const cells: CellResolver = { resolveTenant: async () => noDatabase(), controlPlane: () => noDatabase() };
 
-// Every module on, as the server runs when CROVE_MODULES is unset.
-const CONFIG_ENV = { DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: 'unit-test-jwt-secret-0123456789abcdef', AUTH_ISSUER: 'crove-auth' };
+// Every module on, as the server runs when LUDY_MODULES is unset.
+const CONFIG_ENV = { DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: 'unit-test-jwt-secret-0123456789abcdef', AUTH_ISSUER: 'ludy-auth' };
 const config = loadConfig(CONFIG_ENV);
 const manifests = (): ManifestTables[] => moduleManifests(config).map((m) => m.tables);
 const shipped = (): Array<CommandDef<unknown, unknown>> =>
@@ -229,24 +229,24 @@ const PROPOSALS_WITHOUT_P04: readonly string[] = [];
 // The contact and payment columns of the manifests (plan §4.7, §5.2). A manifest may add more; reclassifying one of
 // these, or dropping it while its table stays, would take P04 off every command that writes it.
 const P04_COLUMNS: Readonly<Record<string, 'contact' | 'payment'>> = {
-  'crove_kernel.inbound_message.from_address': 'contact',
-  'crove_kernel.mail_message.to_address': 'contact',
-  'crove_kernel.member_invite.email': 'contact',
-  'crove_kernel.party.address': 'contact',
-  'crove_kernel.party.email': 'contact',
-  'crove_kernel.party.phone': 'contact',
-  'crove_kernel.tenant.address': 'contact',
-  'crove_kernel.tenant.contact_email': 'contact',
-  'crove_finance.bank_line.bank_account': 'payment',
-  'crove_social.report_schedule.recipients': 'contact',
-  'crove_crm.booking.email': 'contact',
-  'crove_crm.booking.phone': 'contact',
+  'ludy_kernel.inbound_message.from_address': 'contact',
+  'ludy_kernel.mail_message.to_address': 'contact',
+  'ludy_kernel.member_invite.email': 'contact',
+  'ludy_kernel.party.address': 'contact',
+  'ludy_kernel.party.email': 'contact',
+  'ludy_kernel.party.phone': 'contact',
+  'ludy_kernel.tenant.address': 'contact',
+  'ludy_kernel.tenant.contact_email': 'contact',
+  'ludy_finance.bank_line.bank_account': 'payment',
+  'ludy_social.report_schedule.recipients': 'contact',
+  'ludy_crm.booking.email': 'contact',
+  'ludy_crm.booking.phone': 'contact',
 };
 
 const kernelTables = kernelManifest.tables as unknown as Record<string, Record<string, Record<string, string>>>;
 const financeTables = financeManifest.tables as unknown as Record<string, Record<string, Record<string, string>>>;
 const schemaOf = (tables: Record<string, unknown>, mod: string): string =>
-  Object.keys(tables).find((s) => s === `ludy_${mod}` || s === `crove_${mod}`) ?? `crove_${mod}`;
+  Object.keys(tables).find((s) => s === `ludy_${mod}` || s === `crove_${mod}`) ?? `ludy_${mod}`;
 const KERNEL_SCHEMA = schemaOf(kernelTables, 'kernel');
 const JOBS_SCHEMA = schemaOf(kernelTables, 'jobs');
 const FINANCE_SCHEMA = schemaOf(financeTables, 'finance');
@@ -484,8 +484,8 @@ describe('declared command writes against the manifests (#1697, #1710)', () => {
   });
 
   it('refuses a getter or setter in a manifest', () => {
-    const tables = { crove_t1766: { party: { email: 'contact' } } };
-    Object.defineProperty(tables.crove_t1766, 'other', { enumerable: true, get: () => ({ email: 'internal' }) });
+    const tables = { ludy_t1766: { party: { email: 'contact' } } };
+    Object.defineProperty(tables.ludy_t1766, 'other', { enumerable: true, get: () => ({ email: 'internal' }) });
     expect(() => defineModule({ id: 't1766', dependsOn: [], tables, permissions: [], entities: [], routes: [], nav: [] } as unknown as ModuleManifest)).toThrow(
       /not a getter or setter/,
     );
@@ -687,7 +687,7 @@ describe('declared command writes against the manifests (#1697, #1710)', () => {
     for (const tables of manifests()) {
       for (const [schema, byTable] of Object.entries(tables)) {
         for (const [table, columns] of Object.entries(byTable)) {
-          for (const [column, cls] of Object.entries(columns)) classes.set(`${schema.replace(/^ludy_/, 'crove_')}.${table}.${column}`, cls);
+          for (const [column, cls] of Object.entries(columns)) classes.set(`${schema}.${table}.${column}`, cls);
         }
       }
     }

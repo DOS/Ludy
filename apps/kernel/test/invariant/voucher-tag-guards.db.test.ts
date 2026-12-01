@@ -36,7 +36,7 @@ const suite = ADMIN ? describe : describe.skip;
 type Outcome = { ok: true; value: unknown } | { ok: false; code: string | undefined; message: string };
 
 suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
-  const dbName = `crove_test_voucher_tags_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_voucher_tags_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -77,9 +77,9 @@ suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
       async (c) =>
         (
           await c.query<{ id: string }>(
-            `INSERT INTO crove_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, decided_by, decided_at, executed_command_id, legal_entity_id)
+            `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors, decided_by, decided_at, executed_command_id, legal_entity_id)
              VALUES ($1, 'test.tags', $2, 'approved', 'T3214', '{"n": 1}', ARRAY[$3::uuid], '[]', $3::uuid, now(), gen_random_uuid(),
-                     (SELECT e.id FROM crove_kernel.legal_entity e WHERE e.org_id = $1 AND e.is_default)) RETURNING id`,
+                     (SELECT e.id FROM ludy_kernel.legal_entity e WHERE e.org_id = $1 AND e.is_default)) RETURNING id`,
             [orgId, command, owner],
           )
         ).rows[0]?.id as string,
@@ -91,7 +91,7 @@ suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
       async (c) =>
         (
           await c.query<{ id: string }>(
-            `INSERT INTO crove_finance.bank_line (org_id, bank_account, import_id, position, value_date, description, amount)
+            `INSERT INTO ludy_finance.bank_line (org_id, bank_account, import_id, position, value_date, description, amount)
              VALUES ($1, '1121', gen_random_uuid(), 1, '2026-10-15', 'sàn trả', 100000) RETURNING id`,
             [orgId],
           )
@@ -109,7 +109,7 @@ suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
     const values = tag?.values() ?? [];
     const marks = values.map((_, i) => `$${i + 3}`).join(', ');
     return c.query(
-      `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description, proposal_id${tag ? `, ${tag.columns}` : ''})
+      `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id${tag ? `, ${tag.columns}` : ''})
        VALUES ($1, '2026-10-15', 'chứng từ', $2${tag ? `, ${marks}` : ''})`,
       [orgId, proposalId, ...values],
     );
@@ -119,7 +119,7 @@ suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
   async function payoutVoucher(c: pg.Client, line: string, options: { entry?: boolean; reversed?: boolean } = {}): Promise<string> {
     const id = (
       await c.query<{ id: string }>(
-        `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payout_settlement_id, payout_bank_line_id)
+        `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description, proposal_id, payout_settlement_id, payout_bank_line_id)
          VALUES ($1, '2026-10-15', 'sàn trả', $2, $3, $4) RETURNING id`,
         [orgId, await proposal(PAYOUT), randomUUID(), line],
       )
@@ -132,7 +132,7 @@ suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
   async function cashVoucher(c: pg.Client, line: string, options: { entry?: boolean; reversed?: boolean } = {}): Promise<string> {
     const id = (
       await c.query<{ id: string }>(
-        `INSERT INTO crove_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, bank_line_id)
+        `INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, bank_line_id)
          VALUES ($1, 'bank_credit', 0, '2026-10-15', '1121', 'thu tiền', 100000, $2) RETURNING id`,
         [orgId, line],
       )
@@ -143,9 +143,9 @@ suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
 
   // The voucher's journal entry and, when asked, the reversal entry ordered by an approved finance.journal.reverse proposal.
   async function post(c: pg.Client, sourceType: string, sourceId: string, reversed = false): Promise<void> {
-    const { rows } = await c.query<{ id: string }>(`SELECT crove_finance.post_journal_entry('2026-10-15'::date, 'gốc', $1, $2::uuid, $3::jsonb) AS id`, [sourceType, sourceId, LINES]);
+    const { rows } = await c.query<{ id: string }>(`SELECT ludy_finance.post_journal_entry('2026-10-15'::date, 'gốc', $1, $2::uuid, $3::jsonb) AS id`, [sourceType, sourceId, LINES]);
     if (reversed) {
-      await c.query(`SELECT crove_finance.post_journal_entry('2026-10-15'::date, 'đảo', 'kernel.proposal', $1::uuid, $2::jsonb, $3::uuid, 1)`, [await proposal('finance.journal.reverse'), MIRRORED, rows[0]?.id]);
+      await c.query(`SELECT ludy_finance.post_journal_entry('2026-10-15'::date, 'đảo', 'kernel.proposal', $1::uuid, $2::jsonb, $3::uuid, 1)`, [await proposal('finance.journal.reverse'), MIRRORED, rows[0]?.id]);
     }
   }
 
@@ -159,9 +159,9 @@ suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
     pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
@@ -196,7 +196,7 @@ suite('the journal voucher marketplace tags on PostgreSQL (#3214)', () => {
       const staff = await admin(async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query(`SELECT crove_kernel.enter_system_context($1::uuid)`, [orgId]);
+          await c.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgId]);
           await voucher(await proposal(GENERIC), 'settlement')(c);
           return true;
         } catch {

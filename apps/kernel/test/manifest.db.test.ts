@@ -50,6 +50,8 @@ const CONTROL_PLANE: ModuleManifest = {
       mcp_rate_limit: columns(['id', 'bucket', 'key_hash', 'created_at', 'expires_at']),
       // The embedded authorization server's records (#2975): the key is only a SHA-256, the payload holds the client's metadata and the consenting account id.
       oauth_record: columns(['model', 'grant_id', 'uid', 'created_at', 'expires_at', 'consumed_at'], { key_hash: 'sensitive', payload: 'sensitive' }),
+      // Resumable storage GC cursor for prefixes with permanent live sets such as org/ (#5009): prefix name, key cursor, timestamp.
+      storage_gc_cursor: columns(['prefix', 'after_key', 'updated_at']),
       stream_ticket: columns(['ticket_hash', 'user_id', 'stream_org_id', 'session_id', 'aal', 'mfa_at', 'token_expires_at', 'expires_at', 'created_at']),
       user_account: columns(['id', 'issuer', 'created_at', 'last_seen_at', 'disabled_at'], { subject: 'pii', email: 'contact', display_name: 'pii', status_reason: 'pii' }),
     },

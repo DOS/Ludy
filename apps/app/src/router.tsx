@@ -9,7 +9,16 @@ import { landingFor } from './lib/clients.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
-import { CONNECT_PATH, parseConnectRequest, pendingConnect, rememberConnect } from './lib/extension-connect.ts';
+import {
+  CONNECT_PATH,
+  forgetDesktopSignInOff,
+  isDesktopSignInOffRequest,
+  parseConnectRequest,
+  pendingConnect,
+  pendingDesktopSignInOff,
+  rememberConnect,
+  rememberDesktopSignInOff,
+} from './lib/extension-connect.ts';
 import { signOut } from './lib/session-actions.ts';
 import { AdsPage } from './routes/ads.tsx';
 import { AdsCampaignsPage } from './routes/ads-campaigns.tsx';
@@ -239,7 +248,9 @@ const indexRoute = createRoute({
     // An invite opened before signing in (or signing up) is answered first.
     if (pendingInvite()) throw redirect({ to: '/-/invite' });
     // So is the Ludy extension's sign-in (#2582), opened in a window before the member signed in.
-    if (pendingConnect(getConfig().extensionIds ?? [], Date.now(), { desktopCapture: Boolean(getConfig().meetingsDesktopCapture) })) throw redirect({ to: CONNECT_PATH });
+    const desktopSignIn = getConfig().desktopSignIn !== false;
+    if (pendingConnect(getConfig().extensionIds ?? [], Date.now(), { desktopSignIn, desktopCapture: Boolean(getConfig().meetingsDesktopCapture) })) throw redirect({ to: CONNECT_PATH });
+    if (pendingDesktopSignInOff(Date.now(), { desktopSignIn })) throw redirect({ to: CONNECT_PATH });
     // So is an MCP client's consent page (#2975), opened before the person signed in.
     const waitingConsent = pendingInteraction();
     if (waitingConsent) throw redirect({ to: '/oauth/interaction/$uid', params: { uid: waitingConsent } });
@@ -378,8 +389,19 @@ const extensionConnectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: CONNECT_PATH,
   beforeLoad: async () => {
-    const request = parseConnectRequest(window.location.search, getConfig().extensionIds ?? [], { desktopCapture: Boolean(getConfig().meetingsDesktopCapture) });
-    if (request) rememberConnect(request);
+    const cfg = getConfig();
+    const desktopSignIn = cfg.desktopSignIn !== false;
+    const request = parseConnectRequest(window.location.search, cfg.extensionIds ?? [], {
+      desktopSignIn,
+      desktopCapture: Boolean(cfg.meetingsDesktopCapture),
+    });
+    if (request) {
+      rememberConnect(request);
+    } else if (isDesktopSignInOffRequest(window.location.search, { desktopSignIn })) {
+      rememberDesktopSignInOff();
+    } else if (window.location.search) {
+      forgetDesktopSignInOff();
+    }
     if (window.location.search) window.history.replaceState(window.history.state, '', window.location.pathname);
     await requireAuth();
   },

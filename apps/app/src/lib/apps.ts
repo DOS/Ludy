@@ -57,7 +57,7 @@ export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = { enga
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   teamwork: ['my-work', 'tasks', 'projects', 'notes', 'meetings'],
   finance: ['accounting', 'inbox', 'vouchers', 'bank', 'sales-invoices', 'customers', 'stock', 'vendors', 'journal', 'ledger', 'fixed-assets', 'vat'],
-  sign: ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings'],
+  sign: ['sign/envelopes', 'sign/verify'],
   ai: ['agents', 'ai-usage', 'ai-connections'],
 };
 
@@ -180,6 +180,7 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'vat', tabs: [{ path: 'vat', label: 'vat' }, { path: 'portal-invoices', label: 'portalList' }] },
   { menu: 'hr/payroll', tabs: [{ path: 'hr/payroll', label: 'payroll' }, { path: 'hr/bank-templates', label: 'bankTemplates' }] },
   { menu: 'ads', tabs: [{ path: 'ads', label: 'adsFigures' }, { path: 'ads/campaigns', label: 'adsCampaigns' }] },
+  { menu: 'sign/envelopes', tabs: [{ path: 'sign/envelopes', label: 'signEnvelopes' }, { path: 'sign/templates', label: 'signTemplates' }] },
 ];
 
 // The tab group a screen is a tab of: the path after /o/<slug>/, exactly (a screen under a tab, a post or an invoice, is not one).
@@ -231,9 +232,12 @@ export function isHeadedGroup(id: AppGroupId): id is HeadedGroupId {
 
 // Words that find a menu item in Ctrl K without being shown (#3588): what an owner types for the thing, not the screen's name. Folded like the label, so
 // "hoa don" finds Chứng từ (the screen that holds the purchase invoices) and "invoice" finds it in English. A label not listed has none.
-export const NAV_KEYWORDS: Partial<Record<NavLabel, string>> = {
+export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   documents: 'hoa don hóa đơn mua vao invoice bill',
   tax: 'thue vat gtgt tax to khai',
+  signTemplates: 'mau tai lieu mau hop dong template templates esign',
+  signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',
+  signSettings: 'chu ky so con dau ca vietqr api key stamp signature certificate esign',
 };
 
 // Every screen of the menus, apps first, for the command palette (Ctrl K searches all of them, whatever the app): the overview, the apps' items, the bell, Settings, and the tabs and inner

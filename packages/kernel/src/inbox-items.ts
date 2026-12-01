@@ -184,12 +184,11 @@ const MAX_ORIGINAL_HINTS = 3;
 // The most original-needed items the Inbox lists; the total counts them all.
 export const ORIGINAL_ITEMS_MAX = 50;
 
-// Tables written by kernel.inbound.receive (#2319), including ludy_kernel.file through its undeclared nested
-// kernel.file.ingest run (ctx.activity, ctx.emit and audit rows are set aside by the runtime). Declared here because
-// inbox-items.ts is on the manifest importers list while commands.ts stays off it.
-export const INBOUND_RECEIVE_WRITES = Object.freeze([
-  tableWrite(kernelManifest.tables, 'ludy_kernel', 'inbound_message', ['org_id', 'message_id', 'from_address', 'subject', 'body_text', 'attachment_count']),
-  tableWrite(kernelManifest.tables, 'ludy_kernel', 'org_usage', ['org_id', 'metric', 'amount']),
+// Tables written by kernel.file.ingest (#5411, #2319): ludy_kernel.file (including file_original_restore on duplicate
+// re-ingest) and ludy_kernel.extraction through readAgainIn -> kernel.file.reextract (which declares no writes, so
+// Runtime counts its extraction writes in its caller's scope; ctx.activity, ctx.emit and audit rows are set aside by
+// the runtime). Declared here because inbox-items.ts is on the manifest importers list while commands.ts stays off it.
+export const FILE_INGEST_WRITES = Object.freeze([
   tableWrite(kernelManifest.tables, 'ludy_kernel', 'file', [
     'org_id',
     'sha256',
@@ -207,6 +206,27 @@ export const INBOUND_RECEIVE_WRITES = Object.freeze([
     'upload_entity_id',
     'original_deleted_at',
   ]),
+  tableWrite(kernelManifest.tables, 'ludy_kernel', 'extraction', [
+    'org_id',
+    'file_id',
+    'legal_entity_id',
+    'method',
+    'status',
+    'result',
+    'checks',
+    'error',
+    'requested_by',
+    'completed_at',
+  ]),
+]);
+
+// Tables written by kernel.inbound.receive (#2319). Nested kernel.file.ingest now declares its own FILE_INGEST_WRITES,
+// so Runtime sets kernel.file.ingest's writes (file and extraction) aside automatically (alongside ctx.activity,
+// ctx.emit and audit rows). Declared here because inbox-items.ts is on the manifest importers list while commands.ts
+// stays off it.
+export const INBOUND_RECEIVE_WRITES = Object.freeze([
+  tableWrite(kernelManifest.tables, 'ludy_kernel', 'inbound_message', ['org_id', 'message_id', 'from_address', 'subject', 'body_text', 'attachment_count']),
+  tableWrite(kernelManifest.tables, 'ludy_kernel', 'org_usage', ['org_id', 'metric', 'amount']),
   tableWrite(kernelManifest.tables, 'ludy_kernel', 'inbox_item', ['org_id', 'kind', 'dedupe_key', 'detail', 'raised_at']),
 ]);
 
@@ -330,7 +350,6 @@ export const originalsList = defineQuery({
     if ((await offAppsOf(ctx.trx, ctx.orgId)).includes('finance')) return { items: [], total: 0 };
     const open = ctx.trx.selectFrom('ludy_kernel.inbox_item').where('org_id', '=', ctx.orgId).where('kind', '=', ORIGINAL_NEEDED_KIND).where('dismissed_at', 'is', null);
     const rows = await open.select(['id', 'detail', 'raised_at']).orderBy('raised_at', 'desc').orderBy('id', 'desc').limit(ORIGINAL_ITEMS_MAX).execute();
-    const { total } = await open.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
     const items: OriginalNeededItem[] = [];
     for (const row of rows) {
       const parsed = zOriginalHint.safeParse(row.detail);
@@ -341,7 +360,12 @@ export const originalsList = defineQuery({
       if (!hint) continue;
       items.push({ id: row.id, ...hint, raisedAt: row.raised_at.toISOString() });
     }
-    return { items, total: Number(total) };
+    // Below ORIGINAL_ITEMS_MAX every open row is already in hand so items.length is exact; at the cap, subtract rows
+    // dropped from the fetched window so hidden untrusted or invalid rows never inflate total (#2319).
+    if (rows.length < ORIGINAL_ITEMS_MAX) return { items, total: items.length };
+    const { total } = await open.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
+    const dropped = rows.length - items.length;
+    return { items, total: Math.max(items.length, Number(total) - dropped) };
   },
 });
 
