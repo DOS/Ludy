@@ -229,6 +229,8 @@ export const AI_FEATURES = {
   'sign.packet_consistency': 'sign',
   // Vy (the general manager) pre-filling {{var_key}} placeholders on a native .docx eSign template from selected CRM contact/sales-order/notes context (#5436): zero tools, tainted values neutralized against {{}}/signing-tag injection, and 100% deterministic CRM mapping fallback when AI is off.
   'sign.template_prefill': 'sign',
+  // Vy (the general manager) suggesting tainted title, dates, and clauses for a follow-up contract (renewal, addendum, or termination) from bounded parent metadata and confirmed obligations (#5662): zero tools, <<< >>> fenced data, 100% deterministic offline PDF templates when AI is off.
+  'sign.addendum_draft': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

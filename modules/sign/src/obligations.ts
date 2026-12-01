@@ -44,7 +44,10 @@ import {
   canAccessEnvelopeRow,
   isHrPrivilegedRole,
 } from './hr-visibility.ts';
-import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
+import {
+  assertCanAccessMeetingMinutesEnvelopeRow,
+  canAccessMeetingMinutesEnvelopeRow,
+} from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { resolvePrimaryEnvelopeDocMap, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
 
@@ -417,13 +420,20 @@ export interface ObligationDbRow {
   status: SignObligationStatus;
   confirmed_by: string | null;
   confirmed_at: Date | string | null;
+  superseded_by_envelope_id?: string | null;
+  superseded_at?: Date | string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
 
-export function toObligationRecord(row: ObligationDbRow): SignEnvelopeObligationRecordContract {
+export function toObligationRecord(
+  row: ObligationDbRow,
+  supersededByTitle: string | null = null,
+): SignEnvelopeObligationRecordContract {
   const rawCurrency = typeof row.currency === 'string' ? row.currency.trim().toUpperCase() : '';
+  const visibleSupersededId =
+    row.superseded_by_envelope_id && supersededByTitle !== null ? row.superseded_by_envelope_id : null;
   return {
     id: row.id,
     orgId: row.org_id,
@@ -444,10 +454,34 @@ export function toObligationRecord(row: ObligationDbRow): SignEnvelopeObligation
     promptVersion: row.prompt_version ? cleanLine(row.prompt_version, 32) : null,
     confirmedBy: row.confirmed_by ?? null,
     confirmedAt: isoOrNull(row.confirmed_at),
+    supersededByEnvelopeId: visibleSupersededId,
+    supersededByTitle: visibleSupersededId ? supersededByTitle : null,
+    supersededAt: isoOrNull(row.superseded_at),
     createdBy: row.created_by ?? null,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
+}
+
+async function loadVisibleSupersedingTitle(
+  ctx: Pick<QueryContext | CommandContext, 'trx' | 'orgId' | 'actor' | 'role'>,
+  supersededByEnvelopeId: string | null | undefined,
+): Promise<string | null> {
+  if (!supersededByEnvelopeId) return null;
+  const supEnv = await ctx.trx
+    .selectFrom('ludy_sign.envelope')
+    .select(['id', 'title', 'status', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', supersededByEnvelopeId)
+    .executeTakeFirst();
+  if (
+    supEnv &&
+    canAccessEnvelopeRow(ctx, supEnv) &&
+    (await canAccessMeetingMinutesEnvelopeRow(ctx, supEnv))
+  ) {
+    return cleanLine(supEnv.title, 300);
+  }
+  return null;
 }
 
 async function isSignAiStoppedOnTrx(
@@ -760,7 +794,8 @@ export const obligationPropose = defineCommand({
       obligationStatus: saved.status,
       itemCount: sanitized.obligations.length,
     });
-    return toObligationRecord(saved);
+    const supersededByTitle = await loadVisibleSupersedingTitle(ctx, saved.superseded_by_envelope_id);
+    return toObligationRecord(saved, supersededByTitle);
   },
 });
 
@@ -925,7 +960,8 @@ export const obligationUpsert = defineCommand({
       hasContractValue: contractValue !== null,
       currency,
     });
-    return toObligationRecord(saved);
+    const supersededByTitle = await loadVisibleSupersedingTitle(ctx, saved.superseded_by_envelope_id);
+    return toObligationRecord(saved, supersededByTitle);
   },
 });
 
@@ -980,10 +1016,13 @@ export const obligationDismissProposal = defineCommand({
       envelopeId: env.id,
       obligationStatus: nextStatus,
     });
+    const supersededByTitle = updated
+      ? await loadVisibleSupersedingTitle(ctx, updated.superseded_by_envelope_id)
+      : null;
     return {
       envelopeId: env.id,
       dismissed: true,
-      obligation: updated ? toObligationRecord(updated) : null,
+      obligation: updated ? toObligationRecord(updated, supersededByTitle) : null,
     };
   },
 });
@@ -1059,7 +1098,8 @@ export const obligationCompleteItem = defineCommand({
       itemId: input.itemId,
       completed: input.completed,
     });
-    return toObligationRecord(updated);
+    const supersededByTitle = await loadVisibleSupersedingTitle(ctx, updated.superseded_by_envelope_id);
+    return toObligationRecord(updated, supersededByTitle);
   },
 });
 
@@ -1088,8 +1128,12 @@ export const obligationGet = defineQuery({
       .where('envelope_id', '=', env.id)
       .executeTakeFirst();
 
+    const supersededByTitle = row
+      ? await loadVisibleSupersedingTitle(ctx, row.superseded_by_envelope_id)
+      : null;
+
     return {
-      obligation: row ? toObligationRecord(row) : null,
+      obligation: row ? toObligationRecord(row, supersededByTitle) : null,
       canEdit: ctx.role === 'owner' || ctx.role === 'admin' || ctx.role === 'member',
     };
   },
@@ -1263,6 +1307,7 @@ export const obligationRenewalsList = defineQuery({
       ])
       .where('o.org_id', '=', ctx.orgId)
       .where('o.status', '=', 'confirmed')
+      .where('o.superseded_by_envelope_id', 'is', null)
       .where('e.status', '=', 'completed');
 
     if (!isHrPrivilegedRole(ctx.role)) {
@@ -1576,6 +1621,7 @@ export const signObligationsToday = defineQuery({
       ])
       .where('o.org_id', '=', ctx.orgId)
       .where('o.status', '=', 'confirmed')
+      .where('o.superseded_by_envelope_id', 'is', null)
       .where('e.status', '=', 'completed')
       .where((eb) =>
         eb.or([
