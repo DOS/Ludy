@@ -311,12 +311,11 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
     let meteredCalls = 0;
     let promptSawEmployeeName = false;
     const fakeMeter: AiMeter = {
-      admit: async () => ({
-        finish: async () => {
-          meteredCalls += 1;
-        },
-        abort: async () => undefined,
-      }),
+      admit: async () => undefined,
+      record: async () => {
+        meteredCalls += 1;
+      },
+      release: async () => undefined,
     };
     const aiCoworker = hrReceiptOcrAi(
       {
