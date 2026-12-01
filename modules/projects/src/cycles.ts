@@ -1133,7 +1133,7 @@ export function assertTaskLeaseFree(
   }
 }
 
-async function assertProjectTaskMutable(
+export async function assertProjectTaskMutable(
   trx: Trx,
   orgId: string,
   projectId: string,

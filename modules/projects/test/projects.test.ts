@@ -18,6 +18,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'github_webhook_hook',
       'github_webhook_notice',
       'github_webhook_pending',
+      'member_capacity',
       'project',
       'project_column',
       'project_cycle',
@@ -100,8 +101,9 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 72 commands and 41 queries with consistent module prefix', () => {
+  it('exports all 75 commands and 42 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
+      'projects.capacity.upsert',
       'projects.column.create',
       'projects.column.delete',
       'projects.column.init_defaults',
@@ -158,6 +160,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.task.reorder',
       'projects.task.set_cycle',
       'projects.task.set_dates',
+      'projects.task.set_estimate',
       'projects.task.set_points',
       'projects.tasks_from_note.confirm',
       'projects.tasks_from_note.start',
@@ -178,6 +181,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.snooze',
       'projects.weekly_status.send_mail',
       'projects.weekly_status.share_note',
+      'projects.workload.rebalance',
     ]);
     expect(projectsQueries.map((q) => q.name).sort()).toEqual([
       'projects.board',
@@ -224,6 +228,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.weekly_status_source',
+      'projects.workload.summary',
     ]);
     for (const command of projectsCommands) {
       if (
@@ -254,6 +259,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.installation_sync' ||
         command.name === 'projects.github.apply_inbound_event' ||
+        command.name === 'projects.workload.rebalance' ||
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
         command.name.startsWith('projects.weekly_status.')
