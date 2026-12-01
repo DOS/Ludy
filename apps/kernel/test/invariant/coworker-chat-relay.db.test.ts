@@ -202,7 +202,7 @@ suite('coworker chat relay security invariants (#5682)', () => {
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const appDbUrlObj = new URL(adminUrl);
-    appDbUrlObj.username = dbIds.roleName('app');
+    appDbUrlObj.username = dbIds.roleName('ludy_app');
     appDbUrlObj.password = 'test-app-pw';
     appUrl = appDbUrlObj.toString();
 
