@@ -57,6 +57,7 @@ describe('account metadata & safe URL derivation', () => {
     expect(buildAccountWebUrl('javascript:alert(1)', 'acme-co', 'personal-data')).toBeNull();
     expect(buildAccountWebUrl('data:text/plain,hi', 'acme-co', 'personal-data')).toBeNull();
     expect(buildAccountWebUrl(SERVER, '../other', 'personal-data', policy)).toBeNull();
+    expect(buildAccountWebUrl(SERVER, '', 'personal-data', policy)).toBeNull();
   });
 
   it('resolves legal links strictly on https://ludy.vn', () => {

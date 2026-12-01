@@ -66,11 +66,13 @@ export function buildAccountWebUrl(
   if (!origin) return null;
   if (policy && !serverAllowed(policy, origin)) return null;
 
-  const url = isValidOrgSlug(orgSlug)
-    ? buildWebUrl(origin, orgSlug, ACCOUNT_TARGET_PATH[target], policy)
-    : target === 'org-offboarding'
-      ? null
-      : buildWebUrl(origin, null, '/', policy);
+  let url: string | null;
+  if (orgSlug === null) {
+    url = target === 'org-offboarding' ? null : buildWebUrl(origin, null, '/', policy);
+  } else {
+    if (!isValidOrgSlug(orgSlug)) return null;
+    url = buildWebUrl(origin, orgSlug, ACCOUNT_TARGET_PATH[target], policy);
+  }
 
   if (!url) return null;
   return isSafeExternalWebUrl(url, origin) ? url : null;
