@@ -143,8 +143,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.workplace_geofence',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #5460 Step 0 / #5461 Slice 1 (Projects Workload, ADR-0061): per-member weekly capacity overrides (apply_tenant_rls, user/system-scoped SELECT, RBAC writes, briefing_sealed_closed).
-  'ludy_projects.member_capacity',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a

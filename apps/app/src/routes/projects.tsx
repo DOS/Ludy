@@ -42,6 +42,7 @@ import { ProjectTasksFromSourceDialog } from '../components/project-tasks-from-s
 import { ProjectTemplateDialog } from '../components/project-template-dialog.tsx';
 import { ProjectTimeTab } from '../components/project-time-panel.tsx';
 import { ProjectWeeklyStatus } from '../components/project-weekly-status.tsx';
+import { ProjectWorkloadPanel } from '../components/project-workload-panel.tsx';
 import {
   AttachTaskDialog,
   CreateProjectDialog,
@@ -179,10 +180,10 @@ export function ProjectsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const t = useTranslations('projects');
-  const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'triage' | 'roadmap'>(() => {
+  const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'workload' | 'triage' | 'roadmap'>(() => {
     if (typeof window === 'undefined') return 'projects';
     const tab = new URLSearchParams(window.location.search).get('tab');
-    return tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
+    return tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [search, setSearch] = useState('');
@@ -224,12 +225,15 @@ export function ProjectsPage() {
 
       <Tabs
         value={workspaceTab}
-        onValueChange={(next) => setWorkspaceTab(next as 'projects' | 'triage' | 'roadmap')}
+        onValueChange={(next) => setWorkspaceTab(next as 'projects' | 'workload' | 'triage' | 'roadmap')}
         data-testid="projects-workspace-tabs"
       >
         <TabsList aria-label={t('workspaceTabs.label')}>
           <TabsTrigger value="projects" className="min-h-11">
             {t('workspaceTabs.projects')}
+          </TabsTrigger>
+          <TabsTrigger value="workload" className="min-h-11" data-testid="projects-workload-tab">
+            {t('workspaceTabs.workload')}
           </TabsTrigger>
           <TabsTrigger value="triage" className="min-h-11 gap-1.5" data-testid="projects-triage-tab">
             <span>{t('workspaceTabs.triage')}</span>
@@ -245,7 +249,9 @@ export function ProjectsPage() {
         </TabsList>
       </Tabs>
 
-      {workspaceTab === 'triage' ? (
+      {workspaceTab === 'workload' ? (
+        <ProjectWorkloadPanel orgSlug={slug} />
+      ) : workspaceTab === 'triage' ? (
         <ProjectTriagePanel orgSlug={slug} />
       ) : workspaceTab === 'roadmap' ? (
         <ProjectRoadmapPanel orgSlug={slug} />

@@ -5936,6 +5936,10 @@ export function createRpcHandler(
       completeCycle: os.projects.completeCycle.handler(projectsCommand('projects.cycle.complete')),
       setTaskCycle: os.projects.setTaskCycle.handler(projectsCommand('projects.task.set_cycle')),
       setTaskPoints: os.projects.setTaskPoints.handler(projectsCommand('projects.task.set_points')),
+      setTaskEstimate: os.projects.setTaskEstimate.handler(projectsCommand('projects.task.set_estimate')),
+      workloadSummary: os.projects.workloadSummary.handler(projectsQuery('projects.workload.summary')),
+      upsertCapacity: os.projects.upsertCapacity.handler(projectsCommand('projects.capacity.upsert')),
+      rebalanceTask: os.projects.rebalanceTask.handler(projectsCommand('projects.workload.rebalance')),
       roadmap: {
         boards: os.projects.roadmap.boards.handler(projectsQuery('projects.roadmap.boards')),
         boardDetail: os.projects.roadmap.boardDetail.handler(projectsQuery('projects.roadmap.board.get')),
