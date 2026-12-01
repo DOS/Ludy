@@ -134,6 +134,7 @@ export interface CoworkerChatState {
 }
 
 export type CoworkerChatStatus =
+  | 'loading'
   | 'ready'
   | 'noPermission'
   | 'aiOff'
@@ -682,15 +683,15 @@ export function resolveCoworkerChatStatus(input: {
   if (input.errorCode === 'EXTERNAL_AGENT_NOT_CONFIGURED' || input.relayEnabled === false) return 'unconfigured';
   if (input.aiMeter && !input.aiMeter.aiOn) return 'aiOff';
   if (input.aiMeter?.state === 'stop') return 'budgetStop';
+  if (input.errorCode === 'COWORKER_NOT_ACTIVE') return 'coworkerInactive';
+  if (input.relayEnabled === undefined) return 'loading';
   if (
-    input.relayEnabled === true &&
-    (input.selectedEntitlement === undefined ||
-      input.selectedEntitlement.status !== 'active' ||
-      !input.selectedEntitlement.externalAgentId ||
-      !input.selectedEntitlement.externalGrantId)
+    input.selectedEntitlement === undefined ||
+    input.selectedEntitlement.status !== 'active' ||
+    !input.selectedEntitlement.externalAgentId ||
+    !input.selectedEntitlement.externalGrantId
   ) {
     return 'coworkerInactive';
   }
-  if (input.errorCode === 'COWORKER_NOT_ACTIVE') return 'coworkerInactive';
   return 'ready';
 }

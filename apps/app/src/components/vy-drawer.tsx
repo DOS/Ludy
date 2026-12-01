@@ -100,6 +100,7 @@ export function VyDrawerBody({
       )}
       {orgId ? (
         <CoworkerChatPanel
+          key={orgId}
           orgId={orgId}
           slug={slug}
           open={open}

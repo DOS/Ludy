@@ -46,6 +46,7 @@ import {
   type CoworkerThreadView,
 } from '../lib/coworker-chat.ts';
 import { ApiError } from '../lib/errors.ts';
+import { isKernelErrorCode } from '../lib/kernel-errors.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
@@ -109,10 +110,13 @@ export function CoworkerChatPanel({
   const [chatState, setChatState] = useState<CoworkerChatState>(createInitialChatState);
   const [isStreaming, setIsStreaming] = useState(false);
   const [turnErrorCode, setTurnErrorCode] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
   const [interruptedNotice, setInterruptedNotice] = useState(false);
   const streamAbortRef = useRef<AbortController | null>(null);
   const hydratedThreadRef = useRef<string | null>(null);
+  const scopeVersionRef = useRef(0);
+  const activeScopeRef = useRef({ orgId, coworkerKey: selectedKey });
+  activeScopeRef.current = { orgId, coworkerKey: selectedKey };
 
   useEffect(() => {
     if (!initialPrompt) return;
@@ -121,11 +125,23 @@ export function CoworkerChatPanel({
 
   useEffect(() => {
     return () => {
+      scopeVersionRef.current += 1;
       streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
     };
   }, []);
 
   useEffect(() => {
+    if (!open) {
+      scopeVersionRef.current += 1;
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+      setIsStreaming(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
@@ -133,6 +149,7 @@ export function CoworkerChatPanel({
     setSelectedKey('gm');
     setActiveThreadId(null);
     setDraftNewThread(false);
+    setDraftText('');
     setChatState(createInitialChatState());
     setTurnErrorCode(null);
     setActionError(null);
@@ -222,19 +239,39 @@ export function CoworkerChatPanel({
   }, [activeThreadId, eventsQuery.isSuccess, eventsQuery.data, isStreaming]);
 
   useEffect(() => {
-    if (!open || status !== 'ready') return;
+    if (!open || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
     const timer = globalThis.setTimeout(() => {
       textareaRef.current?.focus({ preventScroll: true });
     }, 0);
     return () => globalThis.clearTimeout(timer);
-  }, [open, status, selectedKey, textareaRef]);
+  }, [open, status, coworkersQuery.data?.enabled, selectedKey, textareaRef]);
 
   const createThreadMutation = useMutation({
-    mutationFn: (title?: string | null) =>
-      createThread({ orgId, orgSlug: slug, coworkerKey: selectedKey, ...(title !== undefined ? { title } : {}) }),
-    onSuccess: ({ thread }) => {
+    mutationFn: (input: {
+      title?: string | null | undefined;
+      orgId: string;
+      coworkerKey: ChatCoworkerKey;
+      signal: AbortSignal;
+      scopeVersion: number;
+    }) =>
+      createThread({
+        orgId: input.orgId,
+        orgSlug: slug,
+        coworkerKey: input.coworkerKey,
+        signal: input.signal,
+        ...(input.title !== undefined ? { title: input.title } : {}),
+      }),
+    onSuccess: ({ thread }, variables) => {
+      if (
+        variables.signal.aborted ||
+        scopeVersionRef.current !== variables.scopeVersion ||
+        activeScopeRef.current.orgId !== variables.orgId ||
+        activeScopeRef.current.coworkerKey !== variables.coworkerKey
+      ) {
+        return;
+      }
       queryClient.setQueryData<{ threads: CoworkerThreadView[] }>(
-        ['coworker-chat', 'threads', orgId, selectedKey],
+        ['coworker-chat', 'threads', variables.orgId, variables.coworkerKey],
         (prev) => ({
           threads: [thread, ...(prev?.threads ?? []).filter((item) => item.id !== thread.id)],
         }),
@@ -247,12 +284,21 @@ export function CoworkerChatPanel({
       setTurnErrorCode(null);
       setInterruptedNotice(false);
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      if (
+        isAbortError(err) ||
+        variables.signal.aborted ||
+        scopeVersionRef.current !== variables.scopeVersion ||
+        activeScopeRef.current.orgId !== variables.orgId ||
+        activeScopeRef.current.coworkerKey !== variables.coworkerKey
+      ) {
+        return;
+      }
       const code = errorCodeOf(err);
       if (code && PROMOTABLE_STATUS_CODES.has(code)) {
         setTurnErrorCode(code);
       } else {
-        setActionError(errorMessage(err));
+        setActionError(err);
       }
     },
   });
@@ -271,6 +317,7 @@ export function CoworkerChatPanel({
   const handleSelectCoworker = (nextKey: string) => {
     const key = nextKey as ChatCoworkerKey;
     if (key === selectedKey) return;
+    scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
@@ -286,6 +333,7 @@ export function CoworkerChatPanel({
 
   const handleSelectThread = (threadId: string) => {
     if (threadId === activeThreadId && !draftNewThread) return;
+    scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
@@ -299,6 +347,7 @@ export function CoworkerChatPanel({
   };
 
   const handleStartNewThread = () => {
+    scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
@@ -315,6 +364,7 @@ export function CoworkerChatPanel({
   const handleInterrupt = async () => {
     const threadId = activeThreadId;
     const runId = chatState.activeRunId ?? undefined;
+    scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     setIsStreaming(false);
@@ -336,7 +386,7 @@ export function CoworkerChatPanel({
 
   const submitMessage = async () => {
     const trimmed = draftText.trim();
-    if (!trimmed || isStreaming || status !== 'ready') return;
+    if (!trimmed || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
     setDraftText('');
     setActionError(null);
     setTurnErrorCode(null);
@@ -345,11 +395,21 @@ export function CoworkerChatPanel({
 
     const controller = new AbortController();
     streamAbortRef.current = controller;
+    const submitScopeVersion = scopeVersionRef.current;
+    const submitOrgId = orgId;
+    const submitCoworkerKey = selectedKey;
 
     try {
       let threadId = activeThreadId;
       if (!threadId) {
-        const created = await createThreadMutation.mutateAsync(trimmed.slice(0, 80));
+        const created = await createThreadMutation.mutateAsync({
+          title: trimmed.slice(0, 80),
+          orgId: submitOrgId,
+          coworkerKey: submitCoworkerKey,
+          signal: controller.signal,
+          scopeVersion: submitScopeVersion,
+        });
+        if (controller.signal.aborted || scopeVersionRef.current !== submitScopeVersion) return;
         threadId = created.thread.id;
       }
 
@@ -370,34 +430,37 @@ export function CoworkerChatPanel({
       }));
 
       for await (const event of streamMessage({
-        orgId,
+        orgId: submitOrgId,
         orgSlug: slug,
-        coworkerKey: selectedKey,
+        coworkerKey: submitCoworkerKey,
         threadId,
         text: trimmed,
         signal: controller.signal,
       })) {
+        if (controller.signal.aborted || scopeVersionRef.current !== submitScopeVersion) break;
         setChatState((prev) => applyStreamEventToChatState(prev, event));
         if (event.type === 'session.error' && PROMOTABLE_STATUS_CODES.has(event.code)) {
           setTurnErrorCode(event.code);
         }
       }
 
-      void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'threads', orgId, selectedKey] });
+      if (!controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
+        void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'threads', submitOrgId, submitCoworkerKey] });
+      }
     } catch (err) {
-      if (!isAbortError(err)) {
+      if (!isAbortError(err) && !controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
         const code = errorCodeOf(err);
         if (code && PROMOTABLE_STATUS_CODES.has(code)) {
           setTurnErrorCode(code);
         } else {
-          setActionError(errorMessage(err));
+          setActionError(err);
         }
       }
     } finally {
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
+        setIsStreaming(false);
       }
-      setIsStreaming(false);
     }
   };
 
@@ -407,7 +470,7 @@ export function CoworkerChatPanel({
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void submitMessage();
     }
@@ -429,6 +492,7 @@ export function CoworkerChatPanel({
         return t('states.oauthRequired');
       case 'coworkerInactive':
         return t('states.coworkerInactive', { name: selectedName });
+      case 'loading':
       case 'ready':
         return null;
     }
@@ -494,7 +558,7 @@ export function CoworkerChatPanel({
             onClick={onClose}
             data-testid="coworker-chat-inbox-link"
             className={cn(
-              'inline-flex items-center gap-1 font-medium text-link underline underline-offset-4 hover:opacity-80',
+              'inline-flex items-center gap-1 font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
               PHONE_TARGET,
             )}
           >
@@ -524,8 +588,21 @@ export function CoworkerChatPanel({
         </ProposalSurface>
       ) : null}
 
+      {coworkersQuery.isError && !blockedMessage ? (
+        <div data-testid="coworker-chat-load-error">
+          <ErrorText>{errorMessage(coworkersQuery.error)}</ErrorText>
+        </div>
+      ) : null}
+
+      {status === 'loading' && !coworkersQuery.isError && canQueryCoworkers ? (
+        <div className="space-y-2" data-testid="coworker-chat-loading">
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      ) : null}
+
       {/* Thread controls and interactive chat area when ready */}
-      {status === 'ready' && (
+      {status === 'ready' && coworkersQuery.data?.enabled === true && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-subtle-foreground">{t('threadsLabel')}</span>
@@ -536,7 +613,7 @@ export function CoworkerChatPanel({
               onClick={handleStartNewThread}
               disabled={createThreadMutation.isPending}
               data-testid="coworker-chat-new-thread"
-              className={PHONE_TARGET}
+              className={cn('max-md:min-w-11', PHONE_TARGET)}
             >
               {t('newThread')}
             </Button>
@@ -558,18 +635,12 @@ export function CoworkerChatPanel({
                     aria-pressed={selected}
                     onClick={() => handleSelectThread(thread.id)}
                     data-testid={`coworker-thread-${thread.id}`}
-                    className={cn('max-w-full truncate', PHONE_TARGET)}
+                    className={cn('max-w-full truncate max-md:min-w-11', PHONE_TARGET)}
                   >
                     <span className="truncate">{label}</span>
                   </Button>
                 );
               })}
-            </div>
-          ) : null}
-
-          {coworkersQuery.isError && !blockedMessage ? (
-            <div data-testid="coworker-chat-load-error">
-              <ErrorText>{errorMessage(coworkersQuery.error)}</ErrorText>
             </div>
           ) : null}
 
@@ -630,10 +701,12 @@ export function CoworkerChatPanel({
                   <ProposalSurface proposed className="space-y-1.5 p-3" data-testid="coworker-chat-streaming">
                     <div className="flex items-center justify-between gap-2">
                       <Badge variant="proposal">{t('aiBadge', { name: selectedName })}</Badge>
-                      <span className="text-xs text-muted-foreground">{t('streamingLabel', { name: selectedName })}</span>
+                      {isStreaming && (
+                        <span className="text-xs text-muted-foreground">{t('streamingLabel', { name: selectedName })}</span>
+                      )}
                     </div>
                     <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-                      {chatState.streamingText || t('streamingLabel', { name: selectedName })}
+                      {chatState.streamingText || (isStreaming ? t('streamingLabel', { name: selectedName }) : '')}
                     </p>
                   </ProposalSurface>
                 )}
@@ -649,13 +722,17 @@ export function CoworkerChatPanel({
 
           {chatState.streamError && (
             <div data-testid="coworker-chat-stream-error">
-              <ErrorText>{chatState.streamError.message || t('errorFallback')}</ErrorText>
+              <ErrorText>
+                {isKernelErrorCode(chatState.streamError.code)
+                  ? errorMessage(new ApiError(chatState.streamError.code, 503, null))
+                  : t('errorFallback')}
+              </ErrorText>
             </div>
           )}
 
-          {actionError && (
+          {actionError !== null && (
             <div data-testid="coworker-chat-action-error">
-              <ErrorText>{actionError}</ErrorText>
+              <ErrorText>{errorMessage(actionError)}</ErrorText>
             </div>
           )}
 
@@ -685,7 +762,7 @@ export function CoworkerChatPanel({
                   onClick={() => void handleInterrupt()}
                   loading={interruptMutation.isPending}
                   data-testid="coworker-chat-interrupt"
-                  className={PHONE_TARGET}
+                  className={cn('max-md:min-w-11', PHONE_TARGET)}
                 >
                   {interruptMutation.isPending ? t('interrupting') : t('interrupt')}
                 </Button>
@@ -696,7 +773,7 @@ export function CoworkerChatPanel({
                   disabled={draftText.trim() === '' || createThreadMutation.isPending}
                   loading={createThreadMutation.isPending}
                   data-testid="coworker-chat-send"
-                  className={PHONE_TARGET}
+                  className={cn('max-md:min-w-11', PHONE_TARGET)}
                 >
                   {createThreadMutation.isPending ? t('sending') : t('send')}
                 </Button>
@@ -779,6 +856,7 @@ export function CoworkerChatDrawer({
         </SheetHeader>
         <SheetBody className="space-y-4">
           <CoworkerChatPanel
+            key={orgId}
             orgId={orgId}
             slug={slug}
             open={open}

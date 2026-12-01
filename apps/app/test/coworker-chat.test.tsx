@@ -80,7 +80,8 @@ vi.mock('@ludy/ui/components/sheet', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  const { ClientError } = await import('../src/lib/errors.ts');
+  const { ClientError, describeError } = await import('../src/lib/errors.ts');
+  const { activeLocale, translator } = await import('../src/i18n/runtime.ts');
   apiState.queryClient = new QC({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -106,7 +107,7 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     client: node([]),
     queryClient: apiState.queryClient,
-    errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    errorMessage: (error: unknown) => describeError(error, translator(), activeLocale()),
     ClientError,
   };
 });
@@ -476,10 +477,50 @@ describe('coworker-chat client & reducer (#5683)', () => {
         canUseVy: true,
         permissionsLoaded: true,
         aiMeter: METER_OK,
+        relayEnabled: undefined,
+        selectedEntitlement: undefined,
+      }),
+    ).toBe('loading');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OK,
         relayEnabled: true,
         selectedEntitlement: ACTIVE_ENTITLEMENTS[3],
       }),
     ).toBe('coworkerInactive');
+  });
+
+  it('handles split-chunk UTF-8 SSE frames and : keepalive comment lines in parseCoworkerSseStream', async () => {
+    const encoder = new TextEncoder();
+    const payload = encoder.encode(
+      ': keepalive\r\n' +
+        'event: agent.message_delta\r\n' +
+        'id: evt-1\r\n' +
+        'data: {"type":"agent.message_delta","sessionId":"s1","delta":"Xin chào Việt Nam"}\r\n\r\n' +
+        ': another keepalive\n' +
+        'event: session.status_idle\n' +
+        'data: {"type":"session.status_idle","sessionId":"s1"}',
+    );
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Split across arbitrary 7-byte chunks so UTF-8 codepoints and SSE lines span chunk boundaries.
+        for (let offset = 0; offset < payload.byteLength; offset += 7) {
+          controller.enqueue(payload.slice(offset, offset + 7));
+        }
+        controller.close();
+      },
+    });
+    const events = [];
+    for await (const evt of parseCoworkerSseStream(stream)) {
+      events.push(evt);
+    }
+    expect(events).toEqual([
+      { type: 'agent.message_delta', sessionId: 's1', delta: 'Xin chào Việt Nam', eventId: 'evt-1' },
+      { type: 'session.status_idle', sessionId: 's1' },
+    ]);
   });
 });
 
@@ -854,5 +895,257 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(html).toContain('data-testid="vy-drawer-ai-off"');
     expect(html).toContain('data-testid="vy-drawer-today-summary"');
     expect(html).toContain('href="/o/acme/inbox"');
+  });
+
+  it('shows calm loading skeleton before GET /coworkers resolves and never flashes composer when unconfigured', async () => {
+    let resolveCoworkers!: (res: Response) => void;
+    globalThis.fetch = (() =>
+      new Promise<Response>((resolve) => {
+        resolveCoworkers = resolve;
+      })) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-loading')), 'loading skeleton visible');
+    expect(findByTestId(container, 'coworker-chat-input')).toBeUndefined();
+
+    await act(async () => {
+      resolveCoworkers(new Response(JSON.stringify({ enabled: false, coworkers: [] }), { status: 200 }));
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-status')), 'unconfigured status shown');
+    expect(findByTestId(container, 'coworker-chat-status')!.attrs.get('data-status')).toBe('unconfigured');
+    expect(findByTestId(container, 'coworker-chat-input')).toBeUndefined();
+  });
+
+  it('maps session.error codes safely without rendering raw untrusted external text and clears streaming label', async () => {
+    let errorMode: 'known' | 'unknown' = 'known';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: THREAD_GM_ID,
+                coworkerKey: 'gm',
+                externalAgentId: 'ext-gm',
+                externalSessionId: 'sess-err',
+                title: 'Kiem tra loi',
+                archivedAt: null,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/events')) {
+        return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        if (errorMode === 'known') {
+          return sseResponse([
+            'event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"sess-err","delta":"Phan hoi do dang"}\n\n',
+            'event: session.error\ndata: {"type":"session.error","sessionId":"sess-err","code":"EXTERNAL_AGENT_TIMEOUT","message":"RAW_EXTERNAL_SECRET_STACK_TRACE"}\n\n',
+          ]);
+        }
+        return sseResponse([
+          'event: session.error\ndata: {"type":"session.error","sessionId":"sess-err","code":"VENDOR_INTERNAL_999","message":"RAW_VENDOR_LEAK"}\n\n',
+        ]);
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer ready');
+    const threadBtn = findByTestId(container, `coworker-thread-${THREAD_GM_ID}`)!;
+    const sendBtn = findByTestId(container, 'coworker-chat-send')!;
+    expect(threadBtn.className).toContain('max-md:min-w-11');
+    expect(sendBtn.className).toContain('max-md:min-w-11');
+
+    const textarea = findByTestId(container, 'coworker-chat-input')!;
+    const form = findByTestId(container, 'coworker-chat-form')!;
+    await act(async () => {
+      typeInput(textarea, 'Gui cau 1');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-stream-error')), 'known stream error shown');
+    const knownErrText = textContentOf(findByTestId(container, 'coworker-chat-stream-error')!);
+    expect(knownErrText).toBe(viMessages.kernelErrors.codes.EXTERNAL_AGENT_TIMEOUT);
+    expect(knownErrText).not.toContain('RAW_EXTERNAL_SECRET_STACK_TRACE');
+    expect(textContentOf(findByTestId(container, 'coworker-chat-streaming')!)).not.toContain('đang trả lời');
+
+    errorMode = 'unknown';
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Gui cau 2');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+
+    await waitUntil(
+      () => textContentOf(findByTestId(container, 'coworker-chat-stream-error')!) === viMessages.coworkerChat.errorFallback,
+      'unknown stream error falls back safely',
+    );
+    expect(textContentOf(findByTestId(container, 'coworker-chat-stream-error')!)).not.toContain('RAW_VENDOR_LEAK');
+  });
+
+  it('isolates org switches: aborts in-flight createThread/stream, clears draft & messages, and ignores stale completion', async () => {
+    const ORG_B_ID = '00000000-0000-7000-8000-000000000020';
+    let resolveOrgACreate!: (res: Response) => void;
+    let orgACreateSignal: AbortSignal | undefined;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 });
+      }
+      if (url.includes('/threads?') && method === 'GET') {
+        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+      }
+      if (url.includes(`/orgs/${ORG_ID}/coworkers/gm/threads`) && method === 'POST') {
+        orgACreateSignal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveOrgACreate = resolve;
+        });
+      }
+      return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    let setHostOrg!: (next: string) => void;
+    function Host() {
+      const [currentOrgId, setCurrentOrgId] = useState(ORG_ID);
+      setHostOrg = setCurrentOrgId;
+      return (
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={currentOrgId}
+              slug={currentOrgId === ORG_ID ? 'org-a' : 'org-b'}
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+            />
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    await act(async () => {
+      root.render(<Host />);
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'org A composer ready');
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Tin nhan mat cua Org A');
+    });
+    expect(findByTestId(container, 'coworker-chat-input')!.value).toBe('Tin nhan mat cua Org A');
+
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+
+    await waitUntil(() => Boolean(orgACreateSignal), 'org A createThread started');
+    expect(orgACreateSignal!.aborted).toBe(false);
+
+    // Put fresh text in draft before switching to verify draftText clears too.
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Ban nhap bi mat');
+    });
+
+    await act(async () => {
+      setHostOrg(ORG_B_ID);
+    });
+
+    await waitUntil(() => orgACreateSignal!.aborted, 'org A createThread signal aborted on org switch');
+    await waitUntil(
+      () => findByTestId(container, 'coworker-chat-input')?.value === '',
+      'draftText cleared on org switch',
+    );
+
+    // Late completion of Org A's createThread must be ignored completely in Org B.
+    await act(async () => {
+      resolveOrgACreate(
+        new Response(
+          JSON.stringify({
+            thread: {
+              id: THREAD_GM_ID,
+              coworkerKey: 'gm',
+              externalAgentId: 'ext-gm',
+              externalSessionId: 'sess-stale',
+              title: 'Stale Org A thread',
+              archivedAt: null,
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-01T00:00:00Z',
+            },
+          }),
+          { status: 201 },
+        ),
+      );
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-empty')), 'org B stays clean');
+    expect(findByTestId(container, `coworker-thread-${THREAD_GM_ID}`)).toBeUndefined();
+    expect(findByTestId(container, 'coworker-message-user')).toBeUndefined();
   });
 });
