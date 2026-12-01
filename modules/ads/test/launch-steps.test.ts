@@ -4,7 +4,7 @@
 // split for the platform. Nothing here touches a database or a platform.
 import { describe, expect, it } from 'vitest';
 import type { AdsCampaignPlan } from '@ludy/kernel-contract';
-import { RECONCILE_WAIT_SECONDS, STARTED_STALE_SECONDS, dayAfter, launchCallKey, launchSteps, nameTail, objectName, parseLaunchCallKey, slotOfName, stepAction, stepLevel, stepVariant, targetingNames, zoneKnown, zonedMidnight } from '../src/launch-steps.ts';
+import { RECONCILE_WAIT_SECONDS, SEND_DEADLINE_SECONDS, STARTED_STALE_SECONDS, dayAfter, launchCallKey, launchSteps, nameTail, objectName, parseLaunchCallKey, sendDeadlineOf, slotOfName, stepAction, stepLevel, stepVariant, targetingNames, zoneKnown, zonedMidnight } from '../src/launch-steps.ts';
 
 const TAG = 'ludy:0123456789';
 const LAUNCH = '0198f3c2-7b1e-7000-8000-0123456789ab';
@@ -136,6 +136,12 @@ describe('what a step does with the ledger row it finds', () => {
     expect(stepAction({ state: 'ambiguous', updatedAt: ago(0) }, now)).toBe('wait');
     expect(stepAction({ state: 'ambiguous', updatedAt: ago(RECONCILE_WAIT_SECONDS - 1) }, now)).toBe('wait');
     expect(stepAction({ state: 'ambiguous', updatedAt: ago(RECONCILE_WAIT_SECONDS) }, now)).toBe('reconcile');
+  });
+
+  it('sets a send deadline strictly inside the stale window so a stalled worker reconciles instead of racing a concurrent run', () => {
+    expect(SEND_DEADLINE_SECONDS).toBeGreaterThan(0);
+    expect(SEND_DEADLINE_SECONDS).toBeLessThan(STARTED_STALE_SECONDS);
+    expect(sendDeadlineOf(now)).toBe(new Date(now.getTime() + SEND_DEADLINE_SECONDS * 1000).toISOString());
   });
 });
 
