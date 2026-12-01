@@ -5,6 +5,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { shouldAutoLock } from './auth/auto-lock.ts';
 import { approvalsCache, captureController, contactsCache, conversationsCache, queryClient, session, stepUp } from './runtime.ts';
+import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
 import { usePalette } from './ui/theme.ts';
@@ -45,12 +46,14 @@ export default function App() {
       previousScope.current = activeScope;
     }
     if (state.status === 'signed-out') {
-      queryClient.clear();
-      void approvalsCache.clear();
-      void contactsCache.clear();
-      void conversationsCache.clear();
-      void captureController.clearAll();
-      clearDeploymentAiCache();
+      void wipeLocalMobileData({
+        clearQueryCache: () => queryClient.clear(),
+        clearApprovalsCache: () => approvalsCache.clear(),
+        clearContactsCache: () => contactsCache.clear(),
+        clearConversationsCache: () => conversationsCache.clear(),
+        clearCaptureQueue: () => captureController.clearAll(),
+        clearDeploymentAi: () => clearDeploymentAiCache(),
+      });
     }
   }, [state.status, activeScope]);
 
