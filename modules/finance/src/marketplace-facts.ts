@@ -6,15 +6,63 @@
 import { sql } from 'kysely';
 import { zMarketplaceBalanceInput, type MarketplaceFacts } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { defineQuery } from '@ludy/kernel-runtime';
+import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
+import { booksFromRows, entityBooksRows, type BooksRow } from './books.ts';
+import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadMarketplaceBalance } from './marketplace-balance.ts';
-import { halfReversedSettlements } from './marketplace-half-reversed.ts';
+import { MARKETPLACE_POSTING_MAPS } from './marketplace-posting-map.ts';
 import { postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
-import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
+import { offeredMonths } from './marketplace-settlement-vat.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
+import { reversedSource } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+
+async function separateReturnFor(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  date: string,
+  booksCache: Map<string, Promise<BooksRow[]>>,
+): Promise<boolean> {
+  let rows = booksCache.get(legalEntityId);
+  if (!rows) {
+    rows = entityBooksRows(ctx, legalEntityId);
+    booksCache.set(legalEntityId, rows);
+  }
+  const regime = booksFromRows(await rows, date.slice(0, 10)).regime;
+  const map = Object.hasOwn(MARKETPLACE_POSTING_MAPS, regime) ? MARKETPLACE_POSTING_MAPS[regime] : undefined;
+  return map ? map.salesReturn.code !== map.revenue.code : false;
+}
+
+async function settlementsHalfReversedCount(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string | undefined): Promise<number> {
+  const entity = legalEntityId === undefined ? sql`TRUE` : sql`s.legal_entity_id = ${legalEntityId}::uuid`;
+  const { rows } = await sql<{ n: string }>`
+    SELECT pg_catalog.count(*)::text AS n
+    FROM ludy_finance.channel_settlement s
+    WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND s.reversal_of IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.channel_settlement r
+        WHERE r.org_id = s.org_id AND r.legal_entity_id = s.legal_entity_id AND r.reversal_of = s.id
+      )
+      AND EXISTS (
+        SELECT 1 FROM ludy_finance.journal_voucher v
+        WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND v.settlement_month IS NOT NULL
+          AND ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_finance.journal_voucher v_live
+            WHERE v_live.org_id = v.org_id AND v_live.settlement_id = v.settlement_id
+              AND (v_live.settlement_month = v.settlement_month OR v_live.settlement_month IS NULL)
+              AND NOT ${reversedSource('v_live', JOURNAL_VOUCHER_SOURCE)}
+          )
+      )
+      AND EXISTS (
+        SELECT 1 FROM ludy_finance.journal_voucher v2
+        WHERE v2.org_id = s.org_id AND v2.settlement_id = s.id
+          AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)}
+      )`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
 
 export const marketplaceFacts = defineQuery({
   name: 'finance.marketplace.facts',
@@ -40,19 +88,20 @@ export const marketplaceFacts = defineQuery({
     let toPost = 0;
     let toMatch = 0;
     const vatMemo = new Map<string, SettlementVatRate | null>();
+    const booksCache = new Map<string, Promise<BooksRow[]>>();
     for (const s of standing) {
       const m = months.get(s.id) ?? { months: [], waiting: 0 };
       const p = postings.get(s.id) ?? [];
       const hasLivePosting = p.some((x) => !x.reversed);
       // A settlement with no live voucher waits to be posted when a month has something to post (known with the VAT rates: #4303 S3b) or its sales wait for a delivery day.
-      const offered = !hasLivePosting && m.waiting === 0 ? await offeredMonths(ctx, s.legal_entity_id, m.months, await separateReturnOn(ctx, s.legal_entity_id, s.period_end), vatMemo) : { months: m.months };
+      const offered = !hasLivePosting && m.waiting === 0 ? await offeredMonths(ctx, s.legal_entity_id, m.months, await separateReturnFor(ctx, s.legal_entity_id, s.period_end, booksCache), vatMemo) : { months: m.months };
       if (!hasLivePosting && (offered.months.length > 0 || m.waiting > 0)) toPost += 1;
       if (settlementPosted(p)) toMatch += 1;
     }
     return {
       settlementsToPost: toPost,
       payoutsToMatch: toMatch,
-      settlementsHalfReversed: (await halfReversedSettlements(ctx, input.legalEntityId)).length,
+      settlementsHalfReversed: await settlementsHalfReversedCount(ctx, input.legalEntityId),
       awaitingPayout: toMoney(sum(balance.rows.map((r) => money(r.awaitingPayout)).filter((v) => v.gt(0)))),
       feesAwaitingInvoice: toMoney(sum(balance.rows.map((r) => money(r.feesAwaitingInvoice)).filter((v) => v.gt(0)))),
     };
