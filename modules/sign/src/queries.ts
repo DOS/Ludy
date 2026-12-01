@@ -1345,11 +1345,11 @@ export const envelopeLineage = defineQuery({
 
     const ancestors = ancestorsReversed.reverse();
     const descendants: SignEnvelopeLineageNode[] = [];
-    let frontier: Array<{ id: string; depth: number }> = [{ id: root.id, depth: 0 }];
+    const depthById = new Map<string, number>([[root.id, 0]]);
+    let frontier: string[] = [root.id];
 
     while (frontier.length > 0 && descendants.length < LINEAGE_MAX_DESCENDANTS) {
-      const frontierIds = frontier.map((item) => item.id);
-      const depthById = new Map(frontier.map((item) => [item.id, item.depth]));
+      const frontierIds = frontier;
       const remaining = LINEAGE_MAX_DESCENDANTS - descendants.length;
 
       let cq = ctx.trx
@@ -1376,14 +1376,15 @@ export const envelopeLineage = defineQuery({
         .limit(remaining)
         .execute();
 
-      const nextFrontier: Array<{ id: string; depth: number }> = [];
+      const nextFrontier: string[] = [];
       for (const child of childRows) {
         if (descendants.length >= LINEAGE_MAX_DESCENDANTS) break;
         if (visited.has(child.id)) continue;
         visited.add(child.id);
         const childDepth = (depthById.get(child.parent_envelope_id ?? '') ?? 0) + 1;
+        depthById.set(child.id, childDepth);
         descendants.push(toLineageNode(child, childDepth));
-        nextFrontier.push({ id: child.id, depth: childDepth });
+        nextFrontier.push(child.id);
       }
       frontier = nextFrontier;
     }

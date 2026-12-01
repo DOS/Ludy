@@ -23919,6 +23919,7 @@ export const en = {
       viewerReadOnly: 'Only workspace members can edit or confirm contract terms and obligations.',
       emptyViewer: 'No confirmed contract terms or obligations have been saved for this envelope yet.',
       supersededBanner: 'Renewal alerts for this contract were automatically cleared after signing {title}.',
+      supersededUnnamed: 'a superseding contract',
       supersededOpenLink: 'Open superseding envelope',
       citationField: {
         counterpartyName: 'Counterparty',

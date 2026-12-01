@@ -244,6 +244,31 @@ describe('eSign Slice 7b-1 UI components and bilingual copy (#5662)', () => {
     expect(oblHtml).toContain('data-testid="sign-obligation-superseded-banner"');
     expect(oblHtml).toContain(`/o/acme/sign/envelopes/${childId}`);
     expect(oblHtml).toContain('data-testid="sign-obligation-followup-btn"');
+
+    // Restricted/redacted superseder hides broken 404 link and UUID while keeping notice visible
+    const qcRedacted = new QueryClient();
+    qcRedacted.setQueryData(['sign', 'obligation', routerState.id], {
+      obligation: {
+        ...obligation,
+        supersededByEnvelopeId: null,
+        supersededByTitle: null,
+      },
+      canEdit: true,
+    });
+    const redactedHtml = renderLocale(
+      'vi',
+      <EnvelopeObligationsCard
+        slug="acme"
+        envelopeId={routerState.id}
+        sourceFileId="01900000-0000-7000-8000-0000000000cc"
+        pdfBytes={null}
+        onJumpToPage={vi.fn()}
+      />,
+      qcRedacted,
+    );
+    expect(redactedHtml).toContain('data-testid="sign-obligation-superseded-banner"');
+    expect(redactedHtml).toContain('hợp đồng thay thế');
+    expect(redactedHtml).not.toContain('data-testid="sign-obligation-superseded-link"');
   });
 
   it('keeps SignEnvelopesPage rendering cleanly with renewal items', () => {

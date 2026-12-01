@@ -432,6 +432,8 @@ export function toObligationRecord(
   supersededByTitle: string | null = null,
 ): SignEnvelopeObligationRecordContract {
   const rawCurrency = typeof row.currency === 'string' ? row.currency.trim().toUpperCase() : '';
+  const visibleSupersededId =
+    row.superseded_by_envelope_id && supersededByTitle !== null ? row.superseded_by_envelope_id : null;
   return {
     id: row.id,
     orgId: row.org_id,
@@ -452,8 +454,8 @@ export function toObligationRecord(
     promptVersion: row.prompt_version ? cleanLine(row.prompt_version, 32) : null,
     confirmedBy: row.confirmed_by ?? null,
     confirmedAt: isoOrNull(row.confirmed_at),
-    supersededByEnvelopeId: row.superseded_by_envelope_id ?? null,
-    supersededByTitle: row.superseded_by_envelope_id ? supersededByTitle : null,
+    supersededByEnvelopeId: visibleSupersededId,
+    supersededByTitle: visibleSupersededId ? supersededByTitle : null,
     supersededAt: isoOrNull(row.superseded_at),
     createdBy: row.created_by ?? null,
     createdAt: new Date(row.created_at).toISOString(),

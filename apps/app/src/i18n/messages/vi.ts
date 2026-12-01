@@ -23919,6 +23919,7 @@ export const vi = {
       viewerReadOnly: 'Chỉ thành viên có quyền chỉnh sửa mới lưu hoặc xác nhận điều khoản và nghĩa vụ.',
       emptyViewer: 'Hồ sơ này chưa có điều khoản hoặc nghĩa vụ nào được xác nhận.',
       supersededBanner: 'Nhắc hạn của hợp đồng này đã tự động khép lại sau khi hoàn tất ký {title}.',
+      supersededUnnamed: 'hợp đồng thay thế',
       supersededOpenLink: 'Mở hồ sơ thay thế',
       citationField: {
         counterpartyName: 'Đối tác',

@@ -390,15 +390,15 @@ export function EnvelopeObligationsCard({
           </p>
         ) : null}
 
-        {record?.supersededByEnvelopeId ? (
+        {record && (record.supersededAt || record.supersededByEnvelopeId) ? (
           <Alert data-testid="sign-obligation-superseded-banner">
             <AlertDescription className="space-y-1 text-xs">
               <p>
                 {t('supersededBanner', {
-                  title: record.supersededByTitle ?? record.supersededByEnvelopeId,
+                  title: record.supersededByTitle ?? t('supersededUnnamed'),
                 })}
               </p>
-              {slug ? (
+              {slug && record.supersededByEnvelopeId && record.supersededByTitle ? (
                 <Link
                   to="/o/$slug/sign/envelopes/$id"
                   params={{ slug, id: record.supersededByEnvelopeId }}

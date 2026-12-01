@@ -115,6 +115,28 @@ function buildDefaultClauseForKind(
   }
 }
 
+function isClientOrDomainRenderError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { status?: unknown; code?: unknown; data?: { status?: unknown } };
+  const status =
+    typeof rec.status === 'number'
+      ? rec.status
+      : typeof rec.data?.status === 'number'
+        ? rec.data.status
+        : null;
+  if (status !== null) {
+    return status >= 400 && status < 500;
+  }
+  const code = typeof rec.code === 'string' ? rec.code : '';
+  if (!code) return false;
+  return (
+    code !== 'INTERNAL' &&
+    code !== 'INTERNAL_SERVER_ERROR' &&
+    code !== 'SERVICE_UNAVAILABLE' &&
+    !code.startsWith('HTTP_5')
+  );
+}
+
 export function FollowupEnvelopeDialog({
   parentEnvelopeId,
   parentTitle,
@@ -307,7 +329,10 @@ export function FollowupEnvelopeDialog({
           });
           pdfBytes = base64ToPdfBytes(rendered.pdfBase64);
           filename = rendered.filename;
-        } catch {
+        } catch (err) {
+          if (isClientOrDomainRenderError(err)) {
+            throw err;
+          }
           pdfBytes = buildOfflineFollowupContractPdfBytes({
             relationshipKind,
             parentTitle,
