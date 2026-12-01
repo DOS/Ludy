@@ -248,9 +248,9 @@ describe('HR Stage 8C recurring PIT-split allowances, KPI commissions & raise si
       employeeId: empId,
       name: 'Nguyễn Văn An',
       birthDate: '1992-05-10',
-      taxCode: '0123456789',
+      taxCode: '0100000000',
       insuranceNumber: null,
-      identityNumber: '079092000123',
+      identityNumber: null,
       startedOn: '2026-01-01',
       endedOn: null,
       finalizationAuthorizedYears: [2026],
@@ -281,7 +281,7 @@ describe('HR Stage 8C recurring PIT-split allowances, KPI commissions & raise si
       pit: '520000',
       breakdown,
     };
-    const employer = { name: 'Công ty TNHH Ludy', taxCode: '0109998887', address: 'TP.HCM' };
+    const employer = { name: 'Công ty TNHH Ludy', taxCode: '0100000000', address: 'TP.HCM' };
     const kk = buildQuarterly({ quarter: '2026-Q4', employer, persons: [person], lines: [line], approvedMonths: ['2026-11'] });
     const qtt = buildAnnual({ year: 2026, employer, persons: [person], lines: [line], approvedMonths: ['2026-11'] });
     const kkProgSheet = kk.sheets.find((s) => s.rows.some((r) => r.name === 'Nguyễn Văn An'));
