@@ -38,6 +38,12 @@ export const ADS_RESULTS_MAX_KEYS = 50;
 export const ADS_REQUEST_MIN_SECONDS = 60;
 // Days the sync runs of an account are kept (the daily sweep prunes older ones).
 export const ADS_SYNC_RUN_DAYS = 90;
+// Days settled ads object state-read rows (ads.state:<launch>:<ms>) are kept in external_call;
+// the newest settled row of each launch is always kept regardless of age (#3385, #3419).
+export const ADS_STATE_READ_RETENTION_DAYS = 30;
+// Default and maximum rows removed per ads.object.prune_state_reads command transaction (#3385).
+export const ADS_STATE_READ_PRUNE_BATCH = 1000;
+export const ADS_STATE_READ_PRUNE_MAX_BATCH = 5000;
 // How a sync fails, as the channel layer types an error.
 export const ADS_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
 export type AdsErrorKind = (typeof ADS_ERROR_KINDS)[number];
