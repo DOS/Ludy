@@ -156,7 +156,8 @@ interface WebhookEntry {
   changes?: WebhookChange[] | null;
   messaging?: MessagingItem[] | null;
   // Handover protocol standby events are received when Meta Business Suite / Page Inbox holds the primary thread receiver role.
-  // They are ignored here so Ludy never double-stores or answers while standing by (plan section 6.2).
+  // They are dropped at ingestion so Ludy never double-stores standby traffic; reply-time receiver-ownership gating awaits
+  // the Handover Protocol live check (docs/plan/conversations.md section 6.2).
   standby?: unknown;
 }
 
@@ -511,31 +512,32 @@ export class FacebookPageConversations implements ConversationAdapter {
         const commentId = input.threadId.slice('private:'.length);
         if (!COMMENT_TARGET_ID.test(commentId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_COMMENT_ID' };
         try {
-          const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
+          const answer = await this.graph.call<{ message_id?: unknown; id?: unknown; recipient_id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
             token,
             json: { recipient: { comment_id: commentId }, message: { text: input.text } },
           });
           const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
           if (!msgId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
-          return { kind: 'accepted', externalId: msgId.slice(0, MESSAGE_ID_MAX) };
+          const recipientId = idOf(answer.recipient_id);
+          return {
+            kind: 'accepted',
+            externalId: msgId.slice(0, MESSAGE_ID_MAX),
+            ...(recipientId && recipientId.length <= ID_MAX ? { recipientId } : {}),
+          };
         } catch (error) {
           return messengerCallError(error);
         }
       }
       if (!NUMERIC_ID.test(input.threadId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_RECIPIENT_ID' };
-      let useHumanAgent = false;
-      if (typeof input.lastInboundAt === 'string' && input.lastInboundAt) {
-        const inboundMs = Date.parse(input.lastInboundAt);
-        if (Number.isFinite(inboundMs)) {
-          const ageMs = Date.now() - inboundMs;
-          if (ageMs > HUMAN_AGENT_WINDOW_MS) {
-            return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
-          }
-          if (ageMs > STANDARD_WINDOW_MS) {
-            useHumanAgent = true;
-          }
-        }
+      const inboundMs = typeof input.lastInboundAt === 'string' && input.lastInboundAt ? Date.parse(input.lastInboundAt) : NaN;
+      if (!Number.isFinite(inboundMs)) {
+        return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
+      const ageMs = Date.now() - inboundMs;
+      if (ageMs > HUMAN_AGENT_WINDOW_MS) {
+        return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
+      }
+      const useHumanAgent = ageMs > STANDARD_WINDOW_MS;
       try {
         const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
           token,
@@ -584,7 +586,7 @@ export class FacebookPageConversations implements ConversationAdapter {
   }
 
   // Subscribes the Page to `feed`, `messages` and `message_echoes` webhook deliveries (`POST /{page-id}/subscribed_apps`). Falls back to
-  // `feed` alone if the Page token was granted comment scopes without `pages_messaging`. Idempotent.
+  // `feed` alone (or `messages,message_echoes` for Messenger-only grants) when the Page token holds only one of those scopes. Idempotent.
   async subscribe(input: { externalAccountId: string; secret: string; fields?: string }): Promise<{ ok: true } | { ok: false; error: ConversationErrorKind | 'unknown'; code?: string }> {
     const token = pageToken(input.secret);
     if (!token) return { ok: false, error: 'token_expired', code: 'NO_PAGE_TOKEN' };
@@ -599,22 +601,42 @@ export class FacebookPageConversations implements ConversationAdapter {
     } catch (error) {
       const res = graphPublishResult(error);
       if (!input.fields && res.kind === 'rejected' && res.error === 'permission') {
-        return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'feed' });
+        const feedOnly = await this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'feed' });
+        if (feedOnly.ok || feedOnly.error !== 'permission') return feedOnly;
+        return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'messages,message_echoes' });
       }
       if (res.kind === 'rejected') return { ok: false, error: res.error, ...(res.code ? { code: res.code } : {}) };
       return { ok: false, error: 'unknown', ...(res.kind === 'unknown' && res.code ? { code: res.code } : {}) };
     }
   }
 
-  // Reconciles the Page's comment threads (plan section 6.3): re-subscribes the Page to `feed` (idempotent), then reads the comments of
-  // the Page's recent posts (`GET /{post-id}/comments?filter=stream&order=reverse_chronological`) back to `input.since`.
+  // Reconciles the Page's comment threads (plan section 6.3): re-subscribes the Page (idempotent, also repairing Messenger-only Pages
+  // that lack `pages_read_user_content`), then reads the comments of the Page's recent posts back to `input.since` when comment scope is held.
   async history(input: ConversationHistoryInput): Promise<ConversationHistoryResult> {
     const token = pageToken(input.secret);
     if (!token) return { kind: 'failed', retry: false, code: 'NO_PAGE_TOKEN' };
     if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'failed', retry: false, code: 'BAD_PAGE_ID' };
-    const sub = await this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret });
+    const hasComments = !input.scopes || input.scopes.includes('pages_read_user_content');
+    const scopedFields = input.scopes
+      ? [
+          ...(input.scopes.includes('pages_read_user_content') ? ['feed'] : []),
+          ...(input.scopes.includes('pages_messaging') ? ['messages', 'message_echoes'] : []),
+        ].join(',')
+      : undefined;
+    const sub = await this.subscribe({
+      externalAccountId: input.externalAccountId,
+      secret: input.secret,
+      ...(scopedFields ? { fields: scopedFields } : {}),
+    });
     if (!sub.ok && sub.error === 'token_expired') {
       return { kind: 'failed', retry: false, ...(sub.code ? { code: sub.code } : {}) };
+    }
+    if (!hasComments) {
+      if (!sub.ok) {
+        const retry = sub.error === 'rate_limited' || sub.error === 'transient' || sub.error === 'unknown';
+        return { kind: 'failed', retry, ...(sub.code ? { code: sub.code } : {}) };
+      }
+      return { kind: 'ok', events: [], complete: true, oldest: null };
     }
     const maxPosts = Math.max(1, Math.min(input.maxChats, RECONCILE_POSTS_MAX));
     let postsAnswer: PublishedPostsAnswer;
@@ -757,31 +779,32 @@ export class InstagramConversations implements ConversationAdapter {
         const commentId = input.threadId.slice('private:'.length);
         if (!COMMENT_TARGET_ID.test(commentId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_COMMENT_ID' };
         try {
-          const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
+          const answer = await this.graph.call<{ message_id?: unknown; id?: unknown; recipient_id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
             token: s.accessToken,
             json: { recipient: { comment_id: commentId }, message: { text: input.text } },
           });
           const msgId = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : typeof answer.id === 'string' && answer.id ? answer.id : null;
           if (!msgId) return { kind: 'unknown', code: 'FB_NO_MESSAGE_ID' };
-          return { kind: 'accepted', externalId: msgId.slice(0, MESSAGE_ID_MAX) };
+          const recipientId = idOf(answer.recipient_id);
+          return {
+            kind: 'accepted',
+            externalId: msgId.slice(0, MESSAGE_ID_MAX),
+            ...(recipientId && recipientId.length <= ID_MAX ? { recipientId } : {}),
+          };
         } catch (error) {
           return messengerCallError(error);
         }
       }
       if (!NUMERIC_ID.test(input.threadId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_RECIPIENT_ID' };
-      let useHumanAgent = false;
-      if (typeof input.lastInboundAt === 'string' && input.lastInboundAt) {
-        const inboundMs = Date.parse(input.lastInboundAt);
-        if (Number.isFinite(inboundMs)) {
-          const ageMs = Date.now() - inboundMs;
-          if (ageMs > HUMAN_AGENT_WINDOW_MS) {
-            return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
-          }
-          if (ageMs > STANDARD_WINDOW_MS) {
-            useHumanAgent = true;
-          }
-        }
+      const inboundMs = typeof input.lastInboundAt === 'string' && input.lastInboundAt ? Date.parse(input.lastInboundAt) : NaN;
+      if (!Number.isFinite(inboundMs)) {
+        return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
+      const ageMs = Date.now() - inboundMs;
+      if (ageMs > HUMAN_AGENT_WINDOW_MS) {
+        return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
+      }
+      const useHumanAgent = ageMs > STANDARD_WINDOW_MS;
       try {
         const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
           token: s.accessToken,
@@ -847,24 +870,46 @@ export class InstagramConversations implements ConversationAdapter {
     } catch (error) {
       const res = graphPublishResult(error);
       if (!input.fields && res.kind === 'rejected' && res.error === 'permission') {
-        return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'feed' });
+        const feedOnly = await this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'feed' });
+        if (feedOnly.ok || feedOnly.error !== 'permission') return feedOnly;
+        return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'messages,message_echoes' });
       }
       if (res.kind === 'rejected') return { ok: false, error: res.error, ...(res.code ? { code: res.code } : {}) };
       return { ok: false, error: 'unknown', ...(res.kind === 'unknown' && res.code ? { code: res.code } : {}) };
     }
   }
 
-  // Reconciles the Instagram Business Account's recent media comments (plan section 6.4): re-subscribes the linked Page when present, then
-  // reads the comments and replies of recent media (`GET /{ig-id}/media` and `GET /{media-id}/comments`) back to `input.since`.
+  // Reconciles the Instagram Business Account's recent media comments (plan section 6.4): re-subscribes the linked Page when present
+  // (also repairing DM-only grants without `instagram_manage_comments`), then reads comments back to `input.since` when comment scope is held.
   async history(input: ConversationHistoryInput): Promise<ConversationHistoryResult> {
     const s = instagramSecret(input.secret);
     if (!s) return { kind: 'failed', retry: false, code: 'NO_PAGE_TOKEN' };
     if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'failed', retry: false, code: 'BAD_IG_ID' };
+    const hasComments = !input.scopes || input.scopes.includes('instagram_manage_comments');
+    const scopedFields = input.scopes
+      ? [
+          ...(input.scopes.includes('instagram_manage_comments') ? ['feed'] : []),
+          ...(input.scopes.includes('instagram_manage_messages') ? ['messages', 'message_echoes'] : []),
+        ].join(',')
+      : undefined;
     if (s.pageId) {
-      const sub = await this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret });
+      const sub = await this.subscribe({
+        externalAccountId: input.externalAccountId,
+        secret: input.secret,
+        ...(scopedFields ? { fields: scopedFields } : {}),
+      });
       if (!sub.ok && sub.error === 'token_expired') {
         return { kind: 'failed', retry: false, ...(sub.code ? { code: sub.code } : {}) };
       }
+      if (!hasComments) {
+        if (!sub.ok) {
+          const retry = sub.error === 'rate_limited' || sub.error === 'transient' || sub.error === 'unknown';
+          return { kind: 'failed', retry, ...(sub.code ? { code: sub.code } : {}) };
+        }
+        return { kind: 'ok', events: [], complete: true, oldest: null };
+      }
+    } else if (!hasComments) {
+      return { kind: 'ok', events: [], complete: true, oldest: null };
     }
     const maxMedia = Math.max(1, Math.min(input.maxChats, RECONCILE_POSTS_MAX));
     let mediaAnswer: InstagramMediaAnswer;

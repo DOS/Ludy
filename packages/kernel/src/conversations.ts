@@ -320,6 +320,30 @@ const businessBlockError = (block: BusinessReplyBlock): DomainError =>
       ? new DomainError('BUSINESS_ACCOUNT_STOPPED', 409, 'Tài khoản Telegram Business này chưa được cho phép hoặc đã ngắt, nên chưa trả lời được')
       : new DomainError('BUSINESS_ACCOUNT_READ_ONLY', 409, 'Bot chưa có quyền trả lời của tài khoản Telegram Business này');
 
+// Whether the platform's free-reply window is closed for this thread: either the stored deadline passed, or an
+// outbound-only Meta direct thread (Messenger / Instagram DM) has no observed customer message so neither the 24h
+// standard window nor the 7d HUMAN_AGENT window is known to be open.
+const isReplyWindowClosed = (
+  provider: string,
+  kind: ConversationKind,
+  externalThreadId: string,
+  replyWindowUntil: Date | null,
+  lastInboundAt: Date | null,
+  nowMs: number,
+): boolean => {
+  if (replyWindowUntil && replyWindowUntil.getTime() < nowMs) return true;
+  if (
+    (provider === 'facebook_page' || provider === 'instagram') &&
+    kind === 'direct' &&
+    !externalThreadId.startsWith('private:') &&
+    replyWindowUntil === null &&
+    lastInboundAt === null
+  ) {
+    return true;
+  }
+  return false;
+};
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Intake
 // ---------------------------------------------------------------------------------------------------------------------
@@ -897,8 +921,9 @@ async function ingestEvent(
 
   const sentAt = new Date(event.at);
   // Before opening a new direct thread on an outbound echo, check whether this echo is the platform's confirmation of an in-flight
-  // one-shot private reply (`external_thread_id LIKE 'private:%'`) whose Graph answer did not reach us. Matching here avoids creating
-  // an empty ghost thread under the PSID and works even when the original comment had no `from.id`.
+  // one-shot private reply (`external_thread_id LIKE 'private:%'`) for this exact customer (`identity_id = identity.id`) whose Graph
+  // answer did not reach us. Scoping by `identity_id` prevents an outbound echo to another customer with the same body from settling
+  // this private reply and dropping the other customer's echo.
   if (event.direction === 'out' && event.kind === 'direct') {
     const privateConvs = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
@@ -906,6 +931,7 @@ async function ingestEvent(
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('kind', '=', 'direct')
+      .where('identity_id', '=', identity.id)
       .where('external_thread_id', 'like', 'private:%')
       .execute();
     if (privateConvs.length > 0) {
@@ -947,6 +973,40 @@ async function ingestEvent(
           .where('state', 'in', ['started', 'ambiguous'])
           .execute();
         return 'stored';
+      }
+    }
+  }
+
+  // Link a customer's Messenger/Instagram DM answer (and subsequent messages) to their existing private-reply conversation
+  // when no separate PSID/IGSID thread exists yet, keeping parent_conversation_id, assignee, and reply history intact.
+  if (
+    event.kind === 'direct' &&
+    !event.threadId.startsWith('private:') &&
+    (provider === 'facebook_page' || provider === 'instagram' || provider === 'sandbox')
+  ) {
+    const existingDirect = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('kind', '=', 'direct')
+      .where('external_thread_id', '=', event.threadId)
+      .executeTakeFirst();
+    if (!existingDirect) {
+      const privateThread = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('external_thread_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', connectionId)
+        .where('kind', '=', 'direct')
+        .where('identity_id', '=', identity.id)
+        .where('external_thread_id', 'like', 'private:%')
+        .orderBy(sql`last_message_at DESC NULLS LAST`)
+        .orderBy('id', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (privateThread) {
+        event = { ...event, threadId: privateThread.external_thread_id };
       }
     }
   }
@@ -1376,8 +1436,8 @@ export const conversationGet = defineQuery({
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
     if (!connection || connection.status !== 'active') reason = 'channel_inactive';
-    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || parent?.external_thread_id?.startsWith('private:')) reason = 'not_supported';
-    else if (row.reply_window_until && row.reply_window_until.getTime() < Date.now()) reason = 'window_closed';
+    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
+    else if (isReplyWindowClosed(connection.provider, row.kind as ConversationKind, parent?.external_thread_id ?? '', row.reply_window_until, row.last_inbound_at, Date.now())) reason = 'window_closed';
     else reason = (await businessReplyBlock(ctx, row.channel_connection_id, connection.provider, parent?.external_thread_id ?? '', row.reply_window_until, Date.now())) ?? null;
     let gap: ConversationDetail['gap'] = null;
     const lastAt = row.last_message_at;
@@ -1514,7 +1574,7 @@ export const conversationReply = defineCommand({
     const connection = await connectionOf(ctx, conversation.channel_connection_id);
     if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
     const rules = conversationRules(connection.provider);
-    if (!rules || !rules.kinds.includes(conversation.kind) || conversation.external_thread_id.startsWith('private:')) {
+    if (!rules || !rules.kinds.includes(conversation.kind) || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
       throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
     }
     const replyMax =
@@ -1524,7 +1584,7 @@ export const conversationReply = defineCommand({
           ? CONVERSATION_INSTAGRAM_DIRECT_MAX
           : rules.replyMax;
     if (input.body.length > replyMax) throw new DomainError('REPLY_TOO_LONG', 422, `Câu trả lời dài tối đa ${replyMax} ký tự`, { max: String(replyMax) });
-    if (conversation.reply_window_until && conversation.reply_window_until.getTime() < ctx.now.getTime()) {
+    if (isReplyWindowClosed(connection.provider, conversation.kind, conversation.external_thread_id, conversation.reply_window_until, conversation.last_inbound_at, ctx.now.getTime())) {
       throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
     }
     const businessBlock = await businessReplyBlock(ctx, conversation.channel_connection_id, connection.provider, conversation.external_thread_id, conversation.reply_window_until, ctx.now.getTime());
@@ -1622,18 +1682,27 @@ export const conversationReplyPrivately = defineCommand({
   handler: async (ctx, input): Promise<ConversationPrivateReplied> => {
     const me = requireUser(ctx);
     refuseUnfilledPlaceholder(input.body);
+    const initial = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('conversation_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!initial) throw messageNotFound();
+    // Lock the parent conversation before locking the comment row to match conversationEraseContact's lock order and avoid 40P01 deadlocks.
+    const parentConv = await lockConversation(ctx, initial.conversation_id);
     const comment = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
       .select(['id', 'conversation_id', 'channel_connection_id', 'kind', 'direction', 'external_message_id', 'author_identity_id', 'sent_at', 'platform_removed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
+      .where('conversation_id', '=', parentConv.id)
       .forUpdate()
       .executeTakeFirst();
     if (!comment) throw messageNotFound();
     if (comment.kind !== 'comment_thread' || comment.direction !== 'in' || comment.platform_removed_at !== null || !comment.external_message_id) {
       throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Chỉ có thể trả lời riêng cho bình luận của khách hàng');
     }
-    const parentConv = await lockConversation(ctx, comment.conversation_id);
     const connection = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'provider', 'status', 'scopes'])
@@ -1677,6 +1746,7 @@ export const conversationReplyPrivately = defineCommand({
       .limit(1)
       .executeTakeFirst();
     const externalThreadId = `private:${comment.external_message_id}`;
+    const privateReplyDeadline = new Date(comment.sent_at.getTime() + 7 * 24 * HOUR_MS);
     await ctx.trx
       .insertInto('ludy_kernel.conversation')
       .values({
@@ -1688,6 +1758,7 @@ export const conversationReplyPrivately = defineCommand({
         parent_conversation_id: parentConv.id,
         identity_id: identityId,
         party_id: linked?.party_id ?? null,
+        reply_window_until: privateReplyDeadline,
         status: 'pending',
         assignee_user_id: me,
         opened_at: ctx.now,
@@ -1743,6 +1814,7 @@ export const conversationReplyPrivately = defineCommand({
       .set({
         last_seq: seq,
         last_message_at: ctx.now,
+        reply_window_until: directConv.reply_window_until ?? privateReplyDeadline,
         status: 'pending',
         resolved_at: null,
         resolved_by: null,
@@ -1903,6 +1975,9 @@ export const conversationReplyBegin = defineCommand({
       .execute();
     await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'sending', send_error_code: null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
     ctx.audit({ message_id: message.id, attempt: message.send_attempt });
+    // Once a customer has answered a private-reply thread in Messenger/Instagram (`lastInboundAt !== null`), send follow-up replies
+    // to their PSID/IGSID (`conversation.contact`) instead of re-sending `recipient.comment_id`.
+    const threadId = conversation.thread.startsWith('private:') && conversation.lastInboundAt !== null ? conversation.contact : conversation.thread;
     return {
       action: 'call',
       messageId: message.id,
@@ -1911,7 +1986,7 @@ export const conversationReplyBegin = defineCommand({
       connectionId: connection.id,
       connectionVersion: connection.updated_at.toISOString(),
       kind: message.kind,
-      threadId: conversation.thread,
+      threadId,
       postId: conversation.post,
       contactId: conversation.contact,
       lastInboundAt: conversation.lastInboundAt ? conversation.lastInboundAt.toISOString() : null,
@@ -1936,7 +2011,11 @@ interface CallSet {
   external_ref?: string;
 }
 const zCallResult = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('accepted'), externalId: z.string().min(1).max(300) }),
+  z.strictObject({
+    kind: z.literal('accepted'),
+    externalId: z.string().min(1).max(300),
+    recipientId: z.string().min(1).max(200).refine((value) => !value.includes('\u0000'), 'NUL character').optional(),
+  }),
   z.strictObject({ kind: z.literal('rejected'), error: zErrorKind, code: z.string().max(200).optional() }),
   z.strictObject({ kind: z.literal('unknown'), code: z.string().max(200).optional() }),
 ]);
@@ -1970,15 +2049,86 @@ export const conversationReplyRecord = defineCommand({
     requireSystem(ctx);
     // A YouTube reply adds to the connection's quota under its row's lock (countYoutubeReplyUnits). The erase of a channel locks the channel's row and
     // then deletes its messages, so this takes the two in the same order (channel, then message) for YouTube: otherwise the two could wait for each other.
-    const own = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('channel_connection_id').where('org_id', '=', ctx.orgId).where('id', '=', input.messageId).executeTakeFirst();
+    const own = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(['channel_connection_id', 'conversation_id', 'send_attempt'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
     const ownChannel = own ? await youtubeQuotaRow(ctx, own.channel_connection_id, false) : undefined;
     if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
+    let psidIdentity: { id: string; party_id: string | null } | undefined;
+    let privateConv: ConversationRow | undefined;
+    if (
+      own &&
+      ownChannel &&
+      input.result.kind === 'accepted' &&
+      input.result.recipientId &&
+      input.callKey === replyCallKey(input.messageId, own.send_attempt)
+    ) {
+      const candidate = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select(['id', 'identity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', own.conversation_id)
+        .where('kind', '=', 'direct')
+        .where('external_thread_id', 'like', 'private:%')
+        .executeTakeFirst();
+      if (candidate) {
+        const oldIdentity = candidate.identity_id
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select('display_name')
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', candidate.identity_id)
+              .executeTakeFirst()
+          : undefined;
+        // Acquire locks in the same order as ingestEvent (conversation_identity -> conversation -> conversation_message).
+        psidIdentity = await ctx.trx
+          .insertInto('ludy_kernel.conversation_identity')
+          .values({
+            org_id: ctx.orgId,
+            provider: ownChannel.provider,
+            external_user_id: input.result.recipientId,
+            display_name: oldIdentity?.display_name ?? null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .onConflict((oc) =>
+            oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({
+              display_name: sql<string | null>`COALESCE(ludy_kernel.conversation_identity.display_name, excluded.display_name)`,
+              updated_at: ctx.now,
+            }),
+          )
+          .returning(['id', 'party_id'])
+          .executeTakeFirstOrThrow();
+        privateConv = (await ctx.trx
+          .selectFrom('ludy_kernel.conversation')
+          .select(CONVERSATION_COLUMNS)
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', candidate.id)
+          .forUpdate()
+          .executeTakeFirst()) as ConversationRow | undefined;
+      }
+    }
     const message = await lockMessage(ctx, input.messageId);
     const current = replyCallKey(message.id, message.send_attempt);
     const { result } = input;
+    const linkPrivateRecipient = async () => {
+      if (!privateConv || !psidIdentity) return;
+      const nextPartyId = privateConv.party_id ?? psidIdentity.party_id ?? null;
+      if (privateConv.identity_id === psidIdentity.id && privateConv.party_id === nextPartyId) return;
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation')
+        .set({ identity_id: psidIdentity.id, party_id: nextPartyId, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', privateConv.id)
+        .execute();
+    };
     // The echo of the message may have settled it already; a stale call's answer is ignored.
     if (input.callKey !== current) return { state: message.send_state ?? 'none' };
     if (message.send_state === 'sent') {
+      await linkPrivateRecipient();
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
         .set({ state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now, ...(result.kind === 'accepted' ? { external_ref: callRefOf(ownChannel?.provider, result.externalId) } : {}) })
@@ -1999,6 +2149,7 @@ export const conversationReplyRecord = defineCommand({
         .where('key', '=', current)
         .execute();
     if (result.kind === 'accepted') {
+      await linkPrivateRecipient();
       // The platform's id may already belong to a message the echo stored first.
       const clash = await ctx.trx
         .selectFrom('ludy_kernel.conversation_message')
@@ -2072,11 +2223,18 @@ export const conversationReplySettle = defineCommand({
       throw new DomainError('SEND_UNKNOWN_NO_RESEND', 409, 'Tin nhắn này có thể đã đến khách. Hãy kiểm tra trên kênh rồi đánh dấu là đã gửi, không gửi lại bằng nút');
     }
     if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
-    const thread = await ctx.trx.selectFrom('ludy_kernel.conversation').select(['reply_window_until', 'last_seq', 'external_thread_id']).where('org_id', '=', ctx.orgId).where('id', '=', message.conversation_id).executeTakeFirst();
+    const thread = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['kind', 'reply_window_until', 'last_inbound_at', 'last_seq', 'external_thread_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', message.conversation_id)
+      .executeTakeFirst();
     // The same rule as a new reply: a newer message means the customer's words changed what is worth saying, so an earlier reply is not
     // sent after it; a person writes a new one.
     if (thread && thread.last_seq > message.seq) throw new DomainError('CONVERSATION_MOVED', 409, 'Hội thoại vừa có tin mới nên chưa gửi lại. Hãy đọc tin mới rồi viết câu trả lời mới');
-    if (thread?.reply_window_until && thread.reply_window_until.getTime() < ctx.now.getTime()) throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
+    if (thread && isReplyWindowClosed(connection.provider, thread.kind as ConversationKind, thread.external_thread_id, thread.reply_window_until, thread.last_inbound_at, ctx.now.getTime())) {
+      throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
+    }
     const businessBlock = thread ? await businessReplyBlock(ctx, message.channel_connection_id, connection.provider, thread.external_thread_id, thread.reply_window_until, ctx.now.getTime()) : null;
     if (businessBlock) throw businessBlockError(businessBlock);
     if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, connection.id);
@@ -3387,6 +3545,7 @@ export interface HistoryWork {
   action: 'call' | 'none';
   provider?: string;
   since?: string;
+  scopes?: string[];
 }
 
 export const conversationHistoryBegin = defineCommand({
@@ -3405,12 +3564,19 @@ export const conversationHistoryBegin = defineCommand({
       .where('id', '=', input.connectionId)
       .executeTakeFirst();
     if (!row || row.status !== 'active') return { action: 'none' };
-    // A Facebook Page connected without pages_read_user_content or an Instagram account connected without instagram_manage_comments
-    // has no comment-reading permission for history reconciliation: mark its sync timestamp so the sweep does not ask again for an
-    // hour, and make no platform call.
+    // A Facebook Page or Instagram connection with neither comment-reading scope nor messaging+metadata subscription scope
+    // has nothing for history/subscription reconciliation: mark its sync timestamp so the sweep does not ask again for an
+    // hour, and make no platform call. Messaging-only Pages (pages_messaging + pages_manage_metadata) still run so the adapter
+    // can repair failed subscribed_apps calls without reading comment history.
+    const fbCanSync =
+      row.scopes.includes('pages_read_user_content') ||
+      (row.scopes.includes('pages_manage_metadata') && row.scopes.includes('pages_messaging'));
+    const igCanSync =
+      row.scopes.includes('instagram_manage_comments') ||
+      (row.scopes.includes('pages_manage_metadata') && row.scopes.includes('instagram_manage_messages'));
     if (
-      (row.provider === 'facebook_page' && !row.scopes.includes('pages_read_user_content')) ||
-      (row.provider === 'instagram' && !row.scopes.includes('instagram_manage_comments')) ||
+      (row.provider === 'facebook_page' && !fbCanSync) ||
+      (row.provider === 'instagram' && !igCanSync) ||
       // A Threads profile connected without the "also read and answer replies" opt-in (#3133) has no reply-reading permission.
       (row.provider === 'threads' && !row.scopes.includes('threads_read_replies'))
     ) {
@@ -3441,7 +3607,7 @@ export const conversationHistoryBegin = defineCommand({
     // A YouTube poll reads back a margin before the last one ended (#3134): a comment published while the poll ran, or listed late, is dated before the
     // next `since`, and would otherwise be dropped for good. The ingest is idempotent on the comment id, so the overlap costs no extra request.
     const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
-    return { action: 'call', provider: row.provider, since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString() };
+    return { action: 'call', provider: row.provider, since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString(), scopes: [...row.scopes] };
   },
 });
 
@@ -3970,8 +4136,10 @@ async function openDraft(ctx: CommandContext, conversation: ConversationRow, sou
   // A draft nobody can send is not made: the channel does not take replies here, or the platform's reply window has closed.
   const connection = await connectionOf(ctx, conversation.channel_connection_id);
   const rules = connection ? conversationRules(connection.provider) : null;
-  if (!rules || !rules.kinds.includes(conversation.kind)) throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
-  if (conversation.reply_window_until && conversation.reply_window_until.getTime() < ctx.now.getTime()) {
+  if (!rules || !rules.kinds.includes(conversation.kind) || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+    throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
+  }
+  if (connection && isReplyWindowClosed(connection.provider, conversation.kind, conversation.external_thread_id, conversation.reply_window_until, conversation.last_inbound_at, ctx.now.getTime())) {
     throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
   }
   // Nor for a Telegram Business thread nobody may answer (its account is stopped, not allowed, read-only or has no window): no model call is spent on it.
