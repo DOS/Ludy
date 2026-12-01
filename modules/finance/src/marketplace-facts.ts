@@ -78,9 +78,9 @@ async function settlementsHalfReversedCount(ctx: Pick<QueryContext, 'trx' | 'org
       SELECT ss.settlement_id
       FROM slot_state ss
       GROUP BY ss.settlement_id
-      HAVING NOT pg_catalog.coalesce(pg_catalog.bool_or(ss.settlement_month IS NULL AND ss.has_live), false)
-         AND pg_catalog.coalesce(pg_catalog.bool_or(ss.settlement_month IS NOT NULL AND ss.has_reversed AND NOT ss.has_live), false)
-         AND pg_catalog.coalesce(pg_catalog.bool_or(ss.has_live), false)
+      HAVING NOT coalesce(pg_catalog.bool_or(ss.settlement_month IS NULL AND ss.has_live), false)
+         AND coalesce(pg_catalog.bool_or(ss.settlement_month IS NOT NULL AND ss.has_reversed AND NOT ss.has_live), false)
+         AND coalesce(pg_catalog.bool_or(ss.has_live), false)
     ) half_reversed`.execute(ctx.trx);
   return Number(rows[0]?.n ?? 0);
 }
