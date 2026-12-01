@@ -1630,6 +1630,40 @@ suite('ads on PostgreSQL (#2217)', () => {
           expect(await draftRow(id)).toMatchObject({ status: 'approved' });
         });
 
+        it('names the Page a Messenger plan opens a chat with on its card, from the org\'s own active Page connection only (#3344)', async () => {
+          const account = await ready('Tên Trang');
+          const page = await pageConnection();
+          await row(`UPDATE ludy_kernel.channel_connection SET display_name = $3 WHERE org_id = $1 AND id = $2`, [orgId, page.id, 'Cà phê\nMộc \u202eQuận 1']);
+          // Another org holds a Facebook Page connection under the very same id: the card never reads its name.
+          await row(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'facebook_page', $3, 'Trang tổ chức khác', $4)`, [
+            otherOrgId,
+            page.id,
+            String(100_000_000 + Math.floor(Math.random() * 899_999_999)),
+            outsider.userId,
+          ]);
+          const draft = await saved(owner, account, plan({ name: 'Nhắn tin cho quán', objective: 'messenger', linkUrl: null, pageConnectionId: page.id, variants: [{ headline: 'Nhắn cho quán', primaryText: 'Hỏi gì cũng được.', callToAction: 'send_message' }] }));
+          const asked = proposalId(await submit(owner, draft.id));
+          // The name is one plain line (its line break and direction control dropped), and nothing else of the connection: no platform id, no status, no token.
+          const card = (await callAs(owner, 'ads/proposal', { id: asked })).body as { change: Record<string, unknown> };
+          expect(card.change).toMatchObject({ change: 'campaign_launch', draftId: draft.id, pageName: 'Cà phê Mộc Quận 1' });
+          expect(JSON.stringify(card)).not.toContain(page.external);
+          expect(JSON.stringify(card)).not.toContain('Trang tổ chức khác');
+          // The Ads screen's list of waiting requests says the same, read once for the whole list.
+          expect((await state()).pending.find((p) => p.proposalId === asked)?.change).toMatchObject({ change: 'campaign_launch', pageName: 'Cà phê Mộc Quận 1' });
+          // A Page no longer connected names none (the card keeps its general words), and never falls back to the other org's row of that id.
+          await row(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`, [orgId, page.id]);
+          expect(((await callAs(owner, 'ads/proposal', { id: asked })).body as { change: Record<string, unknown> }).change).toMatchObject({ change: 'campaign_launch', pageName: null });
+          expect((await state()).pending.find((p) => p.proposalId === asked)?.change).toMatchObject({ pageName: null });
+          // A link plan names its Page too (every ad runs as one, #3864), read the same way.
+          const link = await saved(owner, account, plan({ name: 'Có đường dẫn' }));
+          const linkAsked = proposalId(await submit(owner, link.id));
+          expect(((await callAs(owner, 'ads/proposal', { id: linkAsked })).body as { change: Record<string, unknown> }).change).toMatchObject({ pageName: 'Trang thử' });
+          // Nothing about the approval changes: a person still decides on each plan, and the name plays no part in it.
+          expect((await reject(adminAccount, asked)).status).toBe(200);
+          expect((await reject(adminAccount, linkAsked)).status).toBe(200);
+          await row(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [otherOrgId, page.id]);
+        });
+
         it('keeps the drafts of another org out, and answers for an account of the org only', async () => {
           const account = await ready('Hai tổ chức');
           const mine = await saved(owner, account, plan());
