@@ -23,7 +23,7 @@ import { MAX_BANK_FEED_WEBHOOK_FANOUT } from '../src/bank-feed-webhook.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { JOB_SCHEMA, QUEUES } from '../src/jobs-schema.ts';
-import { pruneBankFeedListings, runBankFeedSync } from '../src/bank-feed-sync.ts';
+import { bankFeedListedStaleDue, pruneBankFeedListings, runBankFeedSync, sweepStaleBankFeedListings } from '../src/bank-feed-sync.ts';
 import { SEPAY_HOSTS, SepayError, TINGEE_HOSTS, TingeeError, bankFeedProviders, parseSepaySecret, parseTingeeSecret, signSandboxWebhook, vietnamStamp, type BankFeedProvider, type BankFeedTransaction } from '@ludy/bank-feed';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -105,6 +105,7 @@ suite('bank statement import (#326)', () => {
   // The API's runtime, and the worker's, which runs feed jobs as the system.
   let api: Runtime;
   let worker: Runtime;
+  let workerDb: Db;
   const workerPools: pg.Pool[] = [];
   const owner: Account = { subject: randomUUID(), email: 'owner@bank.test', session: randomUUID(), userId: '' };
   const member: Account = { subject: randomUUID(), email: 'member@bank.test', session: randomUUID(), userId: '' };
@@ -280,7 +281,8 @@ suite('bank statement import (#326)', () => {
     workerUrl.password = 'test-worker-pw';
     const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     workerPools.push(workerPool);
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+    workerDb = createDb(workerPool);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
@@ -3341,6 +3343,176 @@ suite('bank statement import (#326)', () => {
         }
       }
     }, 60_000);
+
+    it('grants EXECUTE on ludy_finance.bank_feed_listed_stale_due only to ludy_worker and filters/paginates stale bank-feed listings cleanly', async () => {
+      const rolePrivs = (
+        await admin((c) =>
+          c.query<{ role: string; ok: boolean }>(
+            `SELECT r AS role,
+                    pg_catalog.has_function_privilege(r, 'ludy_finance.bank_feed_listed_stale_due(uuid, uuid, integer)', 'EXECUTE') AS ok
+             FROM unnest(ARRAY['ludy_worker', 'ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'public']) AS r`,
+          ),
+        )
+      ).rows;
+      expect(rolePrivs).toEqual([
+        { role: 'ludy_worker', ok: true },
+        { role: 'ludy_app', ok: false },
+        { role: 'ludy_tenant', ok: false },
+        { role: 'ludy_definer_tenant', ok: false },
+        { role: 'public', ok: false },
+      ]);
+      const nonSuperCallers = (
+        await admin((c) =>
+          c.query<{ role: string }>(
+            `SELECT r.rolname AS role FROM pg_catalog.pg_roles r
+             WHERE NOT r.rolsuper
+               AND pg_catalog.has_function_privilege(r.oid, 'ludy_finance.bank_feed_listed_stale_due(uuid, uuid, integer)', 'EXECUTE')`,
+          ),
+        )
+      ).rows;
+      expect(nonSuperCallers.map((r) => r.role)).toEqual(['ludy_worker']);
+
+      const activeOrg1 = await createTestOrg('Công ty Stale Due 1 #5364');
+      const activeOrg2 = await createTestOrg('Công ty Stale Due 2 #5364');
+      const closedOrg = await createTestOrg('Công ty Đóng Stale Due #5364');
+      const appsOffOrg = await createTestOrg('Công ty Tắt App Stale Due #5364');
+      try {
+        const insertConnection = async (targetOrgId: string, connectedBy: string, provider: string, status: string, withListed: boolean) => {
+          const id = randomUUID();
+          await admin(async (c) => {
+            await c.query(
+              `INSERT INTO ludy_kernel.channel_connection (id, org_id, provider, external_account_id, display_name, status, connected_by)
+               VALUES ($1, $2, $3, $4, 'Stale sweep probe', $5, $6)`,
+              [id, targetOrgId, provider, `probe-${id.slice(0, 8)}`, status, connectedBy],
+            );
+            if (withListed) {
+              await c.query(
+                `INSERT INTO ludy_finance.bank_feed_listed_account (org_id, channel_connection_id, external_account_id, display_name)
+                 VALUES ($1, $2, 'SBX-PROBE', 'Tài khoản probe')`,
+                [targetOrgId, id],
+              );
+            }
+          });
+          return id;
+        };
+
+        const cRevokedWithListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'bank_sandbox', 'revoked', true);
+        const cExpiredWithListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'bank_tingee', 'expired', true);
+        const cRevokedNoListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'bank_sandbox', 'revoked', false);
+        const cActiveWithListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'bank_sandbox', 'active', true);
+        const cNonBankWithListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'telegram', 'revoked', true);
+        const cOrg2ExpiredWithListed = await insertConnection(activeOrg2.testOrgId, activeOrg2.testOwner.userId, 'bank_sepay', 'expired', true);
+        const cClosedOrg = await insertConnection(closedOrg.testOrgId, closedOrg.testOwner.userId, 'bank_sandbox', 'revoked', true);
+        const cAppsOffOrg = await insertConnection(appsOffOrg.testOrgId, appsOffOrg.testOwner.userId, 'bank_sandbox', 'revoked', true);
+
+        await admin(async (c) => {
+          await c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [closedOrg.testOrgId]);
+          await c.query('SET session_replication_role = replica');
+          await c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance']::text[] WHERE org_id = $1`, [appsOffOrg.testOrgId]);
+          await c.query('SET session_replication_role = DEFAULT');
+        });
+
+        const compareUuid = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+        const comparePair = (a: { orgId: string; connectionId: string }, b: { orgId: string; connectionId: string }) =>
+          compareUuid(a.orgId, b.orgId) || compareUuid(a.connectionId, b.connectionId);
+
+        const suiteOrgs = new Set([activeOrg1.testOrgId, activeOrg2.testOrgId, closedOrg.testOrgId, appsOffOrg.testOrgId]);
+        const seenRows: Array<{ orgId: string; connectionId: string }> = [];
+        let after: { orgId: string; connectionId: string } | null = null;
+        for (let guard = 0; guard < 500; guard++) {
+          const page = await bankFeedListedStaleDue(workerDb, after, 1);
+          const row = page[0];
+          if (!row) break;
+          expect(page).toHaveLength(1);
+          if (after) expect(comparePair(row, after)).toBeGreaterThan(0);
+          after = row;
+          if (suiteOrgs.has(row.orgId)) seenRows.push(row);
+        }
+
+        const expected = [
+          { orgId: activeOrg1.testOrgId, connectionId: cRevokedWithListed },
+          { orgId: activeOrg1.testOrgId, connectionId: cExpiredWithListed },
+          { orgId: activeOrg2.testOrgId, connectionId: cOrg2ExpiredWithListed },
+        ].sort(comparePair);
+        expect(seenRows).toEqual(expected);
+
+        const seenIds = new Set(seenRows.map((r) => r.connectionId));
+        for (const excluded of [cRevokedNoListed, cActiveWithListed, cNonBankWithListed, cClosedOrg, cAppsOffOrg]) {
+          expect(seenIds.has(excluded)).toBe(false);
+        }
+      } finally {
+        await closeTestOrg(activeOrg1.testOrgId);
+        await closeTestOrg(activeOrg2.testOrgId);
+        await closeTestOrg(closedOrg.testOrgId);
+        await closeTestOrg(appsOffOrg.testOrgId);
+      }
+    });
+
+    it('sweeps stale bank_feed_listed_account rows across pages for revoked and expired connections while keeping mappings, bank_line rows, and active connections intact', async () => {
+      const orgA = await createTestOrg('Công ty Sweep Stale A #5364');
+      const orgB = await createTestOrg('Công ty Sweep Stale B #5364');
+      try {
+        const feedA = async (path: string, input?: unknown) => rpc(`bankFeeds/${path}`, await tokenFor(orgA.testOwner), input, orgA.testSlug, feedApp);
+        const feedB = async (path: string, input?: unknown) => rpc(`bankFeeds/${path}`, await tokenFor(orgB.testOwner), input, orgB.testSlug, feedApp);
+
+        const cRevoked = String((await feedA('connectSandbox', { displayName: 'Sweep revoked' })).body.connectionId);
+        const cExpired = String((await feedA('connectSandbox', { displayName: 'Sweep expired' })).body.connectionId);
+        const cActive = String((await feedA('connectSandbox', { displayName: 'Sweep active' })).body.connectionId);
+        const cOrgBExpired = String((await feedB('connectSandbox', { displayName: 'Sweep orgB expired' })).body.connectionId);
+
+        expect((await sync(cRevoked, orgA.testOrgId)).accounts).toBe(2);
+        expect((await sync(cExpired, orgA.testOrgId)).accounts).toBe(2);
+        expect((await sync(cActive, orgA.testOrgId)).accounts).toBe(2);
+        expect((await sync(cOrgBExpired, orgB.testOrgId)).accounts).toBe(2);
+
+        expect((await feedA('map', { connectionId: cRevoked, externalAccountId: 'SBX-001', bankAccount: '1121', idempotencyKey: randomUUID() })).status).toBe(200);
+        expect((await feedA('map', { connectionId: cExpired, externalAccountId: 'SBX-002', bankAccount: '1121', idempotencyKey: randomUUID() })).status).toBe(200);
+        expect((await sync(cRevoked, orgA.testOrgId)).stored).toBeGreaterThan(0);
+        expect((await sync(cExpired, orgA.testOrgId)).stored).toBeGreaterThan(0);
+
+        expect(await listedCount(orgA.testOrgId, cRevoked)).toBe(2);
+        expect(await listedCount(orgA.testOrgId, cExpired)).toBe(2);
+        expect(await listedCount(orgA.testOrgId, cActive)).toBe(2);
+        expect(await listedCount(orgB.testOrgId, cOrgBExpired)).toBe(2);
+
+        const mappingsRevoked = await mappedRows(orgA.testOrgId, cRevoked);
+        const mappingsExpired = await mappedRows(orgA.testOrgId, cExpired);
+        const linesBefore = await bankLinesSnapshot(orgA.testOrgId);
+        expect(mappingsRevoked).toHaveLength(1);
+        expect(mappingsExpired).toHaveLength(1);
+        expect(linesBefore.length).toBeGreaterThan(0);
+
+        await admin(async (c) => {
+          await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`, [orgA.testOrgId, cRevoked]);
+          await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2`, [orgA.testOrgId, cExpired]);
+          await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2`, [orgB.testOrgId, cOrgBExpired]);
+        });
+
+        const swept = await sweepStaleBankFeedListings({ runtime: worker, workerDb, pageSize: 1 });
+        expect(swept.connections).toBeGreaterThanOrEqual(3);
+        expect(swept.removed).toBeGreaterThanOrEqual(6);
+        expect(swept.skipped).toBe(0);
+
+        expect(await listedCount(orgA.testOrgId, cRevoked)).toBe(0);
+        expect(await listedCount(orgA.testOrgId, cExpired)).toBe(0);
+        expect(await listedCount(orgB.testOrgId, cOrgBExpired)).toBe(0);
+        expect(await listedCount(orgA.testOrgId, cActive)).toBe(2);
+
+        expect(await mappedRows(orgA.testOrgId, cRevoked)).toEqual(mappingsRevoked);
+        expect(await mappedRows(orgA.testOrgId, cExpired)).toEqual(mappingsExpired);
+        expect(await bankLinesSnapshot(orgA.testOrgId)).toEqual(linesBefore);
+
+        // A second sweep finds no stale listings remaining.
+        expect(await sweepStaleBankFeedListings({ runtime: worker, workerDb, pageSize: 1 })).toEqual({
+          connections: 0,
+          removed: 0,
+          skipped: 0,
+        });
+      } finally {
+        await closeTestOrg(orgA.testOrgId);
+        await closeTestOrg(orgB.testOrgId);
+      }
+    });
   });
 
   // #5443, #4382: finance.bank_feed.disconnect preserves the bank_feed_hook -> channel_connection lock order matching
