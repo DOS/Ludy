@@ -141,8 +141,13 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.pulse_survey',
   'ludy_hr.recurring_allowance',
   'ludy_hr.workplace_geofence',
+  // #5681 (Step 0): per-org coworker entitlements and member-scoped external coworker chat threads (apply_tenant_rls, owner/admin RBAC + member-only).
+  'ludy_kernel.member_coworker_thread',
+  'ludy_kernel.org_coworker_entitlement',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #5460 Step 0 / #5461 Slice 1 (Projects Workload, ADR-0061): per-member weekly capacity overrides (apply_tenant_rls, user/system-scoped SELECT, RBAC writes, briefing_sealed_closed).
+  'ludy_projects.member_capacity',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -248,6 +253,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.mail_suppression', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
   ['ludy_kernel.meeting_platform_connection', () => 'false'], // A member's own connection to a meeting platform (meetings integrations C1, #3173).
   ['ludy_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
+  ['ludy_kernel.member_coworker_thread', () => 'false'], // A member's own external coworker chat threads (#5681); read and written by that member in a user context, never by an agent context.
   ['ludy_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
   ['ludy_kernel.member_permission_override', () => 'false'], // Read by the member and the admins in a user context.
   ['ludy_kernel.member_vy_memory', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Catalog 'read': its own member's entries (the matrix seeds none for it).
@@ -298,6 +304,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
+  ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
@@ -396,6 +403,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   // What Vy keeps about one member (ADR-0049 decision 3, stage A): the member's alone. The system context, an owner, an admin, another member and an org-chart agent read and write none; the cases are in member-vy-private.db.test.ts.
   // A member's own recordings a meeting platform offered (meetings integrations C1, #3173): the member's alone; the worker's system context reads and writes nothing (its writers are definers).
   ['ludy_kernel.meeting_platform_recording', 'false'],
+  // A member's own external coworker chat threads (#5681): the member alone, in a user context; worker system context and agents read and write nothing.
+  ['ludy_kernel.member_coworker_thread', 'false'],
   ['ludy_kernel.member_vy_memory', 'false'],
   // One run's result for one member (ADR-0049 decision 3): the member's alone, the system context's included; only named definers expire or purge it.
   ['ludy_kernel.member_vy_result', 'false'],
@@ -3596,6 +3605,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member writes their own, through its command (conversations-inbox.db.test.ts tests it)',
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, status: 'available' } }),
   },
+  // A member's own external coworker chat thread (#5681, step 0): sealed to that member by a restrictive member_only policy (user context only).
+  'ludy_kernel.member_coworker_thread': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        member_user_id: o.owner,
+        coworker_key: 'gm',
+        external_agent_id: 'ext-agent-1',
+        external_session_id: `ext-sess-${tag()}`,
+        title: 'RLS matrix thread',
+      },
+    }),
+  },
   // A member's own Global Home layout preference (#4923, #4925): one row per member (UNIQUE (org_id, user_id)), under a restrictive
   // own-member policy (and system context); agents read and write none.
   'ludy_kernel.member_home_layout': {
@@ -3722,6 +3745,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // the state parameter and the PKCE verifier; only the start and callback definers touch it.
   'ludy_kernel.oauth_state': {
     make: (o) => ({ row: { org_id: o.id, user_id: o.owner, provider: 'sandbox', state_hash: `sha256:${hex64()}`, expires_at: '2099-01-01T00:00:00Z' } }),
+  },
+  // Per-org external coworker entitlement (#5681, step 0): one row per (org_id, coworker_key); written via provisioning and entitlement commands.
+  'ludy_kernel.org_coworker_entitlement': {
+    noInsertControl: 'one row per (org_id, coworker_key) (UNIQUE (org_id, coworker_key)); written through org provisioning and entitlement commands',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        coworker_key: 'gm',
+        status: 'active',
+        external_agent_id: 'ext-agent-1',
+        external_grant_id: 'ext-grant-1',
+        updated_by: o.owner,
+      },
+    }),
   },
   // What an org used of its daily abuse limits (#675), recorded by the worker: append-only, tenants read and insert.
   'ludy_kernel.org_usage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), metric: 'inbound_emails', amount: '1' } }) },
@@ -4515,6 +4553,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // Projects Workload & Capacity (#5460 Step 0 / #5461 Slice 1, ADR-0061): optional per-member weekly capacity overrides (one row per org member, UNIQUE (org_id, user_id));
+  // read in user context by org members and in system context for org export, written by owner/admin (any member), member (own user_id), or system, never by viewer or agent contexts.
+  'ludy_projects.member_capacity': {
+    noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); owner/admin/self upsert is tested in projects-workload.db.test.ts',
+    update: { set: 'weekly_minutes = weekly_minutes' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        weekly_minutes: 2400,
+        max_active_tasks: 8,
+        updated_by: o.owner,
+      },
+    }),
   },
   // Projects and task board (ADR-0048, docs/plan/projects.md section 4.1 and 6, #2586): org-visible under apply_tenant_rls.
   'ludy_projects.project': {
