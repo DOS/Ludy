@@ -482,6 +482,7 @@ export interface Stage6bApprovedSummary {
   advanceIds: string[];
   retroPay: string;
   retroIds: string[];
+  tripExpenseIds: string[];
   offsetDeduction: string;
   offsetIds: string[];
 }
@@ -503,7 +504,15 @@ export async function loadApprovedStage6bByEmployee(
   const ensure = (empId: string) => {
     let entry = result.get(empId);
     if (!entry) {
-      entry = { advance: '0', advanceIds: [], retroPay: '0', retroIds: [], offsetDeduction: '0', offsetIds: [] };
+      entry = {
+        advance: '0',
+        advanceIds: [],
+        retroPay: '0',
+        retroIds: [],
+        tripExpenseIds: [],
+        offsetDeduction: '0',
+        offsetIds: [],
+      };
       result.set(empId, entry);
     }
     return entry;
@@ -541,6 +550,21 @@ export async function loadApprovedStage6bByEmployee(
       entry.offsetIds.push(row.id);
     }
   }
+  const expRows = await ctx.trx
+    .selectFrom('ludy_hr.business_trip_expense')
+    .select(['id', 'employee_id', 'amount'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('settlement_mode', '=', 'payroll')
+    .where('settlement_month', '=', month)
+    .where('status', '=', 'approved')
+    .where('employee_id', 'in', [...employeeIds])
+    .execute();
+  for (const row of expRows) {
+    const entry = ensure(row.employee_id);
+    entry.retroPay = formatStage6bAmount(money(entry.retroPay).plus(row.amount));
+    entry.tripExpenseIds.push(row.id);
+  }
   return result;
 }
 
@@ -548,6 +572,7 @@ export interface Stage6bSyncPatchResult {
   patch: Partial<HrPayrollInputs>;
   advanceIds: string[];
   adjustmentIds: string[];
+  tripExpenseIds: string[];
   changed: boolean;
   syncedFields: HrStage6bManualOverrideField[];
   skippedManualOverrideFields: HrStage6bManualOverrideField[];
@@ -562,6 +587,7 @@ export function syncStage6bPatch(
   const patch: Partial<HrPayrollInputs> = {};
   const advanceIds: string[] = [];
   const adjustmentIds: string[] = [];
+  const tripExpenseIds: string[] = [];
   const syncedFields: HrStage6bManualOverrideField[] = [];
   const skippedManualOverrideFields: HrStage6bManualOverrideField[] = [];
   const manualOverrides: HrStage6bManualOverride[] = [];
@@ -590,7 +616,9 @@ export function syncStage6bPatch(
     });
   }
 
-  const hasApprovedRetro = Boolean(approved && approved.retroIds.length > 0);
+  const hasApprovedRetro = Boolean(
+    approved && (approved.retroIds.length > 0 || approved.tripExpenseIds.length > 0),
+  );
   const targetRetro = approved?.retroPay ?? '0';
   if (shouldSyncLineFlag(parsed.retroPayFromAdjustments, parsed.retroPay) || (reset && hasApprovedRetro)) {
     const nextFrom: boolean | null = hasApprovedRetro ? true : null;
@@ -601,6 +629,7 @@ export function syncStage6bPatch(
     }
     if (approved && hasApprovedRetro) {
       adjustmentIds.push(...approved.retroIds);
+      tripExpenseIds.push(...approved.tripExpenseIds);
       syncedFields.push('retroPay');
     }
   } else if (hasApprovedRetro) {
@@ -638,6 +667,7 @@ export function syncStage6bPatch(
     patch,
     advanceIds,
     adjustmentIds,
+    tripExpenseIds,
     changed,
     syncedFields,
     skippedManualOverrideFields,
@@ -650,6 +680,7 @@ async function linkSyncedStage6bRun(
   runId: string,
   advanceIds: readonly string[],
   adjustmentIds: readonly string[],
+  tripExpenseIds: readonly string[] = [],
 ): Promise<void> {
   if (advanceIds.length > 0) {
     await ctx.trx
@@ -668,6 +699,17 @@ async function linkSyncedStage6bRun(
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', [...adjustmentIds])
       .where('status', '=', 'approved')
+      .where((eb) => eb.or([eb('payroll_run_id', 'is', null), eb('payroll_run_id', '!=', runId)]))
+      .execute();
+  }
+  if (tripExpenseIds.length > 0) {
+    await ctx.trx
+      .updateTable('ludy_hr.business_trip_expense')
+      .set({ payroll_run_id: runId, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', [...tripExpenseIds])
+      .where('status', '=', 'approved')
+      .where('settlement_mode', '=', 'payroll')
       .where((eb) => eb.or([eb('payroll_run_id', 'is', null), eb('payroll_run_id', '!=', runId)]))
       .execute();
   }
@@ -698,6 +740,16 @@ async function unlinkStage6bRunForEmployees(
       .where('employee_id', 'in', [...employeeIds])
       .where('kind', 'in', [...options.adjustmentKinds])
       .execute();
+    if (options.adjustmentKinds.includes('retro_pay')) {
+      await ctx.trx
+        .updateTable('ludy_hr.business_trip_expense')
+        .set({ payroll_run_id: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('payroll_run_id', '=', runId)
+        .where('employee_id', 'in', [...employeeIds])
+        .where('settlement_mode', '=', 'payroll')
+        .execute();
+    }
   }
 }
 
@@ -710,6 +762,9 @@ export function initialInputsFor(
 ): HrPayrollInputs {
   const base = previous === undefined ? parseInputs({}) : recurringOf(previous.inputs);
   const overtimeList = overtime ? [...overtime] : [];
+  const hasStage6bRetro = Boolean(
+    stage6b && (stage6b.retroIds.length > 0 || stage6b.tripExpenseIds.length > 0),
+  );
   const inputs: HrPayrollInputs = {
     ...base,
     unpaidLeaveFromLedger: false,
@@ -722,7 +777,7 @@ export function initialInputsFor(
     advance: stage6b?.advance ?? '0',
     advanceFromRequests: stage6b && stage6b.advanceIds.length > 0 ? true : null,
     retroPay: stage6b?.retroPay ?? '0',
-    retroPayFromAdjustments: stage6b && stage6b.retroIds.length > 0 ? true : null,
+    retroPayFromAdjustments: hasStage6bRetro ? true : null,
     offsetDeduction: stage6b?.offsetDeduction ?? '0',
     offsetFromAdjustments: stage6b && stage6b.offsetIds.length > 0 ? true : null,
   };
@@ -777,6 +832,7 @@ export const runOpen = defineCommand({
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
@@ -829,6 +885,7 @@ export const runOpen = defineCommand({
     );
     const linkedAdvIds: string[] = [];
     const linkedAdjIds: string[] = [];
+    const linkedTripExpIds: string[] = [];
     for (const person of people) {
       const stage6b = stage6bByEmployee.get(person.employeeId);
       const inputs = initialInputsFor(
@@ -841,6 +898,7 @@ export const runOpen = defineCommand({
       if (stage6b) {
         linkedAdvIds.push(...stage6b.advanceIds);
         linkedAdjIds.push(...stage6b.retroIds, ...stage6b.offsetIds);
+        linkedTripExpIds.push(...stage6b.tripExpenseIds);
       }
       const f = figuresOf(person, inputs, input.month, workingDays);
       await ctx.trx
@@ -860,7 +918,7 @@ export const runOpen = defineCommand({
         })
         .execute();
     }
-    await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds);
+    await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds);
     ctx.audit({ runId: run.id, month: input.month, lines: people.length, copiedFromLastMonth: people.filter((p) => lastInputs.has(p.employeeId)).length });
     return { runId: run.id, lines: people.length };
   },
@@ -882,6 +940,7 @@ export const runRecalculate = defineCommand({
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
@@ -917,6 +976,7 @@ export const runRecalculate = defineCommand({
     );
     const linkedAdvIds: string[] = [];
     const linkedAdjIds: string[] = [];
+    const linkedTripExpIds: string[] = [];
     let added = 0;
     let skippedManualOverrideLines = 0;
     for (const person of people) {
@@ -942,6 +1002,7 @@ export const runRecalculate = defineCommand({
         }
         linkedAdvIds.push(...s6b.advanceIds);
         linkedAdjIds.push(...s6b.adjustmentIds);
+        linkedTripExpIds.push(...s6b.tripExpenseIds);
         const f = figuresOf(person, nextInputs, run.month, workingDays);
         await ctx.trx
           .updateTable('ludy_hr.payroll_line')
@@ -960,6 +1021,7 @@ export const runRecalculate = defineCommand({
         if (approvedStage6b) {
           linkedAdvIds.push(...approvedStage6b.advanceIds);
           linkedAdjIds.push(...approvedStage6b.retroIds, ...approvedStage6b.offsetIds);
+          linkedTripExpIds.push(...approvedStage6b.tripExpenseIds);
         }
         const f = figuresOf(person, freshInputs, run.month, workingDays);
         await ctx.trx
@@ -969,7 +1031,7 @@ export const runRecalculate = defineCommand({
         added += 1;
       }
     }
-    await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds);
+    await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds);
     // A person no longer paid in this month (ended before it, erased, or left with no terms in force since it was opened) leaves the sheet: their pay line is removed from the draft.
     // Only a draft run's lines can be deleted (the frozen_row guard), so an approved month never loses one.
     const paidNow = new Set(people.map((p) => p.employeeId));
@@ -1034,6 +1096,7 @@ export const lineInputsSet = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
@@ -1584,6 +1647,7 @@ export const runSyncStage6b = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
@@ -1602,6 +1666,7 @@ export const runSyncStage6b = defineCommand({
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
     const linkedAdvIds: string[] = [];
     const linkedAdjIds: string[] = [];
+    const linkedTripExpIds: string[] = [];
     let skippedManualOverrideLines = 0;
     for (const row of locked) {
       if (!people.has(row.employee_id)) continue;
@@ -1610,6 +1675,7 @@ export const runSyncStage6b = defineCommand({
       const s6b = syncStage6bPatch(existing, stage6bByEmployee.get(line.employee_id), { resetManualOverrides });
       linkedAdvIds.push(...s6b.advanceIds);
       linkedAdjIds.push(...s6b.adjustmentIds);
+      linkedTripExpIds.push(...s6b.tripExpenseIds);
       if (s6b.skippedManualOverrideFields.length > 0) {
         skippedManualOverrideLines += 1;
       }
@@ -1631,7 +1697,7 @@ export const runSyncStage6b = defineCommand({
       });
     }
     await applyBatchLineUpdates(ctx, payRun.id, updates);
-    await linkSyncedStage6bRun(ctx, payRun.id, linkedAdvIds, linkedAdjIds);
+    await linkSyncedStage6bRun(ctx, payRun.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds);
     ctx.audit({
       month: payRun.month,
       updatedLines: updates.length,
@@ -1684,7 +1750,7 @@ export async function syncEmployeeDraftPayrollStage6b(
   const parsed = parseInputs(line.inputs);
   const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, [employeeId], legalEntityId, month);
   const s6b = syncStage6bPatch(parsed, stage6bByEmployee.get(employeeId));
-  await linkSyncedStage6bRun(ctx, payRun.id, s6b.advanceIds, s6b.adjustmentIds);
+  await linkSyncedStage6bRun(ctx, payRun.id, s6b.advanceIds, s6b.adjustmentIds, s6b.tripExpenseIds);
   if (!s6b.changed) {
     return {
       synced: s6b.syncedFields.length > 0,
