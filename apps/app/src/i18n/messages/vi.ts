@@ -13704,6 +13704,7 @@ export const vi = {
       hr_shift_coverage_suggest: 'Kiểm tra xung đột lịch phân ca tuần và gợi ý nhân sự bù ca hợp lệ',
       hr_executive_digest: 'Tóm tắt chỉ số điều hành nhân sự và quỹ lương theo tổng hợp phòng ban ẩn danh',
       hr_absence_coverage_summary: 'Tóm tắt rủi ro thiếu hụt nhân sự theo phòng ban từ lịch nghỉ phép và công tác',
+      hr_receipt_ocr: 'Đọc nháp và phân loại hóa đơn hoàn ứng công tác trên bộ nhớ đệm bằng Ly',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -21057,6 +21058,13 @@ export const vi = {
         list: 'Xem danh sách đơn công tác trong tổ chức',
         reject: 'Từ chối đơn công tác của nhân viên',
       },
+      business_trip_expense: {
+        approve: 'Duyệt khoản hoàn ứng công tác và thanh toán qua bảng lương nháp hoặc tạo đề xuất phiếu chi Kế toán',
+        list: 'Xem danh sách chứng từ hoàn ứng công tác trong tổ chức',
+        ocr_audit: 'Ghi nhận lượt quản trị đọc nháp hóa đơn công tác trên bộ nhớ đệm (không lưu ảnh hay số tiền)',
+        ocr_authorize: 'Kiểm tra quyền quản trị trước khi đọc nháp chứng từ hoàn ứng công tác',
+        reject: 'Từ chối chứng từ hoàn ứng công tác của nhân viên',
+      },
       probation: {
         ai_status: 'Kiểm tra trạng thái AI trước khi tạo nháp đánh giá thử việc',
         brief: {
@@ -21101,6 +21109,14 @@ export const vi = {
           cancel: 'Hủy đơn công tác đang chờ duyệt của chính bạn',
           list: 'Xem đơn công tác của bạn và hàng chờ cấp 1 phòng ban',
           submit: 'Gửi đơn xin đi công tác mới của bạn',
+        },
+        business_trip_expense: {
+          cancel: 'Hủy khoản hoàn ứng công tác đang ở trạng thái nháp hoặc chờ duyệt của bạn',
+          list: 'Xem danh sách các khoản hoàn ứng công tác và chuyến công tác đã duyệt của bạn',
+          ocr_audit: 'Ghi nhận lượt đọc nháp hóa đơn hoàn ứng công tác trên bộ nhớ đệm (không lưu ảnh hay số tiền)',
+          ocr_authorize: 'Kiểm tra quyền nhân viên tự phục vụ trước khi đọc nháp hóa đơn công tác',
+          submit: 'Lưu nháp hoặc gửi duyệt chứng từ hoàn ứng công tác mới của bạn',
+          submit_draft: 'Gửi duyệt khoản hoàn ứng công tác đang lưu nháp của bạn',
         },
         assets: {
           list: 'Xem danh sách tài sản công ty đang bàn giao cho chính bạn',

@@ -168,7 +168,6 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
         contractType: 'indefinite',
         effectiveFrom: '2026-01-01',
         region: 'I',
-        payType: 'monthly',
         baseWage: params.baseWage ?? '15000000',
       },
     });

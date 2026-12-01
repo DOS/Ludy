@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { createExtractApp } from '../src/index.ts';
 import { readHrReceiptOcrDocument } from '../src/receipt-ocr.ts';
+import { createExtractApp } from '../src/server.ts';
 
 function buildMinimalPdf(lines: readonly string[]): Uint8Array {
   const escaped = lines.map((line) => line.replace(/([()\\])/g, '\\$1'));
@@ -88,12 +88,12 @@ describe('sandboxed ludy-extract hr_receipt_ocr (#5420 Stage 8A)', () => {
     expect(blankRes.amount).toBeNull();
   });
 
-  it('serves /extract/hr_receipt_ocr and rejects invalid magic bytes with 422', async () => {
+  it('serves POST /extract?kind=hr_receipt_ocr and rejects invalid magic bytes with 422', async () => {
     const app = createExtractApp();
     const png = buildMinimalPng(
       'Nhà hàng Sen Tây Hồ\nSố HĐ: STH0091\nNgày 14/10/2026\nTổng thanh toán: 680.000 VND',
     );
-    const okRes = await app.request('http://extract.local/extract/hr_receipt_ocr', {
+    const okRes = await app.request('http://extract.local/extract?kind=hr_receipt_ocr', {
       method: 'POST',
       body: png,
     });
@@ -109,7 +109,7 @@ describe('sandboxed ludy-extract hr_receipt_ocr (#5420 Stage 8A)', () => {
     expect(okBody.expenseOn).toBe('2026-10-14');
     expect(okBody.amount).toBe('680000');
 
-    const badRes = await app.request('http://extract.local/extract/hr_receipt_ocr', {
+    const badRes = await app.request('http://extract.local/extract?kind=hr_receipt_ocr', {
       method: 'POST',
       body: new TextEncoder().encode('not-an-image-or-pdf'),
     });

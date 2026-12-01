@@ -13704,6 +13704,7 @@ export const en = {
       hr_shift_coverage_suggest: 'Checking weekly shift roster conflicts and suggesting eligible replacement staff',
       hr_executive_digest: 'Summarizing executive HR and payroll metrics using anonymized department totals',
       hr_absence_coverage_summary: 'Summarizing department staffing coverage risks from leave and business trip schedules',
+      hr_receipt_ocr: 'Reading and categorizing business trip receipt drafts in memory with Ly',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -21057,6 +21058,13 @@ export const en = {
         list: 'List business trip requests in the organization',
         reject: 'Reject an employee business trip request',
       },
+      business_trip_expense: {
+        approve: 'Approve a business trip expense reimbursement and settle via draft payroll or a Finance payment voucher proposal',
+        list: 'List business trip expense reimbursement claims in the organization',
+        ocr_audit: 'Record an admin in-memory receipt OCR draft run (metadata only, zero raw image or amount)',
+        ocr_authorize: 'Verify HR admin access before sandboxed receipt OCR autofill',
+        reject: 'Reject an employee business trip expense reimbursement claim',
+      },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',
         brief: {
@@ -21101,6 +21109,14 @@ export const en = {
           cancel: 'Cancel your own pending business trip request',
           list: 'View your business trip requests and department L1 queue',
           submit: 'Submit a new business trip request for yourself',
+        },
+        business_trip_expense: {
+          cancel: 'Cancel your own draft or pending business trip expense claim',
+          list: 'View your business trip expense claims and approved business trips',
+          ocr_audit: 'Record a self-service in-memory receipt OCR draft run (metadata only, zero raw image or amount)',
+          ocr_authorize: 'Verify linked self-service access before sandboxed receipt OCR autofill',
+          submit: 'Save draft or submit a post-trip business expense reimbursement claim',
+          submit_draft: 'Submit a draft business trip expense reimbursement claim for approval',
         },
         assets: {
           list: 'View company assets currently assigned to you',

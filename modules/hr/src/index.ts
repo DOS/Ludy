@@ -52,7 +52,6 @@ export * from './bank-template.ts';
 export * from './shifts.ts';
 export * from './executive-dashboard.ts';
 export * from './team-directory.ts';
-export * from './business-trip-expenses.ts';
 export { declarationMonths, type HrLaborCheckFact, type HrLaborCheckSnapshot } from './declaration-export.ts';
 export { buildDeclarationWorkbook, amountCell } from './declaration-xlsx.ts';
 export { buildBankFileWorkbook } from './bank-file-xlsx.ts';

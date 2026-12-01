@@ -88,9 +88,9 @@ CREATE TABLE IF NOT EXISTS ludy_hr.business_trip_expense (
   CONSTRAINT business_trip_expense_department_fk FOREIGN KEY (org_id, department_id)
     REFERENCES ludy_hr.department (org_id, id) ON DELETE SET NULL,
   CONSTRAINT business_trip_expense_run_fk FOREIGN KEY (org_id, legal_entity_id, payroll_run_id)
-    REFERENCES ludy_hr.payroll_run (org_id, legal_entity_id, id) ON DELETE SET NULL,
+    REFERENCES ludy_hr.payroll_run (org_id, legal_entity_id, id),
   CONSTRAINT business_trip_expense_proposal_fk FOREIGN KEY (org_id, finance_proposal_id)
-    REFERENCES ludy_kernel.proposal (org_id, id) ON DELETE SET NULL,
+    REFERENCES ludy_kernel.proposal (org_id, id),
   CONSTRAINT business_trip_expense_receipt_ck CHECK (
     (receipt_sha256 IS NULL AND receipt_filename IS NULL AND receipt_mime_type IS NULL AND receipt_size_bytes IS NULL)
     OR (receipt_sha256 IS NOT NULL AND receipt_filename IS NOT NULL AND receipt_mime_type IS NOT NULL AND receipt_size_bytes IS NOT NULL)
@@ -136,82 +136,6 @@ CREATE TRIGGER b_legal_entity
   BEFORE INSERT ON ludy_hr.business_trip_expense
   FOR EACH ROW EXECUTE FUNCTION ludy_hr.legal_entity_fill('employee_id');
 ALTER TABLE ludy_hr.business_trip_expense ENABLE ALWAYS TRIGGER b_legal_entity;
-
--- Narrow display-name reader for L1 managers and admins inspecting trip expenses in scope.
-CREATE OR REPLACE FUNCTION ludy_hr.business_trip_expense_employee_name(
-  p_org_id uuid,
-  p_expense_id uuid
-)
-RETURNS text
-LANGUAGE plpgsql
-STABLE
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  v_org uuid := ludy_kernel.ctx_org_id();
-  v_actor text := ludy_kernel.ctx_actor_type();
-  v_user uuid := ludy_kernel.ctx_user_id();
-  v_le_scope text[] := ludy_kernel.ctx_le_scope();
-  v_role text;
-  v_emp_id uuid;
-  v_dept_id uuid;
-  v_le_id uuid;
-  v_name text;
-BEGIN
-  IF v_org IS NULL OR p_org_id IS DISTINCT FROM v_org OR p_expense_id IS NULL THEN
-    RETURN NULL;
-  END IF;
-  IF v_actor IS DISTINCT FROM 'user' OR v_user IS NULL THEN
-    RETURN NULL;
-  END IF;
-  SELECT m.role INTO v_role
-    FROM ludy_kernel.tenant_member m
-   WHERE m.org_id = v_org AND m.user_id = v_user;
-  IF v_role IS NULL OR v_role NOT IN ('owner', 'admin', 'member') THEN
-    RETURN NULL;
-  END IF;
-  SELECT x.employee_id, x.department_id, x.legal_entity_id
-    INTO v_emp_id, v_dept_id, v_le_id
-    FROM ludy_hr.business_trip_expense x
-   WHERE x.org_id = v_org AND x.id = p_expense_id;
-  IF NOT FOUND THEN
-    RETURN NULL;
-  END IF;
-  IF (
-    '*' = ANY (v_le_scope)
-    OR v_le_id::text = ANY (v_le_scope)
-  ) IS NOT TRUE THEN
-    RETURN NULL;
-  END IF;
-  IF v_role NOT IN ('owner', 'admin') THEN
-    IF (
-      ludy_hr.is_self_employee(v_org, v_emp_id)
-      OR (v_dept_id IS NOT NULL AND ludy_hr.is_active_dept_manager(v_org, v_dept_id))
-    ) IS NOT TRUE THEN
-      RETURN NULL;
-    END IF;
-  END IF;
-  SELECT e.display_name INTO v_name
-    FROM ludy_hr.payroll_employee e
-   WHERE e.org_id = v_org AND e.id = v_emp_id AND e.erased_at IS NULL;
-  RETURN v_name;
-END;
-$$;
-
-REVOKE ALL ON FUNCTION ludy_hr.business_trip_expense_employee_name(uuid, uuid) FROM PUBLIC;
-DO $$
-DECLARE
-  v_role name;
-BEGIN
-  FOR v_role IN
-    SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
-  LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.business_trip_expense_employee_name(uuid, uuid) FROM %I', v_role);
-  END LOOP;
-END $$;
-GRANT EXECUTE ON FUNCTION ludy_hr.business_trip_expense_employee_name(uuid, uuid) TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_hr.business_trip_expense_write_guard()
 RETURNS trigger
