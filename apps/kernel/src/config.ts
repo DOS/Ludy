@@ -152,6 +152,9 @@ const schema = z.object({
   // (it has no POST policy uploads, so Ludy refuses to start with true on an R2 endpoint). It does not switch off the
   // signed reads Zalo OA, Instagram and Threads fetch media by (#2192): those need an https endpoint, not this setting.
   S3_PRESIGNED_URLS: z.enum(['true', 'false']).default('true'),
+  // The signed read URLs platforms fetch media by (Zalo OA, Instagram, Threads; #2192): auto offers them on any https endpoint that is not GCS, off never signs one
+  // (#2208), whatever S3_PRESIGNED_URLS says. With off, a post whose channel needs a media URL is refused by the adapter with nothing posted.
+  S3_PLATFORM_FETCH_URLS: z.enum(['auto', 'off']).default('auto'),
   // The S3 endpoint browsers reach, when it differs from S3_ENDPOINT (presigned URLs are signed for this host). On a
   // public PUBLIC_URL it must be https: it is where browsers send files, and it lands in the CSP connect-src.
   S3_PUBLIC_ENDPOINT: optional.pipe(z.url({ protocol: /^https?$/ }).optional()),
