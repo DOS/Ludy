@@ -286,19 +286,24 @@ export const supplierBankAccountErase = defineCommand({
     const stepUp = stepUpAt(ctx);
     const partyId = input.partyId.toLowerCase();
     await requireSupplier(ctx.trx, ctx.orgId, partyId);
-    // Lock terminal supplier-payment proposals still carrying un-erased last4 BEFORE lockSupplierBank
-    // so erase matches kernel.proposal.resubmit's lock order (proposal -> lockSupplierBank) without transferring row IDs to Node.
+    // Lock pending and terminal supplier-payment proposals BEFORE lockSupplierBank (#5094) so erase
+    // matches kernel.proposal.resubmit / expire lock order (proposal -> lockSupplierBank) without transferring row IDs to Node.
     await sql`
       SELECT pg_catalog.count(*)::int AS n
       FROM (
         SELECT id FROM ludy_kernel.proposal
          WHERE org_id = ${ctx.orgId}::uuid
            AND command = 'finance.supplier_payment.record'
-           AND status IN ('executed', 'rejected', 'failed', 'expired')
            AND pg_catalog.lower(payload ->> 'partyId') = ${partyId}
            AND (
-             (pg_catalog.jsonb_typeof(payload) = 'object' AND payload ? 'last4' AND payload ->> 'last4' IS DISTINCT FROM '****')
-             OR (pg_catalog.jsonb_typeof(result) = 'object' AND result ? 'last4' AND result ->> 'last4' IS DISTINCT FROM '****')
+             status = 'pending'
+             OR (
+               status IN ('executed', 'rejected', 'failed', 'expired')
+               AND (
+                 (pg_catalog.jsonb_typeof(payload) = 'object' AND payload ? 'last4' AND payload ->> 'last4' IS DISTINCT FROM '****')
+                 OR (pg_catalog.jsonb_typeof(result) = 'object' AND result ? 'last4' AND result ->> 'last4' IS DISTINCT FROM '****')
+               )
+             )
            )
          ORDER BY id FOR UPDATE
       ) AS locked`.execute(ctx.trx);
