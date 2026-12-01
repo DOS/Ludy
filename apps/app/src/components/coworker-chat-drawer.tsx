@@ -435,8 +435,13 @@ export function CoworkerChatPanel({
   };
 
   const blockedMessage = renderStatusMessage();
-  const threadListLoading = threadsQuery.isPending && canLoadThreads;
-  const eventsLoading = eventsQuery.isPending && canLoadThreads && activeThreadId !== null && !isStreaming;
+  const threadListLoading = threadsQuery.isLoading && canLoadThreads;
+  const eventsLoading =
+    eventsQuery.isLoading &&
+    canLoadThreads &&
+    activeThreadId !== null &&
+    !isStreaming &&
+    hydratedThreadRef.current !== activeThreadId;
 
   return (
     <section
