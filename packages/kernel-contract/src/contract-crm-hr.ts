@@ -233,6 +233,7 @@ import {
   zHrAttendanceAdjust,
   zHrAttendanceAnomaliesAsk,
   zHrAttendanceAnomaliesBrief,
+  zHrAttendanceExceptionDecide,
   zHrAttendanceList,
   zHrAttendanceListResult,
   zHrAttendanceLogView,
@@ -244,6 +245,12 @@ import {
   zHrSelfAttendanceCheckOut,
   zHrSelfAttendanceList,
   zHrSelfAttendanceListResult,
+  zHrWorkplaceGeofenceCreate,
+  zHrWorkplaceGeofenceList,
+  zHrWorkplaceGeofenceListResult,
+  zHrWorkplaceGeofenceToggle,
+  zHrWorkplaceGeofenceUpdate,
+  zHrWorkplaceGeofenceView,
 } from './hr-attendance.ts';
 import {
   zHrOnboardingApproveResult,
@@ -711,8 +718,15 @@ export const hrContract = {
   attendance: {
     list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
     adjust: oc.input(zHrAttendanceAdjust).output(zHrAdminAttendanceRow),
+    decideException: oc.input(zHrAttendanceExceptionDecide).output(zHrAdminAttendanceRow),
     qr: {
       rotate: oc.input(zHrAttendanceQrRotate).output(zHrAttendanceQrRotateResult),
+    },
+    geofence: {
+      list: oc.input(zHrWorkplaceGeofenceList).output(zHrWorkplaceGeofenceListResult),
+      create: oc.input(zHrWorkplaceGeofenceCreate).output(zHrWorkplaceGeofenceView),
+      update: oc.input(zHrWorkplaceGeofenceUpdate).output(zHrWorkplaceGeofenceView),
+      toggle: oc.input(zHrWorkplaceGeofenceToggle).output(zHrWorkplaceGeofenceView),
     },
     anomaliesBrief: oc.input(zHrAttendanceAnomaliesAsk).output(zHrAttendanceAnomaliesBrief),
     rollupToPayroll: oc.input(zHrAttendanceRollupToPayroll).output(zHrAttendanceRollupResult),

@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { parseExternalAgentEnv, type ExternalAgentHttpConfig } from '@ludy/agent';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
@@ -901,6 +902,7 @@ export type Config = Omit<z.infer<typeof schema>, 'AUTH_ISSUER' | 'AUTH_SESSION_
   AUTH_SESSION_CHECK: SessionCheckMode;
   EINVOICE_SANDBOX: 'true' | 'false';
   ADS_SANDBOX: 'true' | 'false';
+  externalAgentGateway: ExternalAgentHttpConfig | null;
 };
 
 const RETIRED_MIGRATE_CREDENTIAL_PAIRS: ReadonlyArray<readonly [oldKey: string, newKey: string, localDefault: string | null]> = [
@@ -965,6 +967,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!raw.AUTH_ISSUER) {
     throw new Error('set AUTH_ISSUER to the issuer of your Supabase Auth access tokens (bundled: GOTRUE_JWT_ISSUER)');
   }
+  let externalAgentGateway: ExternalAgentHttpConfig | null;
+  try {
+    externalAgentGateway = parseExternalAgentEnv(env);
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : String(error));
+  }
   const config: Config = {
     ...raw,
     AUTH_ISSUER: raw.AUTH_ISSUER,
@@ -972,6 +980,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     EINVOICE_SANDBOX: raw.EINVOICE_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
     // Same rule as EINVOICE_SANDBOX: compose passes it through empty, so a public URL never inherits a sandbox default.
     ADS_SANDBOX: raw.ADS_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
+    externalAgentGateway,
   };
   // #2503: the MISA adapter is built and off. This is the same refusal as einvoiceProvidersOf's, said at start so a deployment never boots with it half on.
   if (config.EINVOICE_PROVIDERS.split(',').some((id) => id.trim() === 'misa') && misaBlockers().length > 0) {
@@ -1319,6 +1328,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // The same for the OAuth sign-in: its authorize and token endpoints are under PUBLIC_AUTH_URL (issue #4704).
     if (config.AUTH_SIGN_IN === 'oauth' && config.PUBLIC_AUTH_URL !== undefined && isLocalUrl(config.PUBLIC_AUTH_URL)) {
       throw new Error('AUTH_SIGN_IN=oauth: PUBLIC_AUTH_URL is a localhost address on a public PUBLIC_URL; use the identity provider\'s https address');
+    }
+    if (config.externalAgentGateway && isLocalUrl(config.externalAgentGateway.gatewayUrl)) {
+      throw new Error('AGENT_GATEWAY_URL is a localhost address on a public PUBLIC_URL; use the gateway\'s https address');
     }
     if (config.LUDY_CONTEXT_TOKEN_KEY !== undefined) {
       // Compared as bytes, so the unpadded or base64url spelling of the test key is the test key too.
