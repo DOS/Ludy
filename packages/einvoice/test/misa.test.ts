@@ -3,7 +3,7 @@
 // SignType 2, the key as RefID, exact numbers), how each answer and error code ends a step, that a lost answer is asked about before anything is sent again, that the USB-token
 // path is never called, the document's limits as data, and that the adapter is off until its gates are written.
 import { describe, expect, it } from 'vitest';
-import { ADJUST_REPLACE_REASON_CODES, EInvoiceProviderError, MISA_GATES, MISA_GATES_DONE, MISA_HOSTS, MISA_LIMITS, createMisaEInvoiceProvider, isEInvoiceProvider, misaBlockers } from '../src/index.ts';
+import { ADJUST_REPLACE_REASON_CODES, EInvoiceProviderError, MISA_CONNECT_FIELDS, MISA_GATES, MISA_GATES_DONE, MISA_HOSTS, MISA_LIMITS, createMisaEInvoiceProvider, isEInvoiceProvider, misaBlockers } from '../src/index.ts';
 import type { MisaRequest } from '../src/index.ts';
 import { Num, createMisaEInvoiceProviderForTest, serializeMisaJsonForTest } from '../src/misa.ts';
 import { DRAFT_ID, REF, SECRET, answers, invoiceXml, lost, replay, request, type Step } from './misa-recorded.ts';
@@ -29,6 +29,10 @@ describe('MISA adapter: what it declares', () => {
     expect(provider.id).toBe('misa');
     expect(provider.hosts).toEqual([...MISA_HOSTS]);
     expect(provider.hosts).toEqual(['developer.misa.vn']);
+    expect(Object.isFrozen(MISA_HOSTS)).toBe(true);
+    expect(Object.isFrozen(MISA_LIMITS)).toBe(true);
+    expect(Object.isFrozen(MISA_CONNECT_FIELDS)).toBe(true);
+    expect(MISA_CONNECT_FIELDS.every((field) => Object.isFrozen(field))).toBe(true);
     expect(provider.connectFields).toEqual(['clientId', 'clientSecret', 'taxCode', 'username', 'password']);
     expect(provider.capabilities).toMatchObject({ cancel: false, signing: 'provider_hsm', batchSize: 30, maxLinesPerInvoice: 400, sequentialPerSeries: true });
     expect(provider.capabilities.retry.issue).toBe('reconcile_only');
@@ -319,6 +323,24 @@ describe('MISA adapter: issue', () => {
           subtotal: '-6000000000000000',
           vatAmount: '-700000000000000',
           total: '-6700000000000000',
+        }),
+      ),
+    ).toEqual({ state: 'rejected', ref: null, code: 'invalid_data' });
+
+    const negativeVatLines = [
+      { ...baseLine, amount: '-5000000000000000', vatRate: '10%', vatAmount: '-9000000000000000' },
+      { ...baseLine, amount: '-4000000000000000', vatRate: '10%', vatAmount: '-2000000000000000' },
+      { ...baseLine, amount: '5000000000000000', vatRate: '8%', vatAmount: '8000000000000000' },
+    ];
+    expect(negativeVatLines.length).toBeLessThanOrEqual(MISA_LIMITS.maxLinesPerInvoice);
+    expect(
+      await provider.issue(
+        SECRET,
+        request({
+          lines: negativeVatLines,
+          subtotal: '-4000000000000000',
+          vatAmount: '-3000000000000000',
+          total: '-7000000000000000',
         }),
       ),
     ).toEqual({ state: 'rejected', ref: null, code: 'invalid_data' });
