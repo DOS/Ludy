@@ -321,7 +321,9 @@ suite('quote logo authorization and quote_link_logo refusals on PostgreSQL (#286
     // Expired link refusal.
     const linkA2 = await a.link(sentA.id);
     expect(await sqlQuoteLinkLogo(linkA2.token)).not.toBeNull();
-    await admin((c) => c.query("UPDATE ludy_crm.quote_link SET expires_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2", [a.orgId, linkA2.linkId]));
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.quote_link SET created_at = now() - interval '3 days', expires_at = now() - interval '1 day' WHERE org_id = $1 AND id = $2", [a.orgId, linkA2.linkId]),
+    );
     expect(await sqlQuoteLinkLogo(linkA2.token)).toBeNull();
     expect(await quoteLogo(rt, store, { token: linkA2.token })).toBeNull();
 
@@ -332,8 +334,8 @@ suite('quote logo authorization and quote_link_logo refusals on PostgreSQL (#286
     const revSaved = await a.exec<Quote>(a.member, 'crm.quote.save', { quoteId: rev.id, version: rev.version, lines: [ITEM] });
     await a.send(revSaved);
     expect(await sqlQuoteLinkLogo(linkA3.token)).toBeNull();
-    // Even if revoked_at were cleared on the superseded quote's link, quote_link_logo still refuses because quote status is superseded.
-    await admin((c) => c.query('UPDATE ludy_crm.quote_link SET revoked_at = NULL WHERE org_id = $1 AND id = $2', [a.orgId, linkA3.linkId]));
+    // Even if revoked_at/revoked_by were cleared on the superseded quote's link, quote_link_logo still refuses because quote status is superseded.
+    await admin((c) => c.query('UPDATE ludy_crm.quote_link SET revoked_at = NULL, revoked_by = NULL WHERE org_id = $1 AND id = $2', [a.orgId, linkA3.linkId]));
     expect(await sqlQuoteLinkLogo(linkA3.token)).toBeNull();
 
     // Offboarding tenant refusal (org B's token stops resolving when tenant is not active).
