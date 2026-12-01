@@ -11,7 +11,7 @@ import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 const draft = vi.fn();
 const createLink = vi.fn();
-const invalidateQueries = vi.fn(() => Promise.resolve());
+const invalidateQueries = vi.fn((..._args: unknown[]) => Promise.resolve());
 vi.mock('../src/lib/api.ts', () => ({
   errorMessage: (e: unknown) => String(e),
   client: {
@@ -99,7 +99,7 @@ describe('making the quote link only when the text is used (#3114)', () => {
 
   beforeEach(() => {
     createLink.mockReset();
-    invalidateQueries.mockReset();
+    invalidateQueries.mockClear();
     vi.stubGlobal('window', { location: { origin: 'https://app.example.test' } });
   });
 
