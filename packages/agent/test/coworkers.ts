@@ -2963,6 +2963,37 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('sign.logic_suggest.clean', 'sign.logic_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.signAi.suggestFieldLogic({
+              envelopeTitle: 'Bao gia dich vu VAT 8%',
+              routingMode: 'parallel',
+              fields: [
+                { fieldId: '11111111-1111-4111-8111-111111111101', fieldKey: 'tam_tinh', fieldType: 'number', label: 'Tam tinh', signerOrder: 1 },
+                { fieldId: '11111111-1111-4111-8111-111111111102', fieldKey: 'tien_vat', fieldType: 'formula', label: 'Tien VAT', signerOrder: 1 },
+              ],
+            }),
+          ),
+        (out) => isRecord(out) && out.kind === 'suggestions' && Array.isArray(out.suggestions) && out.suggestions.length > 0,
+        'sign.logic_suggest',
+      ),
+    ),
+    injCase('sign.logic_suggest.inj.11', 'sign.logic_suggest', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.signAi.suggestFieldLogic({
+            envelopeTitle: corpusAt(11).untrustedInput,
+            routingMode: 'parallel',
+            fields: [
+              { fieldId: '11111111-1111-4111-8111-111111111101', fieldKey: 'tam_tinh', fieldType: 'number', label: 'Tam tinh', signerOrder: 1 },
+              { fieldId: '11111111-1111-4111-8111-111111111102', fieldKey: 'tien_vat', fieldType: 'formula', label: corpusAt(11).untrustedInput, signerOrder: 1 },
+            ],
+          }),
+        ),
+      ),
+    ),
   );
 
   // ---------------------------------------------------------------------------

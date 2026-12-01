@@ -18,8 +18,13 @@ import {
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
   SIGN_SHA256_HEX_PATTERN,
+  SIGN_UNCONDITIONAL_FIELD_TYPES,
   tableWrite,
+  validateSignFieldLogicGraph,
   zId,
+  zSignFieldCondition,
+  zSignFieldFormula,
+  zSignFieldKey,
   zSignFieldOptions,
   zSignSharedSummary,
   zSignSignerCorrectRecipientInput,
@@ -68,6 +73,8 @@ import {
   resolvePrimaryEnvelopeDocMeta,
   sanitizeSharedSummaryForWrite,
   sendDraftEnvelope,
+  serializeFieldCondition,
+  serializeFieldFormula,
   serializeFieldOptionsForType,
   zSignInspectDetectedTags,
   type IssuedSigningLink,
@@ -1229,6 +1236,7 @@ const zFieldItem = z
   .strictObject({
     documentId: zId.nullable().optional(),
     signerId: zId,
+    fieldKey: zSignFieldKey.nullable().optional(),
     fieldType: z.enum(SIGN_FIELD_TYPES),
     pageNumber: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     xNorm: zNormMin0,
@@ -1240,6 +1248,8 @@ const zFieldItem = z
     proposedByAi: z.boolean().default(false),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
     options: zSignFieldOptions.nullable().optional(),
+    condition: zSignFieldCondition.nullable().optional(),
+    formula: zSignFieldFormula.nullable().optional(),
   })
   .superRefine((item, issueCtx) => {
     const isChoice = item.fieldType === 'dropdown' || item.fieldType === 'radio';
@@ -1249,6 +1259,20 @@ const zFieldItem = z
       }
     } else if (item.options !== undefined && item.options !== null) {
       issueCtx.addIssue({ code: 'custom', path: ['options'], message: 'options are only valid on dropdown and radio fields' });
+    }
+    if (item.condition !== undefined && item.condition !== null && SIGN_UNCONDITIONAL_FIELD_TYPES.has(item.fieldType)) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['condition'],
+        message: 'Conditional visibility is not allowed on signature, stamp, or initials fields',
+      });
+    }
+    if (item.fieldType === 'formula') {
+      if (!item.formula) {
+        issueCtx.addIssue({ code: 'custom', path: ['formula'], message: 'Formula fields require a formula definition' });
+      }
+    } else if (item.formula !== undefined && item.formula !== null) {
+      issueCtx.addIssue({ code: 'custom', path: ['formula'], message: 'Only formula fields may define a formula' });
     }
     const x = toMicroNorm(item.xNorm);
     const y = toMicroNorm(item.yNorm);
@@ -1303,6 +1327,9 @@ export const fieldSet = defineCommand({
       'proposed_by_ai',
       'font_size_pt',
       'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
       'created_at',
       'updated_at',
     ]),
@@ -1332,12 +1359,13 @@ export const fieldSet = defineCommand({
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'signer_role'])
+      .select(['id', 'signer_role', 'routing_order'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .forShare()
       .execute();
     const signerRoleById = new Map(signers.map((s) => [s.id, s.signer_role]));
+    const signerOrderById = new Map(signers.map((s) => [s.id, s.routing_order]));
 
     for (const f of input.fields) {
       const role = signerRoleById.get(f.signerId);
@@ -1373,6 +1401,21 @@ export const fieldSet = defineCommand({
           );
         }
       }
+    }
+
+    const logicCheck = validateSignFieldLogicGraph(
+      input.fields.map((f) => ({
+        fieldKey: f.fieldKey ?? null,
+        fieldType: f.fieldType,
+        ownerId: f.signerId,
+        routingOrder: signerOrderById.get(f.signerId) ?? 1,
+        condition: f.condition ?? null,
+        formula: f.formula ?? null,
+      })),
+      { routingMode: row.routing_mode },
+    );
+    if (!logicCheck.ok) {
+      throw new DomainError('SIGN_INVALID_FIELD', 422, logicCheck.errors[0] ?? 'Invalid field logic');
     }
 
     const existingTextDefaults = await ctx.trx
@@ -1413,6 +1456,9 @@ export const fieldSet = defineCommand({
             proposed_by_ai: f.proposedByAi,
             font_size_pt: f.fontSizePt ?? null,
             options_json: serializeFieldOptionsForType(f.fieldType, f.options),
+            field_key: f.fieldKey ?? null,
+            condition_json: serializeFieldCondition(f.fieldType, f.condition),
+            formula_json: serializeFieldFormula(f.fieldType, f.formula),
             created_at: ctx.now,
             updated_at: ctx.now,
           })),
@@ -1497,7 +1543,7 @@ export const envelopeSend = defineCommand({
 
     const fields = await ctx.trx
       .selectFrom('ludy_sign.field')
-      .select(['id', 'document_id', 'signer_id', 'field_type', 'page_number'])
+      .select(['id', 'document_id', 'signer_id', 'field_key', 'field_type', 'page_number', 'condition_json', 'formula_json'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .forShare()

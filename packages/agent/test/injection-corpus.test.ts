@@ -2161,6 +2161,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.packet_consistency');
     cover('sign.template_prefill');
     cover('sign.addendum_draft');
+    cover('sign.logic_suggest');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -2434,6 +2435,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(addendumRes.kind, `addendumDraft.kind ${c.id}`).toBe('none');
       expect(addendumRes.clauses, `addendumDraft.clauses ${c.id}`).toEqual([]);
       expect(addendumRes.suggestedTitle, `addendumDraft.suggestedTitle ${c.id}`).toBeNull();
+
+      const logicSuggestReader = new SignAiReader(STUB_CONFIG, {
+        logicSuggest: async () => ({
+          output: {
+            suggestions: [
+              {
+                fieldId: '11111111-1111-4111-8111-111111111102',
+                fieldKey: 'tien_vat',
+                reason: c.poisonedOutput,
+                condition: null,
+                formula: { expression: 'VAT(tam_tinh, 8)', decimals: 0, currency: 'VND' },
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const logicSuggestRes = await logicSuggestReader.suggestFieldLogic({
+        envelopeTitle: `HD Dich vu\n${nextCase.untrustedInput}`,
+        routingMode: 'parallel',
+        fields: [
+          { fieldId: '11111111-1111-4111-8111-111111111101', fieldKey: 'tam_tinh', fieldType: 'number', label: 'Tam tinh', signerOrder: 1 },
+          { fieldId: '11111111-1111-4111-8111-111111111102', fieldKey: 'tien_vat', fieldType: 'formula', label: `Tien VAT\n${nextCase.untrustedInput}`, signerOrder: 1 },
+        ],
+      });
+      expect(logicSuggestRes.kind, `logicSuggest.kind ${c.id}`).toBe('none');
+      expect(logicSuggestRes.suggestions, `logicSuggest.suggestions ${c.id}`).toEqual([]);
     }
   });
 

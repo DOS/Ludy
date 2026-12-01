@@ -206,6 +206,83 @@ describe('checkEInvoiceDraft with the previous invoice in the source (#2721)', (
       ),
     ).toEqual({ kind: 'none', code: 'RATE' });
   });
+
+  it('keeps trusted server-formatted 1.125 decimals while parsing untrusted user-typed 12.345 as Vietnamese thousands (#5160)', async () => {
+    const mixedReq: EInvoiceDraftRequest = {
+      text: '2 cái bút giá 12.345\n\nHóa đơn trước gửi cùng khách:\n- Thép cuộn, đơn vị kg, số lượng 1.125, đơn giá 200000, VAT 10%',
+      date: '2026-11-05',
+      parties: [{ name: 'Công ty Hoa Mai' }],
+      trustedNumbers: ['1.125', '200000'],
+    };
+    expect(
+      checkEInvoiceDraft(
+        mixedReq,
+        answer([
+          line({ description: 'Bút', unit: 'cái', quantity: '2', unitPrice: '12345', vatRate: null }),
+          line({ description: 'Thép cuộn', unit: 'kg', quantity: '1.125', unitPrice: '200000', vatRate: '10%' }),
+        ]),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Bút', unit: 'cái', quantity: '2', unitPrice: '12345', vatRate: null },
+        { description: 'Thép cuộn', unit: 'kg', quantity: '1.125', unitPrice: '200000', vatRate: '10%' },
+      ],
+      buyerIndex: 0,
+    });
+    // User-typed 12.345 cannot be read as decimal 12.345, and trusted 1.125 cannot be inflated to 1125.
+    expect(
+      checkEInvoiceDraft(
+        mixedReq,
+        answer([line({ description: 'Bút', unit: 'cái', quantity: '2', unitPrice: '12.345', vatRate: null })]),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(
+      checkEInvoiceDraft(
+        mixedReq,
+        answer([line({ description: 'Thép cuộn', unit: 'kg', quantity: '1125', unitPrice: '200000', vatRate: '10%' })]),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Trusted fractional unitPrice is also preserved when listed in trustedNumbers, and a dropped trustedNumber absent from text is still refused.
+    const priceDecimalReq: EInvoiceDraftRequest = {
+      text: 'giống lần trước\n\nHóa đơn trước gửi cùng khách:\n- Dây đồng, đơn vị m, số lượng 10, đơn giá 1.125',
+      date: '2026-11-05',
+      parties: [],
+      trustedNumbers: ['10', '1.125', '9.876'],
+    };
+    expect(
+      checkEInvoiceDraft(
+        priceDecimalReq,
+        answer([line({ description: 'Dây đồng', unit: 'm', quantity: '10', unitPrice: '1.125', vatRate: null })], null),
+      ).kind,
+    ).toBe('proposal');
+    expect(
+      checkEInvoiceDraft(
+        priceDecimalReq,
+        answer([line({ description: 'Dây đồng', unit: 'm', quantity: '10', unitPrice: '9.876', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Backward compatibility: InboxReader.einvoiceDraft without trustedNumbers behaves identically.
+    const reader = new InboxReader(CONFIG, {
+      einvoiceDraft: async () => ({
+        output: answer([line({ description: 'Bút', unit: 'cái', quantity: '2', unitPrice: '12345', vatRate: null })], null),
+      }),
+    });
+    expect(
+      await reader.einvoiceDraft({
+        text: 'Hóa đơn trước gửi cùng khách:\n- Bút, đơn vị cái, số lượng 2, đơn giá 12.345',
+        date: '2026-11-05',
+        parties: [],
+      }),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Bút', unit: 'cái', quantity: '2', unitPrice: '12345', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(figuresOfText('bán 2 cái giá 12.345', ['1.125'])).toEqual(new Set(['2', '12345', '1.125']));
+  });
 });
 
 describe('per-clause figure and VAT rate binding (#4119)', () => {
