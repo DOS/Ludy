@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for mobile Phase 2c Account & Privacy model, safe URL derivation, full local wipe on disconnect,
-// and UI accessibility / i18n compliance (issue #5660).
+// Unit tests for mobile Phase 2c Account & Privacy model, split-origin Cloud routing, safe URL derivation,
+// role gating, full local wipe on disconnect, and UI accessibility / i18n compliance (issue #5660).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { APP_VERSION, PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL, serverPolicy } from '../src/config.ts';
+import {
+  APP_VERSION,
+  CLOUD_API_ORIGIN,
+  CLOUD_APP_ORIGIN,
+  LUDY_HOME_URL,
+  PRIVACY_POLICY_URL,
+  resolveWebAppOrigin,
+  serverPolicy,
+} from '../src/config.ts';
 import { MESSAGES, createTranslator } from '../src/i18n.ts';
 import {
   buildAccountWebUrl,
+  canManagePersonalData,
   disconnectDeviceAndWipe,
   formatSafeServerHost,
   resolveAppVersion,
@@ -17,7 +26,7 @@ import {
 } from '../src/screens/account/model.ts';
 import { SERVER } from './helpers.ts';
 
-describe('account metadata & safe URL derivation', () => {
+describe('account metadata, split-origin routing, & safe URL derivation', () => {
   it('resolves app version safely with APP_VERSION fallback', () => {
     expect(resolveAppVersion()).toBe(APP_VERSION);
     expect(resolveAppVersion('')).toBe(APP_VERSION);
@@ -33,45 +42,72 @@ describe('account metadata & safe URL derivation', () => {
     expect(formatSafeServerHost('data:text/html,<script>alert(1)</script>')).toBeNull();
   });
 
-  it('derives org-scoped portal URLs for personal-data, org-offboarding, and security-sessions', () => {
-    const policy = serverPolicy(SERVER, undefined);
-    expect(buildAccountWebUrl(SERVER, 'acme-co', 'personal-data', policy)).toBe(`${SERVER}/o/acme-co/personal-data`);
-    expect(buildAccountWebUrl(SERVER, 'acme-co', 'org-offboarding', policy)).toBe(`${SERVER}/o/acme-co/settings/data`);
-    expect(buildAccountWebUrl(SERVER, 'acme-co', 'security-sessions', policy)).toBe(`${SERVER}/o/acme-co/settings/security`);
+  it('resolves split-origin Ludy Cloud web SPA origin and keeps self-hosted single origins intact', () => {
+    expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, null)).toBe(CLOUD_APP_ORIGIN);
+    expect(resolveWebAppOrigin(`${CLOUD_API_ORIGIN}/`, '')).toBe(CLOUD_APP_ORIGIN);
+    expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'https://staging-app.ludy.vn/')).toBe('https://staging-app.ludy.vn');
+    expect(resolveWebAppOrigin('https://ludy.congty.vn', null)).toBe('https://ludy.congty.vn');
+    expect(resolveWebAppOrigin('http://localhost:8080', null)).toBe('http://localhost:8080');
 
-    // Loopback HTTP dev server is permitted when policy allows custom servers.
+    // Rejects unsafe or malformed explicit/server URLs.
+    expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'http://app.evil.example')).toBeNull();
+    expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'https://user:pass@app.ludy.vn')).toBeNull();
+    expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'javascript:alert(1)')).toBeNull();
+    expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'https://app.ludy.vn/o/extra')).toBeNull();
+    expect(resolveWebAppOrigin('http://api.example.test', null)).toBeNull();
+  });
+
+  it('derives org-scoped portal URLs on split Cloud origin and single-origin self-hosted servers', () => {
+    const cloudPolicy = serverPolicy(CLOUD_API_ORIGIN, undefined);
+    expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'personal-data', cloudPolicy, null)).toBe(
+      `${CLOUD_APP_ORIGIN}/o/acme-co/personal-data`,
+    );
+    expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'org-offboarding', cloudPolicy, null)).toBe(
+      `${CLOUD_APP_ORIGIN}/o/acme-co/settings/data`,
+    );
+    expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'security-sessions', cloudPolicy, null)).toBe(
+      `${CLOUD_APP_ORIGIN}/o/acme-co/settings/security`,
+    );
+    expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'personal-data', cloudPolicy, 'https://beta.ludy.vn')).toBe(
+      'https://beta.ludy.vn/o/acme-co/personal-data',
+    );
+
     const custom = serverPolicy(undefined, '1');
-    expect(buildAccountWebUrl('http://127.0.0.1:8080', 'dev-co', 'personal-data', custom)).toBe(
+    expect(buildAccountWebUrl('https://ludy.congty.vn', 'acme-co', 'personal-data', custom, null)).toBe(
+      'https://ludy.congty.vn/o/acme-co/personal-data',
+    );
+    expect(buildAccountWebUrl('http://127.0.0.1:8080', 'dev-co', 'personal-data', custom, null)).toBe(
       'http://127.0.0.1:8080/o/dev-co/personal-data',
     );
   });
 
-  it('handles null orgSlug safely and rejects unsafe URLs or disallowed server origins', () => {
+  it('handles null orgSlug safely and rejects invalid non-null orgSlugs, unsafe URLs, or disallowed origins', () => {
     const policy = serverPolicy(SERVER, undefined);
-    expect(buildAccountWebUrl(SERVER, null, 'personal-data', policy)).toBe(`${SERVER}/`);
-    expect(buildAccountWebUrl(SERVER, null, 'security-sessions', policy)).toBe(`${SERVER}/`);
-    expect(buildAccountWebUrl(SERVER, null, 'org-offboarding', policy)).toBeNull();
+    expect(buildAccountWebUrl(SERVER, null, 'personal-data', policy, null)).toBe(`${SERVER}/`);
+    expect(buildAccountWebUrl(SERVER, null, 'security-sessions', policy, null)).toBe(`${SERVER}/`);
+    expect(buildAccountWebUrl(SERVER, null, 'org-offboarding', policy, null)).toBeNull();
 
-    expect(buildAccountWebUrl('https://evil.example', 'acme-co', 'personal-data', policy)).toBeNull();
+    expect(buildAccountWebUrl('https://evil.example', 'acme-co', 'personal-data', policy, null)).toBeNull();
     expect(buildAccountWebUrl('http://api.example.test', 'acme-co', 'personal-data')).toBeNull();
     expect(buildAccountWebUrl('javascript:alert(1)', 'acme-co', 'personal-data')).toBeNull();
     expect(buildAccountWebUrl('data:text/plain,hi', 'acme-co', 'personal-data')).toBeNull();
-    expect(buildAccountWebUrl(SERVER, '../other', 'personal-data', policy)).toBeNull();
-    expect(buildAccountWebUrl(SERVER, '', 'personal-data', policy)).toBeNull();
+    expect(buildAccountWebUrl(SERVER, '../other', 'personal-data', policy, null)).toBeNull();
+    expect(buildAccountWebUrl(SERVER, '', 'personal-data', policy, null)).toBeNull();
+    expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'personal-data', serverPolicy(CLOUD_API_ORIGIN, undefined), 'javascript:alert(1)')).toBeNull();
   });
 
-  it('resolves legal links strictly on https://ludy.vn', () => {
+  it('resolves legal links strictly on https://ludy.vn without dead /terms 404 route', () => {
     expect(resolveSafeLegalLink('privacy')).toEqual({
       url: PRIVACY_POLICY_URL,
       allowedOrigin: 'https://ludy.vn',
     });
-    expect(resolveSafeLegalLink('terms')).toEqual({
-      url: TERMS_OF_SERVICE_URL,
+    expect(resolveSafeLegalLink('home')).toEqual({
+      url: LUDY_HOME_URL,
       allowedOrigin: 'https://ludy.vn',
     });
   });
 
-  it('maps every organization role to a valid localized label key', () => {
+  it('maps every organization role to a valid localized label key and gates personal-data web link to owner/admin', () => {
     const tVi = createTranslator('vi');
     const tEn = createTranslator('en');
     for (const role of ['owner', 'admin', 'member', 'viewer'] as const) {
@@ -79,6 +115,13 @@ describe('account metadata & safe URL derivation', () => {
       expect(tVi(key).trim().length).toBeGreaterThan(0);
       expect(tEn(key).trim().length).toBeGreaterThan(0);
     }
+
+    expect(canManagePersonalData('owner')).toBe(true);
+    expect(canManagePersonalData('admin')).toBe(true);
+    expect(canManagePersonalData('member')).toBe(false);
+    expect(canManagePersonalData('viewer')).toBe(false);
+    expect(canManagePersonalData(null)).toBe(false);
+    expect(canManagePersonalData(undefined)).toBe(false);
   });
 });
 
@@ -161,8 +204,9 @@ describe('disconnect & full local data wipe', () => {
   });
 });
 
-describe('Account & Privacy screen wiring, compliance, and accessibility', () => {
+describe('Account & Privacy screen wiring, role parity, compliance, and accessibility', () => {
   const mobileRoot = join(import.meta.dirname, '..');
+  const configSource = readFileSync(join(mobileRoot, 'src', 'config.ts'), 'utf8');
   const screensSource = readFileSync(join(mobileRoot, 'src', 'ui', 'screens.tsx'), 'utf8');
   const accountScreenSource = readFileSync(join(mobileRoot, 'src', 'screens', 'account', 'AccountPrivacyScreen.tsx'), 'utf8');
 
@@ -177,12 +221,20 @@ describe('Account & Privacy screen wiring, compliance, and accessibility', () =>
     expect(screensSource).toContain("activeTab === 'contacts'");
   });
 
-  it('includes keep_legal statutory retention and MFA step-up disclosure in both vi and en, with zero IAP/billing links', () => {
+  it('gates personal-data web link to owner/admin and avoids dead /terms link and IAP/billing references', () => {
+    expect(accountScreenSource).toContain('canManagePersonalData(role)');
+    expect(accountScreenSource).toContain("t('account.erasureOpenPersonalData')");
+    expect(accountScreenSource).toContain("t('account.erasureAdminOnlyHint')");
+    expect(accountScreenSource).toContain('resolveWebAppOrigin(serverUrl)');
+    expect(configSource).not.toContain('/terms');
+    expect(accountScreenSource).not.toContain('/terms');
+
     for (const locale of ['vi', 'en'] as const) {
       const cat = MESSAGES[locale];
       expect(cat['account.erasureKeepLegal']).toMatch(/keep_legal/);
       expect(cat['account.erasureKeepLegal']).toMatch(/133/);
       expect(cat['account.erasureOrgNote']).toMatch(/MFA/);
+      expect(cat['account.erasureAdminOnlyHint']).toMatch(/ludy\.vn\/privacy/);
     }
     expect(accountScreenSource).not.toMatch(/in-app purchase|StoreKit|BillingClient|subscribe|pricing/i);
   });

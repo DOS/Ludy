@@ -11,9 +11,11 @@ export const APP_VERSION = '0.1.0';
 export const APP_SCHEME = 'vn.ludy.app';
 export const REDIRECT_URI = `${APP_SCHEME}://oauth-login/callback`;
 export const OAUTH_SCOPE = 'openid email profile';
+export const CLOUD_API_ORIGIN = 'https://api.ludy.vn';
+export const CLOUD_APP_ORIGIN = 'https://app.ludy.vn';
 export const LUDY_LEGAL_ORIGIN = 'https://ludy.vn';
 export const PRIVACY_POLICY_URL = `${LUDY_LEGAL_ORIGIN}/privacy`;
-export const TERMS_OF_SERVICE_URL = `${LUDY_LEGAL_ORIGIN}/terms`;
+export const LUDY_HOME_URL = `${LUDY_LEGAL_ORIGIN}/`;
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
@@ -57,4 +59,25 @@ export function serverPolicy(cloudRaw: string | undefined, customRaw: string | u
 
 export function serverAllowed(policy: ServerPolicy, serverUrl: string): boolean {
   return policy.kind === 'custom' || (policy.kind === 'cloud' && policy.url === serverUrl);
+}
+
+// Resolves the web SPA origin for browser hand-offs. On Ludy Cloud (`https://api.ludy.vn`), the web SPA runs at
+// `https://app.ludy.vn` (split-origin deployment, Decision 22), unless `EXPO_PUBLIC_LUDY_APP_URL` overrides it.
+// Self-hosted and local dev deployments stay single-origin. Rejects non-HTTPS (except loopback HTTP) or invalid URLs.
+export function resolveWebAppOrigin(serverUrl: string, explicitAppUrl?: string | null): string | null {
+  const apiOrigin = normalizeServerUrl(serverUrl);
+  if (!apiOrigin) return null;
+
+  const rawExplicit =
+    explicitAppUrl !== undefined
+      ? explicitAppUrl
+      : typeof process !== 'undefined'
+        ? process.env['EXPO_PUBLIC_LUDY_APP_URL']
+        : undefined;
+
+  if (rawExplicit !== undefined && rawExplicit !== null && rawExplicit.trim() !== '') {
+    return normalizeServerUrl(rawExplicit);
+  }
+
+  return apiOrigin === CLOUD_API_ORIGIN ? CLOUD_APP_ORIGIN : apiOrigin;
 }

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure logic for the Account & Privacy screen (issue #5660): safe web portal & legal URL derivation,
-// app version and server host formatting, and full local wipe on device disconnect.
+// app version and server host formatting, role gating, and full local wipe on device disconnect.
 
 import {
   APP_VERSION,
+  LUDY_HOME_URL,
   LUDY_LEGAL_ORIGIN,
   PRIVACY_POLICY_URL,
-  TERMS_OF_SERVICE_URL,
   normalizeServerUrl,
+  resolveWebAppOrigin,
   serverAllowed,
   type ServerPolicy,
 } from '../../config.ts';
@@ -16,7 +17,7 @@ import { buildWebUrl, isSafeExternalWebUrl, isValidOrgSlug } from '../approvals/
 import type { OrgDetail } from '../approvals/model.ts';
 
 export type AccountWebTarget = 'personal-data' | 'org-offboarding' | 'security-sessions';
-export type LegalLinkKind = 'privacy' | 'terms';
+export type LegalLinkKind = 'privacy' | 'home';
 
 const ACCOUNT_TARGET_PATH: Record<AccountWebTarget, string> = {
   'personal-data': '/personal-data',
@@ -33,6 +34,13 @@ const ROLE_LABEL_KEYS: Record<OrgDetail['role'], MessageKey> = {
 
 export function roleLabelKey(role: OrgDetail['role']): MessageKey {
   return ROLE_LABEL_KEYS[role];
+}
+
+/**
+ * Only organization owners and admins can open `/o/<slug>/personal-data` on the web app.
+ */
+export function canManagePersonalData(role: OrgDetail['role'] | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
 }
 
 /**
@@ -54,35 +62,40 @@ export function formatSafeServerHost(serverUrl: string): string | null {
 
 /**
  * Derives a validated web portal URL for account/privacy management (`personal-data`, `org-offboarding`, `security-sessions`).
- * Rejects unsafe schemes, embedded credentials, path traversal, and servers disallowed by build policy.
+ * Resolves split-origin Ludy Cloud (`api.ludy.vn` -> `app.ludy.vn` or explicit `EXPO_PUBLIC_LUDY_APP_URL`) while keeping
+ * single-origin self-hosted servers on their own origin. Rejects unsafe schemes, credentials, traversal, and disallowed servers.
  */
 export function buildAccountWebUrl(
   serverUrl: string,
   orgSlug: string | null,
   target: AccountWebTarget,
   policy?: ServerPolicy,
+  explicitAppUrl?: string | null,
 ): string | null {
-  const origin = normalizeServerUrl(serverUrl);
-  if (!origin) return null;
-  if (policy && !serverAllowed(policy, origin)) return null;
+  const apiOrigin = normalizeServerUrl(serverUrl);
+  if (!apiOrigin) return null;
+  if (policy && !serverAllowed(policy, apiOrigin)) return null;
+
+  const webOrigin = resolveWebAppOrigin(apiOrigin, explicitAppUrl);
+  if (!webOrigin) return null;
 
   let url: string | null;
   if (orgSlug === null) {
-    url = target === 'org-offboarding' ? null : buildWebUrl(origin, null, '/', policy);
+    url = target === 'org-offboarding' ? null : buildWebUrl(webOrigin, null, '/');
   } else {
     if (!isValidOrgSlug(orgSlug)) return null;
-    url = buildWebUrl(origin, orgSlug, ACCOUNT_TARGET_PATH[target], policy);
+    url = buildWebUrl(webOrigin, orgSlug, ACCOUNT_TARGET_PATH[target]);
   }
 
   if (!url) return null;
-  return isSafeExternalWebUrl(url, origin) ? url : null;
+  return isSafeExternalWebUrl(url, webOrigin) ? url : null;
 }
 
 /**
- * Returns the validated HTTPS URL and allowed origin for Ludy's public Privacy Policy or Terms of Service.
+ * Returns the validated HTTPS URL and allowed origin for Ludy's public Privacy Policy or main site/support link.
  */
 export function resolveSafeLegalLink(kind: LegalLinkKind): { url: string; allowedOrigin: string } | null {
-  const url = kind === 'privacy' ? PRIVACY_POLICY_URL : TERMS_OF_SERVICE_URL;
+  const url = kind === 'privacy' ? PRIVACY_POLICY_URL : LUDY_HOME_URL;
   if (!isSafeExternalWebUrl(url, LUDY_LEGAL_ORIGIN)) return null;
   return { url, allowedOrigin: LUDY_LEGAL_ORIGIN };
 }

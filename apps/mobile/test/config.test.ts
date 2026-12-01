@@ -105,11 +105,13 @@ describe('build configuration', () => {
     expect(eas.build?.['preview']?.distribution).toBe('internal');
     expect(eas.build?.['preview']?.autoIncrement).toBe(false);
     expect(eas.build?.['preview']?.env?.['EXPO_PUBLIC_LUDY_URL']).toBe('https://api.ludy.vn');
+    expect(eas.build?.['preview']?.env?.['EXPO_PUBLIC_LUDY_APP_URL']).toBe('https://app.ludy.vn');
 
     expect(eas.build?.['production']?.channel).toBe('production');
     expect(eas.build?.['production']?.distribution).toBe('store');
     expect(eas.build?.['production']?.autoIncrement).toBe(false);
     expect(eas.build?.['production']?.env?.['EXPO_PUBLIC_LUDY_URL']).toBe('https://api.ludy.vn');
+    expect(eas.build?.['production']?.env?.['EXPO_PUBLIC_LUDY_APP_URL']).toBe('https://app.ludy.vn');
     expect(eas.submit?.['production']).toEqual({});
 
     expect(rawEas).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);

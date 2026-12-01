@@ -475,12 +475,13 @@ const vi = {
   'account.erasureOrgNote': '2. Đóng & xóa tổ chức: Chỉ chủ sở hữu mới có thể khởi tạo đóng tổ chức, kèm xác minh hai bước (MFA) bắt buộc trên web trước khi xuất và xóa dữ liệu.',
   'account.erasureKeepLegal': 'Lưu ý lưu trữ theo luật (keep_legal): Theo Luật Kế toán 88/2015/QH13, Thông tư 133/2016/TT-BTC và pháp luật bảo vệ dữ liệu cá nhân tại Việt Nam, chứng từ kế toán, sổ thuế, bảng lương đã chốt và hợp đồng điện tử đã ký bắt buộc lưu trữ theo thời hạn luật định và không thể tự động xóa âm thầm.',
   'account.erasureOpenPersonalData': 'Mở trang Dữ liệu cá nhân trên web',
+  'account.erasureAdminOnlyHint': 'Trang Dữ liệu cá nhân trên web dành cho chủ sở hữu hoặc quản trị viên tổ chức. Thành viên hãy liên hệ quản trị viên của công ty hoặc xem thông tin liên hệ tại Chính sách quyền riêng tư (ludy.vn/privacy).',
   'account.erasureOpenOrg': 'Mở trang Đóng tổ chức trên web (Chủ sở hữu)',
   'account.erasureOwnerHint': 'Chỉ chủ sở hữu tổ chức mới mở được chức năng đóng tổ chức trên web.',
   'account.erasureOfflineHint': 'Đang ở chế độ ngoại tuyến chỉ đọc: cần kết nối mạng và xác minh trên web để thực hiện xóa dữ liệu.',
   'account.legalHeading': 'Pháp lý & Quyền riêng tư',
   'account.legalPrivacy': 'Chính sách quyền riêng tư (ludy.vn)',
-  'account.legalTerms': 'Điều khoản sử dụng (ludy.vn)',
+  'account.legalHome': 'Trang chủ & hỗ trợ Ludy (ludy.vn)',
   'account.webError': 'Không mở được địa chỉ web hợp lệ. Hãy kiểm tra kết nối hoặc địa chỉ máy chủ.',
 } as const;
 
@@ -956,12 +957,13 @@ const en: Record<MessageKey, string> = {
   'account.erasureOrgNote': '2. Close organization: Only the organization owner can initiate offboarding on the web, with mandatory MFA step-up verification before export and closure.',
   'account.erasureKeepLegal': 'Statutory retention notice (keep_legal): Under Vietnam Law on Accounting (88/2015/QH13), Circular 133/2016/TT-BTC, and personal data protection law, finalized accounting vouchers, tax records, payroll lines, and sealed e-contracts must be retained for statutory periods and cannot be silently erased.',
   'account.erasureOpenPersonalData': 'Open Personal Data on web',
+  'account.erasureAdminOnlyHint': 'The web Personal Data portal is restricted to organization owners and admins. Members can contact their organization admin or use the privacy contact listed at ludy.vn/privacy.',
   'account.erasureOpenOrg': 'Open Organization Offboarding on web (Owner)',
   'account.erasureOwnerHint': 'Only an organization owner can initiate organization closure on the web.',
   'account.erasureOfflineHint': 'Offline read-only mode: connect online and verify on the web to perform data erasure.',
   'account.legalHeading': 'Legal & Privacy',
   'account.legalPrivacy': 'Privacy Policy (ludy.vn)',
-  'account.legalTerms': 'Terms of Service (ludy.vn)',
+  'account.legalHome': 'Ludy website & support (ludy.vn)',
   'account.webError': 'Could not open a valid web address. Check your connection or server address.',
 };
 

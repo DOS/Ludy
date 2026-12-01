@@ -18,7 +18,8 @@
       "channel": "preview",
       "autoIncrement": false,
       "env": {
-        "EXPO_PUBLIC_LUDY_URL": "https://api.ludy.vn"
+        "EXPO_PUBLIC_LUDY_URL": "https://api.ludy.vn",
+        "EXPO_PUBLIC_LUDY_APP_URL": "https://app.ludy.vn"
       }
     },
     "production": {
@@ -26,7 +27,8 @@
       "channel": "production",
       "autoIncrement": false,
       "env": {
-        "EXPO_PUBLIC_LUDY_URL": "https://api.ludy.vn"
+        "EXPO_PUBLIC_LUDY_URL": "https://api.ludy.vn",
+        "EXPO_PUBLIC_LUDY_APP_URL": "https://app.ludy.vn"
       },
       "ios": {
         "resourceClass": "m-medium"

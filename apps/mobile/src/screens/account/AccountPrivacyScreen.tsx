@@ -5,6 +5,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
+import { resolveWebAppOrigin } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
 import {
   SERVER_POLICY,
@@ -30,6 +31,7 @@ import type { OrgDetail } from '../approvals/model.ts';
 import { clearDeploymentAiCache } from '../conversations/model.ts';
 import {
   buildAccountWebUrl,
+  canManagePersonalData,
   disconnectDeviceAndWipe,
   formatSafeServerHost,
   resolveAppVersion,
@@ -81,20 +83,22 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
   const [erasureExpanded, setErasureExpanded] = useState(false);
   const [webError, setWebError] = useState<string | null>(null);
 
-  const safeOrigin = formatSafeServerHost(serverUrl);
+  const safeServerOrigin = formatSafeServerHost(serverUrl);
+  const webOrigin = resolveWebAppOrigin(serverUrl);
   const appVersion = resolveAppVersion(props.appVersion);
   const identityLabel = userDisplayName?.trim() || userEmail?.trim() || userId?.trim() || t('account.userUnknown');
   const orgLabel = orgName?.trim() || orgSlug?.trim() || t('account.orgNone');
   const isOwner = role === 'owner';
+  const canOpenPersonalData = canManagePersonalData(role);
 
   async function openPortalTarget(target: AccountWebTarget) {
     setWebError(null);
     const url = buildAccountWebUrl(serverUrl, orgSlug, target, SERVER_POLICY);
-    if (!safeOrigin || !url) {
+    if (!webOrigin || !url) {
       setWebError(t('account.webError'));
       return;
     }
-    const opened = await browser.openWeb(url, safeOrigin).catch(() => false);
+    const opened = await browser.openWeb(url, webOrigin).catch(() => false);
     if (!opened) {
       setWebError(t('account.webError'));
     }
@@ -187,7 +191,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
 
         <View style={{ gap: 2 }}>
           <Text style={[styles.meta, { color: palette.muted }]}>{t('account.serverLabel')}</Text>
-          <Text style={[styles.meta, { color: palette.text }]}>{safeOrigin ?? '-'}</Text>
+          <Text style={[styles.meta, { color: palette.text }]}>{safeServerOrigin ?? '-'}</Text>
         </View>
 
         <View style={{ gap: 2 }}>
@@ -201,7 +205,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
         <Body>{t('account.securityBody')}</Body>
         <SecondaryButton
           label={t('account.securityOpenSessions')}
-          disabled={isReadOnly || !safeOrigin}
+          disabled={isReadOnly || !webOrigin}
           onPress={() => void openPortalTarget('security-sessions')}
         />
       </View>
@@ -257,16 +261,20 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
             {isReadOnly ? (
               <Body tone="muted">{t('account.erasureOfflineHint')}</Body>
             ) : null}
-            <SecondaryButton
-              label={t('account.erasureOpenPersonalData')}
-              disabled={isReadOnly || !safeOrigin}
-              onPress={() => void openPortalTarget('personal-data')}
-            />
+            {canOpenPersonalData ? (
+              <SecondaryButton
+                label={t('account.erasureOpenPersonalData')}
+                disabled={isReadOnly || !webOrigin}
+                onPress={() => void openPortalTarget('personal-data')}
+              />
+            ) : (
+              <Body tone="muted">{t('account.erasureAdminOnlyHint')}</Body>
+            )}
             {orgSlug ? (
               isOwner ? (
                 <SecondaryButton
                   label={t('account.erasureOpenOrg')}
-                  disabled={isReadOnly || !safeOrigin}
+                  disabled={isReadOnly || !webOrigin}
                   onPress={() => void openPortalTarget('org-offboarding')}
                 />
               ) : (
@@ -280,7 +288,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
       <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
         <SectionHeading>{t('account.legalHeading')}</SectionHeading>
         <LinkButton label={t('account.legalPrivacy')} onPress={() => void openLegal('privacy')} />
-        <LinkButton label={t('account.legalTerms')} onPress={() => void openLegal('terms')} />
+        <LinkButton label={t('account.legalHome')} onPress={() => void openLegal('home')} />
       </View>
     </ScrollView>
   );
