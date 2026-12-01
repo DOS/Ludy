@@ -32,7 +32,7 @@ import type {
   HrSelfCompensationResult,
   HrWritten,
 } from '@ludy/kernel-contract';
-import { PAYROLL_RULES } from '@ludy/l10n-vn';
+import { money, PAYROLL_RULES, toMoney } from '@ludy/l10n-vn';
 import {
   CredentialVault,
   Runtime,
@@ -351,8 +351,8 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
     const sheetBeforeKpi = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runOct.runId });
     const lineABefore = sheetBeforeKpi.lines.find((l) => l.employeeId === empA)!;
     // Gross = 20,000,000 + 1,500,000 lunch = 21,500,000; taxable = 21,500,000 - 1,200,000 = 20,300,000
-    expect(lineABefore.figures?.gross).toBe('21500000');
-    expect(lineABefore.figures?.taxableIncome).toBe('20300000');
+    expect(toMoney(money(lineABefore.figures?.gross ?? 0))).toBe('21500000');
+    expect(toMoney(money(lineABefore.figures?.taxableIncome ?? 0))).toBe('20300000');
 
     const approvedKpiA = await o.exec<HrKpiCommissionActionResult>(
       o.owner,
@@ -376,9 +376,11 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
     const sheetAfterKpi = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runOct.runId });
     const lineAAfter = sheetAfterKpi.lines.find((l) => l.employeeId === empA)!;
     // Gross = 21,500,000 + 4,500,000 = 26,000,000; taxable = 20,300,000 + 4,500,000 = 24,800,000
-    expect(lineAAfter.figures?.gross).toBe('26000000');
-    expect(lineAAfter.figures?.taxableIncome).toBe('24800000');
-    expect((lineAAfter.breakdown as { pay?: { kpiCommission?: string } })?.pay?.kpiCommission).toBe('4500000');
+    expect(toMoney(money(lineAAfter.figures?.gross ?? 0))).toBe('26000000');
+    expect(toMoney(money(lineAAfter.figures?.taxableIncome ?? 0))).toBe('24800000');
+    expect(toMoney(money((lineAAfter.breakdown as { pay?: { kpiCommission?: string } })?.pay?.kpiCommission ?? 0))).toBe(
+      '4500000',
+    );
 
     const kpiList = await o.query<HrKpiCommissionView[]>(o.owner, 'hr.payroll.kpi.list', { periodMonth: '2026-10' });
     expect(kpiList.find((k) => k.id === kpiDraftA.entryId)?.payrollRunId).toBe(runOct.runId);
@@ -445,8 +447,8 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
     expect(simRowA.deltaBaseWage).toBe('2000000');
     expect(simRowA.recurringAllowanceExempt).toBe('1200000');
     expect(simRowA.recurringAllowanceTaxable).toBe('300000');
-    expect(Number(simRowA.proposedEmployerCost)).toBeGreaterThan(Number(simRowA.currentEmployerCost));
-    expect(simRowA.annualizedDeltaEmployerCost).toBe(String(BigInt(simRowA.deltaEmployerCost) * 12n));
+    expect(money(simRowA.proposedEmployerCost).greaterThan(money(simRowA.currentEmployerCost))).toBe(true);
+    expect(simRowA.annualizedDeltaEmployerCost).toBe(toMoney(money(simRowA.deltaEmployerCost).times(12)));
 
     const simRowB = sim.rows.find((r) => r.employeeId === empB)!;
     expect(simRowB.proposedBaseWage).toBe('17000000');

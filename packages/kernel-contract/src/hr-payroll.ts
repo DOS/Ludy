@@ -52,6 +52,12 @@ const zHrOvertimeEntry = z.strictObject({ dayKind: z.enum(HR_OVERTIME_DAY_KINDS)
 // A signed amount of an adjustment line.
 export const zHrSignedAmount = z.string().regex(/^-?\d{1,16}(\.\d{1,2})?$/, 'signed decimal string');
 const zLabel = z.string().trim().min(1).max(100);
+const zAllowanceItemLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine((v) => !v.includes('\u0000'), 'no NUL character');
 
 const zHrPayrollInputsObject = z.strictObject({
   // What recurs (copied from last month): the allowances with whether the contract names them with an amount, other regular pay, the voluntary pension, the commitment form,
@@ -60,7 +66,7 @@ const zHrPayrollInputsObject = z.strictObject({
   allowances: z
     .array(
       z.strictObject({
-        label: zLabel,
+        label: zAllowanceItemLabel,
         amount: zHrWage,
         type: z.enum(HR_ALLOWANCE_TYPES),
         namedInContract: z.boolean(),

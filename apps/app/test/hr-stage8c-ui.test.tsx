@@ -116,8 +116,8 @@ describe('HR Stage 8C UI & PIT-split allowance preview (#5424)', () => {
         expect(locale.hrPayroll.stage8c.kpiStatuses[status]).toBeTruthy();
       }
       expect(locale.aiMeter.features.hr_raise_impact_summary).toBeTruthy();
-      expect(locale.objects.hr.recurring_allowance).toBeTruthy();
-      expect(locale.objects.hr.kpi_commission_entry).toBeTruthy();
+      expect(locale.audit.objects.hr.recurring_allowance).toBeTruthy();
+      expect(locale.audit.objects.hr.kpi_commission_entry).toBeTruthy();
       expect(locale.commands.hr.payroll.allowance.create).toBeTruthy();
       expect(locale.commands.hr.payroll.kpi.approve).toBeTruthy();
       expect(locale.commands.hr.payroll.raise.simulate).toBeTruthy();

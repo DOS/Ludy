@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import {
   AiBudgetExhaustedError,
   PayrollPromptLeakError,
+  explainFactsText,
   generateRaiseImpactSummary,
+  payrollFiguresOf,
   type RaiseImpactSummaryInput,
 } from '../src/index.ts';
 
@@ -149,5 +151,33 @@ describe('Stage 8C Ly payroll raise & allowance impact summary (#5424)', () => {
         },
       ),
     ).rejects.toBeInstanceOf(PayrollPromptLeakError);
+  });
+
+  it('includes kpi_commission in payrollFiguresOf and explainFactsText for payslip narration', () => {
+    const figures = payrollFiguresOf(
+      { gross: '25000000', employeeInsurance: '2100000', pit: '900000', net: '22000000' },
+      {
+        pay: {
+          baseWage: '20000000',
+          allowances: [{ paid: '1500000' }],
+          otherRegularPay: '0',
+          overtime: [],
+          nightWork: null,
+          bonus: '500000',
+          kpiCommission: '3000000',
+          unpaidReduction: '0',
+          sicknessBhxhReduction: '0',
+          maternityBhxhReduction: '0',
+        },
+        deductions: { total: '0' },
+      },
+    );
+    expect(figures.bonus).toBe('500000');
+    expect(figures.kpi_commission).toBe('3000000');
+
+    const viFacts = explainFactsText({ language: 'vi', figures, dependentsCounted: 0 });
+    expect(viFacts).toContain('- Thưởng KPI & hoa hồng: 3.000.000');
+    const enFacts = explainFactsText({ language: 'en', figures, dependentsCounted: 0 });
+    expect(enFacts).toContain('- KPI bonus & commission: 3,000,000');
   });
 });

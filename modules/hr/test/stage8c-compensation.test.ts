@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { calculatePayroll, PAYROLL_RULES, resolveRecurringAllowanceCap } from '@ludy/l10n-vn';
 import {
   zHrKpiCommissionCreate,
+  zHrPayrollInputs,
   zHrRaiseApplyInput,
   zHrRaiseSimulateAsk,
   zHrRecurringAllowanceCreate,
 } from '@ludy/kernel-contract';
+import { buildAnnual, buildQuarterly, type DeclarationBreakdown } from '../src/declarations.ts';
 import { hrCommands, hrQueries } from '../src/index.ts';
 import { figuresOf, initialInputsFor, syncStage8cInputs, type Person } from '../src/payroll-run.ts';
 import { resolveValidatedAllowanceSplit } from '../src/stage8c-compensation.ts';
@@ -58,7 +60,7 @@ describe('HR Stage 8C recurring PIT-split allowances, KPI commissions & raise si
   it('enforces statutory and reference PIT-exempt caps across recurring allowance codes', () => {
     expect(resolveRecurringAllowanceCap('lunch', '2026-11', PAYROLL_RULES)).toEqual({
       cap: '1200000',
-      ruleId: 'pit.meal_cash_cap.2025-06-15',
+      ruleId: 'pit_meal_cash_cap.default@2026-07-01',
     });
     expect(resolveRecurringAllowanceCap('phone', '2026-11', PAYROLL_RULES).cap).toBe('1000000');
     expect(resolveRecurringAllowanceCap('transport', '2026-11', PAYROLL_RULES).cap).toBe('1500000');
@@ -232,5 +234,60 @@ describe('HR Stage 8C recurring PIT-split allowances, KPI commissions & raise si
       PAYROLL_RULES,
     );
     expect('exemptOtherAllowances' in plain.breakdown.tax).toBe(false);
+  });
+
+  it('includes exemptOtherAllowances in 05/KK-TNCN and 05/QTT-TNCN PIT declarations and accepts 120-char allowance labels', () => {
+    const label120 = 'P'.repeat(120);
+    const parsedInputs = zHrPayrollInputs.parse({
+      allowances: [{ label: label120, amount: '1000000', type: 'other', code: 'phone', exemptAmount: '1000000', namedInContract: true }],
+    });
+    expect(parsedInputs.allowances[0]?.label.length).toBe(120);
+
+    const empId = randomUUID();
+    const person = {
+      employeeId: empId,
+      name: 'Nguyễn Văn An',
+      birthDate: '1992-05-10',
+      taxCode: '0123456789',
+      insuranceNumber: null,
+      identityNumber: '079092000123',
+      startedOn: '2026-01-01',
+      endedOn: null,
+      finalizationAuthorizedYears: [2026],
+    };
+    const breakdown: DeclarationBreakdown = {
+      insurance: { suspended: null, funds: [] },
+      tax: {
+        mode: 'progressive',
+        exemptMealCash: '1200000',
+        exemptOtherAllowances: '1000000',
+        exemptOvertime: '0',
+        exemptNightWork: '0',
+        personalDeduction: '11000000',
+        dependentDeduction: '0',
+        pensionDeduction: '0',
+        assessableIncome: '7700000',
+      },
+    };
+    const line = {
+      month: '2026-11',
+      employeeId: empId,
+      kind: 'pay' as const,
+      gross: '23000000',
+      employeeInsurance: '2100000',
+      employerInsurance: '4300000',
+      unionFee: '400000',
+      taxableIncome: '20800000',
+      pit: '520000',
+      breakdown,
+    };
+    const employer = { name: 'Công ty TNHH Ludy', taxCode: '0109998887', address: 'TP.HCM' };
+    const kk = buildQuarterly({ quarter: '2026-Q4', employer, persons: [person], lines: [line], approvedMonths: ['2026-11'] });
+    const qtt = buildAnnual({ year: 2026, employer, persons: [person], lines: [line], approvedMonths: ['2026-11'] });
+    const kkProgSheet = kk.sheets.find((s) => s.rows.some((r) => r.name === 'Nguyễn Văn An'));
+    const qttProgSheet = qtt.sheets.find((s) => s.rows.some((r) => r.name === 'Nguyễn Văn An'));
+    // 1,200,000 lunch + 1,000,000 phone = 2,200,000 exempt -> gross (23,000,000) - exempt (2,200,000) = taxableIncome (20,800,000).
+    expect(kkProgSheet?.rows[0]?.exempt).toBe('2200000.00');
+    expect(qttProgSheet?.rows[0]?.exempt).toBe('2200000.00');
   });
 });

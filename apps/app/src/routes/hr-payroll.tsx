@@ -156,7 +156,7 @@ export function Breakdown({ line, money: formatMoney }: { line: HrLineView; mone
   const t = useTranslations('hrPayroll');
   const b = line.breakdown as unknown as PayrollBreakdown | null;
   if (!b) return <p className="text-sm text-muted-foreground">{line.refusal ?? t('noBreakdown')}</p>;
-  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount } = splitBonusAndRetroPay(b, line.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, line.inputs);
   const row = (label: string, value: string, key: string, testId?: string) => (
     <div key={key} className="flex justify-between gap-4 py-0.5" data-testid={testId}>
       <dt className="text-muted-foreground">{label}</dt>
@@ -308,7 +308,7 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
         <legend className="text-sm font-medium">{t('in.allowances')}</legend>
         {s.allowances.map((a, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
-            <Input aria-label={t('in.label')} className="w-40" value={a.label} maxLength={100} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
+            <Input aria-label={t('in.label')} className="w-40" value={a.label} maxLength={120} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
             <Input aria-label={t('in.amount')} className="w-32" value={a.amount} inputMode="decimal" onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, amount: normalizePayrollNumericInput(e.target.value) } : x)) })} />
             <NativeSelect aria-label={t('in.allowanceType')} value={a.type} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, type: e.target.value as typeof a.type } : x)) })}>
               {HR_ALLOWANCE_TYPES.map((k) => (
@@ -470,7 +470,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
   if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
   const p: HrPayslip = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <tr key={key} data-testid={testId}>
       <td className="py-1 pr-6">{label}</td>

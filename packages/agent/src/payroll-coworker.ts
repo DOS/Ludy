@@ -25,7 +25,10 @@ import { hasAddress } from './reminder.ts';
 export const PAYROLL_COMPONENTS = ['base_wage', 'allowances', 'other_regular_pay', 'overtime', 'night_work', 'bonus', 'unpaid_reduction', 'sickness_bhxh_reduction', 'maternity_bhxh_reduction', 'gross', 'employee_insurance', 'pit', 'deductions', 'net'] as const;
 export type PayrollComponent = (typeof PAYROLL_COMPONENTS)[number];
 /** One person's month as amounts (decimal strings), by fixed component. */
-export type PayrollFigures = Record<PayrollComponent, string> & { retro_pay?: string };
+export type PayrollFigures = Record<PayrollComponent, string> & {
+  retro_pay?: string;
+  kpi_commission?: string;
+};
 
 export const PAYROLL_SENTENCE_MAX = 280;
 export const PAYROLL_EXPLAIN_MAX = 900;
@@ -608,22 +611,36 @@ export function payrollFiguresOf(
   const pay = rec(rec(breakdown).pay);
   const deductions = rec(rec(breakdown).deductions);
   const rawBonus = new Decimal(str(pay.bonus));
-  let bonus = rawBonus.toFixed();
+  let bonusDec = rawBonus;
   let retroPay: string | undefined = pay.retroPay !== undefined ? str(pay.retroPay) : undefined;
-  if (retroPay === undefined && inputs) {
+  let kpiCommission: string | undefined = pay.kpiCommission !== undefined ? str(pay.kpiCommission) : undefined;
+  if (inputs) {
     const inputMap = rec(inputs);
-    const inputRetro = new Decimal(str(inputMap.retroPay));
-    if (inputRetro.greaterThan(0) && rawBonus.greaterThan(0)) {
-      const fromBonus =
-        inputMap.bonus !== undefined
-          ? Decimal.min(rawBonus, Decimal.max(0, rawBonus.minus(new Decimal(str(inputMap.bonus)).toDecimalPlaces(0))))
-          : Decimal.min(rawBonus, inputRetro.toDecimalPlaces(0));
-      if (fromBonus.greaterThan(0)) {
-        bonus = rawBonus.minus(fromBonus).toFixed();
-        retroPay = fromBonus.toFixed();
+    if (kpiCommission === undefined) {
+      const inputKpi = new Decimal(str(inputMap.kpiCommission));
+      if (inputKpi.greaterThan(0) && bonusDec.greaterThan(0)) {
+        const fromBonus = Decimal.min(bonusDec, inputKpi.toDecimalPlaces(0));
+        if (fromBonus.greaterThan(0)) {
+          bonusDec = bonusDec.minus(fromBonus);
+          kpiCommission = fromBonus.toFixed();
+        }
+      }
+    }
+    if (retroPay === undefined) {
+      const inputRetro = new Decimal(str(inputMap.retroPay));
+      if (inputRetro.greaterThan(0) && bonusDec.greaterThan(0)) {
+        const fromBonus =
+          inputMap.bonus !== undefined
+            ? Decimal.min(bonusDec, Decimal.max(0, bonusDec.minus(new Decimal(str(inputMap.bonus)).toDecimalPlaces(0))))
+            : Decimal.min(bonusDec, inputRetro.toDecimalPlaces(0));
+        if (fromBonus.greaterThan(0)) {
+          bonusDec = bonusDec.minus(fromBonus);
+          retroPay = fromBonus.toFixed();
+        }
       }
     }
   }
+  const bonus = bonusDec.toFixed();
   return {
     base_wage: str(pay.baseWage),
     allowances: sum(list(pay.allowances).map((a) => rec(a).paid)),
@@ -632,6 +649,7 @@ export function payrollFiguresOf(
     night_work: str(rec(pay.nightWork).pay),
     bonus,
     ...(retroPay !== undefined ? { retro_pay: retroPay } : {}),
+    ...(kpiCommission !== undefined ? { kpi_commission: kpiCommission } : {}),
     unpaid_reduction: str(pay.unpaidReduction),
     sickness_bhxh_reduction: str(pay.sicknessBhxhReduction),
     maternity_bhxh_reduction: str(pay.maternityBhxhReduction),
@@ -659,6 +677,10 @@ export function explainFactsText(request: PayslipExplainRequest): string {
     figures.retro_pay !== undefined && !new Decimal(figures.retro_pay).isZero()
       ? [`- ${language === 'vi' ? 'Truy lĩnh' : 'Retro pay'}: ${amountOf(figures.retro_pay, language)}`]
       : [];
+  const kpiCommissionLine =
+    figures.kpi_commission !== undefined && !new Decimal(figures.kpi_commission).isZero()
+      ? [`- ${language === 'vi' ? 'Thưởng KPI & hoa hồng' : 'KPI bonus & commission'}: ${amountOf(figures.kpi_commission, language)}`]
+      : [];
   const taken = (['employee_insurance', 'pit', 'deductions'] as const).filter((k) => !new Decimal(figures[k]).isZero());
   const dependents = request.dependentsCounted > 0 ? [language === 'vi' ? `- Số người phụ thuộc được tính giảm trừ: ${request.dependentsCounted}` : `- Dependents counted for the deduction: ${request.dependentsCounted}`] : [];
   const notes: string[] = [];
@@ -682,6 +704,7 @@ export function explainFactsText(request: PayslipExplainRequest): string {
     language === 'vi' ? 'Các khoản tạo nên thu nhập:' : 'Pay components:',
     ...earned.map(line),
     ...retroPayLine,
+    ...kpiCommissionLine,
     line('gross'),
     language === 'vi' ? 'Các khoản trừ:' : 'Deductions:',
     ...taken.map(line),

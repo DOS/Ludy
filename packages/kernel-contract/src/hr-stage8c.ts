@@ -2,8 +2,8 @@
 // HR Stage 8C (#5424): recurring PIT-split monthly contract allowances, KPI bonus / sales commission entries,
 // interactive decimal.js salary raise simulator, and AI Coworker Ly impact summary (`hr.raise_impact_summary`).
 import { z } from 'zod';
-import { zHrLaborRuleRef, zHrWage } from './hr.ts';
-import { zHrDays, zHrMonth } from './hr-payroll.ts';
+import { zHrWage } from './hr.ts';
+import { zHrDays, zHrMonth, zHrRuleRef } from './hr-payroll.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\u0000');
@@ -338,7 +338,7 @@ export const zHrRaiseSimulateResult = z.object({
   workingDays: z.string(),
   rows: z.array(zHrRaiseSimulateRow),
   totals: zHrRaiseSimulateTotals,
-  rulesUsed: z.array(zHrLaborRuleRef),
+  rulesUsed: z.array(zHrRuleRef),
 });
 export type HrRaiseSimulateResult = z.infer<typeof zHrRaiseSimulateResult>;
 

@@ -63,7 +63,7 @@ export function buildDeterministicPayslipExplanation(
   t: ReturnType<typeof useTranslations<'hrMy'>>,
 ): string {
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const extrasTotal = toMoney(
     money(bonusAmount)
       .plus(money(retroPayAmount))
@@ -134,7 +134,7 @@ export function SelfPayslipDetail({
 
   const p = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
-  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <tr key={key} data-testid={testId}>
       <td className="py-1 pr-6">{label}</td>
