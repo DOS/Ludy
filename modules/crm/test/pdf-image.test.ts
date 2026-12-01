@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { MAX_PIXELS, MAX_SIDE, readLogoImage } from '../src/pdf/image.ts';
-import { gradient, jpeg, png, pngWithIdat } from './png-fixture.ts';
+import { exifOrientationApp1, gradient, jpeg, png, pngWithIdat } from './png-fixture.ts';
 
 const FILTERS = [0, 1, 2, 3, 4];
 
@@ -97,6 +97,35 @@ describe('the logo as a PNG', () => {
     // Within a side and the megapixel: taken.
     expect(readLogoImage(png({ width: 1024, height: 1023, colorType: 0, samples: new Uint8Array(1024 * 1023) }), 'image/png')).toMatchObject({ width: 1024, height: 1023 });
   });
+
+  it('verifies IEEE CRC-32 on every PNG chunk and rejects corrupted critical or ancillary chunk CRCs (#2864)', () => {
+    const palette = new Uint8Array([255, 0, 0, 0, 255, 0]);
+    const base = png({
+      width: 2,
+      height: 2,
+      colorType: 3,
+      samples: new Uint8Array([0, 1, 1, 0]),
+      palette,
+      transparency: new Uint8Array([255, 128]),
+      extraChunks: [{ type: 'tEXt', body: Buffer.from('Software\0Ludy', 'latin1') }],
+    });
+    expect(readLogoImage(base, 'image/png')).not.toBeNull();
+    // Flip one bit in the stored CRC of each chunk type (IHDR, PLTE, tRNS, IDAT, tEXt, IEND): every single one must fail.
+    for (const tag of ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'tEXt', 'IEND']) {
+      const typeAt = base.indexOf(tag, 8, 'latin1');
+      expect(typeAt, tag).toBeGreaterThan(8);
+      const length = base.readUInt32BE(typeAt - 4);
+      const crcAt = typeAt + 4 + length;
+      const corrupted = Buffer.from(base);
+      corrupted[crcAt + 3] = (corrupted[crcAt + 3] as number) ^ 0x01;
+      expect(readLogoImage(corrupted, 'image/png'), `${tag} bad CRC`).toBeNull();
+    }
+    // Flipping a byte inside an ancillary chunk body without updating its CRC is rejected too.
+    const textAt = base.indexOf('tEXt', 8, 'latin1');
+    const bodyTampered = Buffer.from(base);
+    bodyTampered[textAt + 4] = (bodyTampered[textAt + 4] as number) ^ 0x01;
+    expect(readLogoImage(bodyTampered, 'image/png')).toBeNull();
+  });
 });
 
 describe('the logo as a JPEG', () => {
@@ -104,10 +133,70 @@ describe('the logo as a JPEG', () => {
     for (const marker of [0xc0, 0xc1, 0xc2]) {
       const file = jpeg({ marker, width: 300, height: 120 });
       const image = readLogoImage(file, 'image/jpeg');
-      expect(image).toMatchObject({ width: 300, height: 120, space: 'DeviceRGB', alpha: null, colour: { kind: 'jpeg' } });
+      expect(image).toMatchObject({ width: 300, height: 120, space: 'DeviceRGB', alpha: null, colour: { kind: 'jpeg' }, orientation: 1 });
       expect(Buffer.from(image?.colour.data ?? []).equals(file)).toBe(true);
     }
-    expect(readLogoImage(jpeg({ width: 10, height: 10, components: 1 }), 'image/jpeg')).toMatchObject({ space: 'DeviceGray' });
+    expect(readLogoImage(jpeg({ width: 10, height: 10, components: 1 }), 'image/jpeg')).toMatchObject({ space: 'DeviceGray', orientation: 1 });
+  });
+
+  it('validates JPEG scan structure, tables, byte-stuffing, restart markers and EOI, and rejects corrupted or truncated scans (#2864)', () => {
+    // Byte-stuffed 0xff 0x00 and restart marker RST0..RST7 inside entropy-coded scan data are accepted.
+    const withStuffAndRst = jpeg({ width: 16, height: 8, scanBytes: Buffer.from([0x00, 0xff, 0x00, 0xff, 0xd0, 0x0f]) });
+    expect(readLogoImage(withStuffAndRst, 'image/jpeg')).toMatchObject({ width: 16, height: 8, space: 'DeviceRGB' });
+
+    // Multi-scan progressive JPEG (SOF2 with DC scan, intervening DHT, and AC scan) is accepted.
+    const progBase = jpeg({ marker: 0xc2, width: 16, height: 8, components: 1, omitEoi: true });
+    const acDht = Buffer.from([0xff, 0xc4, 0x00, 0x15, 0x10, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0xf0]);
+    const acSos = Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x01, 0x3f, 0x00, 0x3f, 0xff, 0xd9]);
+    expect(readLogoImage(Buffer.concat([progBase, acDht, acSos]), 'image/jpeg')).toMatchObject({ width: 16, height: 8, space: 'DeviceGray' });
+
+    // Missing tables, missing SOS, missing EOI, empty scan: all rejected.
+    expect(readLogoImage(jpeg({ width: 16, height: 8, omitDqt: true }), 'image/jpeg')).toBeNull();
+    expect(readLogoImage(jpeg({ width: 16, height: 8, omitDht: true }), 'image/jpeg')).toBeNull();
+    expect(readLogoImage(jpeg({ width: 16, height: 8, omitSos: true }), 'image/jpeg')).toBeNull();
+    expect(readLogoImage(jpeg({ width: 16, height: 8, omitEoi: true }), 'image/jpeg')).toBeNull();
+    expect(readLogoImage(jpeg({ width: 16, height: 8, scanBytes: Buffer.alloc(0) }), 'image/jpeg')).toBeNull();
+
+    // Corrupted entropy stream: unescaped 0xff followed by reserved marker byte, double-0xff stuffing (0xff 0xff 0x00), or trailing lone 0xff before EOF.
+    expect(readLogoImage(jpeg({ width: 16, height: 8, scanBytes: Buffer.from([0x00, 0xff, 0x42, 0x0f]) }), 'image/jpeg')).toBeNull();
+    expect(readLogoImage(jpeg({ width: 16, height: 8, scanBytes: Buffer.from([0x00, 0xff, 0xff, 0x00, 0x0f]) }), 'image/jpeg')).toBeNull();
+    expect(readLogoImage(jpeg({ width: 16, height: 8, scanBytes: Buffer.from([0x00, 0xff]), omitEoi: true }), 'image/jpeg')).toBeNull();
+
+    // Truncated anywhere inside the scan or before EOI.
+    const real = jpeg({ width: 16, height: 8 });
+    expect(readLogoImage(real.subarray(0, real.length - 1), 'image/jpeg')).toBeNull();
+    expect(readLogoImage(real.subarray(0, real.length - 2), 'image/jpeg')).toBeNull();
+    expect(readLogoImage(real.subarray(0, real.length - 3), 'image/jpeg')).toBeNull();
+
+    // SOS referencing an unknown component ID (comp 9 instead of comp 1) or covering only 1 of 3 components.
+    const badComp = Buffer.from(real);
+    const sosAt = badComp.indexOf(Buffer.from([0xff, 0xda]));
+    expect(sosAt).toBeGreaterThan(0);
+    badComp[sosAt + 5] = 9;
+    expect(readLogoImage(badComp, 'image/jpeg')).toBeNull();
+  });
+
+  it('reads EXIF orientation 1 to 8 in both big-endian and little-endian TIFF headers and falls back safely to 1 (#2864)', () => {
+    for (const endian of ['II', 'MM'] as const) {
+      for (const orientation of [1, 2, 3, 4, 5, 6, 7, 8] as const) {
+        const image = readLogoImage(jpeg({ width: 16, height: 8, exifOrientation: orientation, exifEndian: endian }), 'image/jpeg');
+        expect(image, `${endian} orientation ${orientation}`).toMatchObject({ width: 16, height: 8, orientation });
+      }
+    }
+    // Non-EXIF APP1 (XMP) before an EXIF APP1 is skipped so the EXIF orientation is still read.
+    const xmpPayload = Buffer.from('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta/>', 'latin1');
+    const xmp = Buffer.concat([Buffer.from([0xff, 0xe1, (xmpPayload.length + 2) >> 8, (xmpPayload.length + 2) & 0xff]), xmpPayload]);
+    expect(readLogoImage(jpeg({ width: 16, height: 8, extraApp1: xmp, exifOrientation: 6, exifEndian: 'II' }), 'image/jpeg')?.orientation).toBe(6);
+
+    // Out-of-range orientation (0 or 9) or malformed/truncated EXIF APP1 falls back to upright (1) without dropping the JPEG.
+    expect(readLogoImage(jpeg({ width: 16, height: 8, exifOrientation: 0 }), 'image/jpeg')?.orientation).toBe(1);
+    expect(readLogoImage(jpeg({ width: 16, height: 8, exifOrientation: 9 }), 'image/jpeg')?.orientation).toBe(1);
+    const shortExif = Buffer.from([0xff, 0xe1, 0x00, 0x0a, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49]);
+    expect(readLogoImage(jpeg({ width: 16, height: 8, extraApp1: shortExif }), 'image/jpeg')).toMatchObject({ width: 16, height: 8, orientation: 1 });
+    // Corrupted EXIF APP1 with huge entry count does not throw or read out of bounds.
+    const hugeCount = Buffer.from(exifOrientationApp1(6, 'MM'));
+    hugeCount.writeUInt16BE(0xffff, 4 + 14);
+    expect(readLogoImage(jpeg({ width: 16, height: 8, extraApp1: hugeCount }), 'image/jpeg')?.orientation).toBe(6);
   });
 
   it('leaves out CMYK, lossless, arithmetic-coded, 12-bit, empty and oversized frames, and a file with no frame header', () => {
