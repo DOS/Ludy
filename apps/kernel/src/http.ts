@@ -340,7 +340,8 @@ import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
-import { withAiScope, type AiMeter } from '@ludy/agent';
+import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
+import { mountCoworkerChatRoutes } from './coworker-chat.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
@@ -628,6 +629,9 @@ export interface HttpDeps {
   // Projects GitHub Integration (#5158, ADR-0060): App webhook secrets; unset disables App webhook while PAT hooks stay org/module-gated.
   githubWebhook?: GithubAppWebhookConfig;
   githubWebhookLimits?: Partial<{ address: RateLimiter; hook: RateLimiter }>;
+  // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentChat?: ExternalAgentChatPort | null;
+  coworkerChatConcurrency?: ConcurrencyLimiter;
 }
 
 export interface StreamDeps {
@@ -4133,6 +4137,18 @@ export function createHttpApp(deps: HttpDeps) {
     } catch (error) {
       return problem(c, error);
     }
+  });
+
+  const externalAgentChat =
+    deps.externalAgentChat ??
+    (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT);
+  mountCoworkerChatRoutes(app, {
+    config,
+    runtime,
+    externalAgentChat,
+    aiMeter: deps.aiMeter,
+    turnSlots: deps.coworkerChatConcurrency,
+    problem,
   });
 
   // Files are written and recorded the same way on every path: the server computes the sha256 of the bytes it
