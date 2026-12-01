@@ -26,7 +26,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from 'kysely';
-import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingDealSource, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
+import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { busyOf, createMailMessage, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -791,8 +791,6 @@ export const bookingRemind = defineCommand({
   },
 });
 
-const dealLinkSourceOf = (value: string | null): BookingDealSource | null => (value === 'page' || value === 'manual' ? value : null);
-
 // The bookings a member sees (#1320): confirmed and cancelled ones (requests the worker refused are not bookings), of
 // the types the member leads or held on their calendar (#1373), or of the whole org for owners and admins (scope
 // 'org'). The screen pages them by period; a record that names one (a note's link, #1672) reads it by id; a deal's panel
@@ -886,7 +884,7 @@ async function loadBookings(
             title: r.deal_title,
             stage: r.deal_stage,
             status: r.deal_status,
-            source: dealLinkSourceOf(r.deal_link_source),
+            source: r.deal_link_source,
           }
         : null,
     dealSuggestions: r.deal_id === null && options.suggest === true ? suggestDeals({ partyId: r.party_id, email: r.email, phone: r.phone }, candidates) : [],
