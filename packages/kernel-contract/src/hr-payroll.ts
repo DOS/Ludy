@@ -23,6 +23,7 @@ export type HrOvertimeDayKind = (typeof HR_OVERTIME_DAY_KINDS)[number];
 export const HR_ALLOWANCE_TYPES = ['meal_cash', 'other'] as const;
 export type HrAllowanceType = (typeof HR_ALLOWANCE_TYPES)[number];
 const HR_PAYROLL_ALLOWANCE_CODES = ['lunch', 'phone', 'transport', 'uniform', 'housing', 'responsibility', 'other'] as const;
+export type HrPayrollAllowanceCode = (typeof HR_PAYROLL_ALLOWANCE_CODES)[number];
 export const HR_DEDUCTION_KINDS = ['damage', 'other'] as const;
 export type HrDeductionKind = (typeof HR_DEDUCTION_KINDS)[number];
 

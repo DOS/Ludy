@@ -8,7 +8,6 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  defaultCoworkerName,
   HR_KPI_COMMISSION_KINDS,
   HR_RAISE_MODES,
   HR_RECURRING_ALLOWANCE_CODES,
@@ -713,7 +712,6 @@ export function HrRaiseSimulatorPanel({
   const t = useTranslations('hrPayroll.stage8c');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const coworkerName = defaultCoworkerName('hr');
 
   const [open, setOpen] = useState(defaultOpen || simulationOverride !== undefined);
   const [month, setMonth] = useState(() => simulationOverride?.month ?? vietnamToday().slice(0, 7));
@@ -886,7 +884,7 @@ export function HrRaiseSimulatorPanel({
               onClick={() => askLyMut.mutate()}
               data-testid="hr-sim-ask-ly"
             >
-              {askLyMut.isPending ? t('simAskingLy') : t('simAskLyBtn', { finance: coworkerName })}
+              {askLyMut.isPending ? t('simAskingLy') : t('simAskLyBtn')}
             </Button>
             {Object.keys(overridesByEmp).length > 0 && (
               <Button
@@ -913,7 +911,7 @@ export function HrRaiseSimulatorPanel({
             >
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="proposal">{t('simLyBadge')}</Badge>
-                <span className="font-medium text-foreground">{t('simLyTitle', { finance: coworkerName })}</span>
+                <span className="font-medium text-foreground">{t('simLyTitle')}</span>
               </div>
               <p className="text-foreground">{impact.summary}</p>
               {impact.highlights.length > 0 && (
@@ -928,7 +926,7 @@ export function HrRaiseSimulatorPanel({
                   {t('simLyOffNotice')}
                 </p>
               )}
-              <p className="text-xs text-subtle-foreground">{t('simLySafetyNote', { finance: coworkerName })}</p>
+              <p className="text-xs text-subtle-foreground">{t('simLySafetyNote')}</p>
             </div>
           )}
 
