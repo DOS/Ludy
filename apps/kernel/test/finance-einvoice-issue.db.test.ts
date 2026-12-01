@@ -98,7 +98,7 @@ suite('issuing a sales e-invoice (#2502)', () => {
   const request = (o: Org, draftId: string, user = o.owner) => execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.einvoice.issue', input: { draftId } }, user);
   const approve = (o: Org, proposalId: string, user = o.owner) => execute<{ draftId: string; state: string }>(o, 'kernel.proposal.approve', { id: proposalId, revision: 1 }, user);
   const draftRow = async (o: Org, id: string) =>
-    (await rows<{ state: string; submitted_at: Date | null; error_code: string | null; idempotency_key: string }>('SELECT state, submitted_at, error_code, idempotency_key FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [o.orgId, id]))[0];
+    (await rows<{ state: string; submitted_at: Date | null; error_code: string | null; idempotency_key: string; pinned_seller_name: string | null }>('SELECT state, submitted_at, error_code, idempotency_key, pinned_seller_name FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [o.orgId, id]))[0];
   async function inContext<T>(o: Org, who: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
     const c = await pool.connect();
     try {
@@ -378,5 +378,36 @@ suite('issuing a sales e-invoice (#2502)', () => {
     await asJob(o, "UPDATE ludy_finance.einvoice_draft SET state = 'issued', issued_number = 'C26TAA/7', issued_at = now(), authority_code = 'SBX-AUTH', next_check_at = NULL WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]);
     await expect(asJob(o, "UPDATE ludy_finance.einvoice_draft SET issued_number = 'C26TAA/8' WHERE org_id = $1 AND id = $2", [o.orgId, draft.id])).rejects.toMatchObject({ message: expect.stringContaining('EINVOICE_STATE') });
     expect(await draftRow(o, draft.id)).toMatchObject({ state: 'issued' });
+  });
+
+  it('pins the seller legal entity name on approval and invalidates a pending request if renamed (#2636)', async () => {
+    const o = await org({ team: true });
+    const series = await sync(o);
+    const entity = (await rows<{ id: string; name: string }>('SELECT id, name FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [o.orgId]))[0];
+    expect(entity?.name).toBeTruthy();
+    const draft = await save(o, series, {}, o.member);
+    const { proposalId } = await request(o, draft.id, o.member);
+    const view = (id: string, user = o.admin ?? '') => rt.query<Record<string, unknown>>('finance.einvoice.issue_request', { proposalId: id }, { actor: asUser(user), orgId: o.orgId });
+
+    // Before rename: the approval card shows the current legal entity name and is current.
+    expect(await view(proposalId)).toMatchObject({ sellerName: entity?.name, current: true });
+
+    // Rename the legal entity while the proposal is pending: the open request becomes stale and cannot be approved.
+    const renamed = 'Công ty Đổi Tên Trước Duyệt';
+    await execute(o, 'kernel.legal_entity.update', { legalEntityId: entity?.id, name: renamed, kind: 'company', taxCode: SELLER_TAX_CODE, parentId: null });
+    expect(await view(proposalId)).toMatchObject({ sellerName: renamed, current: false });
+    await expect(approve(o, proposalId, o.admin ?? '')).rejects.toMatchObject({ code: 'EINVOICE_DRAFT_CHANGED' });
+    expect(await draftRow(o, draft.id)).toMatchObject({ state: 'draft', pinned_seller_name: null });
+
+    // A fresh request hashes the new entity name and pins it atomically on approval.
+    const fresh = await request(o, draft.id, o.member);
+    expect(await view(fresh.proposalId)).toMatchObject({ sellerName: renamed, current: true });
+    expect(await approve(o, fresh.proposalId, o.admin ?? '')).toMatchObject({ draftId: draft.id, state: 'submitting' });
+    expect(await draftRow(o, draft.id)).toMatchObject({ state: 'submitting', pinned_seller_name: renamed });
+
+    // Renaming the entity after approval leaves pinned_seller_name and the approved card's sellerName intact.
+    await execute(o, 'kernel.legal_entity.update', { legalEntityId: entity?.id, name: 'Công ty Đổi Tên Sau Duyệt', kind: 'company', taxCode: SELLER_TAX_CODE, parentId: null });
+    expect(await draftRow(o, draft.id)).toMatchObject({ state: 'submitting', pinned_seller_name: renamed });
+    expect(await view(fresh.proposalId)).toMatchObject({ sellerName: renamed });
   });
 });

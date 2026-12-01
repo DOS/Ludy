@@ -36,6 +36,8 @@ const PUBLIC: Record<string, string> = {
     "a bank feed provider's signed notice at the address of one connection (Tingee S3 of #2045, #4203, ADR-0039): the hook key in the path is looked up by its SHA-256 before anything is stored, the per-address limit and the 16 KB cap run first, and the worker verifies the provider's signature with the connection's sealed secret",
   '/api/marketplace/:adapter/webhook/:hookKey':
     "a marketplace's signed push (TikTok Shop, Shopee, Lazada; #4346, S2 of #4315) at the address of one connection: the adapter must be one the deployment runs, the per-address limit and the 16 KB cap run first, the hook key in the path is looked up by its SHA-256 before anything is stored (the org and the connection come from our own row, never the body), every answer is an empty 2xx or a 404 with a fixed code, and the worker verifies the platform's signature with the connection's sealed secret",
+  '/api/marketplace/:adapter/webhook':
+    "a marketplace's signed push to Ludy's OWN partner app (#5491, slice 4), the app's one callback address with no hook key: the adapter must be one the deployment runs on its own app, the per-address limit, the per-provider budget and the 16 KB cap run first, then the signature is checked with the DEPLOYMENT's app secret before any database work (a forged, stale or unreadable push is an empty 2xx that stores nothing and counts against nobody), and only a verified push goes to the definer that maps its seller to the active partner connections of that seller; every answer is an empty 2xx or a bare 404",
   '/api/webhooks/misa-amis':
     "MISA AMIS's callback with the result of a save (#3903, S4 of #3854): the body is capped and the client address limited before it is read, the HMAC of its signed `data` (the ClientID as the key, constant time) is checked before anything else is read, a refusal is a fixed code with nothing stored or logged, the organisation is found only from our own stored push row by org_refid (never from the unsigned envelope), the company code must equal the located connection's, a refid found in two organisations is refused, and a verified message is always answered 200 and only moves a row forward through finance.misa_amis.push_record",
   '/api/ads/meta/data-deletion':
@@ -76,7 +78,7 @@ const PUBLIC: Record<string, string> = {
   '/api/sign/direct/otp/request': 'public eSign direct link email OTP request (#3551): rate limited per IP, token hash, email bucket, and DB hourly cap with opaque 404',
   '/api/sign/direct/otp/verify': 'public eSign direct link email OTP verify (#3551): validates 6-digit OTP, locks after 5 attempts, and returns short-lived verified claim',
   '/api/sign/direct/start': 'public eSign direct link self-service start (#3551): atomically enforces max_uses + optional OTP, instantiates sent envelope, and returns single-use signing token without storing plaintext tokens',
-  '/api/sign/public-hub/:orgSlug': 'public eSign self-service template hub (#3820): GET lists only active 1-signer templates with listed_on_public_hub = true (opaque 404 when empty/off/unentitled); POST runs view/pdf/otp/start via crove_sign.public_hub_* definers without exposing direct-link tokens',
+  '/api/sign/public-hub/:orgSlug': 'public eSign self-service template hub (#3820): GET lists only active 1-signer templates with listed_on_public_hub = true (opaque 404 when empty/off/unentitled); POST runs view/pdf/otp/start via ludy_sign.public_hub_* definers without exposing direct-link tokens',
   '/api/report/view': "Social's client report link (#643): a signed, expiring report link is the credential",
   '/cal/:file': 'the posting calendar feed (#862): an unguessable feed token in the file name is the credential',
   '/l/:code': 'short link redirects (#706): public by design, they only redirect to the stored target',
@@ -119,17 +121,21 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/hr/careers/:orgSlug':
+    'public careers portal opening list (#5383, Stage 7F, opt-in): zero CAPTCHA, checks org_app_on + entitlement with identical opaque 404, per-IP rate limit, no-store headers, and zero cross-org or internal leakage (only published openings, no candidates, no internal HR data)',
+  '/api/hr/careers/:orgSlug/:openingId/apply':
+    'public careers portal application submit (#5383, Stage 7F, opt-in): zero CAPTCHA, checks org_app_on + entitlement with identical opaque 404, per-IP rate limit, mandatory Vietnam PDPL (91/2025/QH15) consent, body and mime caps on the CV upload, and zero cross-org or internal leakage',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
-const WEB_DIST = mkdtempSync(join(tmpdir(), 'crove-route-coverage-'));
-writeFileSync(join(WEB_DIST, 'index.html'), '<!doctype html><title>Crove</title>');
+const WEB_DIST = mkdtempSync(join(tmpdir(), 'ludy-route-coverage-'));
+writeFileSync(join(WEB_DIST, 'index.html'), '<!doctype html><title>Ludy</title>');
 
 function app(authenticate: HttpDeps['authenticate']) {
   const config = loadConfig({
     DATABASE_URL: 'postgres://localhost/x',
     AUTH_JWT_SECRET: 'x'.repeat(32),
-    AUTH_ISSUER: 'crove-auth',
+    AUTH_ISSUER: 'ludy-auth',
     AUTH_UPSTREAM_URL: 'http://127.0.0.1:9',
     INBOUND_DOMAIN: 'inbound.example.com',
     INBOUND_SECRET: 'y'.repeat(32),
@@ -150,7 +156,8 @@ function app(authenticate: HttpDeps['authenticate']) {
     bankFeedWebhooks: { bank_sandbox: { id: 'bank_sandbox', hosts: [], verifyWebhook: () => [] } } as unknown as NonNullable<HttpDeps['bankFeedWebhooks']>,
     bankFeedHooks: { bank_tingee: { id: 'bank_tingee', hosts: [], hookTimestampFresh: () => true, verifyHook: () => 'ok' } } as unknown as NonNullable<HttpDeps['bankFeedHooks']>,
     // A marketplace that takes signed pushes, so its route is registered and listed (#4346).
-    marketplacePush: { adapters: ['shopee'] },
+    // And Ludy's own partner app for it (#5491), so the app-level route without a hook key is registered and listed too.
+    marketplacePush: { adapters: ['shopee'], apps: { shopee: { publicField: 'partnerId', publicId: '1000012', fill: { partnerId: '1000012', partnerKey: 'route-coverage-partner-key' } } } },
     // Projects GitHub App webhook secret (#5158, ADR-0060), so POST /api/projects/github/webhook and /:hookKey are registered and listed.
     broker: { id: 'route-coverage-key' } as unknown as NonNullable<HttpDeps['broker']>,
     githubWebhook: { appWebhookSecret: 'g'.repeat(32) },
@@ -352,6 +359,10 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/extension/tokens/list'],
       ['POST', '/api/rpc/extension/tokens/revoke'],
       ['POST', '/api/rpc/me/get'],
+      // Full notification reads and mutations stay closed to tokens (#4886): desktop only gets the narrow metadata feed.
+      ['POST', '/api/rpc/notifications/list'],
+      ['POST', '/api/rpc/notifications/read'],
+      ['POST', '/api/rpc/notifications/mute'],
       // Notes and personal to-dos (Notes v2 E4, #3555 / #3560): the extension's `notes` scope will be write-only; every read route stays closed to a token.
       ['POST', '/api/rpc/notes/get'],
       ['POST', '/api/rpc/notes/list'],

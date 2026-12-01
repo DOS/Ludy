@@ -83,14 +83,16 @@ function requireUser(ctx: Pick<QueryContext, 'actor'>): string {
 export interface PushKind {
   // The outbox event whose dispatch writes this kind, when event-triggered (the worker asks for pushes only after such an event).
   event?: string;
+  // Whether this kind names a specific meeting whose read access must still hold when pushing targets (#4589).
+  meetingSubject?: boolean;
   line: string;
   path(slug: string, subject: { type: string | null; id: string | null }): string;
 }
 export const PUSH_KINDS: ReadonlyMap<string, PushKind> = new Map<string, PushKind>([
   // The minutes draft of a meeting the recorder ran is ready (#3730): opens the meeting.
-  [SUMMARY_READY_KIND, { event: SUMMARY_READY_EVENT, line: 'Bản nháp biên bản đã sẵn sàng để bạn xem', path: (slug, s) => (s.type === 'meetings.meeting' && s.id ? `/o/${slug}/meetings/${s.id}` : `/o/${slug}/meetings`) }],
+  [SUMMARY_READY_KIND, { event: SUMMARY_READY_EVENT, meetingSubject: true, line: 'Bản nháp biên bản đã sẵn sàng để bạn xem', path: (slug, s) => (s.type === 'meetings.meeting' && s.id ? `/o/${slug}/meetings/${s.id}` : `/o/${slug}/meetings`) }],
   // A tracked word is in the minutes of a new meeting (#4873): fixed line only (no word, title or count), opening the meeting.
-  [TRACKER_ALERT_KIND, { event: TRACKER_ALERT_EVENT, line: 'Từ khóa bạn theo dõi có trong biên bản một cuộc họp mới', path: (slug, s) => (s.type === 'meetings.meeting' && s.id ? `/o/${slug}/meetings/${s.id}` : `/o/${slug}/meetings`) }],
+  [TRACKER_ALERT_KIND, { event: TRACKER_ALERT_EVENT, meetingSubject: true, line: 'Từ khóa bạn theo dõi có trong biên bản một cuộc họp mới', path: (slug, s) => (s.type === 'meetings.meeting' && s.id ? `/o/${slug}/meetings/${s.id}` : `/o/${slug}/meetings`) }],
   // The opt-in morning notice of the day's meetings (#3955, #4082): fixed line only (no title, name, time or count), opening the meetings page.
   [MORNING_KIND, { line: 'Hôm nay bạn có cuộc họp', path: (slug) => `/o/${slug}/meetings` }],
   // The opt-in weekly notice of the week's meetings (#4967): fixed line only (no title, name or count), opening the "this week" card of the meetings page.
@@ -249,6 +251,12 @@ export const pushTargets = defineQuery({
     if (muted) return null;
     const slug = await pushOrgSlug(ctx, n.user_id);
     if (slug === null) return null;
+    if (kind.meetingSubject) {
+      if (n.subject_type !== 'meetings.meeting' || !n.subject_id) return null;
+      const { rows: readable } = await sql<{ ok: boolean }>`
+        SELECT ludy_meetings.can_read_meeting_for_push(${ctx.orgId}::uuid, ${n.subject_id}::uuid, ${n.user_id}::uuid, pg_catalog.now()) AS ok`.execute(ctx.trx);
+      if (!readable[0]?.ok) return null;
+    }
     const subscriptions = await pushSubscriptionsOf(ctx, n.user_id);
     if (subscriptions.length === 0) return null;
     return {

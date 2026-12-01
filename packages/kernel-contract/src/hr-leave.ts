@@ -8,6 +8,7 @@ import {
   zHrAnnualLeaveBaseline,
 } from './hr.ts';
 import { HR_RUN_STATUSES, zHrMonth, zHrRuleRef } from './hr-payroll.ts';
+import { zHrAbsenceOverlap } from './hr-team.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'] as const;
@@ -217,6 +218,7 @@ export const zHrLeaveRequestView = z.object({
   payrollLeaveEntryId: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  teammateOverlaps: z.array(zHrAbsenceOverlap).optional(),
 });
 export type HrLeaveRequestView = z.infer<typeof zHrLeaveRequestView>;
 

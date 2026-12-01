@@ -7,13 +7,15 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { HomeLayoutSaveInput, HomeLayoutView } from '@ludy/kernel-contract';
 import { Runtime, defineQuery } from '@ludy/kernel-runtime';
+import { loadConfig } from '../src/config.ts';
+import { moduleDefinitions } from '../src/kernel.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -322,5 +324,45 @@ suite('member_home_layout product flows on PostgreSQL (#4925)', () => {
       c.query<{ user_id: string }>('SELECT user_id FROM ludy_kernel.member_home_layout WHERE org_id = $1', [o.orgId]),
     );
     expect(left.rows).toEqual([]);
+  });
+
+  it('shares one 60s billing entitlements cache between get and save/reset via moduleDefinitions', async () => {
+    const o = await setupOrg();
+    const entitlements = vi
+      .fn<(_: string) => Promise<readonly string[]>>()
+      .mockResolvedValueOnce(['notes', 'hr'])
+      .mockResolvedValueOnce(['finance', 'notes', 'hr']);
+
+    const config = loadConfig({
+      DATABASE_URL: 'postgres://localhost/x',
+      AUTH_JWT_SECRET: 'test-only-jwt-secret-for-home-layout-cache',
+      AUTH_ISSUER: 'ludy-auth',
+    });
+    const sharedRt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(
+      moduleDefinitions(config, { entitlements }),
+    );
+
+    const initial = await sharedRt.query<HomeLayoutView>('kernel.member.home_layout.get', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(initial.blocks.map((b) => b.id)).toEqual(['teamwork_my_work', 'hr_pending']);
+
+    const saved = await sharedRt.execute<HomeLayoutView>(
+      'kernel.member.home_layout.save',
+      { blocks: [{ id: 'hr_pending', visible: false }, { id: 'teamwork_my_work', visible: true }] },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(saved.blocks.map((b) => [b.id, b.visible])).toEqual([
+      ['hr_pending', false],
+      ['teamwork_my_work', true],
+    ]);
+
+    const reset = await sharedRt.execute<HomeLayoutView>(
+      'kernel.member.home_layout.save',
+      { reset: true },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(reset.customized).toBe(false);
+    expect(reset.blocks.map((b) => b.id)).toEqual(['teamwork_my_work', 'hr_pending']);
+    expect(entitlements).toHaveBeenCalledTimes(1);
+    expect(entitlements).toHaveBeenCalledWith(o.orgId);
   });
 });

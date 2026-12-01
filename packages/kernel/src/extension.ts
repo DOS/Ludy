@@ -29,12 +29,12 @@ export const zExtensionCodeIssue = z
     scopes: zExtensionAuthorize.shape.scopes,
     deviceName: zExtensionAuthorize.shape.deviceName,
     // The extension the member approved (#2850): the code is bound to it and only that extension can exchange it. Required: no code is made
-    // without it (the unbound 5-argument definer is gone, step 2 #2855). DESKTOP_CLIENT_ID is Ludy Desktop (#4515/#4516): none or meetings/agenda, never notes.
+    // without it (the unbound 5-argument definer is gone, step 2 #2855). DESKTOP_CLIENT_ID is Ludy Desktop (#4515/#4516/#4886): none or meetings/agenda/notes/notifications.
     extensionId: zExtensionAuthorize.shape.extensionId,
   })
   .refine((input) => extensionClientAllowsScopes(input.extensionId === DESKTOP_CLIENT_ID ? 'desktop' : 'extension', input.scopes), {
     path: ['scopes'],
-    message: 'the extension needs a scope, Ludy Desktop holds only meetings or agenda',
+    message: 'the browser extension needs meetings/agenda/notes scopes; Ludy Desktop holds meetings, agenda, notes or notifications',
   });
 
 // The errors the extension definers raise, as domain errors; anything else goes through the runtime's mapping.
@@ -114,6 +114,27 @@ export const extensionTokenRevoke = defineCommand({
     if (rows[0]?.revoked !== true) throw new DomainError('EXTENSION_TOKEN_NOT_FOUND', 404, 'Không tìm thấy thiết bị này, hoặc đã được ngắt kết nối');
     ctx.audit({ tokenId: input.tokenId });
     return { tokenId: input.tokenId, revoked: true as const };
+  },
+});
+
+// Ends the calling extension or desktop token itself on sign-out (#4586): reachable by any valid extension or desktop token,
+// including a zero-scope desktop token (`scope: null`), and revokes strictly `ctx.actor.extension.tokenId` (never arbitrary token ids).
+export const extensionTokenRevokeSelf = defineCommand({
+  name: 'kernel.extension.token.revoke_self',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ALL,
+  extension: { scope: null },
+  handler: async (ctx) => {
+    if (ctx.actor.type !== 'user' || !ctx.actor.extension) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ mã của tiện ích Ludy mới tự thu hồi được');
+    }
+    const { tokenId } = ctx.actor.extension;
+    const { rows } = await sql<{ revoked: boolean }>`SELECT ludy_kernel.revoke_extension_token(${tokenId}::uuid) AS revoked`.execute(ctx.trx);
+    if (rows[0]?.revoked !== true) throw new DomainError('EXTENSION_TOKEN_NOT_FOUND', 404, 'Không tìm thấy thiết bị này, hoặc đã được ngắt kết nối');
+    ctx.audit({ tokenId });
+    return { tokenId, revoked: true as const };
   },
 });
 
@@ -200,5 +221,5 @@ export const extensionTokenList = defineQuery({
   },
 });
 
-export const extensionCommands = [extensionCodeIssue, extensionTokenExchanged, extensionTokenRevoke, extensionTokenRevokeMember];
+export const extensionCommands = [extensionCodeIssue, extensionTokenExchanged, extensionTokenRevoke, extensionTokenRevokeSelf, extensionTokenRevokeMember];
 export const extensionQueries = [extensionTokenList, extensionTokenListOrg];

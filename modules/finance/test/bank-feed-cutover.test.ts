@@ -22,6 +22,14 @@ describe('earliestFeedFrom', () => {
     expect(earliestFeedFrom(now, 'bank_tingee', row('20261118000000'))).toBe('2026-11-18');
   });
 
+  it('reads SePay\'s cursor like Tingee\'s: a Vietnam time stamp, the first-pull reach before a sync', () => {
+    expect(earliestFeedFrom(now, 'bank_sepay', null)).toBe('2026-10-20');
+    expect(earliestFeedFrom(now, 'bank_sepay', row('20261118083000'))).toBe('2026-11-19');
+    expect(earliestFeedFrom(now, 'bank_sepay', row('20261118000000'))).toBe('2026-11-18');
+    expect(earliestFeedFrom(now, 'bank_sepay', row('2026-11-18'))).toBeNull();
+    expect(earliestFeedFrom(now, 'bank_sepay', row('20261118246000'))).toBeNull();
+  });
+
   it('keeps the day the mapping holds when that is later, and never goes under the reach', () => {
     expect(earliestFeedFrom(now, 'bank_sandbox', row('2026-11-18', '2026-11-19'))).toBe('2026-11-19');
     expect(earliestFeedFrom(now, 'bank_sandbox', row('2026-10-01'))).toBe('2026-11-13');

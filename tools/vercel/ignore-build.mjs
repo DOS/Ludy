@@ -2,7 +2,8 @@
 // Vercel's "Ignored Build Step" for apps/app (apps/app/vercel.json `ignoreCommand`, #2261). The web app ships with the
 // backend release: Production builds only the `release` branch, which the release-branch workflow moves to a `v*` tag.
 // A plain merge to `main` never reaches app.<domain>, even if the project's Production Branch is set to main by mistake.
-// Exit 0 skips the build, exit 1 runs it (Vercel's convention). Previews build whatever the branch.
+// Exit 0 skips the build, exit 1 runs it (Vercel's convention). Previews build whatever the branch, but `git.deploymentEnabled`
+// in vercel.json lets Git create deployments only for main, dev and release (#5672).
 import { pathToFileURL } from 'node:url';
 
 export const RELEASE_BRANCH = 'release';

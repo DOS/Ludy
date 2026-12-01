@@ -3,9 +3,9 @@
 // SignType 2, the key as RefID, exact numbers), how each answer and error code ends a step, that a lost answer is asked about before anything is sent again, that the USB-token
 // path is never called, the document's limits as data, and that the adapter is off until its gates are written.
 import { describe, expect, it } from 'vitest';
-import { ADJUST_REPLACE_REASON_CODES, EInvoiceProviderError, MISA_GATES, MISA_GATES_DONE, MISA_HOSTS, createMisaEInvoiceProvider, isEInvoiceProvider, misaBlockers } from '../src/index.ts';
+import { ADJUST_REPLACE_REASON_CODES, EInvoiceProviderError, MISA_GATES, MISA_GATES_DONE, MISA_HOSTS, MISA_LIMITS, createMisaEInvoiceProvider, isEInvoiceProvider, misaBlockers } from '../src/index.ts';
 import type { MisaRequest } from '../src/index.ts';
-import { Num, createMisaEInvoiceProviderForTest } from '../src/misa.ts';
+import { Num, createMisaEInvoiceProviderForTest, serializeMisaJsonForTest } from '../src/misa.ts';
 import { DRAFT_ID, REF, SECRET, answers, invoiceXml, lost, replay, request, type Step } from './misa-recorded.ts';
 
 const fixedNow = () => new Date('2026-11-03T03:00:00Z');
@@ -39,6 +39,8 @@ describe('MISA adapter: what it declares', () => {
 describe('MISA adapter: it is off until its gates are written', () => {
   it('names #2506 and #2507 as blockers and has none of them done', () => {
     expect(MISA_GATES.map((g) => g.issue)).toEqual([2506, 2507]);
+    expect(Object.isFrozen(MISA_GATES)).toBe(true);
+    expect(MISA_GATES.every((g) => Object.isFrozen(g))).toBe(true);
     expect(MISA_GATES_DONE).toEqual([]);
     expect(Object.isFrozen(MISA_GATES_DONE)).toBe(true);
     expect(misaBlockers().map((g) => g.issue)).toEqual([2506, 2507]);
@@ -108,6 +110,36 @@ describe('MISA adapter: Num decimal validation', () => {
       message = (error as Error).message;
     }
     expect(message).not.toContain('secret-decimal-input');
+  });
+
+  it('re-validates Num instances inside json() before serializing unquoted text', () => {
+    expect(serializeMisaJsonForTest({ amount: new Num('123.45'), items: [new Num('0'), new Num('-10.5')] })).toBe('{"amount":123.45,"items":[0,-10.5]}');
+    for (const bad of ['100"injected', '1e3', '12345678901234567', 'secret-decimal-input', 100, undefined, null]) {
+      const forged = Object.create(Num.prototype, { text: { value: bad, enumerable: true } }) as unknown;
+      expect(() => serializeMisaJsonForTest(forged), String(bad)).toThrow(RangeError);
+      expect(() => serializeMisaJsonForTest({ AmountOC: forged }), String(bad)).toThrow(RangeError);
+    }
+    let message = '';
+    try {
+      const forged = Object.create(Num.prototype, { text: { value: 'secret-decimal-input', enumerable: true } }) as unknown;
+      serializeMisaJsonForTest(forged);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).not.toContain('secret-decimal-input');
+
+    let reads = 0;
+    const getterForged = Object.create(Num.prototype, {
+      text: {
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return reads === 1 ? '100' : '100"injected';
+        },
+      },
+    }) as unknown;
+    expect(serializeMisaJsonForTest(getterForged)).toBe('100');
+    expect(reads).toBe(1);
   });
 });
 
@@ -232,6 +264,65 @@ describe('MISA adapter: issue', () => {
     const { provider } = make({ '/invoice/publishing': [answers.published({ InvCode: 'C' })] });
     const line = request().lines[0] as EInvoiceLineLike;
     expect((await provider.issue(SECRET, request({ lines: Array.from({ length: 400 }, () => line) }))).state).toBe('issued');
+  });
+
+  it('returns invalid_data instead of throwing when a multi-line TaxRateInfo sum exceeds 16 integer digits', async () => {
+    const { provider, calls } = make({});
+    const baseLine = request().lines[0] as EInvoiceLineLike;
+    const taxableLines = [
+      { ...baseLine, amount: '9000000000000000', vatRate: '10%', vatAmount: '900000000000000' },
+      { ...baseLine, amount: '2000000000000000', vatRate: '10%', vatAmount: '200000000000000' },
+      { ...baseLine, amount: '-5000000000000000', vatRate: '8%', vatAmount: '-400000000000000' },
+    ];
+    expect(taxableLines.length).toBeLessThanOrEqual(MISA_LIMITS.maxLinesPerInvoice);
+    expect(
+      await provider.issue(
+        SECRET,
+        request({
+          lines: taxableLines,
+          subtotal: '6000000000000000',
+          vatAmount: '700000000000000',
+          total: '6700000000000000',
+        }),
+      ),
+    ).toEqual({ state: 'rejected', ref: null, code: 'invalid_data' });
+
+    const vatLines = [
+      { ...baseLine, amount: '5000000000000000', vatRate: '10%', vatAmount: '9000000000000000' },
+      { ...baseLine, amount: '4000000000000000', vatRate: '10%', vatAmount: '2000000000000000' },
+      { ...baseLine, amount: '-5000000000000000', vatRate: '8%', vatAmount: '-8000000000000000' },
+    ];
+    expect(vatLines.length).toBeLessThanOrEqual(MISA_LIMITS.maxLinesPerInvoice);
+    expect(
+      await provider.issue(
+        SECRET,
+        request({
+          lines: vatLines,
+          subtotal: '4000000000000000',
+          vatAmount: '3000000000000000',
+          total: '7000000000000000',
+        }),
+      ),
+    ).toEqual({ state: 'rejected', ref: null, code: 'invalid_data' });
+
+    const negativeTaxableLines = [
+      { ...baseLine, amount: '-9000000000000000', vatRate: '10%', vatAmount: '-900000000000000' },
+      { ...baseLine, amount: '-2000000000000000', vatRate: '10%', vatAmount: '-200000000000000' },
+      { ...baseLine, amount: '5000000000000000', vatRate: '8%', vatAmount: '400000000000000' },
+    ];
+    expect(negativeTaxableLines.length).toBeLessThanOrEqual(MISA_LIMITS.maxLinesPerInvoice);
+    expect(
+      await provider.issue(
+        SECRET,
+        request({
+          lines: negativeTaxableLines,
+          subtotal: '-6000000000000000',
+          vatAmount: '-700000000000000',
+          total: '-6700000000000000',
+        }),
+      ),
+    ).toEqual({ state: 'rejected', ref: null, code: 'invalid_data' });
+    expect(calls).toHaveLength(0);
   });
 
   it('ends a step by the document\'s codes', async () => {

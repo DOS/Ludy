@@ -3,29 +3,66 @@
 // the address shown once with Copy; the list never holds a token; "Thu hồi" on live links only; the limit at ten live links) and the org switch card in the Meetings settings. Rendered on the server from
 // the query cache, like the neighbours: this app's unit tests have no DOM, so a click is not simulated; the pure parts (the address, the copy) are tested in minutes-page.test.tsx.
 import { QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MINUTES_LINKS_MAX, zMinutesLinkItem, zOrgMinutesLinkItem, type MeetingResults as Results, type MinutesLinkItem, type MinutesLinkItems, type OrgMinutesLinkItem, type OrgMinutesLinkList } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const rpcMock = vi.hoisted(() => ({
+  switchSet: null as null | ((args: { enabled: boolean }) => Promise<{ enabled: boolean }>),
+  create: null as null | ((args: { meetingId: string }) => Promise<{ linkId: string; token: string; expiresAt: string; path: string }>),
+  revoke: null as null | ((args: { meetingId: string; linkId: string }) => Promise<{ linkId: string; revoked: true }>),
+}));
+const dialogMockState = vi.hoisted(() => ({
+  deferClose: false,
+  pendingComplete: null as (() => void) | null,
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  client.current = new QC();
+  client.current = new QC({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') {
+          return (args?: { input?: unknown }) => ({
+            queryKey: path,
+            queryFn: () => {
+              const cached = client.current.getQueryData(path);
+              if (cached !== undefined) return Promise.resolve(cached);
+              return Promise.reject(new Error(`not fetched: ${path.join('.')} (${JSON.stringify(args?.input ?? {})})`));
+            },
+          });
+        }
+        if (prop === 'call') {
+          return (input: unknown) => {
+            const name = path.join('.');
+            if (name === 'meetings.minutesLink.switch.set' && rpcMock.switchSet) {
+              return rpcMock.switchSet(input as { enabled: boolean });
+            }
+            if (name === 'meetings.minutesLink.create' && rpcMock.create) {
+              return rpcMock.create(input as { meetingId: string });
+            }
+            if (name === 'meetings.minutesLink.revoke' && rpcMock.revoke) {
+              return rpcMock.revoke(input as { meetingId: string; linkId: string });
+            }
+            return Promise.reject(new Error(`unexpected rpc call: ${name}`));
+          };
+        }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: client.current, errorMessage: String };
+  return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)) };
 });
 vi.mock('../src/lib/toast.ts', () => ({ toast: vi.fn() }));
 vi.mock('@tanstack/react-router', () => ({
@@ -35,6 +72,148 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
 }));
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useEffect, useRef, useState } = await import('react');
+  const DialogCtx = createContext<{
+    open: boolean;
+    setOpen: (next: boolean) => void;
+    finalFocusRef: { current: unknown };
+    defaultFocusTargetRef: { current: unknown };
+  }>({
+    open: false,
+    setOpen: () => undefined,
+    finalFocusRef: { current: undefined },
+    defaultFocusTargetRef: { current: undefined },
+  });
+  return {
+    Dialog: ({
+      open,
+      onOpenChange,
+      onOpenChangeComplete,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      onOpenChangeComplete?: (open: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const [closing, setClosing] = useState(false);
+      const finalFocusRef = useRef<unknown>(undefined);
+      const defaultFocusTargetRef = useRef<unknown>(undefined);
+      const mountedRef = useRef(true);
+      useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+          mountedRef.current = false;
+          dialogMockState.pendingComplete = null;
+        };
+      }, []);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const runFinalFocus = () => {
+        const ff = finalFocusRef.current;
+        const resolved = typeof ff === 'function' ? (ff as (t: string) => unknown)('keyboard') : ff;
+        if (resolved === false) return;
+        const focusable = resolved === true || resolved === undefined ? defaultFocusTargetRef.current : resolved;
+        if (focusable && typeof focusable === 'object') {
+          const target = 'current' in focusable ? (focusable as { current: unknown }).current : focusable;
+          if (target && typeof target === 'object' && 'focus' in target && typeof (target as { focus?: unknown }).focus === 'function') {
+            (target as { focus: () => void }).focus();
+          }
+        }
+      };
+      const setOpen = (next: boolean) => {
+        if (!next && dialogMockState.deferClose) {
+          setClosing(true);
+          onOpenChange?.(false);
+          dialogMockState.pendingComplete = () => {
+            dialogMockState.pendingComplete = null;
+            if (!mountedRef.current) return;
+            setClosing(false);
+            if (open === undefined) setInternalOpen(false);
+            onOpenChangeComplete?.(false);
+            runFinalFocus();
+          };
+          return;
+        }
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+        if (!next) {
+          onOpenChangeComplete?.(false);
+          runFinalFocus();
+        }
+      };
+      return createElement(
+        DialogCtx.Provider,
+        { value: { open: isOpen || closing, setOpen, finalFocusRef, defaultFocusTargetRef } },
+        children,
+      );
+    },
+    DialogTrigger: ({ render, disabled, children }: { render?: ReactNode; disabled?: boolean; children?: ReactNode }) => {
+      const { setOpen, defaultFocusTargetRef } = useContext(DialogCtx);
+      const captureTrigger = (e: unknown) => {
+        const currentTarget = (e as { currentTarget?: unknown } | null)?.currentTarget;
+        if (currentTarget) defaultFocusTargetRef.current = currentTarget;
+      };
+      if (isValidElement(render)) {
+        const typedRender = render as React.ReactElement<{ onClick?: (e: unknown) => void; disabled?: boolean; children?: ReactNode }>;
+        const prevClick = typedRender.props.onClick;
+        const nextProps = {
+          disabled: Boolean(disabled || typedRender.props.disabled),
+          onClick: (e: unknown) => {
+            captureTrigger(e);
+            prevClick?.(e);
+            if (!disabled && !typedRender.props.disabled) setOpen(true);
+          },
+        };
+        return children !== undefined ? cloneElement(typedRender, nextProps, children) : cloneElement(typedRender, nextProps);
+      }
+      return createElement(
+        'button',
+        {
+          type: 'button',
+          disabled: Boolean(disabled),
+          onClick: (e: unknown) => {
+            captureTrigger(e);
+            setOpen(true);
+          },
+        },
+        children,
+      );
+    },
+    DialogContent: ({ children, closeLabel: _c, variant, finalFocus, ...rest }: Record<string, unknown> & { children?: ReactNode }) => {
+      const { open, finalFocusRef } = useContext(DialogCtx);
+      finalFocusRef.current = finalFocus;
+      return open
+        ? createElement(
+            'div',
+            {
+              'data-slot': 'dialog-content',
+              ...(variant !== undefined ? { 'data-variant': String(variant) } : {}),
+              ...rest,
+            },
+            children,
+          )
+        : null;
+    },
+    DialogHeader: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => createElement('div', rest, children),
+    DialogTitle: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => createElement('h2', rest, children),
+    DialogDescription: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => createElement('p', rest, children),
+    DialogFooter: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => createElement('div', rest, children),
+    DialogClose: ({ render, onClick, children, ...rest }: Record<string, unknown> & { render?: ReactNode; onClick?: (e: unknown) => void; children?: ReactNode }) => {
+      const { setOpen } = useContext(DialogCtx);
+      const handleClick = (e: unknown) => {
+        onClick?.(e);
+        setOpen(false);
+      };
+      if (isValidElement(render)) {
+        const typedRender = render as React.ReactElement<{ onClick?: (e: unknown) => void; children?: ReactNode }>;
+        return cloneElement(typedRender, { onClick: handleClick, ...rest }, children ?? typedRender.props.children);
+      }
+      return createElement('button', { type: 'button', onClick: handleClick, ...rest }, children);
+    },
+  };
+});
 
 const { MinutesLinkPanel, MinutesLinkSwitchCard, MinutesLinkView } = await import('../src/components/minutes-link.tsx');
 const { MeetingResults } = await import('../src/components/meeting-results.tsx');
@@ -264,6 +443,28 @@ describe('the panel on the meeting page', () => {
     expect(results({ meetingId: 'm1', transcriptDraft: 0, transcriptUnread: 0, transcriptUnreadKey: '', isRecorder: true, draft: null, published: null, items: [] })).not.toContain('data-testid="minutes-link"');
   });
 
+  it('does not mount when only action items are published without published minutes (meeting_result)', () => {
+    const publishedItem: Results['items'][number] = {
+      id: 'item-pub',
+      status: 'suggested',
+      title: 'Gửi báo giá',
+      who: 'An',
+      whoUserId: null,
+      when: 'Thứ sáu',
+      whenDate: null,
+      stage: 'published',
+      flags: [],
+      tainted: false,
+      positions: [],
+      clean: false,
+      transcriptSeconds: null,
+      taskId: null,
+      suggestion: null,
+    };
+    expect(results({ meetingId: 'm1', transcriptDraft: 0, transcriptUnread: 0, transcriptUnreadKey: '', isRecorder: true, draft: null, published: null, items: [publishedItem] })).not.toContain('data-testid="minutes-link"');
+    expect(resultsFor('owner', [link(1)], { meetingId: 'm1', transcriptDraft: 0, transcriptUnread: 0, transcriptUnreadKey: '', isRecorder: false, draft: null, published: null, items: [publishedItem] })).not.toContain('data-testid="minutes-link"');
+  });
+
   // #4947: an owner or admin who is not the recorder sees the links of the meeting (to end one), only when there is one, and never a create button.
   function resultsFor(role: 'owner' | 'admin' | 'member', links: MinutesLinkItem[], r: Results): string {
     client.current.clear();
@@ -417,5 +618,231 @@ describe('org-wide live minutes links list in MinutesLinkSwitchCard (#4952)', ()
     expect(zOrgMinutesLinkItem.safeParse(orgItem(1)).success).toBe(true);
     expect(zOrgMinutesLinkItem.safeParse({ ...orgItem(1), token: TOKEN }).success).toBe(false);
     expect(zOrgMinutesLinkItem.safeParse({ ...orgItem(1), email: 'lan@example.test' }).success).toBe(false);
+  });
+});
+
+describe('terminology consistency for minutes sharing hints', () => {
+  it('uses consistent Vietnamese terms for transcript and audio/video recording matching English', () => {
+    expect(viMessages.meetings.minutesLink.hint).toContain('bản ghi lời');
+    expect(viMessages.meetings.minutesLink.hint).toContain('bản ghi âm');
+    expect(viMessages.meetings.minutesLink.hint).toContain('video');
+    expect(viMessages.meetings.minutesLinkSwitch.hint).toContain('bản ghi lời');
+    expect(viMessages.meetings.minutesLinkSwitch.hint).toContain('bản ghi âm');
+    expect(viMessages.meetings.minutesLinkSwitch.hint).toContain('video');
+    expect(en.meetings.minutesLink.hint).toContain('transcript');
+    expect(en.meetings.minutesLink.hint).toContain('recording');
+    expect(en.meetings.minutesLinkSwitch.hint).toContain('transcript');
+    expect(en.meetings.minutesLinkSwitch.hint).toContain('recording');
+  });
+});
+
+describe('mounted DOM interactions for focus recovery and switch errors (#4903)', () => {
+  const domHarness = createScopedDomHarness(() => {
+    rpcMock.switchSet = null;
+    rpcMock.create = null;
+    rpcMock.revoke = null;
+    dialogMockState.deferClose = false;
+    dialogMockState.pendingComplete = null;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mount(node: ReactNode, locale: 'en' | 'vi' = 'vi') {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(wrap(node, locale));
+    });
+    return container;
+  }
+
+  async function click(el: FakeDomNode) {
+    await act(async () => {
+      el.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+  }
+
+  async function flush() {
+    await act(async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+  }
+
+  function dialogButton(container: FakeDomNode, label: string): FakeDomNode {
+    const dialog = container.querySelector('[data-slot="dialog-content"]');
+    const btn = dialog?.querySelectorAll('button').find((b) => b.textContent.trim() === label);
+    if (!btn) throw new Error(`Dialog button "${label}" not found`);
+    return btn;
+  }
+
+  it('returns focus to the create button after revoking a link in MinutesLinkPanel, and back to the trigger on cancel', async () => {
+    const initial: MinutesLinkItems = { enabled: true, items: [link(1)] };
+    const afterRevoke: MinutesLinkItems = { enabled: true, items: [link(1, { state: 'revoked', revokedAt: '2026-11-22T03:00:00.000Z' })] };
+    client.current.clear();
+    client.current.setQueryData(['meetings', 'minutesLink', 'list'], initial);
+    client.current.setQueryData(['org', 'get'], { role: 'member' });
+
+    rpcMock.revoke = async ({ linkId }) => {
+      client.current.setQueryData(['meetings', 'minutesLink', 'list'], afterRevoke);
+      return { linkId, revoked: true };
+    };
+
+    const container = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+    const revokeBtn = container.querySelector('[data-testid="minutes-link-revoke"]')!;
+    revokeBtn.focus();
+    await click(revokeBtn);
+
+    // Canceling returns focus to the still-live revoke trigger.
+    const cancelBtn = dialogButton(container, viMessages.common.cancel);
+    await click(cancelBtn);
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(revokeBtn);
+
+    // Confirming revokes the link (unmounting the revoke trigger) and moves focus to the create button.
+    await click(revokeBtn);
+    const confirmBtn = dialogButton(container, viMessages.meetings.minutesLink.revoke);
+    confirmBtn.focus();
+    await click(confirmBtn);
+    await flush();
+    const createBtn = container.querySelector('[data-testid="minutes-link-create"]')!;
+    expect(container.querySelector('[data-testid="minutes-link-revoke"]')).toBeNull();
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(createBtn);
+  });
+
+  it('returns focus to the panel heading after revoking in manager view (no create button) and after dismissing a newly created link', async () => {
+    // Manager view: no create button, focus lands on #minutes-link-title heading.
+    client.current.clear();
+    client.current.setQueryData(['meetings', 'minutesLink', 'list'], { enabled: true, items: [link(1)] });
+    client.current.setQueryData(['org', 'get'], { role: 'admin' });
+    rpcMock.revoke = async ({ linkId }) => {
+      client.current.setQueryData(['meetings', 'minutesLink', 'list'], {
+        enabled: true,
+        items: [link(1, { state: 'revoked', revokedAt: '2026-11-22T03:00:00.000Z' })],
+      });
+      return { linkId, revoked: true };
+    };
+
+    const managerContainer = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" manager />);
+    const mgrRevokeBtn = managerContainer.querySelector('[data-testid="minutes-link-revoke"]')!;
+    mgrRevokeBtn.focus();
+    await click(mgrRevokeBtn);
+    const mgrConfirm = dialogButton(managerContainer, viMessages.meetings.minutesLink.revoke);
+    mgrConfirm.focus();
+    await click(mgrConfirm);
+    await flush();
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(managerContainer.querySelector('#minutes-link-title'));
+    await domHarness.teardownScopedDom();
+
+    // Recorder dismissing the newly created link box returns focus to the create button instead of dropping to body.
+    client.current.clear();
+    client.current.setQueryData(['meetings', 'minutesLink', 'list'], { enabled: true, items: [] });
+    client.current.setQueryData(['org', 'get'], { role: 'member' });
+    rpcMock.create = async () => ({
+      linkId: link(2).id,
+      token: TOKEN,
+      expiresAt: '2026-12-20T03:00:00.000Z',
+      path: `/-/minutes#${TOKEN}`,
+    });
+    const recorderContainer = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+    const savedLoc = (globalThis as { location?: unknown }).location;
+    (globalThis as { location?: unknown }).location = { origin: 'https://app.example.test' };
+    try {
+      await click(recorderContainer.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+      const dismissBtn = recorderContainer.querySelector('[data-testid="minutes-link-dismiss"]')!;
+      dismissBtn.focus();
+      await click(dismissBtn);
+      await flush();
+      expect(recorderContainer.querySelector('[data-testid="minutes-link-made"]')).toBeNull();
+      expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(recorderContainer.querySelector('[data-testid="minutes-link-create"]'));
+    } finally {
+      (globalThis as { location?: unknown }).location = savedLoc;
+    }
+  });
+
+  it('returns focus to the org links heading after revoking a live link in MinutesLinkSwitchCard (including deferred close)', async () => {
+    dialogMockState.deferClose = true;
+    const item: OrgMinutesLinkItem = {
+      id: link(9).id,
+      meetingId: MEETING,
+      meetingTitle: 'Họp giao ban tuần',
+      canOpenMeeting: true,
+      createdByName: 'Chị Lan',
+      createdAt: '2026-11-20T03:00:00.000Z',
+      expiresAt: '2026-12-20T03:00:00.000Z',
+      views: 1,
+      firstViewedAt: null,
+    };
+    client.current.clear();
+    client.current.setQueryData(['meetings', 'minutesLink', 'switch', 'get'], { enabled: true });
+    client.current.setQueryData(['org', 'get'], { role: 'owner' });
+    client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [item] });
+
+    let resolveRevoke!: (v: { linkId: string; revoked: true }) => void;
+    rpcMock.revoke = () => new Promise((r) => {
+      resolveRevoke = r;
+    });
+
+    const container = await mount(<MinutesLinkSwitchCard slug="acme" />);
+    const revokeBtn = container.querySelector('[data-testid="org-minutes-link-revoke"]')!;
+    revokeBtn.focus();
+    await click(revokeBtn);
+
+    const confirmBtn = dialogButton(container, viMessages.meetings.minutesLink.revoke);
+    confirmBtn.focus();
+    await click(confirmBtn);
+
+    // Dialog completes closing while mutation is still in flight (trigger button is disabled/loading).
+    expect(dialogMockState.pendingComplete).toBeTypeOf('function');
+    await act(async () => {
+      dialogMockState.pendingComplete!();
+    });
+    const orgHeading = container.querySelector('[data-testid="org-minutes-links"]')!.querySelector('h3')!;
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(orgHeading);
+
+    // Mutation settles and removes the row; focus stays cleanly on orgHeading.
+    client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [] });
+    await act(async () => {
+      resolveRevoke({ linkId: item.id, revoked: true });
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="org-minutes-links-empty"]')).not.toBeNull();
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(orgHeading);
+  });
+
+  it('surfaces accessible error alerts in MinutesLinkSwitchCard when toggling fails or reading the switch fails', async () => {
+    // 1. Toggle mutation failure surfaces ErrorText with role="alert".
+    client.current.clear();
+    client.current.setQueryData(['meetings', 'minutesLink', 'switch', 'get'], { enabled: false });
+    client.current.setQueryData(['org', 'get'], { role: 'owner' });
+    client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [] });
+    rpcMock.switchSet = async () => {
+      throw new Error('SWITCH_SAVE_FAILED');
+    };
+
+    const container = await mount(<MinutesLinkSwitchCard slug="acme" />);
+    await click(container.querySelector('[data-testid="minutes-link-switch-toggle"]')!);
+    await flush();
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('SWITCH_SAVE_FAILED');
+    await domHarness.teardownScopedDom();
+
+    // 2. Read query error does not show a false "Đang tắt" state or toggle, and surfaces ErrorText.
+    client.current.clear();
+    client.current.setQueryData(['org', 'get'], { role: 'owner' });
+    client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [] });
+    const errContainer = await mount(<MinutesLinkSwitchCard slug="acme" />);
+    await flush();
+    expect(errContainer.querySelector('[data-testid="minutes-link-switch-state"]')).toBeNull();
+    expect(errContainer.querySelector('[data-testid="minutes-link-switch-toggle"]')).toBeNull();
+    const readAlert = errContainer.querySelector('[role="alert"]');
+    expect(readAlert).not.toBeNull();
+    expect(readAlert?.textContent).toContain('not fetched');
   });
 });

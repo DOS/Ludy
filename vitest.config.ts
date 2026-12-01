@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import { resolveCiMaxWorkers } from './tools/ci/unit-workers.mjs';
 
 // The context token key of the test suites (#1822): public, refused by the kernel's config on a public URL. The
 // migration runner installs it in every test database and runtimes sign their user contexts with it.
@@ -7,9 +8,11 @@ const env = { LUDY_CONTEXT_TOKEN_KEY: TEST_CONTEXT_TOKEN_KEY };
 
 // Database test files a CI part leaves to another part (#1041): comma-separated globs from the repository root.
 const DB_EXCLUDE = (process.env.LUDY_DB_TEST_EXCLUDE ?? '').split(',').filter(Boolean);
+const maxWorkers = resolveCiMaxWorkers();
 
 export default defineConfig({
   test: {
+    ...(maxWorkers !== undefined ? { maxWorkers } : {}),
     projects: [
       {
         test: {

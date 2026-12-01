@@ -2,7 +2,7 @@
 // The Microsoft Outlook calendar adapter against recorded-shape answers (Microsoft identity platform and Graph; no live call): the connect dialog, the token exchange and its refusals (the
 // admin-consent one in particular), the rotating refresh token, the busy times, the events the app keeps (no description, attachment or invitee address), and what the adapter never asks for.
 import { describe, expect, it } from 'vitest';
-import { ConnectorError, MICROSOFT_CALENDAR_READ_SCOPE, MicrosoftCalendarAdapter, agendaEventOfGraph, aadstsOf, grantedScopesOf, idTokenClaims, joinUrlFromLocation, microsoftCalendarSecretOf, needsAdminConsent, type Fetch } from '../src/index.ts';
+import { ConnectorError, MICROSOFT_CALENDAR_READ_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, MICROSOFT_CALENDAR_HOSTS, MicrosoftCalendarAdapter, agendaEventOfGraph, aadstsOf, grantedScopesOf, idTokenClaims, joinUrlFromLocation, microsoftCalendarSecretOf, needsAdminConsent, type Fetch } from '../src/index.ts';
 
 const APP = { clientId: '00000000-0000-4000-8000-000000000001', clientSecret: 'test-microsoft-secret-not-real' };
 const SECRET = JSON.stringify({ accessToken: 'eyJ.access-1', refreshToken: 'M.refresh-1' });
@@ -55,10 +55,17 @@ describe('MicrosoftCalendarAdapter, the connect dialog', () => {
     expect(url.searchParams.get('state')).toBe('st');
     expect(url.searchParams.get('prompt')).toBe('select_account');
     expect(url.searchParams.get('response_mode')).toBe('query');
-    // No write or broader permission is ever named, whatever the caller asks for.
-    const more = new URL(new MicrosoftCalendarAdapter(APP).authorizeUrl({ state: 's', redirectUri: REDIRECT, codeChallenge: 'c', writeBack: true, readEvents: true }));
+    // Without the member's opt-in to write-back no write or broader permission is named, whatever else the caller asks for.
+    const more = new URL(new MicrosoftCalendarAdapter(APP).authorizeUrl({ state: 's', redirectUri: REDIRECT, codeChallenge: 'c', readEvents: true }));
     expect(more.searchParams.get('scope')).toBe(url.searchParams.get('scope'));
     expect(url.searchParams.get('scope')).not.toMatch(/ReadWrite|Read\.All|Read\.Shared|Mail|Files/);
+  });
+
+  it('asks for the write permission in place of the read one, and nothing broader, only for a member who opts in to write-back (C6c)', () => {
+    const url = new URL(new MicrosoftCalendarAdapter(APP).authorizeUrl({ state: 's', redirectUri: REDIRECT, codeChallenge: 'c', writeBack: true, readEvents: true }));
+    expect(url.searchParams.get('scope')?.split(' ')).toEqual(['openid', 'profile', 'email', 'offline_access', MICROSOFT_CALENDAR_WRITE_SCOPE]);
+    expect(MICROSOFT_CALENDAR_WRITE_SCOPE).toBe('Calendars.ReadWrite');
+    expect(url.searchParams.get('scope')).not.toMatch(/Read\.All|Shared|Mail|Files|ReadBasic/);
   });
 
   it('uses the tenant it is given, and refuses one that is not a tenant', () => {
@@ -456,11 +463,191 @@ describe('MicrosoftCalendarAdapter, busy times', () => {
 });
 
 describe('MicrosoftCalendarAdapter, what it does not do', () => {
-  it('says plainly that no grant was revoked at Microsoft, and writes no event', async () => {
+  it('says plainly that no grant was revoked at Microsoft', async () => {
     const adapter = new MicrosoftCalendarAdapter(APP);
     expect(await adapter.revoke(SECRET)).toEqual({ revoked: false, reason: 'no_provider_revoke' });
     expect(await adapter.revoke('not json')).toEqual({ revoked: false, reason: 'no_token' });
-    expect(await adapter.writeEvent()).toEqual({ failed: 'UNSUPPORTED' });
-    expect(await adapter.removeEvent()).toEqual({ failed: 'UNSUPPORTED' });
+  });
+});
+
+// Write-back (C6c, #2125), against a scripted Graph: a stub of the events endpoint that keeps the events it is given, finds them by the extended property and answers as Graph does.
+const EXT = 'k3m5q7s9u1b3d5f7h9j1l3n5p7r9t1v3x5z7a9c1e3g5i7k9m1o3';
+const WRITE_SECRET = JSON.stringify({ accessToken: 'eyJ.access-w', refreshToken: 'M.refresh-w', calendarScope: MICROSOFT_CALENDAR_WRITE_SCOPE });
+const BOOKING = { externalId: EXT, summary: 'Tư vấn: Nguyễn Lan', startsAt: '2026-11-14T04:00:00.000Z', endsAt: '2026-11-14T04:30:00.000Z' };
+
+function graphStore() {
+  const events = new Map<string, Record<string, unknown>>();
+  const calls: Array<{ method: string; path: string; search: URLSearchParams; body: Record<string, unknown> | null; auth: string | null }> = [];
+  let created = 0;
+  const failWith: { next: { status: number; body: unknown } | null } = { next: null };
+  const fetchImpl: Fetch = async (input, init) => {
+    const url = new URL(input);
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+    calls.push({ method, path: url.pathname, search: url.searchParams, body, auth: new Headers(init?.headers).get('authorization') });
+    const reply = (status: number, answer: unknown) => new Response(answer === null ? null : JSON.stringify(answer), { status, headers: { 'content-type': 'application/json' } });
+    if (failWith.next) {
+      const f = failWith.next;
+      failWith.next = null;
+      return reply(f.status, f.body);
+    }
+    if (url.host !== 'graph.microsoft.com') throw new Error(`unexpected host ${url.host}`);
+    if (method === 'GET' && url.pathname === '/v1.0/me/events') {
+      const filter = url.searchParams.get('$filter') ?? '';
+      const value = /ep\/value eq '([^']*)'/.exec(filter)?.[1];
+      const found = [...events.entries()].filter(([, e]) => (e.singleValueExtendedProperties as Array<{ value: string }> | undefined)?.some((p) => p.value === value));
+      return reply(200, { value: found.slice(0, 1).map(([id]) => ({ id })) });
+    }
+    if (method === 'POST' && url.pathname === '/v1.0/me/events') {
+      created += 1;
+      const id = `AAMkAD-${created}`;
+      events.set(id, { ...body });
+      return reply(201, { id });
+    }
+    const id = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+    if (method === 'PATCH') {
+      const had = events.get(id);
+      if (!had) return reply(404, { error: { code: 'ErrorItemNotFound', message: 'gone' } });
+      events.set(id, { ...had, ...body });
+      return reply(200, { id });
+    }
+    if (method === 'DELETE') {
+      if (!events.delete(id)) return reply(404, { error: { code: 'ErrorItemNotFound', message: 'gone' } });
+      return reply(204, null);
+    }
+    throw new Error(`unexpected call ${method} ${url.pathname}`);
+  };
+  return { events, calls, fetchImpl, failWith };
+}
+
+describe('MicrosoftCalendarAdapter, the write permission in the secret (C6c)', () => {
+  it('keeps the write permission through the exchange and every rotation, so a renewal never narrows the token to the read', async () => {
+    const { calls, fetchImpl } = microsoft({ [TOKEN]: [goodToken({ scope: `openid profile email https://graph.microsoft.com/${MICROSOFT_CALENDAR_WRITE_SCOPE}` }), { body: { access_token: 'eyJ.access-5', refresh_token: 'M.refresh-5', expires_in: 3600 } }] });
+    const adapter = new MicrosoftCalendarAdapter(APP, fetchImpl);
+    const account = await adapter.exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: 'v' }, NOW.getTime());
+    // The write permission covers the read: the connection carries both names.
+    expect(account.scopes).toEqual(['openid', 'profile', 'email', MICROSOFT_CALENDAR_WRITE_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE]);
+    expect(microsoftCalendarSecretOf(account.secret)).toEqual({ accessToken: 'eyJ.access-2', refreshToken: 'M.refresh-2', calendarScope: MICROSOFT_CALENDAR_WRITE_SCOPE });
+    // The code is traded with no scope named: naming the read would narrow a write grant.
+    expect(calls[0]?.form).not.toHaveProperty('scope');
+    const renewed = await adapter.refresh(account.secret);
+    expect('secret' in renewed && microsoftCalendarSecretOf(renewed.secret)).toEqual({ accessToken: 'eyJ.access-5', refreshToken: 'M.refresh-5', calendarScope: MICROSOFT_CALENDAR_WRITE_SCOPE });
+    expect(calls[1]?.form?.scope?.split(' ')).toEqual(['openid', 'profile', 'email', 'offline_access', MICROSOFT_CALENDAR_WRITE_SCOPE]);
+  });
+
+  it('keeps asking for the read alone for a connection that never opted in', async () => {
+    const { calls, fetchImpl } = microsoft({ [TOKEN]: [{ body: { access_token: 'eyJ.access-6', refresh_token: 'M.refresh-6', expires_in: 3600 } }] });
+    const renewed = await new MicrosoftCalendarAdapter(APP, fetchImpl).refresh(SECRET);
+    expect('secret' in renewed && microsoftCalendarSecretOf(renewed.secret)).toEqual({ accessToken: 'eyJ.access-6', refreshToken: 'M.refresh-6' });
+    expect(calls[0]?.form?.scope).toContain(MICROSOFT_CALENDAR_READ_SCOPE);
+    expect(calls[0]?.form?.scope).not.toContain('ReadWrite');
+  });
+});
+
+describe('MicrosoftCalendarAdapter, write-back of bookings (C6c)', () => {
+  it('creates the event private and busy with no attendee, carries the kernel id as an extended property and a transaction id, and writes only through Graph', async () => {
+    const graph = graphStore();
+    const adapter = new MicrosoftCalendarAdapter(APP, graph.fetchImpl);
+    expect(await adapter.writeEvent(WRITE_SECRET, BOOKING)).toEqual({ ok: true });
+    expect(graph.calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /v1.0/me/events', 'POST /v1.0/me/events']);
+    const post = graph.calls[1];
+    expect(post?.auth).toBe('Bearer eyJ.access-w');
+    expect(post?.body).toEqual({
+      subject: 'Tư vấn: Nguyễn Lan',
+      start: { dateTime: '2026-11-14T04:00:00.000', timeZone: 'UTC' },
+      end: { dateTime: '2026-11-14T04:30:00.000', timeZone: 'UTC' },
+      showAs: 'busy',
+      sensitivity: 'private',
+      transactionId: EXT,
+      singleValueExtendedProperties: [{ id: expect.stringMatching(/^String \{[0-9a-f-]{36}\} Name ludyBookingEvent$/), value: EXT }],
+    });
+    // No attendee, body, location or online meeting: the visitor's name is the only personal data, in the member's own calendar.
+    expect(Object.keys(post?.body ?? {})).not.toEqual(expect.arrayContaining(['attendees', 'body', 'location', 'isOnlineMeeting']));
+    expect(graph.calls[0]?.search.get('$filter')).toContain(`ep/value eq '${EXT}'`);
+  });
+
+  it('writes the same booking twice as one event: a repeat finds it and changes it, and a move is a change', async () => {
+    const graph = graphStore();
+    const adapter = new MicrosoftCalendarAdapter(APP, graph.fetchImpl);
+    await adapter.writeEvent(WRITE_SECRET, BOOKING);
+    expect(await adapter.writeEvent(WRITE_SECRET, { ...BOOKING, startsAt: '2026-11-14T06:00:00.000Z', endsAt: '2026-11-14T06:30:00.000Z' })).toEqual({ ok: true });
+    expect(graph.events.size).toBe(1);
+    const patch = graph.calls.find((c) => c.method === 'PATCH');
+    expect(patch?.path).toBe('/v1.0/me/events/AAMkAD-1');
+    expect(patch?.body).toEqual({ subject: 'Tư vấn: Nguyễn Lan', start: { dateTime: '2026-11-14T06:00:00.000', timeZone: 'UTC' }, end: { dateTime: '2026-11-14T06:30:00.000', timeZone: 'UTC' }, showAs: 'busy', sensitivity: 'private' });
+    // A change carries neither the transaction id nor the property again.
+    expect(patch?.body).not.toHaveProperty('transactionId');
+    expect(patch?.body).not.toHaveProperty('singleValueExtendedProperties');
+  });
+
+  it('says an event the member deleted before the change is gone, and creates a missing one again when its booking is written', async () => {
+    const graph = graphStore();
+    const adapter = new MicrosoftCalendarAdapter(APP, graph.fetchImpl);
+    await adapter.writeEvent(WRITE_SECRET, BOOKING);
+    graph.events.clear();
+    // The look finds nothing, so the booking is written as new.
+    expect(await adapter.writeEvent(WRITE_SECRET, BOOKING)).toEqual({ ok: true });
+    expect(graph.events.size).toBe(1);
+    // Deleted between the look and the change: Graph answers 404 to the change.
+    const racing = graphStore();
+    const first = new MicrosoftCalendarAdapter(APP, racing.fetchImpl);
+    await first.writeEvent(WRITE_SECRET, BOOKING);
+    const original = racing.fetchImpl;
+    const racy: Fetch = async (input, init) => {
+      const answer = await original(input, init);
+      if ((init?.method ?? 'GET') === 'GET') racing.events.clear();
+      return answer;
+    };
+    expect(await new MicrosoftCalendarAdapter(APP, racy).writeEvent(WRITE_SECRET, BOOKING)).toEqual({ gone: true });
+  });
+
+  it('removes the event it finds by the kernel id, and counts one that is not there as gone', async () => {
+    const graph = graphStore();
+    const adapter = new MicrosoftCalendarAdapter(APP, graph.fetchImpl);
+    await adapter.writeEvent(WRITE_SECRET, BOOKING);
+    expect(await adapter.removeEvent(WRITE_SECRET, EXT)).toEqual({ ok: true });
+    expect(graph.events.size).toBe(0);
+    expect(graph.calls.at(-1)).toMatchObject({ method: 'DELETE', path: '/v1.0/me/events/AAMkAD-1' });
+    expect(await adapter.removeEvent(WRITE_SECRET, EXT)).toEqual({ gone: true });
+  });
+
+  it('answers in the words the worker acts on: refused for a dead token, scope for a refused write, transient for an outage or a limit, a plain failure for the rest', async () => {
+    const run = async (status: number, body: unknown) => {
+      const graph = graphStore();
+      graph.failWith.next = { status, body };
+      return new MicrosoftCalendarAdapter(APP, graph.fetchImpl).writeEvent(WRITE_SECRET, BOOKING);
+    };
+    expect(await run(401, { error: { code: 'InvalidAuthenticationToken', message: 'lan@x.example' } })).toEqual({ refused: 'invalid_token' });
+    expect(await run(403, { error: { code: 'ErrorAccessDenied', message: 'Access is denied.' } })).toEqual({ scope: true });
+    expect(await run(429, { error: { code: 'ApplicationThrottled' } })).toEqual({ failed: 'ApplicationThrottled', transient: true });
+    expect(await run(503, { error: { code: 'ServiceNotAvailable' } })).toEqual({ failed: 'ServiceNotAvailable', transient: true });
+    expect(await run(400, { error: { code: 'ErrorInvalidIdMalformed' } })).toEqual({ failed: 'ErrorInvalidIdMalformed' });
+    // A transport failure says nothing about the event.
+    const down: Fetch = async () => {
+      throw new TypeError('fetch failed');
+    };
+    expect(await new MicrosoftCalendarAdapter(APP, down).writeEvent(WRITE_SECRET, BOOKING)).toEqual({ failed: 'NETWORK', transient: true });
+    expect(await new MicrosoftCalendarAdapter(APP, down).removeEvent(WRITE_SECRET, EXT)).toEqual({ failed: 'NETWORK', transient: true });
+  });
+
+  it('refuses without a token, and an id that could change the query, before any call', async () => {
+    const graph = graphStore();
+    const adapter = new MicrosoftCalendarAdapter(APP, graph.fetchImpl);
+    expect(await adapter.writeEvent('not json', BOOKING)).toEqual({ refused: 'NO_ACCESS_TOKEN' });
+    expect(await adapter.removeEvent('not json', EXT)).toEqual({ refused: 'NO_ACCESS_TOKEN' });
+    for (const bad of ["abc' or 1 eq 1 or '", 'a b c d e', 'x', '../../me']) {
+      expect(await adapter.writeEvent(WRITE_SECRET, { ...BOOKING, externalId: bad })).toEqual({ failed: 'BAD_EVENT_ID' });
+      expect(await adapter.removeEvent(WRITE_SECRET, bad)).toEqual({ failed: 'BAD_EVENT_ID' });
+    }
+    expect(graph.calls).toHaveLength(0);
+  });
+
+  it('puts no token or Microsoft word in a failure it returns, and calls only Graph\'s events endpoint', async () => {
+    const graph = graphStore();
+    graph.failWith.next = { status: 400, body: { error: { code: 'ErrorInvalidRequest', message: 'secret-reason-not-real lan@x.example' } } };
+    const result = await new MicrosoftCalendarAdapter(APP, graph.fetchImpl).writeEvent(WRITE_SECRET, BOOKING);
+    expect(JSON.stringify(result)).not.toMatch(/secret-reason|lan@x|eyJ\.access-w/);
+    expect([...MICROSOFT_CALENDAR_HOSTS]).toEqual(['login.microsoftonline.com', 'graph.microsoft.com']);
+    expect(graph.calls.every((c) => c.path.startsWith('/v1.0/me/events'))).toBe(true);
   });
 });

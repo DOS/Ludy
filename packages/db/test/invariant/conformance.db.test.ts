@@ -1,24 +1,24 @@
 // Schema conformance of the tenant conventions (plan §5.4 "Tenant conventions", gate G3, #1200) on a real
-// PostgreSQL 17 after every migration. The cases come from the catalog: a tenant table is a table in a crove_*
+// PostgreSQL 17 after every migration. The cases come from the catalog: a tenant table is a table in a ludy_*
 // schema with an org_id column. The rules:
 //   pk            every tenant table has PRIMARY KEY (org_id, id);
 //   fk-shape      a foreign key between tenant tables leads with org_id on both sides and is composite (only the
-//                 org itself, crove_kernel.tenant, is referenced by org_id alone), so a row cannot point into
+//                 org itself, ludy_kernel.tenant, is referenced by org_id alone), so a row cannot point into
 //                 another org;
 //   fk-index      such a foreign key has a supporting index: a valid btree index whose leading key columns are
 //                 exactly the key's distinct columns, either total or partial on "<key column> IS NOT NULL" only (a
 //                 NULL key is never checked), so deleting a parent (an org purge) never scans the child;
-//   timestamp     no column in a crove_* schema is timestamp without time zone (directly, as an array, through a
+//   timestamp     no column in a ludy_* schema is timestamp without time zone (directly, as an array, through a
 //                 domain, or inside a composite or range type such as tsrange, #1219); partitions are skipped, since
 //                 their columns are their parent's;
 //   money         a money column (named by MONEY_NAME, or listed in MONEY_COLUMNS) is numeric, directly or through a
-//                 domain such as crove_finance.amount, and no column has the locale-bound money type, inside a
+//                 domain such as ludy_finance.amount, and no column has the locale-bound money type, inside a
 //                 composite or range type either;
-//   cross-module  a foreign key from a crove_* table stays in its own schema or points to crove_kernel: modules
+//   cross-module  a foreign key from a ludy_* table stays in its own schema or points to ludy_kernel: modules
 //                 never reference each other, the kernel never references a module, and nothing references a
-//                 schema outside crove_*;
-//   trigger       no trigger running a crove_* function sits on a table outside the crove_* schemas;
-//   event-trigger an event trigger runs a crove_* function only as recorded in EVENT_TRIGGER_EXCEPTIONS (#1219): it
+//                 schema outside ludy_*;
+//   trigger       no trigger running a ludy_* function sits on a table outside the ludy_* schemas;
+//   event-trigger an event trigger runs a ludy_* function only as recorded in EVENT_TRIGGER_EXCEPTIONS (#1219): it
 //                 fires on every session's DDL, the database's own and Supabase's included.
 // Existing deviations are explicit exceptions below, one reason each, recorded with their exact shape: a new
 // deviation, a changed one, or an exception that no longer matches anything fails. Every rule is also shown failing
@@ -28,7 +28,7 @@
 // money, cross-module and trigger rules; triggers that Supabase-managed schemas would add on a hosted database are not
 // seen here, since plain PostgreSQL has none.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md).
-// Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
+// Set LUDY_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -39,11 +39,11 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 
 // The org itself: the only table a tenant foreign key may reference by org_id alone.
-const CANONICAL_ORG_TABLE = 'crove_kernel.tenant';
+const CANONICAL_ORG_TABLE = 'ludy_kernel.tenant';
 // Column names that hold an amount of money: the ledger's words, and those of a budget or a currency (#1219).
 const MONEY_NAME = /(^|_)(amount|cost|price|subtotal|total|debit|credit|balance|fee|budget|spend|spent|vnd|usd)$/;
 // Money columns the naming rule does not catch.
-const CANONICAL_MONEY_COLUMNS = ['crove_kernel.budget_policy.monthly_limit'];
+const CANONICAL_MONEY_COLUMNS = ['ludy_kernel.budget_policy.monthly_limit'];
 
 // Tenant tables whose primary key is not (org_id, id), with the key they have. Every one still leads with org_id
 // except outbox_pending, which is keyed by its global sequence.
@@ -296,7 +296,7 @@ function compare(violations: Violation[], pending: ReadonlySet<string> = PENDING
 }
 
 suite('tenant schema conformance (G3)', () => {
-  const dbName = `crove_test_conformance_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_conformance_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let admin: pg.Client;
   let ids: DbIdentifiers;
 
@@ -360,7 +360,7 @@ suite('tenant schema conformance (G3)', () => {
       await admin.query('ROLLBACK');
     }
   }
-  const FIXTURE = 'crove_g3_fixture';
+  const FIXTURE = 'ludy_g3_fixture';
   const named = (violations: Violation[], rule: Rule) =>
     violations
       .filter((v) => v.rule === rule && (v.key.startsWith(`${FIXTURE}.`) || v.key.includes('g3_fixture')))
@@ -517,18 +517,18 @@ suite('tenant schema conformance (G3)', () => {
     const found = await withFixture(`${parent}
       CREATE FUNCTION ${FIXTURE}.on_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;
       CREATE FUNCTION public.g3_fixture_outside_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;
-      CREATE EVENT TRIGGER g3_fixture_crove ON ddl_command_start WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION ${FIXTURE}.on_ddl();
+      CREATE EVENT TRIGGER g3_fixture_ludy ON ddl_command_start WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION ${FIXTURE}.on_ddl();
       CREATE EVENT TRIGGER g3_fixture_outside ON ddl_command_start EXECUTE FUNCTION public.g3_fixture_outside_ddl();
       ALTER EVENT TRIGGER ${ddlWatchDrop} DISABLE;`);
     // A trigger of a function outside crove_*/ludy_* is not Ludy's.
-    expect(named(found, 'event-trigger')).toEqual([`g3_fixture_crove: ddl_command_start ${FIXTURE}.on_ddl() O CREATE TABLE`]);
+    expect(named(found, 'event-trigger')).toEqual([`g3_fixture_ludy: ddl_command_start ${FIXTURE}.on_ddl() O CREATE TABLE`]);
     expect(compare(found).unexpected.sort()).toEqual([
       `event-trigger ${ddlWatchDrop}: sql_drop ${kernel}.ddl_watch() D all (exception records sql_drop ${kernel}.ddl_watch() A all)`,
-      `event-trigger g3_fixture_crove: ddl_command_start ${FIXTURE}.on_ddl() O CREATE TABLE`,
+      `event-trigger g3_fixture_ludy: ddl_command_start ${FIXTURE}.on_ddl() O CREATE TABLE`,
     ].sort());
   });
 
-  it('enforces tenant conventions on ludy_* schemas today (#3969)', async () => {
+  it('enforces tenant conventions on ludy_* and defensive crove_* schemas today (#3969)', async () => {
     const finance = ids.schema('finance');
     const found = await withFixture(`
       CREATE SCHEMA ludy_conformance_probe;
@@ -537,17 +537,32 @@ suite('tenant schema conformance (G3)', () => {
         id uuid PRIMARY KEY,
         entry_id uuid,
         CONSTRAINT to_fin FOREIGN KEY (org_id, entry_id) REFERENCES ${finance}.journal_entry (org_id, id)
+      );
+      CREATE SCHEMA crove_conformance_probe;
+      CREATE TABLE crove_conformance_probe.bad (
+        org_id uuid NOT NULL,
+        id uuid PRIMARY KEY,
+        entry_id uuid,
+        CONSTRAINT to_fin FOREIGN KEY (org_id, entry_id) REFERENCES ${finance}.journal_entry (org_id, id)
       );`);
-    expect(found.filter((v) => v.key.startsWith('ludy_conformance_probe.')).map((v) => `${v.rule} ${v.key}: ${v.detail}`).sort()).toEqual([
+    expect(
+      found
+        .filter((v) => v.key.startsWith('ludy_conformance_probe.') || v.key.startsWith('crove_conformance_probe.'))
+        .map((v) => `${v.rule} ${v.key}: ${v.detail}`)
+        .sort(),
+    ).toEqual([
+      `cross-module crove_conformance_probe.bad.to_fin: ${finance}.journal_entry`,
       `cross-module ludy_conformance_probe.bad.to_fin: ${finance}.journal_entry`,
+      'fk-index crove_conformance_probe.bad.to_fin: org_id,entry_id',
       'fk-index ludy_conformance_probe.bad.to_fin: org_id,entry_id',
+      'pk crove_conformance_probe.bad: id',
       'pk ludy_conformance_probe.bad: id',
     ]);
   });
 
   it('reports a new deviation, a changed one and a stale exception', async () => {
-    const orgTable = ids.table('crove_kernel.tenant');
-    const journalLine = ids.table('crove_finance.journal_line');
+    const orgTable = ids.table('ludy_kernel.tenant');
+    const journalLine = ids.table('ludy_finance.journal_line');
     const testPending = new Set([...PENDING_EXCEPTIONS].filter((k) => k !== orgTable && k !== journalLine));
     const found = await withFixture(`${parent} CREATE TABLE ${FIXTURE}.by_id (org_id uuid NOT NULL, id uuid PRIMARY KEY);`);
     const { unexpected, stale } = compare(
@@ -566,8 +581,8 @@ suite('tenant schema conformance (G3)', () => {
   });
 
   it('accepts a pending exception with or without its deviation, and no other stale one', async () => {
-    const orgTable = ids.table('crove_kernel.tenant');
-    const journalLine = ids.table('crove_finance.journal_line');
+    const orgTable = ids.table('ludy_kernel.tenant');
+    const journalLine = ids.table('ludy_finance.journal_line');
     const testPending = new Set([...PENDING_EXCEPTIONS].filter((k) => k !== orgTable && k !== journalLine));
     const found = await findViolations(admin, ids);
     const pending = new Set([...testPending, orgTable]);

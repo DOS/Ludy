@@ -977,6 +977,28 @@ export const projectGithubSyncLog = defineQuery({
   },
 });
 
+async function touchRepoLastEventAt(
+  trx: QueryContext['trx'],
+  orgId: string,
+  projectId: string,
+  githubRepoId: string | null | undefined,
+  repoFullName: string,
+  now: Date,
+): Promise<void> {
+  const query = trx
+    .updateTable('ludy_projects.github_project_repo')
+    .set({ last_event_at: now })
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', projectId);
+
+  if (githubRepoId) {
+    await query.where('github_repo_id', '=', githubRepoId).execute();
+    return;
+  }
+
+  await query.where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${repoFullName})`).execute();
+}
+
 export const projectGithubApplyInboundEvent = defineCommand({
   name: 'projects.github.apply_inbound_event',
   input: zGithubApplyInboundEventInput,
@@ -1187,22 +1209,10 @@ export const projectGithubApplyInboundEvent = defineCommand({
 
       // Layer 3 zero-write invariant: if an echoed issue webhook matched existing link(s) and updated nothing, skip even repo last_event_at.
       if (!isManualRefresh && (linkedTaskIds.length > 0 || echoSkippedExistingCount === 0)) {
-        await ctx.trx
-          .updateTable('ludy_projects.github_project_repo')
-          .set({ last_event_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('project_id', '=', project.id)
-          .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${input.repoFullName})`)
-          .execute();
+        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.repoFullName, ctx.now);
       }
     } else if (!isManualRefresh) {
-      await ctx.trx
-        .updateTable('ludy_projects.github_project_repo')
-        .set({ last_event_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${input.repoFullName})`)
-        .execute();
+      await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.repoFullName, ctx.now);
     }
 
     if (linkedTaskIds.length === 0) {

@@ -351,7 +351,7 @@ export const VAT_OUTPUT = '3331';
 // rules and non-revenue accounts are ignored so a sales rule can never propose a non-revenue account and a purchase
 // rule can never apply to a sale.
 export function suggestSalesAccount(line: InvoiceLine, rules: readonly LearnedRule[] = []): AccountSuggestion {
-  const salesRules = rules.filter((r) => r.direction !== 'purchase' && isRevenueAccountCode(r.account));
+  const salesRules = rules.filter((r) => r.direction === 'sale' && isRevenueAccountCode(r.account));
   const own = matchLearnedRule(line.description, salesRules, true);
   if (own) return learnedSuggestion(own, 'sale');
   const shared = matchLearnedRule(line.description, salesRules, false);

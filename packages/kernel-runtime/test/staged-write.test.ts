@@ -6,7 +6,7 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BlobConflictError, LocalDiskStore, bufferedStagedWrite, fileKey, sha256Hex, stagedWriteFor, type StagedWrite } from '../src/index.ts';
+import { BlobConflictError, LocalDiskStore, bufferedStagedWrite, conversationKey, fileKey, newConversationBlobId, sha256Hex, stagedWriteFor, type StagedWrite } from '../src/index.ts';
 
 describe('LocalDiskStore streamed write', () => {
   let root = '';
@@ -127,6 +127,30 @@ describe('LocalDiskStore streamed write', () => {
     expect(stored).toMatchObject({ sha256: sha256Hex('abcdef'), size: 6, created: true });
     expect(puts).toEqual([{ key: fileKey(orgId, sha256Hex('abcdef')), bytes: 6, contentType: 'audio/ogg' }]);
     expect(bufferedStagedWrite(plain, directory)).toBeDefined();
+  });
+
+  it('preserves valid fsynced content-addressed files on syncDir failure while rolling back newly linked random keys (#2843 N6)', async () => {
+    const subOrg = randomUUID();
+    const subDir = `org/${subOrg}`;
+    const flaky = new LocalDiskStore(root, {
+      syncDir: async () => {
+        throw Object.assign(new Error('i/o error'), { code: 'EIO' });
+      },
+    });
+    const bytes = randomBytes(1024);
+    const wOrg = await flaky.beginStagedWrite(subDir);
+    await wOrg.write(bytes);
+    await expect(wOrg.commit(({ sha256 }) => fileKey(subOrg, sha256), 'audio/webm')).rejects.toMatchObject({ code: 'EIO' });
+    // Valid fsynced content-addressed bytes stay intact on syncDir failure so a concurrent dedupe never loses data.
+    expect(await readdir(join(root, 'org', subOrg))).toEqual([sha256Hex(bytes)]);
+    expect(Buffer.from(await store.get(fileKey(subOrg, sha256Hex(bytes))))).toEqual(bytes);
+
+    // Non-content-addressed random keys (conversation/) are rolled back cleanly when newly created.
+    const convKey = conversationKey(subOrg, newConversationBlobId());
+    const wConv = await flaky.beginStagedWrite(`conversation/${subOrg}`);
+    await wConv.write(bytes);
+    await expect(wConv.commit(() => convKey, 'image/png')).rejects.toMatchObject({ code: 'EIO' });
+    expect(await readdir(join(root, 'conversation', subOrg)).catch(() => [] as string[])).toEqual([]);
   });
 
   it('keeps the memory of a large write at a piece: 256 MiB written in 1 MiB pieces', async () => {

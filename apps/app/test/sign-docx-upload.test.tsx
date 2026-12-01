@@ -294,6 +294,8 @@ describe('eSign .docx client upload and UI components (#4721)', () => {
             filename: 'hop-dong.pdf',
             pageCount: 3,
             sourceDocxSha256: 'b'.repeat(64),
+            sourceDocxFileId: null,
+            detectedVariables: [],
             warnings: ['floating_shapes_skipped', 'images_skipped'],
           }}
           onChangeTitle={() => {}}
@@ -1156,6 +1158,8 @@ describe('eSign .docx client upload and UI components (#4721)', () => {
           status: 'completed',
           fileId: 'file-docx-1',
           sourceDocxSha256: 'd'.repeat(64),
+          sourceDocxFileId: null,
+          detectedVariables: [],
           filename: 'hd.pdf',
           pageCount: 1,
           warnings: ['images_skipped'],

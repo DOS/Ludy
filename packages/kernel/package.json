@@ -15,6 +15,7 @@
     "@ludy/db": "workspace:*",
     "@ludy/kernel-contract": "workspace:*",
     "@ludy/kernel-runtime": "workspace:*",
+    "@ludy/l10n-vn": "workspace:*",
     "kysely": "catalog:",
     "zod": "catalog:"
   }

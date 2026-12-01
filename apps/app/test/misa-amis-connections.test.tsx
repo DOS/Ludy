@@ -68,7 +68,7 @@ describe('MisaAmisConnectionsCard', () => {
     expect(html).toContain(en.misaAmisConnections.noConnections);
     expect(html).toContain(`aria-label="${en.misaAmisConnections.connectTitle}"`);
     // A visible label above the field, tied to it, not a placeholder.
-    const id = /<label for="([^"]+)"[^>]*>Connection code from AMIS<\/label>/.exec(html)?.[1];
+    const id = /<label[^>]*\bfor="([^"]+)"[^>]*>Connection code from AMIS<\/label>/.exec(html)?.[1];
     expect(id).toBeTruthy();
     expect(html).toMatch(new RegExp(`<input[^>]*id="${id}"[^>]*type="password"|<input[^>]*type="password"[^>]*id="${id}"`));
     expect(html).not.toContain('placeholder=');

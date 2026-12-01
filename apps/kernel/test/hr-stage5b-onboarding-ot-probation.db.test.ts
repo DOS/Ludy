@@ -1559,6 +1559,9 @@ suite('HR Stage 5B onboarding, 2-level OT to payroll, and probation review (#444
       dayHoursTotal: '27',
       exceedsDailyCap: true,
     });
+    // A cancelled row keeps no cap warning badge even though sibling active requests exceed the caps (#4877).
+    const rowCancelled = adminList.find((r) => r.id === toCancelOt.requestId);
+    expect(rowCancelled).toMatchObject({ status: 'cancelled', exceedsMonthlyCap: false, exceedsDailyCap: false });
     const finalRes = await o.exec<HrOvertimeActionResult>(o.owner, 'hr.overtime.approve_final', {
       requestId: sameDay2.requestId,
     });
@@ -1578,6 +1581,16 @@ suite('HR Stage 5B onboarding, 2-level OT to payroll, and probation review (#444
         [o.orgId, empA, o.owner],
       ),
     ).rejects.toMatchObject({ code: '23514', constraint: 'overtime_request_month_work_date_parity_ck' });
+    // A malformed non-numeric month raises 23514 uniformly, never 22P02 from the parity cast (#4877).
+    for (const badMonth of ['abcd-ef', '2026-13', '26-10']) {
+      await expect(
+        adminPool.query(
+          `INSERT INTO ludy_hr.overtime_request (org_id, employee_id, month, work_date, hours, day_type, status, created_by)
+           VALUES ($1, $2, $3, '2026-10-10', 2, 'weekday', 'pending_final', $4)`,
+          [o.orgId, empA, badMonth, o.owner],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+    }
     const { rows: idxRows } = await adminPool.query<{ indexname: string }>(
       `SELECT indexname FROM pg_indexes WHERE schemaname = 'ludy_hr' AND tablename = 'overtime_request' AND indexname = 'overtime_request_org_emp_month_idx'`,
     );

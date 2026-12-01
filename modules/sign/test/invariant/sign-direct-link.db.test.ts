@@ -83,7 +83,7 @@ function makePngBase64(width = 160, height = 60): string {
 const VALID_PNG_BASE64 = makePngBase64();
 
 suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#3551)', () => {
-  const dbName = `crove_test_sign_direct_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_direct_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
@@ -249,11 +249,11 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     const ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'app-pass-3551', crove_worker: 'worker-pass-3551' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'app-pass-3551', ludy_worker: 'worker-pass-3551' }, ids);
 
     adminPool = wrapPool(createPool({ connectionString: adminUrl, max: 4 }), ids);
-    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_app', 'app-pass-3551', ids), max: 8 }), ids);
-    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_worker', 'worker-pass-3551', ids), max: 8 }), ids);
+    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_app', 'app-pass-3551', ids), max: 8 }), ids);
+    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_worker', 'worker-pass-3551', ids), max: 8 }), ids);
 
     const manifests = [kernelManifest.tables, signManifest.tables];
     const defs = {
@@ -292,28 +292,28 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     const setup = await createActiveDirectTemplate({ title: 'Immutability Template', maxUses: 5 });
 
     const { rows: linkRows } = await adminPool!.query<{ id: string }>(
-      `SELECT id FROM crove_sign.template_direct_link WHERE org_id = $1 AND template_id = $2 AND revoked_at IS NULL`,
+      `SELECT id FROM ludy_sign.template_direct_link WHERE org_id = $1 AND template_id = $2 AND revoked_at IS NULL`,
       [orgA, setup.templateId],
     );
     const linkId = linkRows[0]!.id;
 
     // Identity and token_sha256 columns are immutable even under superuser/owner SQL.
     await expect(
-      adminPool!.query(`UPDATE crove_sign.template_direct_link SET token_sha256 = $1 WHERE id = $2`, ['f'.repeat(64), linkId]),
+      adminPool!.query(`UPDATE ludy_sign.template_direct_link SET token_sha256 = $1 WHERE id = $2`, ['f'.repeat(64), linkId]),
     ).rejects.toThrow(/TEMPLATE_DIRECT_LINK_IMMUTABLE/);
     await expect(
-      adminPool!.query(`UPDATE crove_sign.template_direct_link SET created_at = now() - interval '5 days' WHERE id = $1`, [linkId]),
+      adminPool!.query(`UPDATE ludy_sign.template_direct_link SET created_at = now() - interval '5 days' WHERE id = $1`, [linkId]),
     ).rejects.toThrow(/TEMPLATE_DIRECT_LINK_IMMUTABLE/);
 
     // uses_count is strictly monotonic.
-    await adminPool!.query(`UPDATE crove_sign.template_direct_link SET uses_count = 2 WHERE id = $1`, [linkId]);
+    await adminPool!.query(`UPDATE ludy_sign.template_direct_link SET uses_count = 2 WHERE id = $1`, [linkId]);
     await expect(
-      adminPool!.query(`UPDATE crove_sign.template_direct_link SET uses_count = 1 WHERE id = $1`, [linkId]),
+      adminPool!.query(`UPDATE ludy_sign.template_direct_link SET uses_count = 1 WHERE id = $1`, [linkId]),
     ).rejects.toThrow(/TEMPLATE_DIRECT_LINK_USES_MONOTONIC/);
 
     // CHECK constraint forbids revoked_at IS NOT NULL AND enabled = true.
     await expect(
-      adminPool!.query(`UPDATE crove_sign.template_direct_link SET revoked_at = now(), enabled = true WHERE id = $1`, [linkId]),
+      adminPool!.query(`UPDATE ludy_sign.template_direct_link SET revoked_at = now(), enabled = true WHERE id = $1`, [linkId]),
     ).rejects.toThrow(/template_direct_link_revoked_disabled_check/);
 
     // Once revoked, the row cannot be un-revoked or mutated.
@@ -323,14 +323,14 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       { actor: asUser(userA), orgId: orgA },
     );
     await expect(
-      adminPool!.query(`UPDATE crove_sign.template_direct_link SET revoked_at = NULL, enabled = true WHERE id = $1`, [linkId]),
+      adminPool!.query(`UPDATE ludy_sign.template_direct_link SET revoked_at = NULL, enabled = true WHERE id = $1`, [linkId]),
     ).rejects.toThrow(/TEMPLATE_DIRECT_LINK_REVOKED/);
 
     // Mint a fresh active link, age the revoked row past 30 days via trigger disable only in admin test fixture?
     // Wait: created_at is immutable and revoked row updates are blocked by BEFORE UPDATE! Let's insert a historical revoked row directly via INSERT!
     const oldRevokedTokenHash = sha256Hex(`old-revoked-${randomUUID()}`);
     const { rows: oldInserted } = await adminPool!.query<{ id: string }>(
-      `INSERT INTO crove_sign.template_direct_link (
+      `INSERT INTO ludy_sign.template_direct_link (
          org_id, template_id, token_sha256, enabled, require_email_otp,
          revoked_at, created_by, created_at, updated_at
        ) VALUES ($1, $2, $3, false, false, now() - interval '35 days', $4, now() - interval '40 days', now() - interval '35 days')
@@ -354,7 +354,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     expect(cleanupRes.directLinks).toBeGreaterThanOrEqual(1);
 
     const { rows: remaining } = await adminPool!.query<{ id: string; revoked_at: Date | null }>(
-      `SELECT id, revoked_at FROM crove_sign.template_direct_link WHERE org_id = $1 AND template_id = $2`,
+      `SELECT id, revoked_at FROM ludy_sign.template_direct_link WHERE org_id = $1 AND template_id = $2`,
       [orgA, setup.templateId],
     );
     expect(remaining.some((r) => r.id === oldRevokedId)).toBe(false);
@@ -372,7 +372,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       source_sha256: string;
     }>(
       `SELECT source_file_id, source_storage_key, source_generation, source_sha256
-       FROM crove_sign.template
+       FROM ludy_sign.template
        WHERE org_id = $1 AND id = $2`,
       [orgA, setup.templateId],
     );
@@ -383,9 +383,9 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       const client = await appPool!.connect();
       try {
         await client.query('BEGIN');
-        await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
           orgA,
-          mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+          mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
             userId: userA,
             orgId: orgA,
             sessionId: null,
@@ -401,7 +401,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     };
 
     await expectTenantSqlRejects(
-      `INSERT INTO crove_sign.template (org_id, title, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, status, created_by)
+      `INSERT INTO ludy_sign.template (org_id, title, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, status, created_by)
        VALUES ($1, 'Forged Uninspected Draft', $2, $3, $4, $5, 'passed', 'draft', $6)`,
       [
         orgA,
@@ -415,7 +415,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     );
 
     await expectTenantSqlRejects(
-      `INSERT INTO crove_sign.template (org_id, title, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, status, created_by)
+      `INSERT INTO ludy_sign.template (org_id, title, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, status, created_by)
        VALUES ($1, 'Forged Inspected Null PageCount', $2, $3, $4, $5, 'passed', 'active', $6)`,
       [
         orgA,
@@ -430,7 +430,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     await expect(
       adminPool!.query(
-        `UPDATE crove_sign.template SET page_count = NULL WHERE org_id = $1 AND id = $2`,
+        `UPDATE ludy_sign.template SET page_count = NULL WHERE org_id = $1 AND id = $2`,
         [orgA, setup.templateId],
       ),
     ).rejects.toThrow(/SIGN_TEMPLATE_SYSTEM_ONLY/);
@@ -442,20 +442,20 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     const probeAll = async (hash: string) =>
       runtime.orgless(async (db) => {
-        const view = (await sql<{ v: unknown }>`SELECT crove_sign.public_direct_resolve(${hash}, NULL) AS v`.execute(db)).rows[0]?.v ?? null;
-        const pdf = (await sql<{ v: unknown }>`SELECT crove_sign.public_direct_pdf_source(${hash}, NULL) AS v`.execute(db)).rows[0]?.v ?? null;
+        const view = (await sql<{ v: unknown }>`SELECT ludy_sign.public_direct_resolve(${hash}, NULL) AS v`.execute(db)).rows[0]?.v ?? null;
+        const pdf = (await sql<{ v: unknown }>`SELECT ludy_sign.public_direct_pdf_source(${hash}, NULL) AS v`.execute(db)).rows[0]?.v ?? null;
         const otpReq = (
-          await sql<{ v: unknown }>`SELECT crove_sign.public_direct_request_otp(${hash}, 'probe@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN}) AS v`.execute(
+          await sql<{ v: unknown }>`SELECT ludy_sign.public_direct_request_otp(${hash}, 'probe@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN}) AS v`.execute(
             db,
           )
         ).rows[0]?.v ?? null;
         const otpVer = (
-          await sql<{ v: unknown }>`SELECT crove_sign.public_direct_verify_otp(${hash}, 'probe@example.com', '123456', ${'a'.repeat(64)}) AS v`.execute(
+          await sql<{ v: unknown }>`SELECT ludy_sign.public_direct_verify_otp(${hash}, 'probe@example.com', '123456', ${'a'.repeat(64)}) AS v`.execute(
             db,
           )
         ).rows[0]?.v ?? null;
         const start = (
-          await sql<{ v: unknown }>`SELECT crove_sign.public_direct_start(${hash}, 'Probe', 'probe@example.com', NULL, ${sha256Hex(randomUUID())}, NULL, NULL) AS v`.execute(
+          await sql<{ v: unknown }>`SELECT ludy_sign.public_direct_start(${hash}, 'Probe', 'probe@example.com', NULL, ${sha256Hex(randomUUID())}, NULL, NULL) AS v`.execute(
             db,
           )
         ).rows[0]?.v ?? null;
@@ -498,7 +498,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     // Expired link fails closed identically.
     const rotatedHash = hashSigningToken(rotated.token!);
     await adminPool!.query(
-      `UPDATE crove_sign.template_direct_link SET expires_at = now() - interval '1 minute' WHERE token_sha256 = $1`,
+      `UPDATE ludy_sign.template_direct_link SET expires_at = now() - interval '1 minute' WHERE token_sha256 = $1`,
       [rotatedHash],
     );
     expect(await probeAll(rotatedHash)).toEqual(baselineUnknown);
@@ -516,7 +516,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       const signingTokenHash = hashSigningToken(rawSigningToken);
       return runtime.orgless(async (db) => {
         const { rows } = await sql<{ res: { status: string; envelopeId?: string; signerId?: string } }>`
-          SELECT crove_sign.public_direct_start(
+          SELECT ludy_sign.public_direct_start(
             ${capped.tokenHash},
             ${`Concurrent Signer ${idx + 1}`},
             ${`concurrent-${idx + 1}@example.com`},
@@ -537,14 +537,14 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     expect(losers).toHaveLength(3);
 
     const { rows: linkState } = await adminPool!.query<{ uses_count: number; max_uses: number }>(
-      `SELECT uses_count, max_uses FROM crove_sign.template_direct_link WHERE token_sha256 = $1`,
+      `SELECT uses_count, max_uses FROM ludy_sign.template_direct_link WHERE token_sha256 = $1`,
       [capped.tokenHash],
     );
     expect(linkState[0]).toEqual({ uses_count: 2, max_uses: 2 });
 
     // Once uses_count === max_uses, resolve and pdf_source also return opaque NULL.
     const exhaustedView = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ v: unknown }>`SELECT crove_sign.public_direct_resolve(${capped.tokenHash}, NULL) AS v`.execute(db);
+      const { rows } = await sql<{ v: unknown }>`SELECT ludy_sign.public_direct_resolve(${capped.tokenHash}, NULL) AS v`.execute(db);
       return rows[0]?.v ?? null;
     });
     expect(exhaustedView).toBeNull();
@@ -552,7 +552,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     // Verify winner envelope includes both the active signer and the cloned CC recipient, and passes hash chain check.
     const winningEnvId = winners[0]!.res.envelopeId!;
     const { rows: envSigners } = await adminPool!.query<{ signer_role: string; status: string }>(
-      `SELECT signer_role, status FROM crove_sign.signer WHERE org_id = $1 AND envelope_id = $2 ORDER BY routing_order ASC`,
+      `SELECT signer_role, status FROM ludy_sign.signer WHERE org_id = $1 AND envelope_id = $2 ORDER BY routing_order ASC`,
       [orgA, winningEnvId],
     );
     expect(envSigners).toEqual([
@@ -563,7 +563,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     const { rows: events } = await adminPool!.query<SigningEventChainRow>(
       `SELECT id, org_id, seq, envelope_id, signer_id, event_type, actor_type, actor_id, actor_label,
               document_sha256, prev_event_hash, event_hash, payload_json, ip_hash, user_agent, occurred_at
-       FROM crove_sign.signing_event
+       FROM ludy_sign.signing_event
        WHERE org_id = $1 AND envelope_id = $2
        ORDER BY seq ASC`,
       [orgA, winningEnvId],
@@ -580,7 +580,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     // Unverified resolve returns otp_required and withholds PDF source & direct_start.
     const initialView = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { state: string; pageDimensions?: unknown } }>`
-        SELECT crove_sign.public_direct_resolve(${otpTpl.tokenHash}, NULL) AS v
+        SELECT ludy_sign.public_direct_resolve(${otpTpl.tokenHash}, NULL) AS v
       `.execute(db);
       return rows[0]?.v ?? null;
     });
@@ -589,7 +589,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     const blockedPdf = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { otpRequired: boolean; storageKey?: string } }>`
-        SELECT crove_sign.public_direct_pdf_source(${otpTpl.tokenHash}, NULL) AS v
+        SELECT ludy_sign.public_direct_pdf_source(${otpTpl.tokenHash}, NULL) AS v
       `.execute(db);
       return rows[0]?.v ?? null;
     });
@@ -597,7 +597,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     const unverifiedStart = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; code?: string; httpStatus?: number } }>`
-        SELECT crove_sign.public_direct_start(
+        SELECT ludy_sign.public_direct_start(
           ${otpTpl.tokenHash},
           'Unverified User',
           'otp-user@example.com',
@@ -611,18 +611,18 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     });
     expect(unverifiedStart).toMatchObject({ status: 'error', code: 'SIGN_OTP_REQUIRED', httpStatus: 403 });
 
-    // crove_worker lacks EXECUTE grant on public_direct_start (N2: narrowed strictly to crove_app).
+    // ludy_worker lacks EXECUTE grant on public_direct_start (N2: narrowed strictly to ludy_app).
     await expect(
       workerPool!.query(
-        `SELECT crove_sign.public_direct_start($1, 'Worker Probe', 'probe@example.com', NULL, $2, NULL, NULL)`,
+        `SELECT ludy_sign.public_direct_start($1, 'Worker Probe', 'probe@example.com', NULL, $2, NULL, NULL)`,
         [otpTpl.tokenHash, sha256Hex(randomUUID())],
       ),
     ).rejects.toThrow(/permission denied for function public_direct_start/i);
 
-    // Request OTP via runtime.orgless (crove_app).
+    // Request OTP via runtime.orgless (ludy_app).
     const req1 = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; sent: boolean; maskedEmail: string | null } }>`
-        SELECT crove_sign.public_direct_request_otp(
+        SELECT ludy_sign.public_direct_request_otp(
           ${otpTpl.tokenHash},
           'otp-user@example.com',
           ${DEFAULT_MESSAGE_ID_DOMAIN}
@@ -634,7 +634,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     // Before worker mail hydration runs, otp_sha256 is NULL and mail_message.payload holds zero code.
     const { rows: queuedMails } = await adminPool!.query<{ payload: { directLinkId: string; otpId: string; code?: string } }>(
-      `SELECT payload FROM crove_kernel.mail_message
+      `SELECT payload FROM ludy_kernel.mail_message
        WHERE org_id = $1 AND template_key = 'sign.direct_otp'
        ORDER BY created_at DESC LIMIT 1`,
       [orgA],
@@ -642,10 +642,10 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     const mailPayload = queuedMails[0]!.payload;
     expect(mailPayload.code).toBeUndefined();
 
-    // crove_app lacks EXECUTE grant on crove_sign.public_direct_otp_issue (#3620: narrowed strictly to crove_worker).
+    // ludy_app lacks EXECUTE grant on ludy_sign.public_direct_otp_issue (#3620: narrowed strictly to ludy_worker).
     await expect(
       appPool!.query(
-        `SELECT crove_sign.public_direct_otp_issue($1::uuid, now() + interval '10 minutes', now())`,
+        `SELECT ludy_sign.public_direct_otp_issue($1::uuid, now() + interval '10 minutes', now())`,
         [mailPayload.otpId],
       ),
     ).rejects.toThrow(/permission denied for function public_direct_otp_issue/i);
@@ -663,7 +663,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     for (let i = 1; i <= 5; i++) {
       const attempt = await runtime.orgless(async (db) => {
         const { rows } = await sql<{ v: { ok: boolean; locked: boolean; attemptsRemaining: number } }>`
-          SELECT crove_sign.public_direct_verify_otp(
+          SELECT ludy_sign.public_direct_verify_otp(
             ${otpTpl.tokenHash},
             'otp-user@example.com',
             ${wrongCode},
@@ -680,7 +680,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     // Even the real code now fails as locked.
     const afterLock = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { ok: boolean; locked: boolean } }>`
-        SELECT crove_sign.public_direct_verify_otp(
+        SELECT ludy_sign.public_direct_verify_otp(
           ${otpTpl.tokenHash},
           'otp-user@example.com',
           ${hydrated1!.code},
@@ -693,12 +693,12 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     // Issue fresh OTP, hydrate, and verify cleanly.
     await runtime.orgless(async (db) => {
-      await sql`SELECT crove_sign.public_direct_request_otp(${otpTpl.tokenHash}, 'otp-user@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN})`.execute(
+      await sql`SELECT ludy_sign.public_direct_request_otp(${otpTpl.tokenHash}, 'otp-user@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN})`.execute(
         db,
       );
     });
     const { rows: queuedMails2 } = await adminPool!.query<{ payload: { directLinkId: string; otpId: string } }>(
-      `SELECT payload FROM crove_kernel.mail_message
+      `SELECT payload FROM ludy_kernel.mail_message
        WHERE org_id = $1 AND template_key = 'sign.direct_otp'
        ORDER BY created_at DESC LIMIT 1`,
       [orgA],
@@ -715,7 +715,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     const claimSha256 = hashSigningToken(rawClaim);
     const verified = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { ok: boolean; verifiedEmail?: string } }>`
-        SELECT crove_sign.public_direct_verify_otp(
+        SELECT ludy_sign.public_direct_verify_otp(
           ${otpTpl.tokenHash},
           'otp-user@example.com',
           ${hydrated2!.code},
@@ -730,7 +730,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     // Mismatched email on start is rejected without consuming the verified OTP claim.
     const mismatchStart = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; code?: string; httpStatus?: number } }>`
-        SELECT crove_sign.public_direct_start(
+        SELECT ludy_sign.public_direct_start(
           ${otpTpl.tokenHash},
           'Verified Signer',
           'different@example.com',
@@ -749,7 +749,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     const signingTokenHash = hashSigningToken(rawSigningToken);
     const started = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; envelopeId: string; signerId: string } }>`
-        SELECT crove_sign.public_direct_start(
+        SELECT ludy_sign.public_direct_start(
           ${otpTpl.tokenHash},
           'Verified Signer',
           'otp-user@example.com',
@@ -766,7 +766,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     // Replaying the same OTP claim fails closed with 403 SIGN_OTP_REQUIRED.
     const replayStart = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; code?: string; httpStatus?: number } }>`
-        SELECT crove_sign.public_direct_start(
+        SELECT ludy_sign.public_direct_start(
           ${otpTpl.tokenHash},
           'Replay Signer',
           'otp-user@example.com',
@@ -783,7 +783,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     // Handoff to /-/sign#<signingToken> resolves directly as 'ready' (otpVerified: true) and submits cleanly!
     const ceremonyView = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { state: string; otpVerified: boolean; fields: Array<{ id: string }> } }>`
-        SELECT crove_sign.public_record_view(${signingTokenHash}, ${ipHash}, ${'DirectCeremony/1.0'}) AS v
+        SELECT ludy_sign.public_record_view(${signingTokenHash}, ${ipHash}, ${'DirectCeremony/1.0'}) AS v
       `.execute(db);
       return rows[0]?.v ?? null;
     });
@@ -792,7 +792,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     const submitRes = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ res: { status: string; completed: boolean } }>`
-        SELECT crove_sign.public_submit(
+        SELECT ludy_sign.public_submit(
           ${signingTokenHash},
           true,
           'draw',
@@ -809,7 +809,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     // Seal OTP-verified envelope: signer has delivery_mode = 'email' and role_key = 'r1', so sign.completed IS queued to otp-user@example.com!
     const { rows: verifiedSignerRows } = await adminPool!.query<{ delivery_mode: string; role_key: string | null }>(
-      `SELECT delivery_mode, role_key FROM crove_sign.signer WHERE org_id = $1 AND id = $2`,
+      `SELECT delivery_mode, role_key FROM ludy_sign.signer WHERE org_id = $1 AND id = $2`,
       [orgA, started!.signerId],
     );
     expect(verifiedSignerRows[0]).toEqual({ delivery_mode: 'email', role_key: 'r1' });
@@ -829,7 +829,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     );
 
     const { rows: verifiedCompletedMails } = await adminPool!.query<{ to_address: string }>(
-      `SELECT to_address FROM crove_kernel.mail_message
+      `SELECT to_address FROM ludy_kernel.mail_message
        WHERE org_id = $1 AND template_key = 'sign.completed' AND source_id = $2
        ORDER BY to_address ASC`,
       [orgA, started!.envelopeId],
@@ -841,16 +841,16 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     // Zero raw tokens or OTP codes appear anywhere in signing_token, signing_otp, idempotency_key, outbox_event, or audit_event.
     const { rows: leaks } = await adminPool!.query<{ hit: string }>(
-      `SELECT 'idempotency' AS hit FROM crove_kernel.idempotency_key ik
+      `SELECT 'idempotency' AS hit FROM ludy_kernel.idempotency_key ik
        WHERE ik.org_id = $1 AND (pg_catalog.to_jsonb(ik)::text LIKE $2 OR pg_catalog.to_jsonb(ik)::text LIKE $3 OR pg_catalog.to_jsonb(ik)::text LIKE $4)
        UNION ALL
-       SELECT 'audit' AS hit FROM crove_kernel.audit_event ae
+       SELECT 'audit' AS hit FROM ludy_kernel.audit_event ae
        WHERE ae.org_id = $1 AND (pg_catalog.to_jsonb(ae)::text LIKE $2 OR pg_catalog.to_jsonb(ae)::text LIKE $3 OR pg_catalog.to_jsonb(ae)::text LIKE $4)
        UNION ALL
-       SELECT 'outbox' AS hit FROM crove_kernel.outbox_event oe
+       SELECT 'outbox' AS hit FROM ludy_kernel.outbox_event oe
        WHERE oe.org_id = $1 AND (pg_catalog.to_jsonb(oe)::text LIKE $2 OR pg_catalog.to_jsonb(oe)::text LIKE $3 OR pg_catalog.to_jsonb(oe)::text LIKE $4)
        UNION ALL
-       SELECT 'signing_otp' AS hit FROM crove_sign.signing_otp so
+       SELECT 'signing_otp' AS hit FROM ludy_sign.signing_otp so
        WHERE so.org_id = $1 AND (pg_catalog.to_jsonb(so)::text LIKE $2 OR pg_catalog.to_jsonb(so)::text LIKE $3 OR pg_catalog.to_jsonb(so)::text LIKE $4)`,
       [
         orgA,
@@ -873,7 +873,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     const unverifiedTokenHash = hashSigningToken(rawUnverifiedToken);
     const unverifiedStart = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; envelopeId: string; signerId: string; directLinkId: string } }>`
-        SELECT crove_sign.public_direct_start(
+        SELECT ludy_sign.public_direct_start(
           ${openTpl.tokenHash},
           'Anonymous Caller',
           'victim@example.com',
@@ -894,7 +894,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       email: string | null;
     }>(
       `SELECT signer_role, role_key, delivery_mode, email
-       FROM crove_sign.signer
+       FROM ludy_sign.signer
        WHERE org_id = $1 AND envelope_id = $2
        ORDER BY routing_order ASC`,
       [orgA, unverifiedStart!.envelopeId],
@@ -906,13 +906,13 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     const ceremonyView = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { fields: Array<{ id: string }> } }>`
-        SELECT crove_sign.public_record_view(${unverifiedTokenHash}, ${ipHash}, 'RelayProbe/1.0') AS v
+        SELECT ludy_sign.public_record_view(${unverifiedTokenHash}, ${ipHash}, 'RelayProbe/1.0') AS v
       `.execute(db);
       return rows[0]?.v ?? null;
     });
     await runtime.orgless(async (db) => {
       await sql`
-        SELECT crove_sign.public_submit(
+        SELECT ludy_sign.public_submit(
           ${unverifiedTokenHash},
           true,
           'draw',
@@ -940,7 +940,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     );
 
     const { rows: unverifiedCompletedMails } = await adminPool!.query<{ to_address: string }>(
-      `SELECT to_address FROM crove_kernel.mail_message
+      `SELECT to_address FROM ludy_kernel.mail_message
        WHERE org_id = $1 AND template_key = 'sign.completed' AND source_id = $2
        ORDER BY to_address ASC`,
       [orgA, unverifiedStart!.envelopeId],
@@ -951,7 +951,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     for (let i = 1; i <= 5; i++) {
       const res = await runtime.orgless(async (db) => {
         const { rows } = await sql<{ v: { status: string } }>`
-          SELECT crove_sign.public_direct_start(
+          SELECT ludy_sign.public_direct_start(
             ${openTpl.tokenHash},
             ${`Repeat Signer ${i}`},
             'repeat@example.com',
@@ -968,7 +968,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     const sixthSameEmail = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; code?: string; httpStatus?: number } }>`
-        SELECT crove_sign.public_direct_start(
+        SELECT ludy_sign.public_direct_start(
           ${openTpl.tokenHash},
           'Repeat Signer 6',
           'repeat@example.com',
@@ -990,7 +990,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     for (let i = 1; i <= 24; i++) {
       const res = await runtime.orgless(async (db) => {
         const { rows } = await sql<{ v: { status: string } }>`
-          SELECT crove_sign.public_direct_start(
+          SELECT ludy_sign.public_direct_start(
             ${openTpl.tokenHash},
             ${`Link Cap Signer ${i}`},
             NULL,
@@ -1007,7 +1007,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
     const thirtyFirstLinkStart = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; code?: string; httpStatus?: number } }>`
-        SELECT crove_sign.public_direct_start(
+        SELECT ludy_sign.public_direct_start(
           ${openTpl.tokenHash},
           'Link Cap Signer 31',
           'fresh@example.com',
@@ -1026,7 +1026,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     });
 
     const { rows: linkUseRows } = await adminPool!.query<{ uses_count: number }>(
-      `SELECT uses_count FROM crove_sign.template_direct_link WHERE org_id = $1 AND id = $2`,
+      `SELECT uses_count FROM ludy_sign.template_direct_link WHERE org_id = $1 AND id = $2`,
       [orgA, unverifiedStart!.directLinkId],
     );
     expect(linkUseRows[0]?.uses_count).toBe(30);
@@ -1038,13 +1038,13 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     });
 
     await adminPool!.query(
-      `INSERT INTO crove_kernel.mail_suppression (org_id, to_hash, scope, reason)
-       VALUES ($1, crove_kernel.mail_address_hash('suppressed@example.com'), 'all', 'hard_bounce')`,
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash('suppressed@example.com'), 'all', 'hard_bounce')`,
       [orgA],
     );
 
     const { rows: beforeSupMail } = await adminPool!.query<{ cnt: string }>(
-      `SELECT count(*)::text AS cnt FROM crove_kernel.mail_message WHERE org_id = $1 AND to_address = 'suppressed@example.com'`,
+      `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND to_address = 'suppressed@example.com'`,
       [orgA],
     );
     expect(Number(beforeSupMail[0]?.cnt)).toBe(0);
@@ -1052,7 +1052,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     for (let i = 1; i <= 3; i++) {
       const supRes = await runtime.orgless(async (db) => {
         const { rows } = await sql<{ v: { status: string; sent: boolean; expiresInMinutes: number; maskedEmail: string } }>`
-          SELECT crove_sign.public_direct_request_otp(${supTpl.tokenHash}, 'suppressed@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN}) AS v
+          SELECT ludy_sign.public_direct_request_otp(${supTpl.tokenHash}, 'suppressed@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN}) AS v
         `.execute(db);
         return rows[0]?.v ?? null;
       });
@@ -1067,14 +1067,14 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     // 4th request hits the identical 429 SIGN_OTP_RATE_LIMITED cap, while ZERO emails were queued!
     const supFourth = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string; code?: string; httpStatus?: number } }>`
-        SELECT crove_sign.public_direct_request_otp(${supTpl.tokenHash}, 'suppressed@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN}) AS v
+        SELECT ludy_sign.public_direct_request_otp(${supTpl.tokenHash}, 'suppressed@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN}) AS v
       `.execute(db);
       return rows[0]?.v ?? null;
     });
     expect(supFourth).toMatchObject({ status: 'error', code: 'SIGN_OTP_RATE_LIMITED', httpStatus: 429 });
 
     const { rows: afterSupMail } = await adminPool!.query<{ cnt: string }>(
-      `SELECT count(*)::text AS cnt FROM crove_kernel.mail_message WHERE org_id = $1 AND to_address = 'suppressed@example.com'`,
+      `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND to_address = 'suppressed@example.com'`,
       [orgA],
     );
     expect(Number(afterSupMail[0]?.cnt)).toBe(0);
@@ -1083,7 +1083,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     for (const badEmail of ['a@b@example.com', 'a@example.com,b@example.com', '"quoted"@example.com', 'a@localhost']) {
       const badReq = await runtime.orgless(async (db) => {
         const { rows } = await sql<{ v: { status: string; httpStatus?: number } }>`
-          SELECT crove_sign.public_direct_request_otp(${supTpl.tokenHash}, ${badEmail}, ${DEFAULT_MESSAGE_ID_DOMAIN}) AS v
+          SELECT ludy_sign.public_direct_request_otp(${supTpl.tokenHash}, ${badEmail}, ${DEFAULT_MESSAGE_ID_DOMAIN}) AS v
         `.execute(db);
         return rows[0]?.v ?? null;
       });
@@ -1091,7 +1091,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
       const badVer = await runtime.orgless(async (db) => {
         const { rows } = await sql<{ v: { status: string } }>`
-          SELECT crove_sign.public_direct_verify_otp(${supTpl.tokenHash}, ${badEmail}, '123456', ${'a'.repeat(64)}) AS v
+          SELECT ludy_sign.public_direct_verify_otp(${supTpl.tokenHash}, ${badEmail}, '123456', ${'a'.repeat(64)}) AS v
         `.execute(db);
         return rows[0]?.v ?? null;
       });
@@ -1099,7 +1099,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
 
       const badStart = await runtime.orgless(async (db) => {
         const { rows } = await sql<{ v: { status: string; httpStatus?: number } }>`
-          SELECT crove_sign.public_direct_start(${openTpl.tokenHash}, 'Bad Email', ${badEmail}, NULL, ${sha256Hex(randomUUID())}, NULL, NULL) AS v
+          SELECT ludy_sign.public_direct_start(${openTpl.tokenHash}, 'Bad Email', ${badEmail}, NULL, ${sha256Hex(randomUUID())}, NULL, NULL) AS v
         `.execute(db);
         return rows[0]?.v ?? null;
       });

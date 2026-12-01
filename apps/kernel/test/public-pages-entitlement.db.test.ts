@@ -264,6 +264,7 @@ suite('public pages entitlement check across Social and CRM (#3393)', () => {
     const bookingDaysAhead = 4;
     const confirmedStart = futureWeekdayAt(bookingDaysAhead, 540);
     const freeSlotStart = futureWeekdayAt(bookingDaysAhead, 720);
+    const dealSlotStart = futureWeekdayAt(bookingDaysAhead, 780);
     const bookingRange = dayBounds(bookingDaysAhead);
 
     // Seed one confirmed booking + requestToken + manageToken via the HTTP booking flow while entitled.
@@ -319,11 +320,13 @@ suite('public pages entitlement check across Social and CRM (#3393)', () => {
       bookingTypeSlug,
       bookingRange,
       freeSlotStart,
+      dealSlotStart,
       confirmedStart,
       confirmedBookingId: bookingRow.id,
       bookingRequestToken: seededReqBody.token,
       bookingManageToken,
       crmFeedToken: bookingFeed.token,
+      dealId: deal.id,
       quoteId: sentQuote.quote.id,
       quoteLinkId: quoteLink.linkId,
       quoteToken: quoteLink.token,
@@ -451,8 +454,13 @@ suite('public pages entitlement check across Social and CRM (#3393)', () => {
     expect(await socialOrg('bio', 'A')).toBeNull();
     expect(await crmOrg('booking_page', 'only-one-part')).toBeNull();
     expect(await crmOrg('booking_page', null)).toBeNull();
+    expect(await crmOrg('booking_page', `${'a'.repeat(61)}/${f.bookingTypeSlug}`)).toBeNull();
+    expect(await crmOrg('booking_page', 'a'.repeat(122))).toBeNull();
     expect(await crmOrg('booking_manage', `${f.slug}/${f.bookingTypeSlug}/bad-mac`)).toBeNull();
+    expect(await crmOrg('booking_manage', 'a'.repeat(198))).toBeNull();
+    expect(await crmOrg('booking_feed', 'a'.repeat(44))).toBeNull();
     expect(await crmOrg('quote_link', 'short')).toBeNull();
+    expect(await crmOrg('quote_link', 'a'.repeat(44))).toBeNull();
 
     // 6. org_app_on(social = false) stops all Social kinds while CRM stays active, and vice versa.
     await adminRt.execute('kernel.org.set_app', { module: 'social', enabled: false }, { actor: asUser(f.owner), orgId: f.orgId, idempotencyKey: randomUUID() });
@@ -619,6 +627,25 @@ suite('public pages entitlement check across Social and CRM (#3393)', () => {
           }),
       },
       {
+        name: 'POST /api/booking/:org/:type (request with dealId)',
+        run: (edge) =>
+          postJson(edge, `/api/booking/${f.slug}/${f.bookingTypeSlug}`, {
+            startsAt: f.freeSlotStart,
+            name: 'Khách Cơ Hội',
+            email: 'unentitled-deal@example.test',
+            timeZone: VN,
+            dealId: f.dealId,
+          }),
+        unknown: () =>
+          postJson(httpFull, `/api/booking/no-such-org/${f.bookingTypeSlug}`, {
+            startsAt: f.freeSlotStart,
+            name: 'Khách Cơ Hội',
+            email: 'unentitled-deal@example.test',
+            timeZone: VN,
+            dealId: f.dealId,
+          }),
+      },
+      {
         name: 'POST /api/booking/:org/:type (status)',
         run: (edge) => postJson(edge, `/api/booking/${f.slug}/${f.bookingTypeSlug}`, { token: f.bookingRequestToken }),
         unknown: () => postJson(httpFull, `/api/booking/${f.slug}/${f.bookingTypeSlug}`, { token: unknownToken }),
@@ -739,6 +766,21 @@ suite('public pages entitlement check across Social and CRM (#3393)', () => {
         })
       ).status,
     ).toBe(202);
+    expect(
+      (
+        await postJson(httpCrmOnly, `/api/booking/${f.slug}/${f.bookingTypeSlug}`, {
+          startsAt: f.dealSlotStart,
+          name: 'Khách Cơ Hội Hợp Lệ',
+          email: 'hop-le-deal@example.test',
+          timeZone: VN,
+          dealId: f.dealId,
+        })
+      ).status,
+    ).toBe(202);
+    const dealBooking = (
+      await admin((c) => c.query<{ deal_id: string | null }>('SELECT deal_id FROM ludy_crm.booking WHERE org_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1', [f.orgId]))
+    ).rows[0];
+    expect(dealBooking?.deal_id).toBe(f.dealId);
     expect((await postJson(httpCrmOnly, `/api/booking/${f.slug}/${f.bookingTypeSlug}`, { token: f.bookingRequestToken })).status).toBe(200);
     expect((await postJson(httpCrmOnly, `/api/booking/${f.slug}/${f.bookingTypeSlug}`, { manage: f.bookingManageToken })).status).toBe(200);
     expect((await postJson(httpCrmOnly, `/api/booking/${f.slug}/${f.bookingTypeSlug}`, { manage: f.bookingManageToken, action: 'cancel' })).status).toBe(202);

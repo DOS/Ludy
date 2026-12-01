@@ -29,7 +29,13 @@ import {
   type SignEnvelopeDepositRecordContract,
   type SignEnvelopeDepositSetInput,
   type SignEnvelopeDocumentSummary,
+  type SignEnvelopeLineageNode,
+  type SignEnvelopeLineageResult,
   type SignEnvelopeObligationRecordContract,
+  type SignFollowupDraftAiInput,
+  type SignFollowupDraftAiResult,
+  type SignFollowupRenderPdfInput,
+  type SignRelationshipKind,
   type SignKycAttachmentSlotContract,
   type SignKycListResultContract,
   type SignObligationProposalContract,
@@ -48,6 +54,8 @@ import {
   type SignPublicDocument,
   type SignSharedKeyTerm,
   type SignSharedSummary,
+  type SignTemplatePrefillInput,
+  type SignTemplatePrefillResult,
   type SignVaultAskResult,
   type SignVaultMatchItem,
   type SignWebhookDeliveryRecord,
@@ -115,6 +123,8 @@ export type {
   SignPublicDocument,
   SignSharedKeyTerm,
   SignSharedSummary,
+  SignTemplatePrefillInput,
+  SignTemplatePrefillResult,
   SignWebhookDeliveryRecord,
   SignWebhookEventType,
   SignWebhookListResult,
@@ -164,6 +174,8 @@ export interface SignEnvelopeSummary {
   routingMode: SignRoutingMode;
   sourceKind: string;
   sourceId: string | null;
+  parentEnvelopeId?: string | null | undefined;
+  relationshipKind?: SignRelationshipKind | null | undefined;
   sourceFileId: string;
   inspectStatus: SignInspectStatus;
   sealStatus: SignSealStatus | null;
@@ -933,6 +945,26 @@ export const signApi = {
     client.sign.drafter.proposeClauses(input),
   renderStarterContractPdf: (input: SignContractDraftVariables): Promise<SignDrafterRenderPdfResult> =>
     client.sign.drafter.renderPdf(input),
+  renderFollowupPdf: (input: SignFollowupRenderPdfInput): Promise<SignDrafterRenderPdfResult> =>
+    client.sign.drafter.renderFollowupPdf(input),
+  proposeFollowupDraft: (input: SignFollowupDraftAiInput): Promise<SignFollowupDraftAiResult> =>
+    client.sign.drafter.proposeFollowup(input),
+  createFollowupEnvelope: (input: {
+    parentEnvelopeId: string;
+    relationshipKind: SignRelationshipKind;
+    title: string;
+    subject?: string | null | undefined;
+    message?: string | null | undefined;
+    sourceFileId: string;
+    sourceDocxSha256?: string | undefined;
+    copySigners?: boolean | undefined;
+    routingMode?: SignRoutingMode | undefined;
+    allowDelegation?: boolean | undefined;
+    autoRemindBeforeExpiry?: boolean | undefined;
+    expiresAt?: string | null | undefined;
+  }) => client.sign.envelope.create_followup({ ...input, idempotencyKey: crypto.randomUUID() }),
+  getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
+    client.sign.envelope.lineage({ envelopeId }),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
     client.sign.template.list(input),
   getTemplate: (templateId: string) => client.sign.template.get({ templateId }),
@@ -945,6 +977,7 @@ export const signApi = {
     expiresInHours?: number | null;
     sourceFileId?: string;
     sourceEnvelopeId?: string;
+    sourceDocxFileId?: string;
     sourceDocxSha256?: string;
     copyRolesAndFields?: boolean;
     status?: 'draft' | 'active';
@@ -957,6 +990,9 @@ export const signApi = {
     subject?: string | null;
     message?: string | null;
     expiresInHours?: number | null;
+    sourceFileId?: string;
+    sourceDocxFileId?: string;
+    sourceDocxSha256?: string;
     status?: 'draft' | 'active';
   }) => client.sign.template.update({ ...input, idempotencyKey: crypto.randomUUID() }),
   setTemplateSharedSummary: (input: {
@@ -981,6 +1017,7 @@ export const signApi = {
     fields: Array<{
       templateRoleId?: string;
       roleKey?: string;
+      docIndex?: number;
       fieldType: SignFieldType;
       pageNumber: number;
       xNorm: number;
@@ -993,6 +1030,17 @@ export const signApi = {
       options?: string[] | null;
     }>,
   ) => client.sign.template.fields_set({ templateId, fields, idempotencyKey: crypto.randomUUID() }),
+  addTemplateDocument: (input: {
+    templateId: string;
+    sourceFileId: string;
+    title?: string;
+    sourceDocxFileId?: string;
+    sourceDocxSha256?: string;
+  }) => client.sign.template.document.add({ ...input, idempotencyKey: crypto.randomUUID() }),
+  removeTemplateDocument: (input: { templateId: string; documentId: string }) =>
+    client.sign.template.document.remove({ ...input, idempotencyKey: crypto.randomUUID() }),
+  reorderTemplateDocuments: (input: { templateId: string; documentIds: string[] }) =>
+    client.sign.template.document.reorder({ ...input, idempotencyKey: crypto.randomUUID() }),
   archiveTemplate: (templateId: string) =>
     client.sign.template.archive({ templateId, idempotencyKey: crypto.randomUUID() }),
   instantiateTemplate: (input: {
@@ -1012,7 +1060,10 @@ export const signApi = {
       deliveryMode?: SignDeliveryMode;
       requireEmailOtp?: boolean;
     }>;
+    mergeValues?: Record<string, string>;
   }) => client.sign.template.instantiate(input),
+  prefillTemplateVariables: (input: SignTemplatePrefillInput): Promise<SignTemplatePrefillResult> =>
+    client.sign.template.prefill(input),
   setTemplateDirectLink: (input: {
     templateId: string;
     enabled: boolean;
@@ -1224,7 +1275,11 @@ export const signApi = {
 export type {
   SignApiKeyRecord,
   SignApiKeyScope,
+  SignEnvelopeLineageNode,
+  SignEnvelopeLineageResult,
   SignEnvelopeObligationRecordContract,
+  SignFollowupDraftAiResult,
+  SignRelationshipKind,
   SignKycAttachmentSlotContract,
   SignKycListResultContract,
   SignObligationProposalContract,
@@ -1416,6 +1471,7 @@ export interface SignTemplateFieldRecord {
   id: string;
   templateRoleId: string;
   roleKey: string;
+  docIndex?: number | undefined;
   fieldType: SignFieldType;
   pageNumber: number;
   xNorm: number;
@@ -1426,6 +1482,25 @@ export interface SignTemplateFieldRecord {
   required: boolean;
   fontSizePt: number | null;
   options?: string[] | null | undefined;
+}
+
+export interface SignTemplateDocumentSummary {
+  id: string | null;
+  docIndex: number;
+  title: string;
+  fileId: string;
+  sourceSha256: string;
+  sourceDocxFileId?: string | null | undefined;
+  sourceDocxSha256?: string | null | undefined;
+  mergeVariables?: string[] | undefined;
+  inspectStatus: SignInspectStatus;
+  inspectError: string | null;
+  pageCount: number | null;
+  pageDimensions: Array<{ page: number; widthPt: number; heightPt: number; rotation: number }> | null;
+  detectedTags: SignDetectedTag[];
+  sizeBytes: number | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SignTemplateDirectLinkDetail {
@@ -1453,9 +1528,12 @@ export interface SignTemplateSummary {
   inspectStatus: SignInspectStatus;
   inspectError: string | null;
   pageCount: number | null;
+  documentCount?: number | undefined;
   roleCount: number;
   nonCcRoleCount: number;
   fieldCount: number;
+  hasSourceDocx?: boolean;
+  mergeVariables?: string[];
   directLink: {
     enabled: boolean;
     requireEmailOtp: boolean;
@@ -1485,6 +1563,9 @@ export interface SignTemplateDetail {
     inspectError: string | null;
     sourceFileId: string;
     sourceSha256: string;
+    sourceDocxFileId?: string | null;
+    sourceDocxSha256?: string | null;
+    mergeVariables?: string[];
     pageCount: number | null;
     pageDimensions: Array<{ page: number; widthPt: number; heightPt: number; rotation: number }> | null;
     detectedTags?: SignDetectedTag[];
@@ -1496,6 +1577,7 @@ export interface SignTemplateDetail {
     createdAt: string;
     updatedAt: string;
   };
+  documents?: SignTemplateDocumentSummary[] | undefined;
   roles: SignTemplateRoleRecord[];
   fields: SignTemplateFieldRecord[];
   directLink: SignTemplateDirectLinkDetail | null;

@@ -16,7 +16,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 
 // Control-plane tables: not tenant data, never read by tenant code (control-plane-reads.test.ts keeps the list).
-const CONTROL_PLANE = ['user_account', 'auth_session', 'inbound_address', 'inbound_pending', 'auth_email_send', 'stream_ticket', 'global_kill_switch'];
+const CONTROL_PLANE = ['user_account', 'auth_session', 'inbound_address', 'inbound_pending', 'auth_email_send', 'stream_ticket', 'global_kill_switch', 'mcp_rate_limit'];
 
 const SEALED_PREFIXES = ['ludy:s1:', 'crove:s1:'] as const;
 const SEALED_BRANDS = new Set(['ludy', 'crove']);
@@ -705,7 +705,7 @@ describe('isPositiveAnchoredSealedCheck (#4619)', () => {
 const suite = ADMIN ? describe : describe.skip;
 
 suite('personal-data registry (#923)', () => {
-  const dbName = `crove_test_pdpl_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_pdpl_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
@@ -730,7 +730,7 @@ suite('personal-data registry (#923)', () => {
   });
 
   async function columns(where: string, params: unknown[]): Promise<string[]> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       const { rows } = await admin.query<{ key: string }>(
@@ -749,7 +749,7 @@ suite('personal-data registry (#923)', () => {
   }
 
   it('classifies every column of the tenant schemas whose name looks like personal data', async () => {
-    const found = await columns(`n.nspname = ANY($1::text[]) AND a.attname ~ $2 AND NOT (n.nspname = 'crove_kernel' AND c.relname = ANY($3::text[]))`, [
+    const found = await columns(`n.nspname = ANY($1::text[]) AND a.attname ~ $2 AND NOT (n.nspname = 'ludy_kernel' AND c.relname = ANY($3::text[]))`, [
       [...PERSONAL_DATA_SCHEMAS],
       PERSONAL_DATA_NAME_PATTERN,
       CONTROL_PLANE,
@@ -766,7 +766,7 @@ suite('personal-data registry (#923)', () => {
     const sealedKeys = Object.keys(SEALED_COLUMNS);
     expect(sealedKeys.length).toBeGreaterThan(0);
     const problems: string[] = [];
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       for (const place of sealedKeys) {
@@ -795,7 +795,7 @@ suite('personal-data registry (#923)', () => {
   });
 
   it('rejects real PostgreSQL 17 negated, unanchored, unvalidated, and multi-column bypass CHECK constraints while accepting positive ones', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       await admin.query(`

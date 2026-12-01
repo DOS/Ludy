@@ -61,6 +61,15 @@ describe('a connection nobody has authorized yet', () => {
 });
 
 describe('the trade of the code and the choice of the shop', () => {
+  it('ignores what the return carried besides the code (Shopee\'s shop id, #5491 slice 3): the shop is the one TikTok\'s own list names', async () => {
+    const { provider } = setup();
+    const result = await provider.authorize!(TYPED, 'CODE1', { shopId: '77777' });
+    if (!('granted' in result)) throw new Error(`not granted: ${JSON.stringify(result)}`);
+    expect(result.granted.sellerRef).toBe(fakeShop().id);
+    expect(JSON.parse(result.granted.secret)).toMatchObject({ shopId: fakeShop().id });
+    expect(result.granted.secret).not.toContain('77777');
+  });
+
   it('stores the pair with the one shop\'s cipher and id and the Service ID, and the provider reads it back', async () => {
     const { provider, fake } = setup();
     const result = await provider.authorize!(TYPED, 'CODE1');

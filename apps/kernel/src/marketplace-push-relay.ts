@@ -7,6 +7,7 @@ import { sql, type Transaction } from 'kysely';
 import type { Database, Db } from '@ludy/db';
 import type { CredentialBroker, Runtime } from '@ludy/kernel-runtime';
 import { verifyMarketplacePush, type MarketplacePushVerdict } from './marketplace-push.ts';
+import { resolvePartnerSecret, type PartnerApp } from './marketplace-partner-app.ts';
 
 // The relay claims this many pushes at a time.
 export const MARKETPLACE_HOOK_CLAIM = 100;
@@ -73,6 +74,8 @@ export interface MarketplaceHookDeps {
   // The adapters this deployment runs (a push for another is dropped).
   adapters: ReadonlySet<string>;
   reject: (hookId: string, generation: number) => Promise<unknown>;
+  // The adapters that run on Ludy's own partner app (#5491): a partner connection's secret holds no app secret, so it is resolved with the deployment's app before the check (an own-app secret passes through).
+  partnerApps?: Readonly<Record<string, PartnerApp>> | undefined;
   now?: () => number;
 }
 
@@ -113,9 +116,20 @@ export async function verifyMarketplaceHookNotices(deps: MarketplaceHookDeps, ro
       verdicts.push('dropped');
       continue;
     }
+    // A partner connection's secret holds no app secret: the deployment's is filled in (a stored public key that is not the deployment's is dropped, as a secret that cannot be read is).
+    const partner = deps.partnerApps !== undefined && Object.hasOwn(deps.partnerApps, row.adapter) ? deps.partnerApps[row.adapter] : undefined;
+    let checked = secret;
+    if (partner) {
+      const resolved = resolvePartnerSecret(secret, partner);
+      if ('problem' in resolved) {
+        verdicts.push('dropped');
+        continue;
+      }
+      checked = resolved.secret;
+    }
     let verdict: MarketplacePushVerdict;
     try {
-      verdict = verifyMarketplacePush(row.adapter, secret, { authorization: row.authorization, body: row.body, requestUrl: row.requestUrl }, deps.now?.());
+      verdict = verifyMarketplacePush(row.adapter, checked, { authorization: row.authorization, body: row.body, requestUrl: row.requestUrl }, deps.now?.());
     } catch {
       verdict = 'dropped';
     }

@@ -91,6 +91,8 @@ export const QUEUES = {
   meetingsWeekly: 'meetings-weekly',
   // Created by the daily morning brief migration (20270331050000): the sweep, every 5 minutes, of member-Vy daily prep lines for members opted into morning brief lines (#5073).
   meetingsBriefDaily: 'meetings-brief-daily',
+  // Created by the meetings summary sweep migration (20270404130000): the sweep, every 5 minutes, that closes expired meetings.summary runs (#2906).
+  meetingsSummarySweep: 'meetings-summary-sweep',
   // Meeting platform recordings (meetings integrations C1, #3173): one download of a recording the member chose to import, and the sweep that hands them over, lists suggestions and expires.
   meetingsImport: 'kernel-meeting-import',
   meetingsImportSweep: 'kernel-meeting-import-sweep',
@@ -109,6 +111,9 @@ export const QUEUES = {
   // Created by the MISA AMIS test queue migration (20270119130000): one MISA AMIS connection's test, a token and the company's information (#3885, S2b of #3854).
   misaAmisTest: 'finance-misa-amis-test',
   misaAmisMatch: 'finance-misa-amis-match',
+  // Created by the MISA item lookup migration (20270405180000): one connection's browse of the item catalogue (#4153), and its delayed expiry (one per request, which empties the list when its time is up).
+  misaAmisItemLookup: 'finance-misa-amis-item-lookup',
+  misaAmisItemLookupExpire: 'finance-misa-amis-item-lookup-expire',
   // Created by the marketplace column check migration (20270125200000): one unrecognised order report's check of a column mapping through the extract sandbox (#4036, slice 1c of #3850).
   marketplaceColumns: 'finance-marketplace-column-check',
   misaAmisPush: 'finance-misa-amis-push',
@@ -238,6 +243,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.meetingsWeekly]: 'none',
   // The sweep prepares checked member-Vy prep lines over calendar events and past meeting facts via the AI brief writer (#5073).
   [QUEUES.meetingsBriefDaily]: ['provider:ai'],
+  // The sweep reads expired meetings.summary run ids through a worker-only definer and closes them via kernel.member_vy.run.finish (#2906); it reaches nothing.
+  [QUEUES.meetingsSummarySweep]: 'none',
   [QUEUES.memberVySweep]: 'none',
   // The one request to the receiver URL an org set, through the egress guard (egressFetch, https only): the delivery's only reach. The sweep reads and writes the database and hands jobs over, nothing else.
   [QUEUES.mcpWake]: ['tenant_url'],
@@ -262,7 +269,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // own host-bound fetch. The signed XML then goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.einvoiceIssue]: ['provider:einvoice'],
   // The marketplace provider adapters (channels.marketplaceProviders, modules/finance marketplace-provider.ts): the offline sandbox reaches nothing, a real adapter the hosts it declares, each
-  // through guardedRequest. What they list goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
+  // through hostBoundFetch (backed by allowlistedFetch). What they list goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.marketplacePoll]: ['provider:marketplace'],
   // The MISA AMIS client (channels.misaAmis, @ludy/misa-amis): its transport is bound to developer.misa.vn by the egress guard (guardedRequest, https and that host only). The test job reads a token and the
   // company's information; a later slice's push job declares itself here too.
@@ -270,6 +277,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The column check of an unrecognised order report reads a file from the blob store and calls the extract sandbox (which has no egress of its own); it reaches no provider and no tenant URL (#4036).
   [QUEUES.marketplaceColumns]: 'none',
   [QUEUES.misaAmisMatch]: ['provider:misa_amis'],
+  [QUEUES.misaAmisItemLookup]: ['provider:misa_amis'],
+  // The expiry reaches no provider: it only empties columns of the connection row.
+  [QUEUES.misaAmisItemLookupExpire]: 'none',
   [QUEUES.misaAmisPush]: ['provider:misa_amis'],
   // The ad platform adapters (channels.adPlatforms, @ludy/ad-platform): the offline sandbox reaches nothing, the real ones
   // (Meta from A2, #2218) the host of their platform, each through its own host-bound fetch.

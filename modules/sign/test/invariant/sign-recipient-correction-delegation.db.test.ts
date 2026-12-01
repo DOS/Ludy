@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Self-contained PostgreSQL 17 security invariants for eSign Slice 4c (#3819):
-//   - Role & trigger guards: crove_worker / PUBLIC denied on correct_signer_recipient and public_delegate;
+//   - Role & trigger guards: ludy_worker / PUBLIC denied on correct_signer_recipient and public_delegate;
 //     signer_guard() and envelope_guard() block direct tenant SQL updates on non-draft envelopes
 //   - In-flight recipient correction (sign.signer.correct_recipient):
 //     creator / owner / admin RBAC, hr_contract 404 confidentiality parity, preservation of completed signers,
 //     atomic revocation of active signing_token and open signing_otp rows, hash-chained signer_corrected event,
 //     mail_suppression & single-mailbox checks, and end-to-end sealing with Audit Certificate provenance
-//   - Audited signer delegation (crove_sign.public_delegate):
+//   - Audited signer delegation (ludy_sign.public_delegate):
 //     org_app_on('sign') MODULE_OFF opaque not_found, allow_delegation = true gate, OTP verification gate,
 //     self-delegation / suppression / multi-mailbox rejection, atomic FOR UPDATE concurrent replay guard,
 //     2-hop delegation_count anti-relay cap, PII-free sender sign.delegated mail payload, and PDPL erasure
@@ -89,7 +89,7 @@ function makePngBase64(width = 160, height = 60): string {
 const VALID_PNG_BASE64 = makePngBase64();
 
 suite('eSign Slice 4c recipient correction & audited signer delegation invariants (#3819)', () => {
-  const dbName = `crove_test_sign_4c_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_4c_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
@@ -234,7 +234,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     }
 
     const fieldRows = await adminPool!.query<{ id: string; signer_id: string }>(
-      'SELECT id, signer_id FROM crove_sign.field WHERE org_id = $1 AND envelope_id = $2 ORDER BY id',
+      'SELECT id, signer_id FROM ludy_sign.field WHERE org_id = $1 AND envelope_id = $2 ORDER BY id',
       [opts.orgId, created.envelopeId],
     );
     const fieldIdsBySigner = new Map<string, string[]>();
@@ -268,7 +268,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
   ): Promise<Record<string, unknown>> {
     const tokenHash = hashSigningToken(rawToken);
     const res = await appPool!.query<{ result: Record<string, unknown> }>(
-      'SELECT crove_sign.public_delegate($1, $2, $3, $4, $5, $6, $7) AS result',
+      'SELECT ludy_sign.public_delegate($1, $2, $3, $4, $5, $6, $7) AS result',
       [tokenHash, delegateName, delegateEmail, reason, ipHash, 'VitestSignCeremony/1.0', DEFAULT_MESSAGE_ID_DOMAIN],
     );
     return res.rows[0]?.result ?? { status: 'not_found' };
@@ -277,7 +277,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
   async function callPublicView(rawToken: string): Promise<Record<string, unknown> | null> {
     const tokenHash = hashSigningToken(rawToken);
     const res = await appPool!.query<{ result: Record<string, unknown> | null }>(
-      'SELECT crove_sign.public_record_view($1, $2, $3) AS result',
+      'SELECT ludy_sign.public_record_view($1, $2, $3) AS result',
       [tokenHash, ipHash, 'VitestSignCeremony/1.0'],
     );
     return res.rows[0]?.result ?? null;
@@ -286,12 +286,12 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
   async function verifyOtpForToken(rawToken: string, signerId: string, targetOrgId: string): Promise<void> {
     const tokenHash = hashSigningToken(rawToken);
     const otpReq = await appPool!.query<{ v: { status: string; sent: boolean } }>(
-      'SELECT crove_sign.public_request_otp($1, $2) AS v',
+      'SELECT ludy_sign.public_request_otp($1, $2) AS v',
       [tokenHash, DEFAULT_MESSAGE_ID_DOMAIN],
     );
     expect(otpReq.rows[0]?.v).toMatchObject({ status: 'ok', sent: true });
     const otpRow = await adminPool!.query<{ id: string }>(
-      'SELECT id FROM crove_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
+      'SELECT id FROM ludy_sign.signing_otp WHERE org_id = $1 AND signer_id = $2 ORDER BY created_at DESC LIMIT 1',
       [targetOrgId, signerId],
     );
     const otpMail = await workerRuntime.execute<{ code: string }>(
@@ -300,7 +300,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
       { actor: asSystem('mail-worker'), orgId: targetOrgId },
     );
     const otpVer = await appPool!.query<{ v: { ok: boolean } }>(
-      'SELECT crove_sign.public_verify_otp($1, $2, $3, $4) AS v',
+      'SELECT ludy_sign.public_verify_otp($1, $2, $3, $4) AS v',
       [tokenHash, otpMail.code, ipHash, 'VitestSignCeremony/1.0'],
     );
     expect(otpVer.rows[0]?.v.ok).toBe(true);
@@ -314,7 +314,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     const tokenHash = hashSigningToken(rawToken);
     const fieldsJson = signatureKind === null ? [] : [{ fieldId, signaturePngBase64: VALID_PNG_BASE64 }];
     const res = await appPool!.query<{ result: Record<string, unknown> }>(
-      'SELECT crove_sign.public_submit($1, true, $2, $3, $4::jsonb, $5, $6, $7) AS result',
+      'SELECT ludy_sign.public_submit($1, true, $2, $3, $4::jsonb, $5, $6, $7) AS result',
       [
         tokenHash,
         signatureKind,
@@ -339,11 +339,11 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 's4c-app-pw', crove_worker: 's4c-worker-pw' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 's4c-app-pw', ludy_worker: 's4c-worker-pw' }, ids);
 
     adminPool = wrapPool(createPool({ connectionString: adminUrl, max: 3 }), ids);
-    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_app', 's4c-app-pw', ids), max: 6 }), ids);
-    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_worker', 's4c-worker-pw', ids), max: 3 }), ids);
+    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_app', 's4c-app-pw', ids), max: 6 }), ids);
+    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_worker', 's4c-worker-pw', ids), max: 3 }), ids);
 
     const manifests = [kernelManifest.tables, signManifest.tables];
     const appDb = createDb(appPool);
@@ -376,7 +376,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     orgId = (await createOrg(runtime, asUser(ownerId), 'Cong ty Ky So 4c')).orgId;
 
     await adminPool.query(
-      `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role)
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1::uuid, $2::uuid, 'admin'),
               ($1::uuid, $3::uuid, 'member'),
               ($1::uuid, $4::uuid, 'member'),
@@ -411,14 +411,14 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
       await workerClient.query('SAVEPOINT sp_worker');
       await expect(
         workerClient.query(
-          'SELECT crove_sign.public_delegate($1, $2, $3, $4, $5, $6, $7)',
+          'SELECT ludy_sign.public_delegate($1, $2, $3, $4, $5, $6, $7)',
           ['a'.repeat(64), 'Delegate', 'del@example.com', 'Reason', ipHash, 'UA', DEFAULT_MESSAGE_ID_DOMAIN],
         ),
       ).rejects.toMatchObject({ code: '42501' });
       await workerClient.query('ROLLBACK TO SAVEPOINT sp_worker');
       await expect(
         workerClient.query(
-          'SELECT crove_sign.correct_signer_recipient($1, $2, $3, $4, $5, $6, $7)',
+          'SELECT ludy_sign.correct_signer_recipient($1, $2, $3, $4, $5, $6, $7)',
           [env.envelopeId, env.signerIds[0]!, 'New Name', 'new@example.com', null, 'link', false],
         ),
       ).rejects.toMatchObject({ code: '42501' });
@@ -429,7 +429,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
 
     const appClient = await appPool!.connect();
     try {
-      const ctxToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+      const ctxToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
         userId: ownerId,
         orgId,
         sessionId: null,
@@ -437,11 +437,11 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
         mfaAt: null,
       });
       await appClient.query('BEGIN');
-      await appClient.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, ctxToken]);
+      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, ctxToken]);
 
       await appClient.query('SAVEPOINT sp_env_guard');
       await expect(
-        appClient.query('UPDATE crove_sign.envelope SET allow_delegation = true WHERE org_id = $1 AND id = $2', [
+        appClient.query('UPDATE ludy_sign.envelope SET allow_delegation = true WHERE org_id = $1 AND id = $2', [
           orgId,
           env.envelopeId,
         ]),
@@ -450,7 +450,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
 
       await appClient.query('SAVEPOINT sp_signer_guard');
       await expect(
-        appClient.query('UPDATE crove_sign.signer SET email = $3 WHERE org_id = $1 AND id = $2', [
+        appClient.query('UPDATE ludy_sign.signer SET email = $3 WHERE org_id = $1 AND id = $2', [
           orgId,
           env.signerIds[0]!,
           'tampered@example.com',
@@ -460,7 +460,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
 
       await appClient.query('SAVEPOINT sp_delegated_guard');
       await expect(
-        appClient.query('UPDATE crove_sign.signer SET delegated_from_name = $3 WHERE org_id = $1 AND id = $2', [
+        appClient.query('UPDATE ludy_sign.signer SET delegated_from_name = $3 WHERE org_id = $1 AND id = $2', [
           orgId,
           env.signerIds[0]!,
           'Forged Delegator',
@@ -477,8 +477,8 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
   it('corrects an unsigned recipient in flight without voiding completed signers, revokes old tokens/OTPs, and seals with provenance', async () => {
     // Suppress one email address in the org to verify mail_suppression enforcement on recipient correction.
     await adminPool!.query(
-      `INSERT INTO crove_kernel.mail_suppression (org_id, to_hash, scope, reason)
-       VALUES ($1::uuid, crove_kernel.mail_address_hash('suppressed@example.com'), 'all', 'hard_bounce')
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1::uuid, ludy_kernel.mail_address_hash('suppressed@example.com'), 'all', 'hard_bounce')
        ON CONFLICT DO NOTHING`,
       [orgId],
     );
@@ -571,7 +571,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     await verifyOtpForToken(priorLink.token, signer2Id, orgId);
     const viewedBefore = await callPublicView(priorLink.token);
     expect(viewedBefore).toMatchObject({ state: 'ready' });
-    await appPool!.query('SELECT crove_sign.public_request_otp($1, $2)', [
+    await appPool!.query('SELECT ludy_sign.public_request_otp($1, $2)', [
       hashSigningToken(priorLink.token),
       DEFAULT_MESSAGE_ID_DOMAIN,
     ]);
@@ -649,7 +649,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     // Prior token is immediately dead (NULL), and open OTPs are invalidated.
     expect(await callPublicView(priorLink.token)).toBeNull();
     const activeOtps = await adminPool!.query<{ count: string }>(
-      `SELECT count(*)::text AS count FROM crove_sign.signing_otp
+      `SELECT count(*)::text AS count FROM ludy_sign.signing_otp
        WHERE org_id = $1 AND signer_id = $2 AND invalidated_at IS NULL`,
       [orgId, signer2Id],
     );
@@ -657,7 +657,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
 
     // Queued sign.invite mail has zero recipient PII in mail_message.payload.
     const inviteMails = await adminPool!.query<{ id: string; template_key: string; to_address: string; payload: unknown }>(
-      `SELECT id, template_key, to_address, payload FROM crove_kernel.mail_message
+      `SELECT id, template_key, to_address, payload FROM ludy_kernel.mail_message
        WHERE org_id = $1 AND source_id = $2 AND template_key = $3 ORDER BY created_at DESC, id DESC LIMIT 1`,
       [orgId, signer2Id, SIGN_INVITE_MAIL_TEMPLATE],
     );
@@ -693,7 +693,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
       { actor: asUser(creatorMemberId), orgId },
     );
     const roundtripMails = await adminPool!.query<{ id: string }>(
-      `SELECT id FROM crove_kernel.mail_message
+      `SELECT id FROM ludy_kernel.mail_message
        WHERE org_id = $1 AND source_id = $2 AND template_key = $3 ORDER BY created_at DESC, id DESC LIMIT 1`,
       [orgId, signer2Id, SIGN_INVITE_MAIL_TEMPLATE],
     );
@@ -747,7 +747,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     expect(staleFallbackWithoutMessageId).toBeNull();
 
     const signer1Row = await adminPool!.query<{ status: string; signature_kind: string }>(
-      'SELECT status, signature_kind FROM crove_sign.signer WHERE org_id = $1 AND id = $2',
+      'SELECT status, signature_kind FROM ludy_sign.signer WHERE org_id = $1 AND id = $2',
       [orgId, signer1Id],
     );
     expect(signer1Row.rows[0]).toEqual({ status: 'signed', signature_kind: 'draw' });
@@ -881,7 +881,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     // Consumed delegator token is dead on public_record_view (NULL) and resolves as tokenUsed=true when allowUsed=true.
     expect(await callPublicView(origToken)).toBeNull();
     const resolvedUsed = await appPool!.query<{ v: Record<string, unknown> | null }>(
-      'SELECT crove_sign.public_token_resolve($1, true) AS v',
+      'SELECT ludy_sign.public_token_resolve($1, true) AS v',
       [hashSigningToken(origToken)],
     );
     expect(resolvedUsed.rows[0]?.v).toMatchObject({
@@ -893,7 +893,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     // Sender notification mail (sign.delegated) queued to creatorMemberId has zero PII in mail_message.payload,
     // while sign.signer.delegated_mail_data hydrates the full delegation details in system context.
     const delegatedMails = await adminPool!.query<{ to_address: string; payload: Record<string, unknown> }>(
-      `SELECT to_address, payload FROM crove_kernel.mail_message
+      `SELECT to_address, payload FROM ludy_kernel.mail_message
        WHERE org_id = $1 AND source_id = $2 AND template_key = $3 ORDER BY created_at DESC LIMIT 1`,
       [orgId, otpEnv.envelopeId, SIGN_DELEGATED_MAIL_TEMPLATE],
     );
@@ -928,7 +928,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
     });
 
     const hop1InviteRow = await adminPool!.query<{ id: string }>(
-      `SELECT id FROM crove_kernel.mail_message
+      `SELECT id FROM ludy_kernel.mail_message
        WHERE org_id = $1 AND source_id = $2 AND template_key = $3 ORDER BY created_at DESC, id DESC LIMIT 1`,
       [orgId, otpSignerId, SIGN_INVITE_MAIL_TEMPLATE],
     );
@@ -1072,7 +1072,7 @@ suite('eSign Slice 4c recipient correction & audited signer delegation invariant
       delegation_reason: string | null;
     }>(
       `SELECT name, email, delegated_from_name, delegated_from_email, delegation_reason
-       FROM crove_sign.signer WHERE org_id = $1 AND id = $2`,
+       FROM ludy_sign.signer WHERE org_id = $1 AND id = $2`,
       [orgId, unsealedEnv.signerIds[0]!],
     );
     expect(scrubbedRow.rows[0]).toEqual({

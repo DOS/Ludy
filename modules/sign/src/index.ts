@@ -69,6 +69,7 @@ export {
 export {
   signQueries,
   type SignDiffSourceResult,
+  type SignFollowupAiSourceResult,
   type SignInspectJobData,
   type SignInspectJobDocumentData,
   type SignSealJobData,
@@ -81,13 +82,23 @@ export {
   type SignDiffPageText,
 } from './version-diff.ts';
 export {
+  FOLLOWUP_CONTRACT_TEMPLATES,
   STARTER_CONTRACT_TEMPLATES,
+  buildDefaultFollowupClauses,
+  buildFollowupContractFilename,
+  buildFollowupContractTitle,
   buildStarterContractClauses,
   buildStarterContractFilename,
   buildStarterContractTitle,
   formatContractDecimalAmount,
   neutralizeContractInputText,
+  relationshipToFollowupTemplateKind,
+  renderFollowupContractPdf,
   renderStarterContractPdf,
+  type FollowupContractClauseInput,
+  type FollowupContractParty,
+  type FollowupContractPdfInput,
+  type FollowupTemplateMeta,
   type RenderedStarterContractPdf,
   type StarterTemplateMeta,
 } from './contract-drafter.ts';

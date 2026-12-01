@@ -124,4 +124,12 @@ describe('Meta’s data deletion callback with an Instagram app of its own', () 
     expect(await acceptMetaDeletion(runtime, apps, signed('another-secret-0123456789abcdef'))).toEqual({ status: 401, code: 'DELETION_SIGNATURE' });
     expect(await acceptMetaDeletion(runtime, { conversations: PAGES.CHANNEL_META_APP_SECRET }, signed(INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET))).toEqual({ status: 401, code: 'DELETION_SIGNATURE' });
   });
+
+  it('verifies a request signed with the Threads app’s secret (#3138), and refuses it when no Threads app is configured', async () => {
+    const THREADS_SECRET = 'threads-app-secret-0123456789abcdef';
+    await expect(acceptMetaDeletion(runtime, { ...apps, threads: THREADS_SECRET }, signed(THREADS_SECRET))).rejects.toBe(reached);
+    // A Threads-only deployment holds no Pages secret at all.
+    await expect(acceptMetaDeletion(runtime, { threads: THREADS_SECRET }, signed(THREADS_SECRET))).rejects.toBe(reached);
+    expect(await acceptMetaDeletion(runtime, apps, signed(THREADS_SECRET))).toEqual({ status: 401, code: 'DELETION_SIGNATURE' });
+  });
 });

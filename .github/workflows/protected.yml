@@ -164,7 +164,7 @@ jobs:
                 throw err;
               }
             };
-            const showRequired = (p) => execFileSync("git", ["show", `${base}:${p}`], { encoding: "utf8" });
+            const showRequired = (p) => execFileSync("git", ["show", `${base}:${p}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
             const assertNoBaseTsApiEnvRef = () => {
               const relFiles = fs.readFileSync(baseListPath, "utf8").split("\0").filter(Boolean);
               for (const rel of relFiles) {

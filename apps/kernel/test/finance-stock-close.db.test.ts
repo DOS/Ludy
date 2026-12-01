@@ -118,8 +118,9 @@ suite('the stock month close: tables, guards and reports (#2513)', () => {
     const insert = (month: string) => rows('INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month) VALUES ($1, $2, $3)', [o.orgId, entity, `${month}-01`]);
     // The month has to be the first day, and over.
     await expect(rows('INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month) VALUES ($1, $2, $3)', [o.orgId, entity, '2026-07-15'])).rejects.toThrow();
-    const now = new Date();
-    const thisMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    // The stock_period trigger checks `pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh'` (UTC+7, no DST).
+    const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const thisMonth = `${vnNow.getUTCFullYear()}-${String(vnNow.getUTCMonth() + 1).padStart(2, '0')}`;
     await expect(insert(thisMonth)).rejects.toThrow(/STOCK_PERIOD_NOT_ENDED/);
     // August is not closed while the July move has no closed month before it.
     await expect(insert('2026-08')).rejects.toThrow(/STOCK_PERIOD_ORDER/);

@@ -1,5 +1,5 @@
-// Invite-only sign-up (#350) on a real PostgreSQL 17: crove_kernel.signup_invite_valid() is a pinned definer only
-// crove_app may execute, and it admits an email only while some org holds an invite for exactly that address that is
+// Invite-only sign-up (#350) on a real PostgreSQL 17: ludy_kernel.signup_invite_valid() is a pinned definer only
+// ludy_app may execute, and it admits an email only while some org holds an invite for exactly that address that is
 // pending, unexpired, in an active org, from an inviter who may still grant its role. Revoked, accepted and expired
 // invites, a demoted inviter, a closed org, other spellings of the address and input not in the stored form all
 // answer false. Part of the invariant suite: CI runs this file from the base branch on protected-path PRs
@@ -17,13 +17,13 @@ import { auditRoleFunctionExecute, createDbClient, createDbPool, resolveDbIdenti
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const FN = 'crove_kernel.signup_invite_valid(text)';
+const FN = 'ludy_kernel.signup_invite_valid(text)';
 const suite = ADMIN ? describe : describe.skip;
 
 type Created = { inviteId: string; acceptPath: string };
 
 suite('invite-only sign-up check (#350)', () => {
-  const dbName = `crove_test_signupinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_signupinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -72,9 +72,9 @@ suite('invite-only sign-up check (#350)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     db = createDb(pool);
@@ -90,7 +90,7 @@ suite('invite-only sign-up check (#350)', () => {
     await root.end();
   });
 
-  it('is a definer with the pinned search_path that only crove_app may execute', async () => {
+  it('is a definer with the pinned search_path that only ludy_app may execute', async () => {
     const rows = await admin(async (c) => {
       const def = await c.query<{ prosecdef: boolean; proconfig: string[] }>(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = $1::regprocedure`, [FN]);
       const roles = await auditRoleFunctionExecute(c, dbIds, FN, ['crove_app'], 'brand');
@@ -109,12 +109,12 @@ suite('invite-only sign-up check (#350)', () => {
     // No grant to PUBLIC (an ACL entry with an empty grantee).
     expect(rows.acl.some((entry) => entry.startsWith('='))).toBe(false);
     const workerUrl = new URL(adminUrl);
-    workerUrl.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
     const worker = createDbClient({ connectionString: workerUrl.toString() }, dbIds);
     await worker.connect();
     try {
-      await expect(worker.query(`SELECT crove_kernel.signup_invite_valid('a@b.test')`)).rejects.toMatchObject({ code: '42501' });
+      await expect(worker.query(`SELECT ludy_kernel.signup_invite_valid('a@b.test')`)).rejects.toMatchObject({ code: '42501' });
     } finally {
       await worker.end();
     }
@@ -150,7 +150,7 @@ suite('invite-only sign-up check (#350)', () => {
     const expired = unique('expired');
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.member_invite (org_id, email, role, invited_by, created_at, expires_at)
+        `INSERT INTO ludy_kernel.member_invite (org_id, email, role, invited_by, created_at, expires_at)
          VALUES ($1, $2, 'member', $3, now() - interval '8 days', now() - interval '1 day')`,
         [orgId, expired, owner.id],
       ),
@@ -161,7 +161,7 @@ suite('invite-only sign-up check (#350)', () => {
   it('answers false when the inviter may no longer grant the role, or the org is closed', async () => {
     const { orgId, owner } = await org();
     const inviter = await person();
-    await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, inviter.id]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, inviter.id]));
     const byAdmin = unique('by-admin');
     await invite(orgId, inviter.id, byAdmin);
     const adminInvite = unique('admin-role');
@@ -171,18 +171,18 @@ suite('invite-only sign-up check (#350)', () => {
     // An admin invite from an admin (the commands never create one; written here behind their back) does not count.
     const adminByAdmin = unique('admin-by-admin');
     await admin((c) =>
-      c.query(`INSERT INTO crove_kernel.member_invite (org_id, email, role, invited_by) VALUES ($1, $2, 'admin', $3)`, [orgId, adminByAdmin, inviter.id]),
+      c.query(`INSERT INTO ludy_kernel.member_invite (org_id, email, role, invited_by) VALUES ($1, $2, 'admin', $3)`, [orgId, adminByAdmin, inviter.id]),
     );
     expect(await valid(adminByAdmin)).toBe(false);
     // Demoted behind the commands' back (they revoke such invites themselves): the check is the backstop.
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, inviter.id]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, inviter.id]));
     expect(await valid(byAdmin)).toBe(false);
 
     const other = await org();
     const inClosed = unique('closed');
     await invite(other.orgId, other.owner.id, inClosed);
     expect(await valid(inClosed)).toBe(true);
-    await admin((c) => c.query(`UPDATE crove_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [other.orgId]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [other.orgId]));
     expect(await valid(inClosed)).toBe(false);
   });
 });
