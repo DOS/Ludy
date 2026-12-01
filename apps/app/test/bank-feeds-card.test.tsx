@@ -111,6 +111,7 @@ describe('BankFeedsCard for an owner or admin', () => {
     expect(html).toContain('>1121.VCB · Vietcombank<');
     expect(html).not.toContain('>111 · Tiền mặt<');
     // One legal entity: nothing to choose.
+    expect(html).not.toContain(`>${en.bankFeeds.legalEntity}</label>`);
     expect(html).not.toContain(`aria-label="${en.bankFeeds.legalEntity}"`);
     expect(html).not.toContain(en.bankFeeds.waiting);
   });
@@ -201,7 +202,8 @@ describe('BankFeedsCard for an owner or admin', () => {
   it('offers the legal entity choice only to an org with several, and locks it on a mapped account', () => {
     const entities = [entity('e1', 'Công ty TNHH Mẫu', true), entity('e2', 'Chi nhánh Hà Nội', false)];
     const html = card('owner', { entities, mapped: [account('m1', 'SBX-001')] });
-    expect(html.match(new RegExp(`aria-label="${en.bankFeeds.legalEntity}"`, 'g'))).toHaveLength(2);
+    expect(html.match(new RegExp(`>${en.bankFeeds.legalEntity}</label>`, 'g'))).toHaveLength(2);
+    expect(html).not.toContain(`aria-label="${en.bankFeeds.legalEntity}"`);
     expect(html).toContain('>Chi nhánh Hà Nội<');
     expect(html).toContain(`title="${en.bankFeeds.entityLocked}"`);
   });
