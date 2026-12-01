@@ -25,7 +25,10 @@ import { hasAddress } from './reminder.ts';
 export const PAYROLL_COMPONENTS = ['base_wage', 'allowances', 'other_regular_pay', 'overtime', 'night_work', 'bonus', 'unpaid_reduction', 'sickness_bhxh_reduction', 'maternity_bhxh_reduction', 'gross', 'employee_insurance', 'pit', 'deductions', 'net'] as const;
 export type PayrollComponent = (typeof PAYROLL_COMPONENTS)[number];
 /** One person's month as amounts (decimal strings), by fixed component. */
-export type PayrollFigures = Record<PayrollComponent, string> & { retro_pay?: string };
+export type PayrollFigures = Record<PayrollComponent, string> & {
+  retro_pay?: string;
+  expense_reimbursement?: string;
+};
 
 export const PAYROLL_SENTENCE_MAX = 280;
 export const PAYROLL_EXPLAIN_MAX = 900;
@@ -624,6 +627,10 @@ export function payrollFiguresOf(
       }
     }
   }
+  const expenseReimbursement =
+    pay.expenseReimbursement !== undefined && !new Decimal(str(pay.expenseReimbursement)).isZero()
+      ? str(pay.expenseReimbursement)
+      : undefined;
   return {
     base_wage: str(pay.baseWage),
     allowances: sum(list(pay.allowances).map((a) => rec(a).paid)),
@@ -632,6 +639,7 @@ export function payrollFiguresOf(
     night_work: str(rec(pay.nightWork).pay),
     bonus,
     ...(retroPay !== undefined ? { retro_pay: retroPay } : {}),
+    ...(expenseReimbursement !== undefined ? { expense_reimbursement: expenseReimbursement } : {}),
     unpaid_reduction: str(pay.unpaidReduction),
     sickness_bhxh_reduction: str(pay.sicknessBhxhReduction),
     maternity_bhxh_reduction: str(pay.maternityBhxhReduction),
@@ -659,6 +667,12 @@ export function explainFactsText(request: PayslipExplainRequest): string {
     figures.retro_pay !== undefined && !new Decimal(figures.retro_pay).isZero()
       ? [`- ${language === 'vi' ? 'Truy lĩnh' : 'Retro pay'}: ${amountOf(figures.retro_pay, language)}`]
       : [];
+  const reimbursementLine =
+    figures.expense_reimbursement !== undefined && !new Decimal(figures.expense_reimbursement).isZero()
+      ? [
+          `- ${language === 'vi' ? 'Hoàn chi công tác (không chịu thuế)' : 'Business trip reimbursement (non-taxable)'}: ${amountOf(figures.expense_reimbursement, language)}`,
+        ]
+      : [];
   const taken = (['employee_insurance', 'pit', 'deductions'] as const).filter((k) => !new Decimal(figures[k]).isZero());
   const dependents = request.dependentsCounted > 0 ? [language === 'vi' ? `- Số người phụ thuộc được tính giảm trừ: ${request.dependentsCounted}` : `- Dependents counted for the deduction: ${request.dependentsCounted}`] : [];
   const notes: string[] = [];
@@ -685,6 +699,7 @@ export function explainFactsText(request: PayslipExplainRequest): string {
     line('gross'),
     language === 'vi' ? 'Các khoản trừ:' : 'Deductions:',
     ...taken.map(line),
+    ...reimbursementLine,
     ...dependents,
     ...notes,
     line('net'),

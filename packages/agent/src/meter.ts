@@ -209,9 +209,11 @@ export const AI_FEATURES = {
   'hr.executive_digest': 'hr',
   // Ly's pseudonymized team absence coverage summary (#5379 Stage 7B): reads E1..En / D1..Dk aliases, dates, and headcounts only; never approves or rejects requests.
   'hr.absence_coverage_summary': 'hr',
+  // Ly's sandboxed business trip receipt/invoice OCR draft helper (#5420 Stage 8A): reads scrubbed text from ludy-extract, grounds every figure/date deterministically via decimal.js, and returns tainted proposals only.
+  'hr.receipt_ocr': 'hr',
   // Ly's pseudonymized 1:1 OKR check-in & action-item summary draft (#5425 Stage 8D): reads alias P1, numeric OKR progress and scrubbed 1:1 notes only; never scores, ranks, or recommends pay/disciplinary actions.
   'hr.one_on_one_summary': 'hr',
-  // Ly's anonymous pulse eNPS theme summary (#5425 Stage 8D): strictly gated on >= 5 responses, reads aggregate counts and anonymized comments only; zero respondent IDs.
+  // Ly's anonymous pulse eNPS theme summary (#5425 Stage 8D): strictly gated on closed surveys with >= 5 responses, reads aggregate counts and anonymized comments only; zero respondent IDs.
   'hr.pulse_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',

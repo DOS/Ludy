@@ -18,6 +18,13 @@ export const LAUNCH_STEP_PAUSED = 'paused';
 // repeated; an answer the job itself marked unclear (a timeout, a lost answer) is reconciled once the platform has had a minute to show the object.
 export const STARTED_STALE_SECONDS = 300;
 export const RECONCILE_WAIT_SECONDS = 60;
+// Half of STARTED_STALE_SECONDS: the deadline after which a worker that stalled between begin (or a reconcile that re-armed the row) and the create call must not
+// send the create, so a concurrent reconcile cannot race with a late create. Instead the job records LATE_START so the next run reconciles by tag.
+export const SEND_DEADLINE_SECONDS = STARTED_STALE_SECONDS / 2;
+
+export function sendDeadlineOf(now: Date): string {
+  return new Date(now.getTime() + SEND_DEADLINE_SECONDS * 1000).toISOString();
+}
 
 // The steps of a plan with `variants` text variants: `campaign`, `ad_set`, then `creative_<n>` and `ad_<n>` for each variant.
 export function launchSteps(variants: number): string[] {

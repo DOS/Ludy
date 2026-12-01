@@ -813,6 +813,18 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_request', ['status', 'destination', 'purpose', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', [
+      'status',
+      'vendor_name',
+      'invoice_number',
+      'description',
+      'receipt_filename',
+      'receipt_mime_type',
+      'receipt_size_bytes',
+      'receipt_sha256',
+      'decision_note',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', ['change_summary', 'previous_title', 'new_title', 'void_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_key_result', ['last_checkin_note', 'updated_at']),
@@ -822,7 +834,6 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'offboarding_task', ['status', 'note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'one_on_one_note', ['summary', 'action_items', 'employee_reflection', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'pulse_response', ['comment', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -892,6 +903,14 @@ export const employeeErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
       .where('status', 'in', ['pending_l1', 'pending_final'])
+      .returning('id')
+      .execute();
+    const cancelledTripExpenses = await ctx.trx
+      .updateTable('ludy_hr.business_trip_expense')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', 'in', ['draft', 'submitted'])
       .returning('id')
       .execute();
     const cancelledShiftSwaps = await ctx.trx
@@ -1091,6 +1110,35 @@ export const employeeErase = defineCommand({
       .where((eb) => eb.or([eb('dispute_reason', 'is not', null), eb('resolution_note', 'is not', null)]))
       .returning('id')
       .execute();
+    const erasedTripExpenses = await ctx.trx
+      .updateTable('ludy_hr.business_trip_expense')
+      .set({
+        vendor_name: null,
+        invoice_number: null,
+        description: null,
+        receipt_filename: null,
+        receipt_mime_type: null,
+        receipt_size_bytes: null,
+        receipt_sha256: null,
+        decision_note: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('vendor_name', 'is not', null),
+          eb('invoice_number', 'is not', null),
+          eb('description', 'is not', null),
+          eb('receipt_filename', 'is not', null),
+          eb('receipt_mime_type', 'is not', null),
+          eb('receipt_size_bytes', 'is not', null),
+          eb('receipt_sha256', 'is not', null),
+          eb('decision_note', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
     const erasedOffboardingTasks = await ctx.trx
       .updateTable('ludy_hr.offboarding_task')
       .set({ note: null, updated_at: ctx.now })
@@ -1113,14 +1161,6 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
-    const erasedPulseResponses = await ctx.trx
-      .updateTable('ludy_hr.pulse_response')
-      .set({ comment: null, updated_at: ctx.now })
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', '=', input.employeeId)
-      .where('comment', 'is not', null)
-      .returning('id')
-      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
@@ -1133,6 +1173,7 @@ export const employeeErase = defineCommand({
       cancelledSalaryAdvances: cancelledAdvances.length,
       cancelledPayrollAdjustments: cancelledAdjustments.length,
       cancelledBusinessTrips: cancelledTrips.length,
+      cancelledBusinessTripExpenses: cancelledTripExpenses.length,
       cancelledShiftSwaps: cancelledShiftSwaps.length,
       cancelledOffboardingTasks: cancelledOffboardingTasks.length,
       erasedOnboardingSubmissions: erasedOnboarding.length,
@@ -1144,9 +1185,9 @@ export const employeeErase = defineCommand({
       erasedShiftAssignments: erasedShiftAssignments.length,
       erasedShiftSwaps: erasedShiftSwaps.length,
       erasedPayslipReceipts: erasedPayslipReceipts.length,
+      erasedBusinessTripExpenses: erasedTripExpenses.length,
       erasedOffboardingTasks: erasedOffboardingTasks.length,
       erasedOneOnOneNotes: erasedOneOnOneNotes.length,
-      erasedPulseResponses: erasedPulseResponses.length,
       retentionEnded: until,
     });
     return {
@@ -1169,6 +1210,7 @@ export const employeeErase = defineCommand({
         'salary advance notes',
         'payroll adjustment notes',
         'business trip details',
+        'business trip expense details and receipts',
         'contract addendum summaries, titles and void reasons',
         'asset handover serial numbers and notes',
         'okr individual objective titles, ownership and check-in notes',
@@ -1176,7 +1218,6 @@ export const employeeErase = defineCommand({
         'payslip dispute and resolution notes',
         'offboarding task notes',
         'one-on-one check-in summaries, action items and employee reflections',
-        'pulse survey response comments',
       ],
       kept: [
         { what: 'the identity number, the account number, the tax code, the insurance number and the work permit number', reason: 'They stay in their row, but the key that opens them is deleted: nobody can read them again' },

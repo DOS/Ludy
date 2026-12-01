@@ -4,6 +4,7 @@
 // not name, not even by a cast: no `revokeToken`, and no `setStatus`, which is the pause and archive of W2-4 and the activation that W2-4 adds. The four
 // creates leave every object PAUSED, so the launch job cannot spend: a launch ends W2-3 as objects created, paused. A test pins both the view and the source of
 // this file.
+import { AdPlatformError } from './index.ts';
 import { activatorOf, type AdActivator } from './activators.ts';
 import { MetaAdActivator } from './meta-activate.ts';
 import { MetaAdManager } from './meta-manage.ts';
@@ -17,14 +18,20 @@ import { SandboxAdActivator } from './sandbox-activate.ts';
 import { SandboxAdStateReader } from './sandbox-state.ts';
 import { sandboxAdWriter, type SandboxAdWriter } from './sandbox-write.ts';
 import { stateReaderOf, type AdStateReader } from './state-readers.ts';
-import type { AdWriter } from './writer.ts';
+import type { AdWriter, AdWriterAccount, AdWriterVerification } from './writer.ts';
 
-export type LaunchWriter = Pick<AdWriter, 'capabilities' | 'verify' | 'resolveTargeting' | 'createCampaign' | 'createAdSet' | 'createCreative' | 'createAd' | 'findByTag'>;
+export type LaunchWriter = Omit<Pick<AdWriter, 'capabilities' | 'verify' | 'resolveTargeting' | 'createCampaign' | 'createAdSet' | 'createCreative' | 'createAd' | 'findByTag'>, 'verify'> & {
+  // The launch job always passes the account currency so verify never skips the currency check.
+  verify(secret: string, account: AdWriterAccount): Promise<AdWriterVerification>;
+};
 
 export function launchWriterOf(writer: LaunchWriter): LaunchWriter {
   return Object.freeze({
     capabilities: writer.capabilities,
-    verify: (secret, account) => writer.verify(secret, account),
+    verify: (secret, account) => {
+      if (typeof account.currency !== 'string' || account.currency.trim() === '') return Promise.reject(new AdPlatformError('bad_request', 'CURRENCY_UNKNOWN'));
+      return writer.verify(secret, account);
+    },
     resolveTargeting: (secret, query) => writer.resolveTargeting(secret, query),
     createCampaign: (secret, account, input) => writer.createCampaign(secret, account, input),
     createAdSet: (secret, account, input) => writer.createAdSet(secret, account, input),

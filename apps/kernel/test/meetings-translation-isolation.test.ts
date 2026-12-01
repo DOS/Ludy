@@ -176,7 +176,9 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_coworker_chat.sql',
       // #5423 (HR Stage 8B): org_purge restates the full table list with ludy_hr.workplace_geofence added.
       'ludy_kernel_org_purge_stage8b_geofence.sql',
-      // #5425 (HR Stage 8D): org_purge restates the full table list with ludy_hr.offboarding_task, ludy_hr.one_on_one_note, ludy_hr.pulse_response, and ludy_hr.pulse_survey added.
+      // #5420 (HR Stage 8A): org_purge restates the full table list with ludy_hr.business_trip_expense added before business_trip_request.
+      'ludy_kernel_org_purge_stage8a_trip_expense.sql',
+      // #5425 (HR Stage 8D): org_purge restates the full table list with ludy_hr.offboarding_task, ludy_hr.one_on_one_note, ludy_hr.pulse_participation, ludy_hr.pulse_response, ludy_hr.pulse_survey_secret, and ludy_hr.pulse_survey added.
       'ludy_kernel_org_purge_stage8d_offboarding_pulse.sql',
     ]);
   });

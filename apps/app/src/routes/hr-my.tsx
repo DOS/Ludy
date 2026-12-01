@@ -38,7 +38,7 @@ import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../compo
 import { HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
 import { HrSelfShiftsCard } from '../components/hr-self-shifts-card.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
-import { splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
+import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
@@ -134,6 +134,7 @@ export function SelfPayslipDetail({
   const p = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount } = splitBonusAndRetroPay(b, p.inputs);
+  const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
     <tr key={key} data-testid={testId}>
       <td className="py-1 pr-6">{label}</td>
@@ -204,6 +205,7 @@ export function SelfPayslipDetail({
           {line(tp('bd.advance'), b.deductions.advance, 'advance')}
           {line(tp('bd.damage'), b.deductions.damage, 'damage')}
           {line(tp('bd.other'), b.deductions.other, 'other')}
+          {money(reimbursementAmount).greaterThan(0) && line(tp('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-my-payslip-expense-reimbursement')}
           <tr className="border-t font-semibold">
             <td className="py-2 pr-6">{tp('net')}</td>
             <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>

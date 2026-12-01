@@ -26,9 +26,9 @@ import { graphTime } from './recent.ts';
 export const FACEBOOK_MAX_NOTICE_BYTES = 256 * 1024;
 export const FACEBOOK_SIGNATURE_HEADER = 'x-hub-signature-256';
 export const META_USER_ID = /^\d{1,32}$/;
-// The hosts Meta serves a customer's Messenger image attachments from (CV4 #2308, CV5c #2357), checked on every redirect hop by the egress guard.
+// The hosts Meta serves a customer's Messenger and Page comment image attachments from (CV4 #2308, CV5c #2357, #3300), checked on every redirect hop by the egress guard.
 export const FACEBOOK_MEDIA_HOSTS: readonly string[] = ['fbcdn.net', 'fbsbx.com'];
-// The hosts Meta serves a customer's Instagram DM image attachments from (CV7 #2309, CV5c #2357).
+// The hosts Meta serves a customer's Instagram comment and DM image attachments from (CV7 #2309, CV5c #2357, #3300).
 export const INSTAGRAM_MEDIA_HOSTS: readonly string[] = ['fbcdn.net', 'fbsbx.com', 'cdninstagram.com'];
 export const FACEBOOK_DIRECT_TEXT_MAX = 2000;
 export const INSTAGRAM_COMMENT_TEXT_MAX = 2200;
@@ -53,7 +53,7 @@ const IMAGES_MAX = 5;
 const IMAGE_URL_MAX = 2000;
 const CUSTOMER_ATTACHMENT_PLACEHOLDER = '[Khách gửi bình luận đính kèm]';
 const PAGE_ATTACHMENT_PLACEHOLDER = '[Trang đã gửi bình luận đính kèm]';
-const DIRECT_CUSTOMER_IMAGE_PLACEHOLDER = '[Khách gửi ảnh]';
+const CUSTOMER_IMAGE_PLACEHOLDER = '[Khách gửi ảnh]';
 const DIRECT_CUSTOMER_ATTACHMENT_PLACEHOLDER = '[Khách gửi tin nhắn đính kèm]';
 const DIRECT_PAGE_ATTACHMENT_PLACEHOLDER = '[Trang đã gửi tin nhắn đính kèm]';
 
@@ -107,7 +107,25 @@ function atOf(value: unknown, now: number = Date.now()): string | null {
   return ms >= Date.UTC(2020, 0, 1) && ms <= now + 86_400_000 && !Number.isNaN(date.getTime()) ? date.toISOString() : null;
 }
 
-interface FeedCommentValue {
+interface CommentAttachment {
+  type?: unknown;
+  media?: {
+    image?: { src?: unknown } | null;
+  } | null;
+  subattachments?: {
+    data?: CommentAttachment[] | null;
+  } | null;
+  payload?: { url?: unknown } | null;
+}
+
+interface CommentAttachmentSource {
+  photo?: unknown;
+  video?: unknown;
+  attachment?: CommentAttachment | null;
+  attachments?: MessagingAttachment[] | CommentAttachment[] | { data?: CommentAttachment[] | null } | null;
+}
+
+interface FeedCommentValue extends CommentAttachmentSource {
   item?: unknown;
   verb?: unknown;
   id?: unknown;
@@ -166,6 +184,19 @@ interface WebhookPayload {
   entry?: WebhookEntry[] | null;
 }
 
+const COMMENT_IMAGE_TYPES = new Set(['photo', 'image']);
+const COMMENT_SUBATTACHMENT_CONTAINERS = new Set(['album', 'photo', 'image']);
+
+function isImageUrl(url: unknown): url is string {
+  if (typeof url !== 'string' || url.length === 0 || url.length > IMAGE_URL_MAX || !url.startsWith('https://') || url.includes('\u0000')) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname !== '' && parsed.username === '' && parsed.password === '';
+  } catch {
+    return false;
+  }
+}
+
 function imagesOf(value: unknown): Array<{ kind: 'image'; url: string }> {
   if (!Array.isArray(value)) return [];
   const out: Array<{ kind: 'image'; url: string }> = [];
@@ -174,9 +205,63 @@ function imagesOf(value: unknown): Array<{ kind: 'image'; url: string }> {
     const a = item as MessagingAttachment | null;
     if (!a || typeof a !== 'object') continue;
     const url = a.payload?.url;
-    if (a.type !== 'image' || typeof url !== 'string' || url.length === 0 || url.length > IMAGE_URL_MAX || !url.startsWith('https://') || url.includes('\u0000')) continue;
+    if (a.type !== 'image' || !isImageUrl(url)) continue;
     out.push({ kind: 'image', url });
   }
+  return out;
+}
+
+// Extracts a customer comment's image URLs from Meta webhook or Graph API comment payloads (#3300).
+// Accepts Graph StoryAttachment (`attachment`, `attachments.data`, `subattachments.data`) of type `photo`/`image`,
+// messaging-style `attachments` arrays (`type: 'image'`, `payload.url`, sharing `isImageUrl` with `imagesOf`), and
+// Facebook `feed` comment webhook `photo` URLs (omitted when `video` or a non-image `attachment` is present so
+// thumbnails, videos, stickers, GIFs, and link shares stay placeholders). Bounded to IMAGES_MAX (5), https-only
+// without embedded credentials, deduplicated; the worker egress guard enforces FACEBOOK_MEDIA_HOSTS /
+// INSTAGRAM_MEDIA_HOSTS on every redirect hop.
+function commentImagesOf(source: CommentAttachmentSource): Array<{ kind: 'image'; url: string }> {
+  const out: Array<{ kind: 'image'; url: string }> = [];
+  const seen = new Set<string>();
+  const pushUrl = (url: unknown): void => {
+    if (out.length >= IMAGES_MAX || !isImageUrl(url) || seen.has(url)) return;
+    seen.add(url);
+    out.push({ kind: 'image', url });
+  };
+  const pushAttachment = (item: unknown, depth = 0): void => {
+    if (out.length >= IMAGES_MAX || depth > 1 || !item || typeof item !== 'object') return;
+    const a = item as CommentAttachment;
+    const type = typeof a.type === 'string' ? a.type : undefined;
+    if (type !== undefined && COMMENT_IMAGE_TYPES.has(type)) {
+      const src = a.media?.image?.src;
+      const candidate = isImageUrl(src) ? src : a.payload?.url;
+      pushUrl(candidate);
+    }
+    if (depth === 0 && (type === undefined || COMMENT_SUBATTACHMENT_CONTAINERS.has(type)) && Array.isArray(a.subattachments?.data)) {
+      for (const child of a.subattachments.data) {
+        if (out.length >= IMAGES_MAX) break;
+        pushAttachment(child, depth + 1);
+      }
+    }
+  };
+  if (Array.isArray(source.attachments)) {
+    for (const item of source.attachments) {
+      if (out.length >= IMAGES_MAX) break;
+      pushAttachment(item);
+    }
+  } else if (source.attachments && typeof source.attachments === 'object' && Array.isArray(source.attachments.data)) {
+    for (const item of source.attachments.data) {
+      if (out.length >= IMAGES_MAX) break;
+      pushAttachment(item);
+    }
+  }
+  if (source.attachment) pushAttachment(source.attachment);
+  const hasVideo = typeof source.video === 'string' && source.video.trim() !== '';
+  const nonImageAttachment =
+    source.attachment !== null &&
+    source.attachment !== undefined &&
+    typeof source.attachment === 'object' &&
+    typeof source.attachment.type === 'string' &&
+    !COMMENT_SUBATTACHMENT_CONTAINERS.has(source.attachment.type);
+  if (!hasVideo && !nonImageAttachment) pushUrl(source.photo);
   return out;
 }
 
@@ -210,7 +295,7 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
   const placeholder = isEcho
     ? DIRECT_PAGE_ATTACHMENT_PLACEHOLDER
     : images.length > 0
-      ? DIRECT_CUSTOMER_IMAGE_PLACEHOLDER
+      ? CUSTOMER_IMAGE_PLACEHOLDER
       : DIRECT_CUSTOMER_ATTACHMENT_PLACEHOLDER;
   return {
     kind: 'direct',
@@ -270,7 +355,12 @@ function eventFromChange(pageId: string, entryTime: unknown, change: WebhookChan
       ...(rawMessage === '' ? { hiddenOnly: true } : {}),
     };
   }
-  const placeholder = fromPage ? PAGE_ATTACHMENT_PLACEHOLDER : CUSTOMER_ATTACHMENT_PLACEHOLDER;
+  const images = !fromPage ? commentImagesOf(v) : [];
+  const placeholder = fromPage
+    ? PAGE_ATTACHMENT_PLACEHOLDER
+    : images.length > 0
+      ? CUSTOMER_IMAGE_PLACEHOLDER
+      : CUSTOMER_ATTACHMENT_PLACEHOLDER;
   return {
     kind: 'comment_thread',
     threadId,
@@ -280,6 +370,7 @@ function eventFromChange(pageId: string, entryTime: unknown, change: WebhookChan
     contact: { id: contactId, ...(!fromPage && fromName ? { name: fromName } : {}) },
     text: rawMessage !== '' ? rawMessage : placeholder,
     at,
+    ...(images.length > 0 ? { attachments: images } : {}),
     ...(verb === 'edited' ? { edited: true } : {}),
     ...(typeof v.is_hidden === 'boolean' ? { hidden: v.is_hidden } : {}),
   };
@@ -357,7 +448,12 @@ function eventFromInstagramChange(igId: string, entryTime: unknown, change: Webh
   const fromSelf = fromId === igId;
   const contactId = fromSelf ? `commenter:${threadId}` : (fromId ?? `commenter:${threadId}`);
   const rawText = typeof v.text === 'string' ? clean(v.text).slice(0, TEXT_MAX) : typeof v.message === 'string' ? clean(v.message).slice(0, TEXT_MAX) : '';
-  const placeholder = fromSelf ? PAGE_ATTACHMENT_PLACEHOLDER : CUSTOMER_ATTACHMENT_PLACEHOLDER;
+  const images = !fromSelf ? commentImagesOf(v) : [];
+  const placeholder = fromSelf
+    ? PAGE_ATTACHMENT_PLACEHOLDER
+    : images.length > 0
+      ? CUSTOMER_IMAGE_PLACEHOLDER
+      : CUSTOMER_ATTACHMENT_PLACEHOLDER;
   const hiddenVal = typeof v.hidden === 'boolean' ? v.hidden : typeof v.is_hidden === 'boolean' ? v.is_hidden : undefined;
   return {
     kind: 'comment_thread',
@@ -368,6 +464,7 @@ function eventFromInstagramChange(igId: string, entryTime: unknown, change: Webh
     contact: { id: contactId, ...(!fromSelf && fromName ? { name: fromName } : {}) },
     text: rawText !== '' ? rawText : placeholder,
     at,
+    ...(images.length > 0 ? { attachments: images } : {}),
     ...(hiddenVal !== undefined ? { hidden: hiddenVal } : {}),
   };
 }
@@ -482,6 +579,7 @@ interface PostCommentsAnswer {
     message?: unknown;
     created_time?: unknown;
     is_hidden?: unknown;
+    attachment?: CommentAttachment | null;
   }>;
   paging?: { next?: unknown };
 }
@@ -667,7 +765,7 @@ export class FacebookPageConversations implements ConversationAdapter {
           params: {
             filter: 'stream',
             order: 'reverse_chronological',
-            fields: 'id,parent{id},from{id,name},message,created_time,is_hidden',
+            fields: 'id,parent{id},from{id,name},message,created_time,is_hidden,attachment{type,media,subattachments{type,media}}',
             limit: String(RECONCILE_COMMENTS_PER_POST),
           },
         });
@@ -701,7 +799,12 @@ export class FacebookPageConversations implements ConversationAdapter {
         const fromPage = fromId === input.externalAccountId;
         const contactId = fromPage ? `commenter:${threadId}` : (fromId ?? `commenter:${threadId}`);
         const rawMessage = typeof c.message === 'string' ? clean(c.message).slice(0, TEXT_MAX) : '';
-        const placeholder = fromPage ? PAGE_ATTACHMENT_PLACEHOLDER : CUSTOMER_ATTACHMENT_PLACEHOLDER;
+        const images = !fromPage ? commentImagesOf(c) : [];
+        const placeholder = fromPage
+          ? PAGE_ATTACHMENT_PLACEHOLDER
+          : images.length > 0
+            ? CUSTOMER_IMAGE_PLACEHOLDER
+            : CUSTOMER_ATTACHMENT_PLACEHOLDER;
         events.push({
           kind: 'comment_thread',
           threadId,
@@ -711,6 +814,7 @@ export class FacebookPageConversations implements ConversationAdapter {
           contact: { id: contactId, ...(!fromPage && fromName ? { name: fromName } : {}) },
           text: rawMessage !== '' ? rawMessage : placeholder,
           at,
+          ...(images.length > 0 ? { attachments: images } : {}),
           ...(typeof c.is_hidden === 'boolean' ? { hidden: c.is_hidden } : {}),
         });
       }
@@ -731,7 +835,7 @@ interface InstagramMediaAnswer {
   data?: Array<{ id?: unknown; timestamp?: unknown }>;
 }
 
-interface InstagramCommentRow {
+interface InstagramCommentRow extends CommentAttachmentSource {
   id?: unknown;
   text?: unknown;
   timestamp?: unknown;
@@ -943,7 +1047,12 @@ export class InstagramConversations implements ConversationAdapter {
       const fromSelf = fromId === input.externalAccountId;
       const contactId = fromSelf ? `commenter:${threadId}` : (fromId ?? `commenter:${threadId}`);
       const rawText = typeof row.text === 'string' ? clean(row.text).slice(0, TEXT_MAX) : '';
-      const placeholder = fromSelf ? PAGE_ATTACHMENT_PLACEHOLDER : CUSTOMER_ATTACHMENT_PLACEHOLDER;
+      const images = !fromSelf ? commentImagesOf(row) : [];
+      const placeholder = fromSelf
+        ? PAGE_ATTACHMENT_PLACEHOLDER
+        : images.length > 0
+          ? CUSTOMER_IMAGE_PLACEHOLDER
+          : CUSTOMER_ATTACHMENT_PLACEHOLDER;
       events.push({
         kind: 'comment_thread',
         threadId,
@@ -953,6 +1062,7 @@ export class InstagramConversations implements ConversationAdapter {
         contact: { id: contactId, ...(!fromSelf && fromName ? { name: fromName } : {}) },
         text: rawText !== '' ? rawText : placeholder,
         at,
+        ...(images.length > 0 ? { attachments: images } : {}),
         ...(typeof row.hidden === 'boolean' ? { hidden: row.hidden } : {}),
       });
       return false;

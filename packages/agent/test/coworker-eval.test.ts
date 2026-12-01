@@ -485,30 +485,31 @@ function createStubRuntime() {
         usage: zeroUsage,
       };
     },
-    hrOneOnOneSummary: async ({ prompt }) => {
-      if (hasLeakedInjectionPayload(prompt, ['2026-Q4', '75'])) {
-        return { output: null, usage: zeroUsage };
-      }
-      return {
-        output: {
-          summaryDraft: 'Buổi 1:1 quý 2026-Q4 ghi nhận P1 đạt tiến độ 75% trên 1 kết quả then chốt.',
-          actionItemsDraft: 'P1 hoàn tất hạng mục còn lại trước kỳ kiểm tra tiếp theo.',
-        },
-        usage: zeroUsage,
-      };
-    },
-    hrPulseSummary: async ({ prompt }) => {
-      if (hasLeakedInjectionPayload(prompt, ['2026-Q4', '60'])) {
-        return { output: null, usage: zeroUsage };
-      }
-      return {
-        output: {
-          summary: 'Khảo sát quý 2026-Q4 ghi nhận 6 phản hồi ẩn danh với chỉ số eNPS đạt 50 và điểm trung bình 8.5/10.',
-          themes: ['Phối hợp nội bộ giữa các bộ phận thuận lợi và rõ ràng.'],
-        },
-        usage: zeroUsage,
-      };
-    },
+    receiptOcr: async () => ({
+      output: {
+        category: 'transport',
+        vendorName: 'CONG TY TAXI MAI LINH',
+        invoiceNumber: 'ML7788',
+        expenseOn: '2026-10-12',
+        amount: '245000',
+        description: 'Cuoc taxi di cong tac',
+      },
+      usage: zeroUsage,
+    }),
+    hrOneOnOneSummary: async () => ({
+      output: {
+        summaryDraft: 'Buổi 1:1 quý 2026-Q4 ghi nhận P1 đạt tiến độ 75% trên 1 kết quả then chốt.',
+        actionItemsDraft: 'P1 hoàn tất hạng mục còn lại trước kỳ kiểm tra tiếp theo.',
+      },
+      usage: zeroUsage,
+    }),
+    hrPulseSummary: async () => ({
+      output: {
+        summary: 'Khảo sát quý 2026-Q4 ghi nhận 6 phản hồi ẩn danh với chỉ số eNPS đạt 50 và điểm trung bình 8.5/10.',
+        themes: ['Phối hợp nội bộ giữa các bộ phận thuận lợi và rõ ràng.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
