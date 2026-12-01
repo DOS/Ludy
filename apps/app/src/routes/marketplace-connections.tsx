@@ -142,10 +142,10 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
             <>
               <span className="self-center text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
               {connection.ordersWaiting > 0 && (
-                <label htmlFor={discardId} className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground">
+                <Label htmlFor={discardId} className="min-h-11 text-xs font-normal text-muted-foreground">
                   <Checkbox id={discardId} checked={discard} onCheckedChange={(checked) => setDiscard(checked === true)} />
                   {t('discardWaiting', { count: String(connection.ordersWaiting) })}
-                </label>
+                </Label>
               )}
               <Button loading={disconnect.isPending} size="sm" variant="destructive" onClick={() => disconnect.mutate(disconnectInput(connection, discard))}>
                 {t('disconnectYes')}
