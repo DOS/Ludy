@@ -1837,3 +1837,74 @@ export const zProjectWorkloadRebalanceResult = z.object({
   estimatedMinutes: zProjectTaskEstimatedMinutes.nullable(),
 });
 export type ProjectWorkloadRebalanceResult = z.infer<typeof zProjectWorkloadRebalanceResult>;
+
+// Wave 8 Slice 2: Vy rebalance assist and formula-safe weekly CSV export (#2602, #5462, ADR-0061).
+export const PROJECT_WORKLOAD_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'refused',
+  'empty',
+  'failed',
+  'forbidden',
+] as const;
+export type ProjectWorkloadAiState = (typeof PROJECT_WORKLOAD_AI_STATES)[number];
+
+export const PROJECT_WORKLOAD_ASSIST_MOVE_KINDS = ['move_assignee', 'shift_due', 'both'] as const;
+export type ProjectWorkloadAssistMoveKind = (typeof PROJECT_WORKLOAD_ASSIST_MOVE_KINDS)[number];
+
+export const zProjectWorkloadRebalanceAssistInput = z.strictObject({
+  horizon: zProjectWorkloadHorizon.default('2w'),
+  weekStart: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  projectId: zId.optional(),
+  projectStatus: z.array(zProjectStatus).max(4).optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectWorkloadRebalanceAssistInput = z.input<typeof zProjectWorkloadRebalanceAssistInput>;
+
+export const zProjectWorkloadRebalanceProposal = z.object({
+  proposalId: z.string(),
+  taskId: zId,
+  projectId: zId,
+  projectName: z.string(),
+  taskTitle: z.string(),
+  taskTainted: z.boolean(),
+  revision: z.number().int().positive(),
+  currentAssigneePositionId: zId.nullable(),
+  currentDueDate: zLocalDate.nullable(),
+  estimatedMinutes: zProjectTaskEstimatedMinutes.nullable(),
+  moveKind: z.enum(PROJECT_WORKLOAD_ASSIST_MOVE_KINDS),
+  targetAssigneePositionId: zId.nullable(),
+  targetUserId: zId.nullable(),
+  targetAssigneeLabel: z.string().nullable(),
+  proposedDue: zLocalDate.nullable(),
+  reason: z.string(),
+  tainted: z.literal(true),
+});
+export type ProjectWorkloadRebalanceProposal = z.infer<typeof zProjectWorkloadRebalanceProposal>;
+
+export const zProjectWorkloadRebalanceAssistResult = z.object({
+  ai: z.enum(PROJECT_WORKLOAD_AI_STATES),
+  proposals: z.array(zProjectWorkloadRebalanceProposal).max(3),
+});
+export type ProjectWorkloadRebalanceAssistResult = z.infer<typeof zProjectWorkloadRebalanceAssistResult>;
+
+export const zProjectWorkloadExportCsvInput = z.strictObject({
+  horizon: zProjectWorkloadHorizon.default('2w'),
+  weekStart: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  projectId: zId.optional(),
+  projectStatus: z.array(zProjectStatus).max(4).optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type ProjectWorkloadExportCsvInput = z.input<typeof zProjectWorkloadExportCsvInput>;
+
+export const zProjectWorkloadExportCsvResult = z.object({
+  filename: z.string(),
+  csv: z.string(),
+  rowCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type ProjectWorkloadExportCsvResult = z.infer<typeof zProjectWorkloadExportCsvResult>;

@@ -228,6 +228,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.weekly_status_source',
+      'projects.workload.export_csv',
+      'projects.workload.rebalance_assist_source',
       'projects.workload.summary',
     ]);
     for (const command of projectsCommands) {

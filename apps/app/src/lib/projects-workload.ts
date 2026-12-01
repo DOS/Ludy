@@ -8,6 +8,7 @@ import {
   PROJECT_WORKLOAD_MIN_ACTIVE_TASKS,
   PROJECT_WORKLOAD_MIN_WEEKLY_MINUTES,
   type ProjectWorkloadHorizon,
+  type ProjectWorkloadRebalanceProposal,
 } from '@ludy/kernel-contract';
 import { addLocalDateDays } from './project-timeline.ts';
 
@@ -75,4 +76,12 @@ export function parseTaskEstimateMinutes(rawMinutes: string): number | null | un
     return undefined;
   }
   return parsed;
+}
+
+/** Removes one transient Vy rebalance proposal by proposalId after Apply or Dismiss. */
+export function removeWorkloadProposal(
+  proposals: readonly ProjectWorkloadRebalanceProposal[],
+  proposalId: string,
+): ProjectWorkloadRebalanceProposal[] {
+  return proposals.filter((p) => p.proposalId !== proposalId);
 }

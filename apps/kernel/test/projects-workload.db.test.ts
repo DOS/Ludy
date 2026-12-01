@@ -20,18 +20,22 @@ import {
   kernelQueries,
   upsertIdentity,
 } from '@ludy/kernel';
+import { InboxReader } from '@ludy/agent';
 import type {
   ProjectCapacityUpsertResult,
   ProjectTaskSetEstimateResult,
+  ProjectWorkloadExportCsvResult,
   ProjectWorkloadRebalanceResult,
   ProjectWorkloadSummary,
 } from '@ludy/kernel-contract';
 import { Runtime, type AgentActor, type BlobStore, sha256Hex } from '@ludy/kernel-runtime';
 import { financeCommands } from '@ludy/mod-finance';
-import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { projectsCommands, projectsQueries, type ProjectWorkloadRebalanceAssistSource } from '@ludy/mod-projects';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { ExportSealer, exportAad } from '../src/export-seal.ts';
 import { runOrgExport } from '../src/org-export.ts';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
+import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from '../src/project-workload-ai.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -551,6 +555,148 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
     const branchMemberA = branchSummary.members.find((m) => m.userId === memberA.userId)!;
     expect(branchMemberA.weeks[0]!.tasks.map((t) => t.id)).not.toContain(entityTask);
     expect(branchMemberA.weeks[0]!.loggedMinutes).toBe(90);
+
+    // Slice 2 (#5462): Formula-safe CSV export with caller-scoped le_scope isolation and AI-off parity.
+    const formulaTask = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: projB,
+      title: '=CMD("calc")',
+      assigneePositionId: seatB,
+      due: week1MidIso,
+    });
+    const ownerCsv = await query<ProjectWorkloadExportCsvResult>(viewer.userId, org.orgId, 'projects.workload.export_csv', {
+      horizon: '2w',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(ownerCsv.filename).toBe(
+      `ludy-khoi-luong-${ownerSummaryAfterEntity.window.startDate}-${ownerSummaryAfterEntity.window.endDate}.csv`,
+    );
+    expect(ownerCsv.csv.startsWith('\uFEFF')).toBe(true);
+    expect(ownerCsv.csv).toContain("'=CMD(\"\"calc\"\")");
+    expect(ownerCsv.csv).toContain('Việc pháp nhân mặc định');
+
+    const branchCsv = await query<ProjectWorkloadExportCsvResult>(branchMember.userId, org.orgId, 'projects.workload.export_csv', {
+      horizon: '2w',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(branchCsv.csv).not.toContain('Việc pháp nhân mặc định');
+
+    // Vy workload rebalance assist: AI-off, viewer forbidden, LE isolation, fail-closed UNKNOWN_ID, and human Apply.
+    const assistSource = await query<ProjectWorkloadRebalanceAssistSource>(
+      owner.userId,
+      org.orgId,
+      'projects.workload.rebalance_assist_source',
+      { horizon: '2w', timeZone: 'Asia/Ho_Chi_Minh' },
+    );
+    expect(assistSource.aiAllowed).toBe(true);
+    expect(assistSource.tasks.some((t) => t.taskId === formulaTask.taskId)).toBe(true);
+    expect(assistSource.tasks.some((t) => t.taskId === tAgent)).toBe(false); // checkedOut task excluded
+
+    const offAssist = await prepareProjectWorkloadRebalanceAssist(
+      projectWorkloadAi(null, new DraftBudget()),
+      org.orgId,
+      owner.userId,
+      assistSource,
+      'vi',
+    );
+    expect(offAssist).toEqual({ ai: 'off', proposals: [] });
+
+    const viewerAssistSource = await query<ProjectWorkloadRebalanceAssistSource>(
+      viewer.userId,
+      org.orgId,
+      'projects.workload.rebalance_assist_source',
+      { horizon: '2w', timeZone: 'Asia/Ho_Chi_Minh' },
+    );
+    expect(viewerAssistSource.aiAllowed).toBe(false);
+    const viewerAssist = await prepareProjectWorkloadRebalanceAssist(
+      projectWorkloadAi(null, new DraftBudget()),
+      org.orgId,
+      viewer.userId,
+      viewerAssistSource,
+      'vi',
+    );
+    expect(viewerAssist).toEqual({ ai: 'forbidden', proposals: [] });
+
+    const branchAssistSource = await query<ProjectWorkloadRebalanceAssistSource>(
+      branchMember.userId,
+      org.orgId,
+      'projects.workload.rebalance_assist_source',
+      { horizon: '2w', timeZone: 'Asia/Ho_Chi_Minh' },
+    );
+    expect(branchAssistSource.tasks.map((t) => t.taskId)).not.toContain(entityTask);
+
+    const hallucinatedReader = new InboxReader(
+      { baseURL: 'http://127.0.0.1:0', model: 'mock', apiKey: null },
+      {
+        projectWorkloadRebalanceAssist: async () => ({
+          output: {
+            moves: [
+              {
+                taskId: randomUUID(),
+                moveKind: 'move_assignee',
+                targetAssigneePositionId: seatA1,
+                targetUserId: memberA.userId,
+                proposedDue: null,
+                reason: 'Giao việc không tồn tại.',
+              },
+            ],
+          },
+          usage: { inputTokens: 80, outputTokens: 25 },
+        }),
+      },
+    );
+    const refusedAssist = await prepareProjectWorkloadRebalanceAssist(
+      projectWorkloadAi(hallucinatedReader, new DraftBudget()),
+      org.orgId,
+      owner.userId,
+      assistSource,
+      'vi',
+    );
+    expect(refusedAssist).toEqual({ ai: 'refused', proposals: [] });
+
+    const validMoveDate = ownerSummaryAfterEntity.window.weeks[1]!.weekStart;
+    const validReader = new InboxReader(
+      { baseURL: 'http://127.0.0.1:0', model: 'mock', apiKey: null },
+      {
+        projectWorkloadRebalanceAssist: async () => ({
+          output: {
+            moves: [
+              {
+                taskId: formulaTask.taskId,
+                moveKind: 'both',
+                targetAssigneePositionId: seatA1,
+                targetUserId: memberA.userId,
+                proposedDue: validMoveDate,
+                reason: 'Chuyển việc sang tuần sau cho Nguyễn Minh để cân bằng tải.',
+              },
+            ],
+          },
+          usage: { inputTokens: 110, outputTokens: 35 },
+        }),
+      },
+    );
+    const validAssist = await prepareProjectWorkloadRebalanceAssist(
+      projectWorkloadAi(validReader, new DraftBudget()),
+      org.orgId,
+      owner.userId,
+      assistSource,
+      'vi',
+    );
+    expect(validAssist.ai).toBe('used');
+    expect(validAssist.proposals).toHaveLength(1);
+    const prop = validAssist.proposals[0]!;
+    expect(prop.tainted).toBe(true);
+    expect(prop.targetAssigneePositionId).toBe(seatA1);
+    expect(prop.proposedDue).toBe(validMoveDate);
+
+    // Explicit human Apply executes projects.workload.rebalance with expectedRevision.
+    const applied = await exec<ProjectWorkloadRebalanceResult>(owner.userId, org.orgId, 'projects.workload.rebalance', {
+      projectId: prop.projectId,
+      taskId: prop.taskId,
+      assigneePositionId: prop.targetAssigneePositionId,
+      due: `${prop.proposedDue}T09:00:00+07:00`,
+      expectedRevision: prop.revision,
+    });
+    expect(applied.assigneePositionId).toBe(seatA1);
 
     // Org export + org_purge cleanup includes projects.member_capacity and deletes all rows cleanly.
     expect(EXPORT_TABLE_NAMES).toContain('projects.member_capacity');
