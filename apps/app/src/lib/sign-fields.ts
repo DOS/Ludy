@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Normalized [0..1] PDF field geometry, signer color tokens, and keyboard/drag bounds (#3325).
+import {
+  SIGN_FIELD_KEY_PATTERN,
+  isReservedSignFieldKey,
+  type SignFieldCondition,
+  type SignFieldFormula,
+} from '@ludy/kernel-contract';
 
 export const SIGN_ENVELOPE_STATUSES = ['draft', 'sent', 'in_progress', 'completed', 'declined', 'voided', 'expired'] as const;
 export type SignEnvelopeStatus = (typeof SIGN_ENVELOPE_STATUSES)[number];
@@ -28,12 +34,40 @@ export const SIGN_FIELD_TYPES = [
   'stamp',
   'date',
   'text',
+  'number',
+  'formula',
   'checkbox',
   'dropdown',
   'radio',
   'attachment',
 ] as const;
 export type SignFieldType = (typeof SIGN_FIELD_TYPES)[number];
+
+export function autoFieldKeyFromLabel(
+  label: string | null | undefined,
+  fieldType: string,
+  existingKeys: ReadonlySet<string>,
+): string {
+  const ascii = (label ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\u0111/g, 'd')
+    .replace(/\u0110/g, 'D')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  let base = ascii && /^[a-z]/.test(ascii) ? ascii.slice(0, 48) : `${fieldType}_1`;
+  if (!SIGN_FIELD_KEY_PATTERN.test(base)) {
+    base = `f_${base}`.replace(/[^a-z0-9_]/g, '').slice(0, 48) || 'field_1';
+  }
+  let candidate = base;
+  let counter = 2;
+  while (existingKeys.has(candidate) || isReservedSignFieldKey(candidate)) {
+    candidate = `${base.slice(0, 56)}_${counter}`;
+    counter += 1;
+  }
+  return candidate;
+}
 
 export const SIGN_CHOICE_MAX_OPTIONS = 50;
 export const SIGN_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
@@ -53,6 +87,7 @@ export interface DraftFieldPlacement extends NormalizedBox {
   documentId?: string | null | undefined;
   docIndex?: number | undefined;
   signerId: string;
+  fieldKey?: string | null | undefined;
   fieldType: SignFieldType;
   pageNumber: number;
   label: string | null;
@@ -60,6 +95,8 @@ export interface DraftFieldPlacement extends NormalizedBox {
   proposedByAi: boolean;
   fontSizePt?: number | null | undefined;
   options?: string[] | null | undefined;
+  condition?: SignFieldCondition | null | undefined;
+  formula?: SignFieldFormula | null | undefined;
 }
 
 export interface SignDetectedTag extends NormalizedBox {
@@ -78,6 +115,8 @@ export const DEFAULT_FIELD_SIZE: Record<SignFieldType, { readonly wNorm: number;
   stamp: { wNorm: 0.18, hNorm: 0.11 },
   date: { wNorm: 0.18, hNorm: 0.048 },
   text: { wNorm: 0.24, hNorm: 0.052 },
+  number: { wNorm: 0.2, hNorm: 0.048 },
+  formula: { wNorm: 0.22, hNorm: 0.048 },
   checkbox: { wNorm: 0.04, hNorm: 0.032 },
   dropdown: { wNorm: 0.24, hNorm: 0.052 },
   radio: { wNorm: 0.04, hNorm: 0.032 },

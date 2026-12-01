@@ -157,6 +157,7 @@ import {
   proposeSignContractDraftClauses,
   proposeSignFollowupDraft,
   signAi,
+  suggestEnvelopeFieldLogic,
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
@@ -6750,6 +6751,19 @@ export function createRpcHandler(
           ),
         ),
         get: os.sign.ai.get.handler(signQuery('sign.ai_analysis.get')),
+        suggest_logic: os.sign.ai.suggest_logic.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            suggestEnvelopeFieldLogic({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              envelopeId: input.envelopeId,
+              meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       acceptance: {
         draft_summary: os.sign.acceptance.draft_summary.handler(({ context, input }) =>

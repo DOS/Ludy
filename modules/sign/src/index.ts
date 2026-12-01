@@ -6,6 +6,7 @@ export {
   signCommands,
   type IssuedSigningLink,
 } from './commands.ts';
+export { parseFieldCondition, parseFieldFormula } from './shared.ts';
 export {
   SIGN_EVENT_TYPES,
   appendSigningEvent,
@@ -162,6 +163,7 @@ export {
   type SignAiProposedField,
   type SignAiRiskClause,
   type SignAiSource,
+  type SignLogicSuggestSource,
 } from './ai.ts';
 export {
   SIGN_COMPLETED_MAIL_SOURCE,

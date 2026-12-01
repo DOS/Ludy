@@ -12,12 +12,18 @@ import {
   SIGN_NORM_SCALE,
   SIGN_SHARED_KEY_TERMS_MAX,
   SIGN_SHARED_SUMMARY_MAX_CHARS,
+  SIGN_UNCONDITIONAL_FIELD_TYPES,
   tableWrite,
+  validateSignFieldLogicGraph,
   zSignDetectedTag,
   zSignEnvelopePageDimension,
+  zSignFieldCondition,
+  zSignFieldFormula,
   zSignFieldOptions,
   zSignSharedSummary,
   type SignDetectedTag,
+  type SignFieldCondition,
+  type SignFieldFormula,
   type SignSharedKeyTerm,
   type SignSharedSummary,
 } from '@ludy/kernel-contract';
@@ -575,6 +581,70 @@ export function serializeFieldOptionsForType(
   return JSON.stringify(parsed.data);
 }
 
+export function parseFieldCondition(raw: unknown): SignFieldCondition | null {
+  let candidate: unknown = raw;
+  if (candidate === null || candidate === undefined) return null;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  const parsed = zSignFieldCondition.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
+}
+
+export function parseFieldFormula(raw: unknown): SignFieldFormula | null {
+  let candidate: unknown = raw;
+  if (candidate === null || candidate === undefined) return null;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  const parsed = zSignFieldFormula.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
+}
+
+export function serializeFieldCondition(
+  fieldType: string,
+  condition: SignFieldCondition | null | undefined,
+): string | null {
+  if (condition === undefined || condition === null) return null;
+  if (SIGN_UNCONDITIONAL_FIELD_TYPES.has(fieldType)) {
+    throw new DomainError(
+      'SIGN_INVALID_FIELD',
+      422,
+      'Conditional visibility is not permitted on signature, stamp, or initials fields',
+    );
+  }
+  const parsed = zSignFieldCondition.safeParse(condition);
+  if (!parsed.success) {
+    throw new DomainError('SIGN_INVALID_FIELD', 422, parsed.error.issues[0]?.message ?? 'Invalid field condition');
+  }
+  return JSON.stringify(parsed.data);
+}
+
+export function serializeFieldFormula(
+  fieldType: string,
+  formula: SignFieldFormula | null | undefined,
+): string | null {
+  if (fieldType !== 'formula') {
+    if (formula !== undefined && formula !== null) {
+      throw new DomainError('SIGN_INVALID_FIELD', 422, 'Formula definitions are only allowed on formula fields');
+    }
+    return null;
+  }
+  const parsed = zSignFieldFormula.safeParse(formula);
+  if (!parsed.success) {
+    throw new DomainError('SIGN_INVALID_FIELD', 422, parsed.error.issues[0]?.message ?? 'Invalid field formula');
+  }
+  return JSON.stringify(parsed.data);
+}
+
 export async function sendDraftEnvelope(
   ctx: CommandContext,
   input: {
@@ -602,8 +672,11 @@ export async function sendDraftEnvelope(
       id: string;
       document_id?: string | null;
       signer_id: string;
+      field_key?: string | null;
       field_type: string;
       page_number: number;
+      condition_json?: unknown;
+      formula_json?: unknown;
     }>;
     userId: string;
   },
@@ -703,6 +776,33 @@ export async function sendDraftEnvelope(
   for (const s of activeRoleSigners) {
     if (s.signer_role === 'signer' && (sigCountBySigner.get(s.id) ?? 0) < 1) {
       throw new DomainError('SIGN_SIGNATURE_FIELD_REQUIRED', 409, `Signer ${s.id} requires at least one signature or stamp field`);
+    }
+  }
+
+  if (
+    fields.some(
+      (f) =>
+        Boolean(f.field_key) ||
+        f.field_type === 'formula' ||
+        (f.condition_json !== undefined && f.condition_json !== null) ||
+        (f.formula_json !== undefined && f.formula_json !== null),
+    )
+  ) {
+    const orderBySigner = new Map(signers.map((s) => [s.id, s.routing_order]));
+    const logicCheck = validateSignFieldLogicGraph(
+      fields.map((f) => ({
+        id: f.id,
+        fieldKey: f.field_key ?? null,
+        fieldType: f.field_type,
+        ownerId: f.signer_id,
+        routingOrder: orderBySigner.get(f.signer_id) ?? 1,
+        condition: parseFieldCondition(f.condition_json),
+        formula: parseFieldFormula(f.formula_json),
+      })),
+      { routingMode: row.routing_mode },
+    );
+    if (!logicCheck.ok) {
+      throw new DomainError('SIGN_INVALID_FIELD', 422, logicCheck.errors[0] ?? 'Invalid conditional or formula field logic');
     }
   }
 
