@@ -15,7 +15,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { proposeReceiptOcrDraft, type AiMeter } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
-import { money } from '@ludy/l10n-vn';
+import { money, toMoney } from '@ludy/l10n-vn';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createExtractApp } from '@ludy/extract';
 import { createExtractClient } from '@ludy/extract-contract';
@@ -46,7 +46,7 @@ import { loadConfig } from '../src/config.ts';
 import { registerRuntimeExtractClient } from '../src/hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from '../src/hr-receipt-ocr.ts';
 import { createHttpApp } from '../src/http.ts';
-import { orgPurgeCommand } from '../src/org-purge.ts';
+import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -82,7 +82,9 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
   let adminUrl = '';
   let appUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let rt: Runtime;
+  let workerRt: Runtime;
   let blobDir: string;
   let store: LocalDiskStore;
 
@@ -223,6 +225,11 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
     appUrl = appConn.toString();
     pool = createPool({ connectionString: appUrl, max: 6 });
 
+    const workerConn = new URL(adminUrl);
+    workerConn.username = 'ludy_worker';
+    workerConn.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerConn.toString(), max: 4 });
+
     rt = new Runtime(createDb(pool), {
       manifests: TEST_MANIFESTS,
       subjectVault,
@@ -232,11 +239,19 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
       commands: [...kernelCommands, ...financeCommands, ...hrCommands, orgPurgeCommand({ store })],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...hrQueries],
     });
+    workerRt = new Runtime(createDb(workerPool), {
+      manifests: TEST_MANIFESTS,
+      subjectVault,
+    }).register({
+      commands: [...kernelCommands, ...financeCommands, ...hrCommands, orgPurgeCommand({ store })],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...hrQueries],
+    });
     registerRuntimeExtractClient(rt, realExtractClient);
   }, 120_000);
 
   afterAll(async () => {
     await pool?.end();
+    await workerPool?.end();
     rmSync(blobDir, { recursive: true, force: true });
     if (ADMIN) {
       const rootDb = new pg.Client({ connectionString: ADMIN });
@@ -538,8 +553,8 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
     });
     const baseFigures = beforeSheet.lines.find((l) => l.employeeId === empId)!.figures!;
     const casualBeforeFigures = beforeSheet.lines.find((l) => l.employeeId === casualEmpId)!.figures!;
-    expect(casualBeforeFigures.gross).toBe('1500000');
-    expect(casualBeforeFigures.pit).toBe('0');
+    expect(toMoney(money(casualBeforeFigures.gross))).toBe('1500000');
+    expect(toMoney(money(casualBeforeFigures.pit))).toBe('0');
 
     // 1a. Progressive employee expense settled via payroll (`3000000` VND non-taxable reimbursement -> expenseReimbursement = 3000000, gross/PIT unchanged, net +3000000)
     const expPayroll = await o.exec<HrTripExpenseActionResult>(
@@ -597,10 +612,10 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
     expect(syncedLine.inputs.retroPayFromAdjustments).toBeNull();
     expect(syncedLine.inputs.expenseReimbursement).toBe('3000000');
     expect(syncedLine.inputs.expenseReimbursementFromExpenses).toBe(true);
-    expect(syncedLine.figures!.gross).toBe(baseFigures.gross);
-    expect(syncedLine.figures!.taxableIncome).toBe(baseFigures.taxableIncome);
-    expect(syncedLine.figures!.pit).toBe(baseFigures.pit);
-    expect(syncedLine.figures!.net).toBe(money(baseFigures.net).plus('3000000').toFixed());
+    expect(toMoney(money(syncedLine.figures!.gross))).toBe(toMoney(money(baseFigures.gross)));
+    expect(toMoney(money(syncedLine.figures!.taxableIncome))).toBe(toMoney(money(baseFigures.taxableIncome)));
+    expect(toMoney(money(syncedLine.figures!.pit))).toBe(toMoney(money(baseFigures.pit)));
+    expect(toMoney(money(syncedLine.figures!.net))).toBe(toMoney(money(baseFigures.net).plus('3000000')));
     expect(
       (syncedLine.breakdown as { pay: { expenseReimbursement?: string; retroPay?: string } }).pay,
     ).toMatchObject({ expenseReimbursement: '3000000' });
@@ -610,10 +625,10 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
 
     const casualSynced = afterSheet.lines.find((l) => l.employeeId === casualEmpId)!;
     expect(casualSynced.inputs.expenseReimbursement).toBe('3000000');
-    expect(casualSynced.figures!.gross).toBe('1500000');
-    expect(casualSynced.figures!.taxableIncome).toBe('1500000');
-    expect(casualSynced.figures!.pit).toBe('0');
-    expect(casualSynced.figures!.net).toBe('4500000');
+    expect(toMoney(money(casualSynced.figures!.gross))).toBe('1500000');
+    expect(toMoney(money(casualSynced.figures!.taxableIncome))).toBe('1500000');
+    expect(toMoney(money(casualSynced.figures!.pit))).toBe('0');
+    expect(toMoney(money(casualSynced.figures!.net))).toBe('4500000');
 
     // 2. Expense settled via Finance payment voucher proposal (`settlementMode: 'voucher'`)
     const expVoucher = await o.exec<HrTripExpenseActionResult>(
@@ -755,22 +770,16 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
       c.release();
     }
 
-    // PDPL employee erasure: end employment (>5y ago in test fixture) and run `hr.payroll.employee.erase`
-    await withAdmin(async (adm) => {
-      await adm.query("SET LOCAL session_replication_role = 'replica'");
-      await adm.query(
+    // PDPL employee erasure: end employment and backdate retention (>10y ago), then run `hr.payroll.employee.erase`
+    await o1.exec(o1.owner, 'hr.payroll.employee.end', { employeeId: emp1, endedOn: '2026-10-20' });
+    await withAdmin((adm) =>
+      adm.query(
         `UPDATE ludy_hr.payroll_employee
-            SET status = 'ended', ended_on = '2019-01-01', user_id = NULL
+            SET ended_on = ((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date
           WHERE org_id = $1 AND id = $2`,
         [o1.orgId, emp1],
-      );
-      await adm.query(
-        `UPDATE ludy_hr.payroll_employment
-            SET effective_from = '2018-01-01', effective_to = '2019-01-01'
-          WHERE org_id = $1 AND employee_id = $2`,
-        [o1.orgId, emp1],
-      );
-    });
+      ),
+    );
 
     await o1.exec(o1.owner, 'hr.payroll.employee.erase', { employeeId: emp1 });
     const afterErase = await withAdmin((adm) =>
@@ -794,21 +803,29 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
     });
 
     // `org_purge` deletes all `ludy_hr.business_trip_expense` rows cleanly before `business_trip_request`
-    await withAdmin((adm) =>
-      adm.query(
-        `UPDATE ludy_kernel.tenant
-            SET status = 'closing',
-                closing_at = pg_catalog.now() - interval '31 days',
-                purge_after = pg_catalog.now() - interval '1 minute'
-          WHERE org_id = $1`,
-        [o1.orgId],
-      ),
-    );
-    await rt.execute(
-      'kernel.org.purge',
-      {},
-      { actor: { type: 'system', component: 'test-purge' }, orgId: o1.orgId },
-    );
+    const dayMs = 24 * 60 * 60 * 1000;
+    await withAdmin(async (adm) => {
+      await adm.query('BEGIN');
+      await adm.query('SET LOCAL session_replication_role = replica');
+      await adm.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o1.orgId]);
+      await adm.query('COMMIT');
+      await adm.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}')`,
+        [
+          o1.orgId,
+          new Date(Date.now() - 40 * dayMs),
+          o1.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+    });
+    const purged = await purgeOrg(workerRt, 30, { ref: o1.orgId, reason: 'Stage 8A cleanup' });
+    expect(purged.kind).toBe('purged');
     const leftCount = await withAdmin((adm) =>
       adm.query<{ n: number }>(
         'SELECT count(*)::int AS n FROM ludy_hr.business_trip_expense WHERE org_id = $1',
