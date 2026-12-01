@@ -237,8 +237,8 @@ export const projectWorkloadSummary = defineQuery({
     let timeRows: Array<{ user_id: string | null; started_at: Date | string; duration_minutes: number | null }> = [];
 
     if (targetProjectIds.length > 0) {
-      const windowStartInstant = new Date(zonedInstant(timeZone, startDate, 0));
-      const windowEndExclusiveInstant = new Date(zonedInstant(timeZone, addLocalDays(endDate, 1), 0));
+      const windowStartInstant = new Date(zonedInstant(timeZone, addLocalDays(startDate, -1), 0));
+      const windowEndExclusiveInstant = new Date(zonedInstant(timeZone, addLocalDays(endDate, 2), 0));
 
       const [taskResult, hiddenResult, timeResult] = await Promise.all([
         sql<RawWorkloadTaskRow>`
@@ -389,6 +389,7 @@ export const projectWorkloadSummary = defineQuery({
     for (const entry of timeRows) {
       if (!entry.user_id || entry.duration_minutes === null) continue;
       const entryDate = zonedDate(timeZone, new Date(entry.started_at).getTime());
+      if (entryDate < startDate || entryDate > endDate) continue;
       const wk = isoWeekStart(entryDate);
       const cell = memberCellByUserWeek.get(entry.user_id)?.get(wk);
       if (cell) {
@@ -426,8 +427,10 @@ export const projectWorkloadSummary = defineQuery({
       const isOverdue = dueDate !== null && dueDate < today;
       const isBlocked = raw.open_blocker_count > 0 || raw.status === 'waiting';
       const pos = raw.assignee_position_id !== null ? positionMap.get(raw.assignee_position_id) : undefined;
-      const assigneeUserId = pos?.holder_user_id && orgMemberSet.has(pos.holder_user_id) ? pos.holder_user_id : null;
-      const assigneeAgentId = pos?.holder_agent_id ?? null;
+      const activePos = pos && pos.status !== 'archived' ? pos : undefined;
+      const assigneeUserId =
+        activePos?.holder_user_id && orgMemberSet.has(activePos.holder_user_id) ? activePos.holder_user_id : null;
+      const assigneeAgentId = activePos?.holder_agent_id ?? null;
 
       const item: ProjectWorkloadTaskItem = {
         id: raw.id,
@@ -700,13 +703,15 @@ export const projectTaskSetEstimate = defineCommand({
 
     await assertProjectTaskMutable(ctx.trx, ctx.orgId, project.id, input.taskId, ctx.now);
 
-    await ctx.trx
+    const updated = await ctx.trx
       .updateTable('ludy_projects.project_task')
       .set({ estimated_minutes: input.estimatedMinutes })
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('task_id', '=', input.taskId)
-      .execute();
+      .returning('task_id')
+      .executeTakeFirst();
+    if (!updated) throw taskNotFound();
 
     ctx.audit({ projectId: project.id, taskId: input.taskId, estimatedMinutes: input.estimatedMinutes });
     await ctx.emit('projects.task.estimate_updated', {
@@ -729,16 +734,17 @@ export const projectWorkloadRebalance = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectWorkloadRebalanceResult> => {
     userOf(ctx.actor);
-    const preview = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
-    assertNotArchived(preview);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
 
     const visibleLink = await ctx.trx
       .selectFrom('ludy_projects.project_task as pt')
       .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
       .select(['pt.task_id', 'pt.estimated_minutes', 't.assignee_position_id', 't.due', 't.revision'])
       .where('pt.org_id', '=', ctx.orgId)
-      .where('pt.project_id', '=', preview.id)
+      .where('pt.project_id', '=', project.id)
       .where('pt.task_id', '=', input.taskId)
+      .forUpdate('t')
       .executeTakeFirst();
     if (!visibleLink) throw taskNotFound();
 
@@ -762,18 +768,17 @@ export const projectWorkloadRebalance = defineCommand({
       );
     }
 
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
-    assertNotArchived(project);
-
     if (input.estimatedMinutes !== undefined) {
       await assertProjectTaskMutable(ctx.trx, ctx.orgId, project.id, input.taskId, ctx.now);
-      await ctx.trx
+      const updated = await ctx.trx
         .updateTable('ludy_projects.project_task')
         .set({ estimated_minutes: input.estimatedMinutes })
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
         .where('task_id', '=', input.taskId)
-        .execute();
+        .returning('task_id')
+        .executeTakeFirst();
+      if (!updated) throw taskNotFound();
     }
 
     const latest = await ctx.trx

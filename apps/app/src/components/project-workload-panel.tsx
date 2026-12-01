@@ -275,7 +275,7 @@ function RebalanceTaskDialog({
   const tc = useTranslations('common');
   const baseId = useId();
   const initialSeat = task.assigneePositionId ?? '';
-  const initialDueOn = task.dueDate ?? taskDueDay(task.due, timeZone);
+  const initialDueOn = task.due ? (task.dueDate ?? taskDueDay(task.due, timeZone)) : '';
   const initialEstimateText = task.estimatedMinutes === null ? '' : String(task.estimatedMinutes);
 
   const [seatId, setSeatId] = useState(initialSeat);
@@ -1032,7 +1032,7 @@ export function ProjectWorkloadPanel({ orgSlug }: { orgSlug: string }) {
       horizon={horizon}
       selectedProjectId={selectedProjectId}
       onHorizonChange={setHorizon}
-      onNavigateWeek={(dir) => setWeekStart(shiftWorkloadAnchor(query.data.window.startDate, horizon, dir))}
+      onNavigateWeek={(dir) => setWeekStart((prev) => shiftWorkloadAnchor(prev ?? query.data.window.startDate, horizon, dir))}
       onResetToday={() => setWeekStart(undefined)}
       onProjectChange={setSelectedProjectId}
     />
