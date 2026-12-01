@@ -1,0 +1,857 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit, SSR, and mounted DOM tests for Slice C (#5683, Refs #5673): SSE streaming client,
+// interruptRun, COWORKER_ROSTER switcher, ADR-0018 tainted-output safety, calm fallback states, and a11y.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act, createElement, useRef, useState, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { COWORKER_ROSTER, type AiMeter } from '@ludy/kernel-contract';
+import { en as enMessages } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { PHONE_TARGET } from '../src/lib/touch-target.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const apiState = vi.hoisted(() => ({
+  queryClient: null as unknown as QueryClient,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  accessToken: async () => 'test-access-token',
+  getConfig: () => ({ modules: ['kernel', 'finance', 'notes', 'crm', 'social', 'ads'], supportUrl: 'mailto:support@example.com' }),
+}));
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  apiUrl: (path: string) => `https://api.ludy.test${path}`,
+  serverOrigin: () => 'https://app.ludy.test',
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    params,
+    children,
+    ...rest
+  }: {
+    to: string;
+    params?: Record<string, string>;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => {
+    const { activeOptions: _a, search: _s, hash: _h, ...anchor } = rest;
+    const href = to.replace(/\$(\w+)/g, (_m, key: string) => params?.[key] ?? '');
+    return (
+      <a href={href} {...anchor}>
+        {children}
+      </a>
+    );
+  },
+  useParams: () => ({ slug: 'acme' }),
+}));
+
+vi.mock('@ludy/ui/components/sheet', () => ({
+  Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? createElement('div', { 'data-slot': 'sheet' }, children) : null,
+  SheetContent: ({
+    closeLabel,
+    children,
+    ...rest
+  }: {
+    closeLabel: string;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) =>
+    createElement(
+      'div',
+      { 'data-slot': 'sheet-content', ...rest },
+      children,
+      createElement('button', { type: 'button', 'aria-label': closeLabel, 'data-slot': 'sheet-close' }, 'x'),
+    ),
+  SheetHeader: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) =>
+    createElement('div', { 'data-slot': 'sheet-header', ...rest }, children),
+  SheetBody: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) =>
+    createElement('div', { 'data-slot': 'sheet-body', ...rest }, children),
+  SheetTitle: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) =>
+    createElement('h2', { 'data-slot': 'sheet-title', ...rest }, children),
+  SheetDescription: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) =>
+    createElement('p', { 'data-slot': 'sheet-description', ...rest }, children),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const { ClientError } = await import('../src/lib/errors.ts');
+  apiState.queryClient = new QC({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: opts && 'input' in opts ? [...path, opts.input] : path,
+            queryFn: () => {
+              const route = path.join('.');
+              if (route === 'chart.get') return Promise.resolve({ agents: [] });
+              if (route === 'chart.templates') return Promise.resolve([]);
+              return Promise.reject(new Error(`Unexpected query ${route}`));
+            },
+          });
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    queryClient: apiState.queryClient,
+    errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    ClientError,
+  };
+});
+
+// Install a scoped DOM with `oninput` before loading react-dom/client so React 19 tracks input/change events.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const {
+  applyStreamEventToChatState,
+  createInitialChatState,
+  createThread,
+  interruptRun,
+  listCoworkers,
+  listEvents,
+  listThreads,
+  parseCoworkerSseStream,
+  replayEventsToChatState,
+  resolveAvailableCoworkers,
+  resolveCoworkerChatStatus,
+  streamMessage,
+} = await import('../src/lib/coworker-chat.ts');
+const { CoworkerChatDrawer, CoworkerChatPanel } = await import('../src/components/coworker-chat-drawer.tsx');
+const { VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+
+const METER_OK: AiMeter = { aiOn: true, percent: 25, state: 'ok', scope: 'org', resetAt: '2026-12-31T00:00:00Z' };
+const METER_OFF: AiMeter = { aiOn: false, percent: null, state: 'none', scope: null, resetAt: '2026-12-31T00:00:00Z' };
+const METER_STOP: AiMeter = { aiOn: true, percent: 100, state: 'stop', scope: 'org', resetAt: '2026-12-31T00:00:00Z' };
+
+const ORG_ID = '00000000-0000-7000-8000-000000000010';
+const THREAD_GM_ID = '00000000-0000-7000-8000-000000000101';
+const THREAD_FIN_ID = '00000000-0000-7000-8000-000000000102';
+
+const ACTIVE_ENTITLEMENTS = [
+  {
+    id: 'ent-gm',
+    coworkerKey: 'gm' as const,
+    status: 'active' as const,
+    externalAgentId: 'ext-gm',
+    externalGrantId: 'grant-gm',
+    updatedAt: '2026-12-01T00:00:00Z',
+    updatedBy: 'user-1',
+  },
+  {
+    id: 'ent-finance',
+    coworkerKey: 'finance' as const,
+    status: 'active' as const,
+    externalAgentId: 'ext-finance',
+    externalGrantId: 'grant-finance',
+    updatedAt: '2026-12-01T00:00:00Z',
+    updatedBy: 'user-1',
+  },
+  {
+    id: 'ent-sales',
+    coworkerKey: 'sales' as const,
+    status: 'active' as const,
+    externalAgentId: 'ext-sales',
+    externalGrantId: 'grant-sales',
+    updatedAt: '2026-12-01T00:00:00Z',
+    updatedBy: 'user-1',
+  },
+  {
+    id: 'ent-marketing',
+    coworkerKey: 'marketing' as const,
+    status: 'disabled' as const,
+    externalAgentId: null,
+    externalGrantId: null,
+    updatedAt: '2026-12-01T00:00:00Z',
+    updatedBy: 'user-1',
+  },
+];
+
+function sseResponse(frames: readonly string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const frame of frames) {
+        controller.enqueue(encoder.encode(frame));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  });
+}
+
+function collectLeafKeys(obj: Record<string, unknown>, prefix = ''): string[] {
+  return Object.entries(obj).flatMap(([k, v]) => {
+    const p = prefix ? `${prefix}.${k}` : k;
+    return typeof v === 'string' ? [p] : collectLeafKeys(v as Record<string, unknown>, p);
+  });
+}
+
+function findAll(root: FakeDomNode, predicate: (node: FakeDomNode) => boolean): FakeDomNode[] {
+  const out: FakeDomNode[] = [];
+  const walk = (node: FakeDomNode) => {
+    if (predicate(node)) out.push(node);
+    for (const child of node.childNodes) walk(child);
+  };
+  walk(root);
+  return out;
+}
+
+function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | undefined {
+  return findAll(root, (n) => n.attrs.get('data-testid') === testId)[0];
+}
+
+function textContentOf(node: FakeDomNode): string {
+  if (node.nodeType === 3) return node.nodeValue;
+  return node.childNodes.map(textContentOf).join('');
+}
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function typeInput(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+describe('coworker-chat client & reducer (#5683)', () => {
+  it('parses SSE deltas, snapshots, final messages, idle, and error frames', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: session.status_running\ndata: {"type":"session.status_running","sessionId":"s1","runId":"r1"}\n\n'));
+        controller.enqueue(encoder.encode('event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"s1","messageId":"m1","delta":"Xin "}\n\n'));
+        controller.enqueue(encoder.encode('event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"s1","messageId":"m1","delta":"chao"}\n\n'));
+        controller.enqueue(encoder.encode('event: agent.message_snapshot\ndata: {"type":"agent.message_snapshot","sessionId":"s1","messageId":"m1","text":"Xin chao ban"}\n\n'));
+        controller.enqueue(encoder.encode('event: agent.message\ndata: {"type":"agent.message","sessionId":"s1","messageId":"m1","role":"assistant","text":"Xin chao ban!"}\n\n'));
+        controller.enqueue(encoder.encode('event: session.status_idle\ndata: {"type":"session.status_idle","sessionId":"s1","runId":"r1"}\n\n'));
+        controller.enqueue(encoder.encode('event: session.error\ndata: {"type":"session.error","sessionId":"s1","code":"EXTERNAL_AGENT_TIMEOUT","message":"Het gio","retryable":true}\n\n'));
+        controller.close();
+      },
+    });
+
+    const events = [];
+    for await (const evt of parseCoworkerSseStream(stream)) {
+      events.push(evt);
+    }
+    expect(events.map((e) => e.type)).toEqual([
+      'session.status_running',
+      'agent.message_delta',
+      'agent.message_delta',
+      'agent.message_snapshot',
+      'agent.message',
+      'session.status_idle',
+      'session.error',
+    ]);
+
+    let state = createInitialChatState();
+    for (const evt of events.slice(0, 3)) {
+      state = applyStreamEventToChatState(state, evt);
+    }
+    expect(state.running).toBe(true);
+    expect(state.activeRunId).toBe('r1');
+    expect(state.streamingText).toBe('Xin chao');
+
+    state = applyStreamEventToChatState(state, events[3]!);
+    expect(state.streamingText).toBe('Xin chao ban');
+
+    state = applyStreamEventToChatState(state, events[4]!);
+    expect(state.streamingText).toBe('');
+    expect(state.messages).toEqual([
+      { id: 'm1', role: 'coworker', text: 'Xin chao ban!', tainted: true },
+    ]);
+
+    state = applyStreamEventToChatState(state, events[5]!);
+    expect(state.running).toBe(false);
+
+    state = applyStreamEventToChatState(state, events[6]!);
+    expect(state.streamError).toEqual({
+      code: 'EXTERNAL_AGENT_TIMEOUT',
+      message: 'Het gio',
+      retryable: true,
+    });
+  });
+
+  it('sends valid idempotencyKey and handles HTTP errors, threads, events, and interruptRun', async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? init.body : undefined;
+      calls.push({ url, method, ...(body !== undefined ? { body } : {}) });
+
+      if (url.endsWith('/coworkers') && method === 'GET') {
+        return new Response(JSON.stringify({ enabled: true, coworkers: ACTIVE_ENTITLEMENTS }), { status: 200 });
+      }
+      if (url.endsWith('/coworkers/gm/threads') && method === 'GET') {
+        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+      }
+      if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: THREAD_GM_ID,
+              coworkerKey: 'gm',
+              externalAgentId: 'ext-gm',
+              externalSessionId: 'sess-1',
+              title: 'Hoi doanh thu',
+              archivedAt: null,
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-01T00:00:00Z',
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        return sseResponse([
+          'event: agent.message\ndata: {"type":"agent.message","sessionId":"sess-1","messageId":"m-ok","role":"assistant","text":"Da nhan"}\n\n',
+          'event: session.status_idle\ndata: {"type":"session.status_idle","sessionId":"sess-1"}\n\n',
+        ]);
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/events`) && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            events: [
+              { type: 'agent.message', sessionId: 'sess-1', messageId: 'm-1', role: 'user', text: 'Xin chao' },
+              { type: 'agent.message', sessionId: 'sess-1', messageId: 'm-2', role: 'assistant', text: 'Chao ban' },
+            ],
+            nextCursor: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/interrupt`) && method === 'POST') {
+        return new Response(JSON.stringify({ sessionId: 'sess-1', interrupted: true, runId: 'r-1' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ code: 'KILL_SWITCH_ON', message: 'Tam dung' }), { status: 403 });
+    };
+
+    const cw = await listCoworkers({ orgId: ORG_ID, fetchImpl: fetchMock });
+    expect(cw.enabled).toBe(true);
+    expect(cw.coworkers).toHaveLength(4);
+
+    const th = await listThreads({ orgId: ORG_ID, coworkerKey: 'gm', fetchImpl: fetchMock });
+    expect(th.threads).toEqual([]);
+
+    const created = await createThread({ orgId: ORG_ID, coworkerKey: 'gm', title: 'Hoi doanh thu', fetchImpl: fetchMock });
+    expect(created.thread.id).toBe(THREAD_GM_ID);
+
+    const streamed = [];
+    for await (const evt of streamMessage({
+      orgId: ORG_ID,
+      coworkerKey: 'gm',
+      threadId: THREAD_GM_ID,
+      text: 'Doanh thu hom nay?',
+      fetchImpl: fetchMock,
+    })) {
+      streamed.push(evt);
+    }
+    expect(streamed).toHaveLength(2);
+    const msgCall = calls.find((c) => c.url.endsWith('/messages'));
+    const parsedBody = JSON.parse(msgCall!.body!) as { text: string; idempotencyKey: string };
+    expect(parsedBody.text).toBe('Doanh thu hom nay?');
+    expect(parsedBody.idempotencyKey).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+
+    const page = await listEvents({ orgId: ORG_ID, coworkerKey: 'gm', threadId: THREAD_GM_ID, fetchImpl: fetchMock });
+    const replayed = replayEventsToChatState(page.events);
+    expect(replayed.messages.map((m) => ({ role: m.role, text: m.text }))).toEqual([
+      { role: 'user', text: 'Xin chao' },
+      { role: 'coworker', text: 'Chao ban' },
+    ]);
+
+    const intr = await interruptRun({ orgId: ORG_ID, coworkerKey: 'gm', threadId: THREAD_GM_ID, runId: 'r-1', fetchImpl: fetchMock });
+    expect(intr.interrupted).toBe(true);
+
+    await expect(
+      createThread({ orgId: ORG_ID, coworkerKey: 'finance', fetchImpl: fetchMock }),
+    ).rejects.toMatchObject({ code: 'KILL_SWITCH_ON', status: 403 });
+  });
+
+  it('resolves COWORKER_ROSTER switcher options and calm degraded statuses cleanly', () => {
+    const options = resolveAvailableCoworkers(ACTIVE_ENTITLEMENTS);
+    expect(options.map((o) => [o.key, o.name, o.active])).toEqual([
+      ['gm', COWORKER_ROSTER.gm, true],
+      ['finance', COWORKER_ROSTER.finance, true],
+      ['sales', COWORKER_ROSTER.sales, true],
+    ]);
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: false,
+        permissionsLoaded: true,
+        aiMeter: METER_OK,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+      }),
+    ).toBe('noPermission');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OK,
+        relayEnabled: false,
+        selectedEntitlement: undefined,
+      }),
+    ).toBe('unconfigured');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OFF,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+      }),
+    ).toBe('aiOff');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_STOP,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+      }),
+    ).toBe('budgetStop');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OK,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+        errorCode: 'KILL_SWITCH_ON',
+      }),
+    ).toBe('killSwitch');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OK,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[0],
+        errorCode: 'OAUTH_IDENTITY_REQUIRED',
+      }),
+    ).toBe('oauthRequired');
+
+    expect(
+      resolveCoworkerChatStatus({
+        canUseVy: true,
+        permissionsLoaded: true,
+        aiMeter: METER_OK,
+        relayEnabled: true,
+        selectedEntitlement: ACTIVE_ENTITLEMENTS[3],
+      }),
+    ).toBe('coworkerInactive');
+  });
+});
+
+describe('coworker-chat i18n & ADR-0018 source invariants (#5683)', () => {
+  it('ships complete VI/EN coworkerChat translations without em/en dashes or forbidden labels', () => {
+    expect(collectLeafKeys(viMessages.coworkerChat).sort()).toEqual(collectLeafKeys(enMessages.coworkerChat).sort());
+    const serialized = JSON.stringify({
+      vi: viMessages.coworkerChat,
+      en: enMessages.coworkerChat,
+    });
+    expect(serialized).not.toMatch(/[\u2013\u2014]/);
+    expect(serialized).not.toMatch(/assistant|trợ lý/i);
+  });
+
+  it('uses zero HTML sinks in coworker-chat components', () => {
+    const src = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'coworker-chat-drawer.tsx'), 'utf8');
+    expect(src).not.toMatch(/dangerouslySetInnerHTML|innerHTML/);
+    expect(PHONE_TARGET).toContain('max-md:min-h-11');
+  });
+});
+
+describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', () => {
+  const domHarness = createScopedDomHarness();
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    setActiveLocale('vi');
+    apiState.queryClient.clear();
+  });
+
+  afterEach(async () => {
+    globalThis.fetch = originalFetch;
+    await domHarness.teardownScopedDom();
+  });
+
+  it('renders XSS payload safely as plain text, links to Inbox, and switches coworkers via COWORKER_ROSTER', async () => {
+    const requestedUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: ACTIVE_ENTITLEMENTS }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?')) {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: THREAD_GM_ID,
+                coworkerKey: 'gm',
+                externalAgentId: 'ext-gm',
+                externalSessionId: 'sess-gm',
+                title: 'Kiem tra XSS',
+                archivedAt: null,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_GM_ID}/events`)) {
+        return new Response(
+          JSON.stringify({
+            events: [
+              {
+                type: 'agent.message',
+                sessionId: 'sess-gm',
+                messageId: 'xss-msg',
+                role: 'assistant',
+                text: '<img src=x onerror="alert(1)"> javascript:alert(2) <script>window.x=1</script>',
+              },
+            ],
+            nextCursor: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/coworkers/finance/threads?')) {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: THREAD_FIN_ID,
+                coworkerKey: 'finance',
+                externalAgentId: 'ext-finance',
+                externalSessionId: 'sess-fin',
+                title: 'So sach thang 12',
+                archivedAt: null,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/coworkers/finance/threads/${THREAD_FIN_ID}/events`)) {
+        return new Response(
+          JSON.stringify({
+            events: [
+              {
+                type: 'agent.message',
+                sessionId: 'sess-fin',
+                messageId: 'fin-msg',
+                role: 'assistant',
+                text: 'Ly da kiem tra 3 chung tu cho duyet.',
+              },
+            ],
+            nextCursor: null,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-message-reply')), 'replayed message rendered');
+
+    const replyNode = findByTestId(container, 'coworker-message-reply')!;
+    const replyText = textContentOf(replyNode);
+    expect(replyText).toContain('<img src=x onerror="alert(1)">');
+    expect(replyText).toContain('javascript:alert(2)');
+    expect(findAll(replyNode, (n) => n.tagName === 'img' || n.tagName === 'script' || n.tagName === 'a')).toEqual([]);
+
+    const disclaimer = findByTestId(container, 'coworker-chat-disclaimer')!;
+    expect(textContentOf(disclaimer)).toContain('hàng đợi duyệt');
+    const inboxLink = findByTestId(container, 'coworker-chat-inbox-link')!;
+    expect(inboxLink.attrs.get('href')).toBe('/o/acme/inbox');
+    expect(inboxLink.className).toContain('max-md:min-h-11');
+
+    const gmSwitch = findByTestId(container, 'coworker-switch-gm')!;
+    const financeSwitch = findByTestId(container, 'coworker-switch-finance')!;
+    expect(textContentOf(gmSwitch)).toBe(COWORKER_ROSTER.gm);
+    expect(textContentOf(financeSwitch)).toBe(COWORKER_ROSTER.finance);
+
+    await act(async () => {
+      clickNode(financeSwitch);
+    });
+    await waitUntil(
+      () => textContentOf(findByTestId(container, 'coworker-chat-messages')!).includes('Ly da kiem tra 3 chung tu cho duyet.'),
+      'switched coworker thread replay',
+    );
+    expect(requestedUrls.some((u) => u.includes('/coworkers/finance/threads'))).toBe(true);
+  });
+
+  it('streams SSE deltas and interrupts active turn via interruptRun', async () => {
+    const interruptCalls: string[] = [];
+    let releaseStream!: () => void;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: [ACTIVE_ENTITLEMENTS[0]] }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+      }
+      if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: THREAD_GM_ID,
+              coworkerKey: 'gm',
+              externalAgentId: 'ext-gm',
+              externalSessionId: 'sess-live',
+              title: 'Hoi nhanh',
+              archivedAt: null,
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-01T00:00:00Z',
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode('event: session.status_running\ndata: {"type":"session.status_running","sessionId":"sess-live","runId":"run-99"}\n\n'));
+            controller.enqueue(encoder.encode('event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"sess-live","messageId":"m-live","delta":"Dang tong hop..."}\n\n'));
+            releaseStream = () => {
+              try {
+                controller.close();
+              } catch {
+                // Already aborted.
+              }
+            };
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith(`/threads/${THREAD_GM_ID}/interrupt`) && method === 'POST') {
+        interruptCalls.push(typeof init?.body === 'string' ? init.body : '');
+        releaseStream?.();
+        return new Response(JSON.stringify({ sessionId: 'sess-live', interrupted: true, runId: 'run-99' }), { status: 200 });
+      }
+      if (url.includes('/events')) {
+        return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer ready');
+    const textarea = findByTestId(container, 'coworker-chat-input')!;
+    const form = findByTestId(container, 'coworker-chat-form')!;
+
+    await act(async () => {
+      typeInput(textarea, 'Hom nay co gi can duyet?');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-interrupt')), 'interrupt button visible');
+    const streamingBubble = findByTestId(container, 'coworker-chat-streaming')!;
+    expect(textContentOf(streamingBubble)).toContain('Dang tong hop...');
+
+    const interruptBtn = findByTestId(container, 'coworker-chat-interrupt')!;
+    expect(interruptBtn.className).toContain('max-md:min-h-11');
+    await act(async () => {
+      clickNode(interruptBtn);
+    });
+
+    await waitUntil(() => interruptCalls.length === 1, 'interruptRun called');
+    expect(JSON.parse(interruptCalls[0]!)).toEqual({ runId: 'run-99' });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-interrupted')), 'interrupted notice shown');
+    expect(textContentOf(findByTestId(container, 'coworker-message-reply')!)).toContain('Dang tong hop...');
+  });
+
+  it('closes CoworkerChatDrawer on Escape with dialog ARIA attributes and restores trigger focus', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ enabled: false, coworkers: [] }), { status: 200 })) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const focusSpy = vi.fn();
+
+    function Host() {
+      const [open, setOpen] = useState(true);
+      const triggerRef = useRef<HTMLButtonElement>(null);
+      return (
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <button
+              ref={(el) => {
+                triggerRef.current = el;
+                if (el) {
+                  (el as unknown as { focus: () => void }).focus = focusSpy;
+                }
+              }}
+              type="button"
+              data-testid="test-trigger"
+              onClick={() => setOpen(true)}
+            >
+              Open
+            </button>
+            <CoworkerChatDrawer
+              orgId={ORG_ID}
+              slug="acme"
+              open={open}
+              onOpenChange={setOpen}
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+              returnFocusRef={triggerRef}
+            />
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    await act(async () => {
+      root.render(<Host />);
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-drawer')), 'drawer mounted');
+    const drawer = findByTestId(container, 'coworker-chat-drawer')!;
+    expect(drawer.attrs.get('role')).toBe('dialog');
+    expect(drawer.attrs.get('aria-modal')).toBe('true');
+    expect(drawer.attrs.get('aria-labelledby')).toBeTruthy();
+
+    const statusBox = findByTestId(container, 'coworker-chat-status')!;
+    expect(statusBox.attrs.get('data-status')).toBe('unconfigured');
+
+    await act(async () => {
+      drawer.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+    });
+
+    await waitUntil(() => !findByTestId(container, 'coworker-chat-drawer'), 'drawer closed on Escape');
+    expect(focusSpy).toHaveBeenCalled();
+  });
+
+  it('keeps VyDrawerBody deterministic Today summary & shortcuts functional when unconfigured or AI is off', () => {
+    apiState.queryClient.clear();
+    setActiveLocale('vi');
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={apiState.queryClient}>
+        <I18nProvider>
+          <VyDrawerBody
+            orgId={ORG_ID}
+            slug="acme"
+            open
+            onClose={() => undefined}
+            gmName={COWORKER_ROSTER.gm}
+            canUseVy
+            permissionsLoaded
+            canViewAiBudgets
+            aiMeter={METER_OFF}
+            todayItems={[]}
+            role="owner"
+            modules={['kernel', 'notes', 'finance']}
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="coworker-chat-panel"');
+    expect(html).toContain('data-chat-status="aiOff"');
+    expect(html).toContain('data-testid="vy-drawer-ai-off"');
+    expect(html).toContain('data-testid="vy-drawer-today-summary"');
+    expect(html).toContain('href="/o/acme/inbox"');
+  });
+});

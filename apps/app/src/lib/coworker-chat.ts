@@ -1,0 +1,696 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Client and SSE stream consumer for Ludy's authenticated coworker chat relay (#5683, Refs #5673, #5682).
+// Treats all streamed coworker text as untrusted data (ADR-0018) and surfaces kernel error codes cleanly.
+import { COWORKER_ROSTER, type CoworkerKey } from '@ludy/kernel-contract';
+import type { AiMeter } from '@ludy/kernel-contract';
+import { apiUrl } from './api-base.ts';
+import { accessToken } from './auth.ts';
+import { ApiError, apiErrorFromResponse } from './errors.ts';
+import { requestHeaders } from './org-access.ts';
+
+export const CHAT_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing'] as const;
+export type ChatCoworkerKey = Exclude<CoworkerKey, 'system'>;
+
+export type CoworkerEntitlementStatus = 'active' | 'disabled' | 'suspended';
+
+export interface CoworkerEntitlementView {
+  id: string;
+  coworkerKey: CoworkerKey;
+  status: CoworkerEntitlementStatus;
+  externalAgentId: string | null;
+  externalGrantId: string | null;
+  updatedAt: string;
+  updatedBy: string | null;
+}
+
+export interface CoworkerThreadView {
+  id: string;
+  coworkerKey: CoworkerKey;
+  externalAgentId: string;
+  externalSessionId: string;
+  title: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoworkerListResponse {
+  enabled: boolean;
+  coworkers: CoworkerEntitlementView[];
+}
+
+export interface CoworkerUsage {
+  inputTokens?: number | undefined;
+  outputTokens?: number | undefined;
+}
+
+export type CoworkerMessageRole = 'coworker' | 'user' | 'system';
+
+export type CoworkerStreamEvent =
+  | {
+      type: 'session.status_running';
+      sessionId: string;
+      runId?: string | undefined;
+      eventId?: string | undefined;
+    }
+  | {
+      type: 'agent.message_delta';
+      sessionId: string;
+      delta: string;
+      messageId?: string | undefined;
+      runId?: string | undefined;
+      eventId?: string | undefined;
+    }
+  | {
+      type: 'agent.message_snapshot';
+      sessionId: string;
+      text: string;
+      messageId?: string | undefined;
+      runId?: string | undefined;
+      eventId?: string | undefined;
+    }
+  | {
+      type: 'agent.message';
+      sessionId: string;
+      messageId: string;
+      role: CoworkerMessageRole;
+      text: string;
+      createdAt?: string | undefined;
+      runId?: string | undefined;
+      eventId?: string | undefined;
+      usage?: CoworkerUsage | undefined;
+    }
+  | {
+      type: 'session.status_idle';
+      sessionId: string;
+      runId?: string | undefined;
+      eventId?: string | undefined;
+      usage?: CoworkerUsage | undefined;
+    }
+  | {
+      type: 'session.error';
+      sessionId: string;
+      code: string;
+      message: string;
+      retryable?: boolean | undefined;
+      runId?: string | undefined;
+      eventId?: string | undefined;
+    };
+
+export interface CoworkerEventsPage {
+  events: CoworkerStreamEvent[];
+  nextCursor: string | null;
+}
+
+export interface CoworkerInterruptResult {
+  sessionId: string;
+  interrupted: boolean;
+  runId?: string | undefined;
+}
+
+export interface CoworkerOption {
+  key: ChatCoworkerKey;
+  name: string;
+  status: CoworkerEntitlementStatus | 'unprovisioned';
+  active: boolean;
+}
+
+export interface CoworkerChatMessage {
+  id: string;
+  role: CoworkerMessageRole;
+  text: string;
+  createdAt?: string | undefined;
+  runId?: string | undefined;
+  tainted: boolean;
+}
+
+export interface CoworkerChatState {
+  messages: CoworkerChatMessage[];
+  streamingText: string;
+  streamingMessageId: string | null;
+  running: boolean;
+  activeRunId: string | null;
+  streamError: { code: string; message: string; retryable: boolean } | null;
+}
+
+export type CoworkerChatStatus =
+  | 'ready'
+  | 'noPermission'
+  | 'aiOff'
+  | 'budgetStop'
+  | 'unconfigured'
+  | 'killSwitch'
+  | 'oauthRequired'
+  | 'coworkerInactive';
+
+export interface ClientRequestOptions {
+  orgId: string;
+  orgSlug?: string | null | undefined;
+  signal?: AbortSignal | undefined;
+  fetchImpl?: typeof fetch | undefined;
+}
+
+const IDEMPOTENCY_FALLBACK_RE = /[^A-Za-z0-9._:-]/g;
+
+export function createIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const randomPart = Math.random().toString(36).slice(2, 12);
+  return `ludy-${Date.now().toString(36)}-${randomPart}`.replace(IDEMPOTENCY_FALLBACK_RE, '');
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function parseUsage(value: unknown): CoworkerUsage | undefined {
+  const obj = asObject(value);
+  if (!obj) return undefined;
+  const inputTokens = typeof obj['inputTokens'] === 'number' && Number.isFinite(obj['inputTokens']) ? obj['inputTokens'] : undefined;
+  const outputTokens = typeof obj['outputTokens'] === 'number' && Number.isFinite(obj['outputTokens']) ? obj['outputTokens'] : undefined;
+  if (inputTokens === undefined && outputTokens === undefined) return undefined;
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  };
+}
+
+function normalizeMessageRole(rawRole: unknown): CoworkerMessageRole {
+  if (rawRole === 'user') return 'user';
+  if (rawRole === 'system') return 'system';
+  return 'coworker';
+}
+
+/**
+ * Parses a raw JSON payload from the kernel coworker-chat SSE stream or event replay endpoint.
+ * Unknown event types return null so forward-compatible frames never break the UI.
+ */
+export function parseCoworkerStreamEvent(
+  raw: unknown,
+  eventName?: string,
+  eventId?: string,
+): CoworkerStreamEvent | null {
+  const obj = asObject(raw);
+  if (!obj) return null;
+  const type = optionalString(obj['type']) ?? optionalString(eventName);
+  const sessionId = typeof obj['sessionId'] === 'string' ? obj['sessionId'] : '';
+  const resolvedEventId = optionalString(obj['eventId']) ?? optionalString(eventId);
+  const runId = optionalString(obj['runId']);
+
+  switch (type) {
+    case 'session.status_running':
+      return {
+        type,
+        sessionId,
+        ...(runId !== undefined ? { runId } : {}),
+        ...(resolvedEventId !== undefined ? { eventId: resolvedEventId } : {}),
+      };
+    case 'agent.message_delta': {
+      const delta = typeof obj['delta'] === 'string' ? obj['delta'] : '';
+      const messageId = optionalString(obj['messageId']);
+      return {
+        type,
+        sessionId,
+        delta,
+        ...(messageId !== undefined ? { messageId } : {}),
+        ...(runId !== undefined ? { runId } : {}),
+        ...(resolvedEventId !== undefined ? { eventId: resolvedEventId } : {}),
+      };
+    }
+    case 'agent.message_snapshot': {
+      const text = typeof obj['text'] === 'string' ? obj['text'] : '';
+      const messageId = optionalString(obj['messageId']);
+      return {
+        type,
+        sessionId,
+        text,
+        ...(messageId !== undefined ? { messageId } : {}),
+        ...(runId !== undefined ? { runId } : {}),
+        ...(resolvedEventId !== undefined ? { eventId: resolvedEventId } : {}),
+      };
+    }
+    case 'agent.message': {
+      const messageId = optionalString(obj['messageId']) ?? resolvedEventId ?? createIdempotencyKey();
+      const text = typeof obj['text'] === 'string' ? obj['text'] : '';
+      const createdAt = optionalString(obj['createdAt']);
+      const usage = parseUsage(obj['usage']);
+      return {
+        type,
+        sessionId,
+        messageId,
+        role: normalizeMessageRole(obj['role']),
+        text,
+        ...(createdAt !== undefined ? { createdAt } : {}),
+        ...(runId !== undefined ? { runId } : {}),
+        ...(resolvedEventId !== undefined ? { eventId: resolvedEventId } : {}),
+        ...(usage !== undefined ? { usage } : {}),
+      };
+    }
+    case 'session.status_idle': {
+      const usage = parseUsage(obj['usage']);
+      return {
+        type,
+        sessionId,
+        ...(runId !== undefined ? { runId } : {}),
+        ...(resolvedEventId !== undefined ? { eventId: resolvedEventId } : {}),
+        ...(usage !== undefined ? { usage } : {}),
+      };
+    }
+    case 'session.error': {
+      const code = optionalString(obj['code']) ?? 'EXTERNAL_AGENT_STREAM_ERROR';
+      const message = typeof obj['message'] === 'string' ? obj['message'] : '';
+      const retryable = typeof obj['retryable'] === 'boolean' ? obj['retryable'] : undefined;
+      return {
+        type,
+        sessionId,
+        code,
+        message,
+        ...(retryable !== undefined ? { retryable } : {}),
+        ...(runId !== undefined ? { runId } : {}),
+        ...(resolvedEventId !== undefined ? { eventId: resolvedEventId } : {}),
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Parses an SSE ReadableStream emitted by POST /api/orgs/:orgId/coworkers/:key/threads/:threadId/messages.
+ */
+export async function* parseCoworkerSseStream(
+  body: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): AsyncIterable<CoworkerStreamEvent> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let eventName = '';
+  let eventId = '';
+  let dataLines: string[] = [];
+  let completed = false;
+  let abortedBySignal = false;
+  let cancelPromise: Promise<void> | null = null;
+
+  const onAbort = () => {
+    abortedBySignal = true;
+    cancelPromise ??= reader.cancel(signal?.reason).catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  const flushFrame = (): CoworkerStreamEvent | null => {
+    const currentEvent = eventName;
+    const currentId = eventId;
+    const lines = dataLines;
+    eventName = '';
+    eventId = '';
+    dataLines = [];
+    if (lines.length === 0) return null;
+    const rawData = lines.join('\n').trim();
+    if (rawData === '' || rawData === '[DONE]') return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      throw new ApiError('EXTERNAL_AGENT_STREAM_ERROR', 503, null);
+    }
+    return parseCoworkerStreamEvent(parsed, currentEvent || undefined, currentId || undefined);
+  };
+
+  const processLine = (rawLine: string): CoworkerStreamEvent | null => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (line === '') return flushFrame();
+    if (line.startsWith(':')) return null;
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') eventName = value;
+    else if (field === 'data') dataLines.push(value);
+    else if (field === 'id' && !value.includes('\0')) eventId = value;
+    return null;
+  };
+
+  try {
+    if (abortedBySignal) {
+      throw signal?.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+    while (true) {
+      const { value, done } = await reader.read();
+      if (abortedBySignal) {
+        throw signal?.reason ?? new DOMException('Aborted', 'AbortError');
+      }
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx = buffer.indexOf('\n');
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx);
+        buffer = buffer.slice(newlineIdx + 1);
+        const event = processLine(line);
+        if (event !== null) yield event;
+        newlineIdx = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer !== '') {
+      for (const line of buffer.split('\n')) {
+        const event = processLine(line);
+        if (event !== null) yield event;
+      }
+    }
+    const trailing = flushFrame();
+    if (trailing !== null) yield trailing;
+    completed = true;
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+    if (!completed) {
+      cancelPromise ??= reader.cancel().catch(() => {});
+      await cancelPromise;
+    }
+    reader.releaseLock();
+  }
+}
+
+async function authorizedFetch(
+  path: string,
+  opts: ClientRequestOptions,
+  init: RequestInit = {},
+): Promise<Response> {
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+  const baseHeaders = requestHeaders(await accessToken(), opts.orgSlug ?? null);
+  const initHeaders = init.headers as Record<string, string> | undefined;
+  const response = await fetchFn(apiUrl(path), {
+    ...init,
+    headers: { ...baseHeaders, ...initHeaders },
+    ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+  });
+  if (!response.ok) throw await apiErrorFromResponse(response);
+  return response;
+}
+
+export async function listCoworkers(opts: ClientRequestOptions): Promise<CoworkerListResponse> {
+  const response = await authorizedFetch(`/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers`, opts);
+  return (await response.json()) as CoworkerListResponse;
+}
+
+export async function listThreads(
+  opts: ClientRequestOptions & {
+    coworkerKey: ChatCoworkerKey;
+    includeArchived?: boolean | undefined;
+    limit?: number | undefined;
+  },
+): Promise<{ threads: CoworkerThreadView[] }> {
+  const params = new URLSearchParams();
+  if (opts.includeArchived) params.set('includeArchived', 'true');
+  if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  const basePath = `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads`;
+  const response = await authorizedFetch(qs ? `${basePath}?${qs}` : basePath, opts);
+  return (await response.json()) as { threads: CoworkerThreadView[] };
+}
+
+export async function createThread(
+  opts: ClientRequestOptions & {
+    coworkerKey: ChatCoworkerKey;
+    title?: string | null | undefined;
+  },
+): Promise<{ thread: CoworkerThreadView }> {
+  const body = opts.title !== undefined ? { title: opts.title } : {};
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads`,
+    opts,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  );
+  return (await response.json()) as { thread: CoworkerThreadView };
+}
+
+export async function* streamMessage(
+  opts: ClientRequestOptions & {
+    coworkerKey: ChatCoworkerKey;
+    threadId: string;
+    text: string;
+    idempotencyKey?: string | undefined;
+  },
+): AsyncIterable<CoworkerStreamEvent> {
+  const idempotencyKey = opts.idempotencyKey ?? createIdempotencyKey();
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads/${encodeURIComponent(opts.threadId)}/messages`,
+    opts,
+    {
+      method: 'POST',
+      headers: {
+        accept: 'text/event-stream',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ text: opts.text, idempotencyKey }),
+    },
+  );
+  if (!response.body) {
+    throw new ApiError('EXTERNAL_AGENT_STREAM_ERROR', 503, null);
+  }
+  yield* parseCoworkerSseStream(response.body, opts.signal);
+}
+
+export async function listEvents(
+  opts: ClientRequestOptions & {
+    coworkerKey: ChatCoworkerKey;
+    threadId: string;
+    cursor?: string | undefined;
+    limit?: number | undefined;
+  },
+): Promise<CoworkerEventsPage> {
+  const params = new URLSearchParams();
+  if (opts.cursor !== undefined) params.set('cursor', opts.cursor);
+  if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  const basePath = `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads/${encodeURIComponent(opts.threadId)}/events`;
+  const response = await authorizedFetch(qs ? `${basePath}?${qs}` : basePath, opts);
+  const raw = (await response.json()) as { events?: unknown[]; nextCursor?: string | null };
+  const events: CoworkerStreamEvent[] = [];
+  for (const item of raw.events ?? []) {
+    const parsed = parseCoworkerStreamEvent(item);
+    if (parsed) events.push(parsed);
+  }
+  return {
+    events,
+    nextCursor: typeof raw.nextCursor === 'string' ? raw.nextCursor : null,
+  };
+}
+
+export async function interruptRun(
+  opts: ClientRequestOptions & {
+    coworkerKey: ChatCoworkerKey;
+    threadId: string;
+    runId?: string | undefined;
+  },
+): Promise<CoworkerInterruptResult> {
+  const body = opts.runId !== undefined ? { runId: opts.runId } : {};
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads/${encodeURIComponent(opts.threadId)}/interrupt`,
+    opts,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  );
+  return (await response.json()) as CoworkerInterruptResult;
+}
+
+export function createInitialChatState(): CoworkerChatState {
+  return {
+    messages: [],
+    streamingText: '',
+    streamingMessageId: null,
+    running: false,
+    activeRunId: null,
+    streamError: null,
+  };
+}
+
+/**
+ * Pure reducer applying a single CoworkerStreamEvent to chat state.
+ * Preserves deterministic snapshot replacement and deduplicates replayed message IDs.
+ */
+export function applyStreamEventToChatState(
+  state: CoworkerChatState,
+  event: CoworkerStreamEvent,
+): CoworkerChatState {
+  switch (event.type) {
+    case 'session.status_running':
+      return {
+        ...state,
+        running: true,
+        activeRunId: event.runId ?? state.activeRunId,
+        streamError: null,
+      };
+    case 'agent.message_delta':
+      return {
+        ...state,
+        running: true,
+        activeRunId: event.runId ?? state.activeRunId,
+        streamingMessageId: event.messageId ?? state.streamingMessageId,
+        streamingText: `${state.streamingText}${event.delta}`,
+      };
+    case 'agent.message_snapshot':
+      return {
+        ...state,
+        running: true,
+        activeRunId: event.runId ?? state.activeRunId,
+        streamingMessageId: event.messageId ?? state.streamingMessageId,
+        streamingText: event.text,
+      };
+    case 'agent.message': {
+      const existingIndex = state.messages.findIndex((m) => m.id === event.messageId);
+      const nextMessage: CoworkerChatMessage = {
+        id: event.messageId,
+        role: event.role,
+        text: event.text,
+        ...(event.createdAt !== undefined ? { createdAt: event.createdAt } : {}),
+        ...(event.runId !== undefined ? { runId: event.runId } : {}),
+        tainted: event.role === 'coworker',
+      };
+      const messages =
+        existingIndex >= 0
+          ? state.messages.map((m, idx) => (idx === existingIndex ? nextMessage : m))
+          : [...state.messages, nextMessage];
+      const clearStreaming =
+        event.role !== 'user' &&
+        (state.streamingMessageId === null || state.streamingMessageId === event.messageId);
+      return {
+        ...state,
+        messages,
+        ...(clearStreaming ? { streamingText: '', streamingMessageId: null } : {}),
+      };
+    }
+    case 'session.status_idle': {
+      let messages = state.messages;
+      if (state.streamingText.length > 0) {
+        const fallbackId = state.streamingMessageId ?? event.eventId ?? event.runId ?? `stream-${messages.length + 1}`;
+        if (!messages.some((m) => m.id === fallbackId)) {
+          messages = [
+            ...messages,
+            {
+              id: fallbackId,
+              role: 'coworker',
+              text: state.streamingText,
+              ...(event.runId !== undefined ? { runId: event.runId } : {}),
+              tainted: true,
+            },
+          ];
+        }
+      }
+      return {
+        ...state,
+        messages,
+        streamingText: '',
+        streamingMessageId: null,
+        running: false,
+        activeRunId: null,
+      };
+    }
+    case 'session.error':
+      return {
+        ...state,
+        running: false,
+        activeRunId: null,
+        streamError: {
+          code: event.code,
+          message: event.message,
+          retryable: Boolean(event.retryable),
+        },
+      };
+  }
+}
+
+export function replayEventsToChatState(events: readonly CoworkerStreamEvent[]): CoworkerChatState {
+  let state = createInitialChatState();
+  for (const event of events) {
+    state = applyStreamEventToChatState(state, event);
+  }
+  return {
+    ...state,
+    running: false,
+    activeRunId: null,
+  };
+}
+
+/**
+ * Resolves the coworker switcher options: always includes `{gm}` first, plus enabled add-on coworkers
+ * (`{finance}`, `{sales}`, `{marketing}`) using org display names with `COWORKER_ROSTER` fallback.
+ */
+export function resolveAvailableCoworkers(
+  entitlements: readonly CoworkerEntitlementView[] | undefined,
+  names: Readonly<Record<ChatCoworkerKey, string>> = {
+    gm: COWORKER_ROSTER.gm,
+    finance: COWORKER_ROSTER.finance,
+    sales: COWORKER_ROSTER.sales,
+    marketing: COWORKER_ROSTER.marketing,
+  },
+): CoworkerOption[] {
+  const byKey = new Map<CoworkerKey, CoworkerEntitlementView>();
+  for (const item of entitlements ?? []) {
+    byKey.set(item.coworkerKey, item);
+  }
+  const options: CoworkerOption[] = [];
+  for (const key of CHAT_COWORKER_KEYS) {
+    const entitlement = byKey.get(key);
+    const hasProvisioned = Boolean(entitlement?.externalAgentId && entitlement?.externalGrantId);
+    const active = Boolean(entitlement && entitlement.status === 'active' && hasProvisioned);
+    if (key !== 'gm' && !active) continue;
+    options.push({
+      key,
+      name: names[key] || COWORKER_ROSTER[key],
+      status: entitlement ? entitlement.status : 'unprovisioned',
+      active,
+    });
+  }
+  return options;
+}
+
+/**
+ * Resolves the calm non-blocking status of coworker chat from permissions, AI meter, server config,
+ * active entitlement, and any surfaced kernel error code.
+ */
+export function resolveCoworkerChatStatus(input: {
+  canUseVy: boolean;
+  permissionsLoaded: boolean;
+  aiMeter: Pick<AiMeter, 'aiOn' | 'state'> | undefined;
+  relayEnabled: boolean | undefined;
+  selectedEntitlement: CoworkerEntitlementView | undefined;
+  errorCode?: string | null | undefined;
+}): CoworkerChatStatus {
+  if (input.permissionsLoaded && !input.canUseVy) return 'noPermission';
+  if (input.errorCode === 'VY_NOT_ALLOWED') return 'noPermission';
+  if (input.errorCode === 'KILL_SWITCH_ON') return 'killSwitch';
+  if (input.errorCode === 'AI_BUDGET_EXHAUSTED') return 'budgetStop';
+  if (input.errorCode === 'OAUTH_IDENTITY_REQUIRED') return 'oauthRequired';
+  if (input.errorCode === 'EXTERNAL_AGENT_NOT_CONFIGURED' || input.relayEnabled === false) return 'unconfigured';
+  if (input.aiMeter && !input.aiMeter.aiOn) return 'aiOff';
+  if (input.aiMeter?.state === 'stop') return 'budgetStop';
+  if (
+    input.relayEnabled === true &&
+    (input.selectedEntitlement === undefined ||
+      input.selectedEntitlement.status !== 'active' ||
+      !input.selectedEntitlement.externalAgentId ||
+      !input.selectedEntitlement.externalGrantId)
+  ) {
+    return 'coworkerInactive';
+  }
+  if (input.errorCode === 'COWORKER_NOT_ACTIVE') return 'coworkerInactive';
+  return 'ready';
+}
