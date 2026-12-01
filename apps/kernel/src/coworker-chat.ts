@@ -21,7 +21,7 @@ import {
   type ExternalAgentStreamEvent,
   withAiScope,
 } from '@ludy/agent';
-import { zId } from '@ludy/kernel-contract';
+import { plainLine, zId } from '@ludy/kernel-contract';
 import {
   COWORKER_EXTERNAL_ID_MAX_LEN,
   sanitizeCoworkerThreadTitle,
@@ -210,13 +210,13 @@ function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSe
   }
   if (error instanceof ExternalAgentHttpError) {
     if (error.status === 401 || error.status === 403) {
-      return { domainError: new DomainError('EXTERNAL_AGENT_AUTH_FAILED', 502, 'Không thể xác thực với cổng đồng nghiệp AI') };
+      return { domainError: new DomainError('EXTERNAL_AGENT_AUTH_FAILED', 503, 'Không thể xác thực với cổng đồng nghiệp AI') };
     }
     if (error.status === 404) {
       return { domainError: new DomainError('EXTERNAL_AGENT_NOT_FOUND', 404, 'Không tìm thấy phiên hoặc tác tử AI bên ngoài') };
     }
     if (error.status === 408 || error.status === 504) {
-      return { domainError: new DomainError('EXTERNAL_AGENT_TIMEOUT', 504, 'Cổng đồng nghiệp AI phản hồi quá thời gian') };
+      return { domainError: new DomainError('EXTERNAL_AGENT_TIMEOUT', 503, 'Cổng đồng nghiệp AI phản hồi quá thời gian') };
     }
     if (error.status === 429) {
       const retryAfterSeconds =
@@ -231,10 +231,10 @@ function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSe
     if (error.status >= 400 && error.status < 500) {
       return { domainError: new DomainError('EXTERNAL_AGENT_REJECTED', 422, 'Yêu cầu trò chuyện bị cổng đồng nghiệp AI từ chối') };
     }
-    return { domainError: new DomainError('EXTERNAL_AGENT_UNAVAILABLE', 502, 'Cổng đồng nghiệp AI tạm thời không phản hồi') };
+    return { domainError: new DomainError('EXTERNAL_AGENT_UNAVAILABLE', 503, 'Cổng đồng nghiệp AI tạm thời không phản hồi') };
   }
   if (error instanceof ExternalAgentStreamError) {
-    return { domainError: new DomainError('EXTERNAL_AGENT_STREAM_ERROR', 502, 'Luồng phản hồi từ đồng nghiệp AI bị gián đoạn') };
+    return { domainError: new DomainError('EXTERNAL_AGENT_STREAM_ERROR', 503, 'Luồng phản hồi từ đồng nghiệp AI bị gián đoạn') };
   }
   return { domainError: error };
 }
@@ -516,7 +516,7 @@ export function mountCoworkerChatRoutes(
         if (c.req.raw.signal.aborted) {
           releaseSlot();
           turnAbort.abort(c.req.raw.signal.reason);
-          throw new DomainError('CLIENT_ABORTED', 499, 'Kết nối đã bị đóng');
+          return c.body(null, 400);
         }
         c.req.raw.signal.addEventListener('abort', onClientAbort, { once: true });
 

@@ -4,10 +4,16 @@
 // ID/code-only audit payloads (never message text or client-supplied subjects).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { COWORKER_KEYS, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
+import { COWORKER_KEYS, columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { kernelManifest } from './manifest.ts';
+
+const COWORKER_TABLES = {
+  ludy_kernel: {
+    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by']),
+    member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
+  },
+} as const;
 
 export const COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
 export type CoworkerEntitlementStatus = (typeof COWORKER_ENTITLEMENT_STATUSES)[number];
@@ -242,7 +248,7 @@ export const coworkerEntitlementSet = defineCommand({
   sideEffect: 'internal',
   access: ADMIN_ROLES,
   writes: [
-    tableWrite(kernelManifest.tables, 'ludy_kernel', 'org_coworker_entitlement', [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'org_coworker_entitlement', [
       'org_id',
       'coworker_key',
       'status',
@@ -357,7 +363,7 @@ export const coworkerThreadCreate = defineCommand({
   sideEffect: 'internal',
   access: ALL_ROLES,
   writes: [
-    tableWrite(kernelManifest.tables, 'ludy_kernel', 'member_coworker_thread', [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_thread', [
       'org_id',
       'member_user_id',
       'coworker_key',
@@ -411,7 +417,7 @@ export const coworkerThreadUpdate = defineCommand({
   sideEffect: 'internal',
   access: ALL_ROLES,
   writes: [
-    tableWrite(kernelManifest.tables, 'ludy_kernel', 'member_coworker_thread', [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_thread', [
       'title',
       'archived_at',
       'updated_at',
@@ -453,7 +459,7 @@ export const coworkerThreadArchive = defineCommand({
   sideEffect: 'internal',
   access: ALL_ROLES,
   writes: [
-    tableWrite(kernelManifest.tables, 'ludy_kernel', 'member_coworker_thread', [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_thread', [
       'archived_at',
       'updated_at',
     ]),
