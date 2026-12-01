@@ -296,21 +296,45 @@ async function youtubeOrgQuota(ctx: Pick<QueryContext, 'trx' | 'orgId'>, now: Da
   );
 }
 
-// Counts units already reserved by queued or in-flight YouTube replies and pending hides across the org (#3149),
-// so concurrent send requests cannot queue past the per-org daily cap before the worker records them.
-async function youtubeOrgInFlightUnits(ctx: Pick<QueryContext, 'trx' | 'orgId'>, excludeMessageId?: string): Promise<number> {
-  const { rows } = await sql<{ units: string }>`
-    SELECT coalesce(sum(
-      (CASE WHEN m.send_state IN ('queued', 'sending') THEN ${YOUTUBE_REPLY_UNITS} ELSE 0 END)
-      + (CASE WHEN m.hide_request IS NOT NULL THEN ${YOUTUBE_MODERATE_UNITS} ELSE 0 END)
-    ), 0)::text AS units
-    FROM ludy_kernel.conversation_message m
-    JOIN ludy_kernel.channel_connection c ON c.org_id = m.org_id AND c.id = m.channel_connection_id
-    WHERE m.org_id = ${ctx.orgId}::uuid
-      AND c.provider = 'youtube'
-      AND (m.send_state IN ('queued', 'sending') OR m.hide_request IS NOT NULL)
-      AND (${excludeMessageId ?? null}::uuid IS NULL OR m.id <> ${excludeMessageId ?? null}::uuid)`.execute(ctx.trx);
-  return Number(rows[0]?.units ?? 0);
+// Reads all YouTube connections of the org (active and revoked, so disconnecting and reconnecting cannot bypass the daily cap)
+// together with units reserved by queued or in-flight YouTube replies and pending hides in a single SQL statement (#3149).
+// Using one MVCC snapshot prevents a READ COMMITTED split-snapshot race if reply_record/hide_record commits between reads.
+async function youtubeOrgQuotaWithInFlight(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  now: Date,
+  excludeMessageId?: string,
+): Promise<{ org: YoutubeOrgQuotaState; inFlightUnits: number }> {
+  const { rows } = await sql<{
+    quota_reset_at: Date | null;
+    quota_poll_units: number;
+    quota_reply_units: number;
+    quota_blocked_until: Date | null;
+    in_flight_units: string;
+  }>`
+    WITH yt_channels AS (
+      SELECT id, quota_reset_at, quota_poll_units, quota_reply_units, quota_blocked_until
+      FROM ludy_kernel.channel_connection
+      WHERE org_id = ${ctx.orgId}::uuid AND provider = 'youtube'
+    ),
+    in_flight AS (
+      SELECT coalesce(sum(
+        (CASE WHEN m.send_state IN ('queued', 'sending') THEN ${YOUTUBE_REPLY_UNITS} ELSE 0 END)
+        + (CASE WHEN m.hide_request IS NOT NULL THEN ${YOUTUBE_MODERATE_UNITS} ELSE 0 END)
+      ), 0)::text AS units
+      FROM ludy_kernel.conversation_message m
+      JOIN yt_channels c ON c.id = m.channel_connection_id
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND (m.send_state IN ('queued', 'sending') OR m.hide_request IS NOT NULL)
+        AND (${excludeMessageId ?? null}::uuid IS NULL OR m.id <> ${excludeMessageId ?? null}::uuid)
+    )
+    SELECT c.quota_reset_at, c.quota_poll_units, c.quota_reply_units, c.quota_blocked_until, f.units AS in_flight_units
+    FROM yt_channels c
+    CROSS JOIN in_flight f`.execute(ctx.trx);
+  const org = youtubeOrgQuotaNow(
+    rows.map((r) => ({ resetAt: r.quota_reset_at, pollUnits: r.quota_poll_units, replyUnits: r.quota_reply_units, blockedUntil: r.quota_blocked_until })),
+    now,
+  );
+  return { org, inFlightUnits: Number(rows[0]?.in_flight_units ?? 0) };
 }
 
 // Lock hierarchy Level 0 (acquired before any channel_connection, conversation, or conversation_message FOR UPDATE lock)
@@ -351,9 +375,8 @@ async function refuseWhileYoutubeQuotaSpent(
   orgBudget: number = YOUTUBE_ORG_DAILY_BUDGET_UNITS,
   excludeMessageId?: string,
 ): Promise<void> {
-  const org = await youtubeOrgQuota(ctx, now);
+  const { org, inFlightUnits: inFlight } = await youtubeOrgQuotaWithInFlight(ctx, now, excludeMessageId);
   const cost = act === 'hide' ? YOUTUBE_MODERATE_UNITS : YOUTUBE_REPLY_UNITS;
-  const inFlight = await youtubeOrgInFlightUnits(ctx, excludeMessageId);
   const check = youtubeOrgBudgetAllowed(org, now, cost, orgBudget, inFlight);
   if (check.allowed) return;
   if (check.reason === 'blocked') {
@@ -3774,10 +3797,17 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
         if (!quota?.comments_enabled || !quota.scopes.includes(YOUTUBE_COMMENT_SCOPE)) return held(new Date(ctx.now.getTime() + HOUR_MS));
         const allowed = youtubePollAllowed({ resetAt: quota.quota_reset_at, pollUnits: quota.quota_poll_units, replyUnits: quota.quota_reply_units, blockedUntil: quota.quota_blocked_until }, ctx.now, YOUTUBE_POLL_MAX_UNITS);
         if (!allowed.allowed) return held(allowed.until);
-        const orgQuota = await youtubeOrgQuota(ctx, ctx.now);
-        const inFlight = await youtubeOrgInFlightUnits(ctx);
+        const { org: orgQuota, inFlightUnits: inFlight } = await youtubeOrgQuotaWithInFlight(ctx, ctx.now);
         const orgAllowed = youtubeOrgBudgetAllowed(orgQuota, ctx.now, YOUTUBE_POLL_MAX_UNITS, orgBudget, inFlight);
-        if (!orgAllowed.allowed) return held(orgAllowed.until);
+        if (!orgAllowed.allowed) {
+          // If only queued/in-flight sends pushed the org over its cap (committed usage alone still fits),
+          // back off for a short retry interval rather than holding until Pacific midnight in case a queued send fails.
+          if (orgAllowed.reason === 'org_budget' && inFlight > 0 && orgQuota.totalUnits + YOUTUBE_POLL_MAX_UNITS <= orgBudget) {
+            const retryAt = new Date(ctx.now.getTime() + YOUTUBE_POLL_RETRY_MINUTES * 60_000);
+            return held(retryAt.getTime() < orgAllowed.until.getTime() ? retryAt : orgAllowed.until);
+          }
+          return held(orgAllowed.until);
+        }
       }
       // Back to the last read, or to the connection's start, and never further than the window.
       const floor = new Date(ctx.now.getTime() - HISTORY_WINDOW_DAYS * 24 * HOUR_MS);

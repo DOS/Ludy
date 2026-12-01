@@ -29,6 +29,7 @@ export function YoutubeCommentsPanel({ connectionId, isAdmin, onReconnect }: { c
   const overOrgPollBudget = s.orgUnitsUsed + YOUTUBE_POLL_MAX_UNITS > s.orgBudget;
   const overOrgReplyBudget = s.orgUnitsUsed + YOUTUBE_REPLY_UNITS > s.orgBudget;
   const overBudget = s.pollUnitsUsed + YOUTUBE_POLL_MAX_UNITS > s.pollBudget;
+  const allPausedByBudget = overOrgPollBudget || (overOrgReplyBudget && overBudget);
   return (
     <section className="mt-2 space-y-1 text-xs" aria-label={t('youtubeComments.label')} data-testid="youtube-comments">
       <label className="flex items-center gap-2 text-sm">
@@ -48,16 +49,12 @@ export function YoutubeCommentsPanel({ connectionId, isAdmin, onReconnect }: { c
           <p data-testid="youtube-org-quota">{t('youtubeComments.orgUnits', { used: f.number(s.orgUnitsUsed), budget: f.number(s.orgBudget) })}</p>
           {blocked && s.blockedUntil ? (
             <p className="text-destructive" role="status" data-testid="youtube-quota-blocked">{t('youtubeComments.blocked', { when: f.dateTime(s.blockedUntil) })}</p>
-          ) : overOrgPollBudget ? (
+          ) : allPausedByBudget ? (
             <p className="text-destructive" role="status" data-testid="youtube-quota-org-budget">{t('youtubeComments.overOrgBudget', { when: f.dateTime(s.resetAt) })}</p>
           ) : overOrgReplyBudget ? (
             <>
               <p className="text-destructive" role="status" data-testid="youtube-quota-org-replies">{t('youtubeComments.overOrgReplies', { when: f.dateTime(s.resetAt) })}</p>
-              {overBudget ? (
-                <p role="status" data-testid="youtube-quota-budget">{t('youtubeComments.overBudget', { when: f.dateTime(s.resetAt) })}</p>
-              ) : s.nextPollAt ? (
-                <p>{t('youtubeComments.next', { when: f.dateTime(s.nextPollAt) })}</p>
-              ) : null}
+              {s.nextPollAt ? <p>{t('youtubeComments.next', { when: f.dateTime(s.nextPollAt) })}</p> : null}
             </>
           ) : overBudget ? (
             <p role="status" data-testid="youtube-quota-budget">{t('youtubeComments.overBudget', { when: f.dateTime(s.resetAt) })}</p>

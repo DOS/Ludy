@@ -117,6 +117,9 @@ describe('YoutubeCommentsPanel (#3134)', () => {
     const allHeld = render([status({ orgUnitsUsed: YOUTUBE_ORG_DAILY_BUDGET_UNITS - 4 })]);
     expect(allHeld).toContain('data-testid="youtube-quota-org-budget"');
     expect(allHeld).not.toContain('Next reading:');
+    const bothHeld = render([status({ pollUnitsUsed: YOUTUBE_POLL_BUDGET_UNITS - 3, orgUnitsUsed: YOUTUBE_ORG_DAILY_BUDGET_UNITS - 20 })]);
+    expect(bothHeld).toContain('data-testid="youtube-quota-org-budget"');
+    expect(bothHeld).not.toContain('replies still go out');
   });
 
   it('says why reading stopped: Google’s quota is spent (replies stop too), or this channel’s own budget is used up (replies still go)', () => {

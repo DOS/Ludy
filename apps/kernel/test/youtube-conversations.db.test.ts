@@ -491,11 +491,14 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     // After Pacific midnight reset, orgUnitsUsed drops to 0 and polling + replying resume.
     const resetMs = Date.parse(heldA.resetAt);
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date(resetMs + 1000));
-    expect(await statusOf(chA)).toMatchObject({ pollUnitsUsed: 0, replyUnitsUsed: 0, orgUnitsUsed: 0, orgBudget });
-    expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('complete');
-    expect(pollCalls).toBe(3);
-    vi.useRealTimers();
+    try {
+      vi.setSystemTime(new Date(resetMs + 1000));
+      expect(await statusOf(chA)).toMatchObject({ pollUnitsUsed: 0, replyUnitsUsed: 0, orgUnitsUsed: 0, orgBudget });
+      expect(await runConversationSync(deps, { action: 'history', orgId, connectionId: chA })).toBe('complete');
+      expect(pollCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sets quota_blocked_until when a reply is refused for Google quota, failing already-queued replies fast and holding all org channels (#3149)', async () => {
