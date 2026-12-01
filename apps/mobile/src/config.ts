@@ -7,9 +7,13 @@
 // The one address the identity provider sends the browser back to, registered on the deployment's OAuth App (the runbook, step
 // "register the redirect URI"). A private-use URI scheme named after the product's domain reversed (RFC 8252 section 7.1,
 // ludy.vn). It is compared as one exact string: no prefix, no case folding, no other scheme or host.
+export const APP_VERSION = '0.1.0';
 export const APP_SCHEME = 'vn.ludy.app';
 export const REDIRECT_URI = `${APP_SCHEME}://oauth-login/callback`;
 export const OAUTH_SCOPE = 'openid email profile';
+export const LUDY_LEGAL_ORIGIN = 'https://ludy.vn';
+export const PRIVACY_POLICY_URL = `${LUDY_LEGAL_ORIGIN}/privacy`;
+export const TERMS_OF_SERVICE_URL = `${LUDY_LEGAL_ORIGIN}/terms`;
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 

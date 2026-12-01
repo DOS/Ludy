@@ -16,6 +16,8 @@ import {
 import { isMfaRequired } from '@ludy/client';
 import type { MessageKey } from '../i18n.ts';
 import { SERVER_POLICY, clientFor, conversationsCache, locale, session, t } from '../runtime.ts';
+import { AccountPrivacyScreen } from '../screens/account/AccountPrivacyScreen.tsx';
+import { roleLabelKey } from '../screens/account/model.ts';
 import { ApprovalsQueueScreen } from '../screens/approvals/ApprovalsQueueScreen.tsx';
 import { isLikelyNetworkError } from '../screens/approvals/model.ts';
 import { CaptureReceiptScreen } from '../screens/capture/CaptureReceiptScreen.tsx';
@@ -149,6 +151,7 @@ export function HomeScreen(props: {
     props.initialConversationId ? 'conversations' : (props.initialTab ?? 'approvals'),
   );
   const [capturePendingCount, setCapturePendingCount] = useState(0);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(
     props.initialConversationId ?? null,
   );
@@ -162,6 +165,7 @@ export function HomeScreen(props: {
 
   useEffect(() => {
     if (props.initialConversationId) {
+      setAccountOpen(false);
       setActiveTab('conversations');
       setPendingConversationId(props.initialConversationId);
     }
@@ -329,6 +333,8 @@ export function HomeScreen(props: {
           }
         : null);
 
+  const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0;
+
   if (activeWorkspace) {
     const badgeCount = countsQuery.isError ? 0 : (countsQuery.data?.unread ?? 0);
     const conversationsA11y =
@@ -340,11 +346,9 @@ export function HomeScreen(props: {
         ? t('tabs.capturePendingA11y', { count: String(capturePendingCount) })
         : t('capture.title');
 
-    const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0;
-
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: palette.background, paddingTop: androidTopInset }}>
-        {isReadOnly ? (
+        {isReadOnly && !accountOpen ? (
           <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
             <Banner tone="warn">
               <Body tone="warning">{t('lock.offlineReadOnlyHint')}</Body>
@@ -357,9 +361,49 @@ export function HomeScreen(props: {
             </Banner>
           </View>
         ) : null}
+        {!accountOpen ? (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              paddingHorizontal: 16,
+              paddingTop: 8,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '600', color: palette.muted }}>
+                {`${activeWorkspace.orgName} (${t(roleLabelKey(activeWorkspace.role))})`}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('account.openButtonA11y')}
+              accessibilityState={{ expanded: accountOpen }}
+              onPress={() => setAccountOpen(true)}
+              style={{
+                minHeight: 48,
+                minWidth: 48,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.surface,
+                paddingHorizontal: 12,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '600', color: palette.text }}>
+                {t('account.openButton')}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         <View
           accessibilityRole="tablist"
           style={{
+            display: accountOpen ? 'none' : 'flex',
             flexDirection: 'row',
             gap: 8,
             paddingTop: 8,
@@ -538,7 +582,25 @@ export function HomeScreen(props: {
           </Pressable>
         </View>
 
-        <View style={{ flex: 1, display: activeTab === 'approvals' ? 'flex' : 'none' }}>
+        {accountOpen ? (
+          <View style={{ flex: 1 }}>
+            <AccountPrivacyScreen
+              canSwitchOrg={activeWorkspace.canSwitchOrg}
+              isReadOnly={isReadOnly}
+              onBack={() => setAccountOpen(false)}
+              onSwitchOrg={activeWorkspace.onSwitchOrg}
+              orgName={activeWorkspace.orgName}
+              orgSlug={activeWorkspace.orgSlug}
+              pendingCaptureCount={capturePendingCount}
+              role={activeWorkspace.role}
+              serverUrl={serverUrl}
+              userDisplayName={me.data?.displayName ?? null}
+              userEmail={me.data?.email ?? null}
+              userId={activeWorkspace.userId}
+            />
+          </View>
+        ) : null}
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'approvals' ? 'flex' : 'none' }}>
           <ApprovalsQueueScreen
             key={`approvals:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
@@ -552,12 +614,12 @@ export function HomeScreen(props: {
             userId={activeWorkspace.userId}
           />
         </View>
-        <View style={{ flex: 1, display: activeTab === 'conversations' ? 'flex' : 'none' }}>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'conversations' ? 'flex' : 'none' }}>
           <ConversationsInboxScreen
             key={`conversations:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
             initialConversationId={pendingConversationId}
-            isActiveTab={activeTab === 'conversations'}
+            isActiveTab={!accountOpen && activeTab === 'conversations'}
             isReadOnly={isReadOnly}
             locale={locale}
             onInitialConversationConsumed={() => setPendingConversationId(null)}
@@ -569,11 +631,11 @@ export function HomeScreen(props: {
             userId={activeWorkspace.userId}
           />
         </View>
-        <View style={{ flex: 1, display: activeTab === 'capture' ? 'flex' : 'none' }}>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'capture' ? 'flex' : 'none' }}>
           <CaptureReceiptScreen
             key={`capture:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
-            isActiveTab={activeTab === 'capture'}
+            isActiveTab={!accountOpen && activeTab === 'capture'}
             isReadOnly={isReadOnly}
             locale={locale}
             onOpenApprovals={() => setActiveTab('approvals')}
@@ -587,11 +649,11 @@ export function HomeScreen(props: {
             userId={activeWorkspace.userId}
           />
         </View>
-        <View style={{ flex: 1, display: activeTab === 'contacts' ? 'flex' : 'none' }}>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'contacts' ? 'flex' : 'none' }}>
           <ContactsLookupScreen
             key={`contacts:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
-            isActiveTab={activeTab === 'contacts'}
+            isActiveTab={!accountOpen && activeTab === 'contacts'}
             isReadOnly={isReadOnly}
             locale={locale}
             onOpenConversation={(conversationId) => {
@@ -606,6 +668,25 @@ export function HomeScreen(props: {
             userId={activeWorkspace.userId}
           />
         </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (accountOpen) {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: palette.background, paddingTop: androidTopInset }}>
+        <AccountPrivacyScreen
+          isReadOnly={isReadOnly}
+          onBack={() => setAccountOpen(false)}
+          orgName={org?.name ?? null}
+          orgSlug={org?.slug ?? orgSlug}
+          pendingCaptureCount={capturePendingCount}
+          role={org?.role ?? null}
+          serverUrl={serverUrl}
+          userDisplayName={me.data?.displayName ?? null}
+          userEmail={me.data?.email ?? null}
+          userId={me.data?.userId ?? session.boundUserId()}
+        />
       </SafeAreaView>
     );
   }
@@ -655,6 +736,11 @@ export function HomeScreen(props: {
           ) : null}
         </>
       )}
+      <LinkButton
+        label={t('account.openButton')}
+        accessibilityLabel={t('account.openButtonA11y')}
+        onPress={() => setAccountOpen(true)}
+      />
       <LinkButton label={t('home.signOut')} onPress={() => void session.signOut()} />
       <Body tone="muted">{t('home.signOutHint')}</Body>
     </Screen>
