@@ -4287,6 +4287,7 @@ export const en = {
     waitingVatRate: 'Waiting for the VAT rate of {months}.',
     setVatRate: 'Enter the VAT rate',
     askVatRate: 'Ask an owner or admin to enter it.',
+    spansBooksSwitch: 'Delivery months span an accounting regime or chart-of-accounts version switch: split the settlement across the switch date before posting.',
     net: 'Net sales',
     received: 'Money received',
     invoice: 'Fee invoice',

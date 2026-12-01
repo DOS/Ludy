@@ -61,13 +61,12 @@ export function separateReturnForRegime(regime: string, maps: Readonly<Record<st
   return map ? map.salesReturn.code !== map.revenue.code : false;
 }
 
-// Reads the entity's accounting regime on `date` from a per-request cache of `legal_entity_books` rows so multi-settlement and gate reads query each entity at most once.
-export async function readRegimeCached(
+// Reads the entity's `legal_entity_books` rows from a per-request cache so multi-settlement and gate reads query each entity at most once.
+export async function readBooksRowsCached(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   entityId: string,
-  date: string,
   booksCache: Map<string, Promise<BooksRow[]>>,
-): Promise<string> {
+): Promise<BooksRow[]> {
   const cacheKey = `${ctx.orgId}:${entityId}`;
   let rows = booksCache.get(cacheKey);
   if (!rows) {
@@ -77,7 +76,17 @@ export async function readRegimeCached(
     });
     booksCache.set(cacheKey, rows);
   }
-  return booksFromRows(await rows, date.slice(0, 10)).regime;
+  return rows;
+}
+
+// Reads the entity's accounting regime on `date` from a per-request cache of `legal_entity_books` rows so multi-settlement and gate reads query each entity at most once.
+export async function readRegimeCached(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entityId: string,
+  date: string,
+  booksCache: Map<string, Promise<BooksRow[]>>,
+): Promise<string> {
+  return booksFromRows(await readBooksRowsCached(ctx, entityId, booksCache), date.slice(0, 10)).regime;
 }
 
 // Whether the entity's chart on `date` books a refund on its own account (TT99: 521), sharing a request-scoped `booksCache`.
