@@ -398,4 +398,48 @@ suite('the notice of an error in the non-core content of an issued sales e-invoi
     expect(auditBlob).not.toContain('ketoan@muathu.example');
     expect(auditBlob).not.toContain('Công ty Mua Thử');
   });
+
+  it('still settles an already-queued buyer notice email via finance.einvoice.notice_mail_settle when Finance is switched off, while refusing new sends (#5257)', async () => {
+    const o = await org();
+    const original = await issued(o, sandbox(), 'business', 'ketoan@muathu.example');
+    const notice = await open(o, original.draftId, 'buyer_address', '99 Nguyễn Huệ, Q1');
+    const send = await execute<SendOut>(o, 'finance.einvoice.notice_send', { noticeId: notice.id, approved: true, expectedHash: notice.reviewHash });
+    expect(send.mailStatus).toBe('queued');
+
+    // Switch Finance off for the org after the buyer notice email was queued.
+    await admin(async (c) => {
+      await c.query('SET session_replication_role = replica');
+      await c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance']::text[] WHERE org_id = $1", [o.orgId]);
+      await c.query('SET session_replication_role = DEFAULT');
+    });
+
+    // Direct notice_send and read queries are refused with MODULE_OFF while Finance is off.
+    expect(await refusal(execute(o, 'finance.einvoice.notice_send', { noticeId: notice.id, approved: true, expectedHash: notice.reviewHash }))).toBe('MODULE_OFF');
+    expect(await refusal(rt.query('finance.einvoice.notice_list', { draftId: original.draftId }, { actor: asUser(o.owner), orgId: o.orgId }))).toBe('MODULE_OFF');
+
+    // Delivering the queued mail still runs finance.einvoice.notice_mail_settle (runsWhenOff) and settles the notice.
+    const okMailer = mockMailer([{ status: 'accepted', providerMessageId: 'em_notice_off_ok' }]);
+    expect(await runNoticeMail(o.orgId, send.mailId, okMailer.mailer)).toEqual({ action: 'recorded', outcome: 'sent', code: null });
+
+    const [noticeRow] = await rows<{ buyer_notice_state: string; buyer_notified_at: Date | null; buyer_notice_mail_id: string | null }>(
+      'SELECT buyer_notice_state, buyer_notified_at, buyer_notice_mail_id FROM ludy_finance.einvoice_notice WHERE org_id = $1 AND id = $2',
+      [o.orgId, notice.id],
+    );
+    expect(noticeRow).toMatchObject({
+      buyer_notice_state: 'sent',
+      buyer_notice_mail_id: send.mailId,
+    });
+    expect(noticeRow?.buyer_notified_at).not.toBeNull();
+
+    const settleAudit = await rows<{ command: string; outcome: string; detail: { mailId?: string; noticeId?: string } }>(
+      "SELECT command, outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.einvoice.notice_mail_settle'",
+      [o.orgId],
+    );
+    expect(settleAudit).toHaveLength(1);
+    expect(settleAudit[0]).toMatchObject({
+      command: 'finance.einvoice.notice_mail_settle',
+      outcome: 'ok',
+      detail: { noticeId: notice.id, mailId: send.mailId },
+    });
+  });
 });
