@@ -708,5 +708,33 @@ describe('checkPortalList for a sales list', () => {
     expect(
       checkPortalList(list([row({ sellerTaxCode: SUB })]), { entityId: 'sub', own: { tenant: null, entities: [{ id: 'sub', taxCode: SUB }] } }, 'sale'),
     ).toMatchObject({ ok: true, rows: [expect.objectContaining({ sellerTaxCode: SUB })] });
+
+    // 6. Pre-parsed OwnTaxCodes normalizes unformatted/whitespace entity and preamble codes identically.
+    const unformattedOwn: OwnTaxCodes = {
+      tenant: ` ${HEAD} `,
+      entities: [
+        { id: 'head', taxCode: ` ${HEAD} ` },
+        { id: 'branch', taxCode: `${HEAD}001` },
+      ],
+    };
+    const normalizedHeadPurchases = checkPortalList(
+      list([
+        purchaseRow({ rowNo: 4, buyerTaxCode: ` ${HEAD} ` }),
+        purchaseRow({ rowNo: 5, buyerTaxCode: `${HEAD}002` }),
+        purchaseRow({ rowNo: 6, sellerTaxCode: `${HEAD}001`, buyerTaxCode: HEAD }),
+        purchaseRow({ rowNo: 7, sellerTaxCode: `${HEAD}001`, buyerTaxCode: null }),
+        purchaseRow({ rowNo: 8, sellerTaxCode: SELLER, buyerTaxCode: `${HEAD}001` }),
+      ]),
+      { entityId: 'head', own: unformattedOwn },
+      'purchase',
+    );
+    expect(normalizedHeadPurchases).toMatchObject({ ok: true, ownSales: 0, otherBuyers: 2 });
+    expect(normalizedHeadPurchases.ok && normalizedHeadPurchases.rows.map((r) => r.rowNo)).toEqual([4, 5, 6]);
+    expect(
+      checkPortalList(list([purchaseRow({ buyerTaxCode: BRANCH })], { buyerTaxCode: `${HEAD}001` }), { entityId: 'head', own: unformattedOwn }, 'purchase'),
+    ).toEqual({
+      ok: false,
+      error: expect.stringContaining(`mã số thuế ${BRANCH}, không phải của công ty này (${HEAD})`),
+    });
   });
 });

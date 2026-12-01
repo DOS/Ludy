@@ -24,7 +24,8 @@ export function buildConnectUrl(
 }
 
 // What the member sees in the "thiết bị đã kết nối" list: at most 80 characters, no control characters.
-export function deviceNameFor(hostname: string): string {
+export function deviceNameFor(hostname: string, platform: NodeJS.Platform = 'win32'): string {
+  const osLabel = platform === 'darwin' ? 'macOS' : 'Windows';
   const clean = hostname.replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 40);
-  return `Ludy Desktop, Windows${clean ? `, ${clean}` : ''}`;
+  return `Ludy Desktop, ${osLabel}${clean ? `, ${clean}` : ''}`;
 }

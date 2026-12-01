@@ -9,6 +9,7 @@ describe('kernel push kinds and events', () => {
     const summary = PUSH_KINDS.get(SUMMARY_READY_KIND);
     expect(summary).toBeDefined();
     expect(summary?.event).toBe(SUMMARY_READY_EVENT);
+    expect(summary?.meetingSubject).toBe(true);
     expect(summary?.line).toBe('Bản nháp biên bản đã sẵn sàng để bạn xem');
     expect(summary?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe(
       '/o/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b',
@@ -20,6 +21,7 @@ describe('kernel push kinds and events', () => {
     const alert = PUSH_KINDS.get(TRACKER_ALERT_KIND);
     expect(alert).toBeDefined();
     expect(alert?.event).toBe(TRACKER_ALERT_EVENT);
+    expect(alert?.meetingSubject).toBe(true);
     expect(alert?.line).toBe('Từ khóa bạn theo dõi có trong biên bản một cuộc họp mới');
     expect(alert?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe('/o/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b');
     expect(alert?.path('acme', { type: null, id: null })).toBe('/o/acme/meetings');

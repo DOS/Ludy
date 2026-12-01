@@ -27,5 +27,5 @@ export async function publicPageAllowed(runtime: Runtime, spec: PublicPageSpec, 
     return rows[0]?.org_id ?? null;
   });
   if (!orgId) return false;
-  return runtime.appOn(orgId, spec.module, { fresh: true });
+  return runtime.appEntitled(orgId, spec.module);
 }

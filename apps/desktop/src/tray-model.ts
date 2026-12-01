@@ -22,6 +22,16 @@ export interface CaptureTrayState {
   warning: string | null;
 }
 
+export interface DesktopTrayState {
+  notificationsAvailable: boolean;
+  notificationsEnabled: boolean;
+  quickAddAvailable: boolean;
+  quickAddEnabled: boolean;
+  quickAddAccelerator: string;
+  reconnectNeeded: boolean;
+  shortcutError: string | null;
+}
+
 export interface ShellModel {
   auth: AuthState;
   update: UpdateState;
@@ -32,10 +42,23 @@ export interface ShellModel {
   // The last thing worth telling the member, such as a refused sign-in; cleared by the next action.
   notice: string | null;
   capture?: CaptureTrayState;
+  desktop?: DesktopTrayState;
 }
 
 export type TrayIcon = 'signed-out' | 'signed-in' | 'recording' | 'update' | 'error';
-export type TrayItemId = 'open' | 'sign-in' | 'cancel-sign-in' | 'sign-out' | 'record' | 'stop-record' | 'reconnect-capture' | 'restart' | 'quit';
+export type TrayItemId =
+  | 'open'
+  | 'sign-in'
+  | 'cancel-sign-in'
+  | 'sign-out'
+  | 'record'
+  | 'stop-record'
+  | 'reconnect-capture'
+  | 'quick-add'
+  | 'settings'
+  | 'reconnect-d3'
+  | 'restart'
+  | 'quit';
 
 export type TrayItem = { kind: 'status'; label: string } | { kind: 'action'; id: TrayItemId; label: string; enabled: boolean } | { kind: 'separator' };
 
@@ -94,20 +117,25 @@ export function describeTray(model: ShellModel): TraySpec {
   const signedIn = model.auth.kind === 'signed-in';
   const signingIn = model.auth.kind === 'signing-in';
   const capture = model.capture;
+  const desktop = model.desktop;
   const recording = signedIn && capture?.phase === 'recording';
   const busy = signedIn && (capture?.phase === 'recording' || capture?.phase === 'uploading' || capture?.phase === 'preparing');
   const updateReady = model.update.kind === 'ready';
-  const hasError = model.configProblems.length > 0 || model.update.kind === 'failed' || model.notice !== null;
+  const shortcutError = signedIn && desktop?.shortcutError ? desktop.shortcutError : null;
+  const hasError = model.configProblems.length > 0 || model.update.kind === 'failed' || model.notice !== null || shortcutError !== null;
   const icon: TrayIcon = hasError ? 'error' : recording ? 'recording' : updateReady ? 'update' : signedIn ? 'signed-in' : 'signed-out';
 
   const status = statusLine(model);
   const warning = recording && capture?.warning ? capture.warning : null;
   const update = updateLine(model.update);
-  const lines = [status, ...(warning ? [warning] : []), ...(update ? [update] : []), ...(model.notice ? [model.notice] : [])];
+  const lines = [status, ...(warning ? [warning] : []), ...(shortcutError ? [shortcutError] : []), ...(update ? [update] : []), ...(model.notice ? [model.notice] : [])];
   const items: TrayItem[] = [{ kind: 'status', label: status }];
   if (warning) items.push({ kind: 'status', label: warning });
+  if (shortcutError) items.push({ kind: 'status', label: shortcutError });
   if (signedIn && capture?.reconnectNeeded && capture.phase === 'idle') {
     items.push({ kind: 'status', label: 'Máy chủ đã bật ghi âm, cần kết nối lại để cấp quyền' });
+  } else if (signedIn && desktop?.reconnectNeeded) {
+    items.push({ kind: 'status', label: 'Phiên đăng nhập cũ chưa có quyền thông báo / Lưu nhanh' });
   }
   if (update) items.push({ kind: 'status', label: update });
   if (model.notice) items.push({ kind: 'status', label: model.notice });
@@ -120,6 +148,16 @@ export function describeTray(model: ShellModel): TraySpec {
     items.push({ kind: 'action', id: 'record', label, enabled: capture.phase === 'idle' });
   } else if (signedIn && capture?.reconnectNeeded) {
     items.push({ kind: 'action', id: 'reconnect-capture', label: 'Kết nối lại để bật ghi âm', enabled: true });
+  }
+
+  if (signedIn && desktop) {
+    if (desktop.quickAddAvailable && desktop.quickAddEnabled) {
+      items.push({ kind: 'action', id: 'quick-add', label: 'Lưu nhanh...', enabled: true });
+    }
+    if (desktop.reconnectNeeded && !capture?.reconnectNeeded) {
+      items.push({ kind: 'action', id: 'reconnect-d3', label: 'Kết nối lại để bật thông báo & Lưu nhanh', enabled: true });
+    }
+    items.push({ kind: 'action', id: 'settings', label: 'Cài đặt...', enabled: true });
   }
 
   items.push({ kind: 'action', id: 'open', label: 'Mở Ludy', enabled: model.configured });

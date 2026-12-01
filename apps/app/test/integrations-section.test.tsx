@@ -5,10 +5,11 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EInvoiceConnection, EInvoiceProviderInfo, LegalEntity } from '@ludy/kernel-contract';
+import type { BankFeedAccountView, BankFeedConnectionView, BankFeedListedAccount, EInvoiceConnection, EInvoiceProviderInfo, LegalEntity } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import type { ChartAccount } from '../src/lib/accounts.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const config = vi.hoisted(() => ({ current: { modules: ['finance'], bankFeeds: { sandbox: false } } as { modules: string[]; bankFeeds?: { sandbox: boolean; tingee?: boolean } } }));
@@ -52,6 +53,10 @@ function section(seed: {
   einvoiceProviders?: EInvoiceProviderInfo[];
   connections?: EInvoiceConnection[];
   entities?: LegalEntity[];
+  bankConnections?: BankFeedConnectionView[];
+  bankListed?: Array<BankFeedListedAccount & { listedAt: string }>;
+  bankMapped?: BankFeedAccountView[];
+  chartAccounts?: ChartAccount[];
   locale?: 'en' | 'vi';
 }): string {
   config.current = { modules: ['finance'], bankFeeds: { sandbox: seed.bank, ...(seed.tingee ? { tingee: true } : {}) } };
@@ -60,10 +65,10 @@ function section(seed: {
   qc.setQueryData(['einvoice', 'connections', 'list'], seed.connections ?? []);
   qc.setQueryData(['einvoice', 'series', 'list'], []);
   qc.setQueryData(['legalEntities', 'list'], seed.entities ?? [entity]);
-  qc.setQueryData(['bankFeeds', 'accounts'], []);
-  qc.setQueryData(['bankFeeds', 'connections'], []);
-  qc.setQueryData(['bankFeeds', 'listed'], []);
-  qc.setQueryData(['accounts', 'list'], []);
+  qc.setQueryData(['bankFeeds', 'accounts'], seed.bankMapped ?? []);
+  qc.setQueryData(['bankFeeds', 'connections'], seed.bankConnections ?? []);
+  qc.setQueryData(['bankFeeds', 'listed'], seed.bankListed ?? []);
+  qc.setQueryData(['accounts', 'list'], seed.chartAccounts ?? []);
   const locale = seed.locale ?? 'en';
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
@@ -72,6 +77,40 @@ function section(seed: {
       </IntlProvider>
     </QueryClientProvider>,
   );
+}
+
+const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/'/g, '&#x27;').replace(/"/g, '&quot;');
+
+function assertLabeledControls(labelHtml: string, forms: readonly string[], expectedCount: number): Map<string, string> {
+  const seenLabels = new Map<string, string>();
+  for (const m of labelHtml.matchAll(/<label\b([^>]*)>([^<]+)<\/label>/g)) {
+    const attrs = m[1] ?? '';
+    const text = (m[2] ?? '').trim();
+    const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1];
+    expect(forId, `label "${text}" missing for`).toBeTruthy();
+    expect(attrs).not.toContain('sr-only');
+    expect(seenLabels.has(forId!), `duplicate label for="${forId}"`).toBe(false);
+    seenLabels.set(forId!, text);
+  }
+
+  let controlCount = 0;
+  const seenIds = new Set<string>();
+  for (const form of forms) {
+    for (const tagMatch of form.matchAll(/<(input|select)\b[^>]*>/g)) {
+      const tag = tagMatch[0];
+      controlCount += 1;
+      const id = /\bid="([^"]+)"/.exec(tag)?.[1];
+      expect(id, `control missing id: ${tag}`).toBeTruthy();
+      expect(seenIds.has(id!), `duplicate control id "${id}": ${tag}`).toBe(false);
+      seenIds.add(id!);
+      expect(seenLabels.get(id!), `control missing visible <label for="${id}">: ${tag}`).toBeTruthy();
+      expect(tag).not.toContain('aria-label=');
+      expect(tag).toContain('min-h-11');
+    }
+  }
+  expect(controlCount).toBe(expectedCount);
+  expect(seenIds.size).toBe(controlCount);
+  return seenLabels;
 }
 
 describe('IntegrationsSection', () => {
@@ -168,30 +207,7 @@ describe('IntegrationsSection', () => {
       });
       const forms = html.match(/<form[\s\S]*?<\/form>/g) ?? [];
       expect(forms).toHaveLength(5);
-
-      const seenLabels = new Map<string, string>();
-      for (const m of html.matchAll(/<label\b([^>]*)>([^<]+)<\/label>/g)) {
-        const attrs = m[1] ?? '';
-        const text = (m[2] ?? '').trim();
-        const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1];
-        expect(forId, `label "${text}" missing for`).toBeTruthy();
-        expect(attrs).not.toContain('sr-only');
-        seenLabels.set(forId!, text);
-      }
-
-      let controlCount = 0;
-      for (const form of forms) {
-        for (const tagMatch of form.matchAll(/<(input|select)\b[^>]*>/g)) {
-          const tag = tagMatch[0];
-          controlCount += 1;
-          const id = /\bid="([^"]+)"/.exec(tag)?.[1];
-          expect(id, `connect control missing id: ${tag}`).toBeTruthy();
-          expect(seenLabels.get(id!), `connect control missing visible <label for="${id}">: ${tag}`).toBeTruthy();
-          expect(tag).not.toContain('aria-label=');
-          expect(tag).toContain('min-h-11');
-        }
-      }
-      expect(controlCount).toBe(17);
+      assertLabeledControls(html, forms, 17);
 
       const labels = locale === 'en' ? en : viMessages;
       expect(html).toContain(`>${labels.bankFeeds.tingee.clientIdLabel}</label>`);
@@ -200,6 +216,48 @@ describe('IntegrationsSection', () => {
       expect(html).toContain(`>${labels.bankFeeds.nameLabel}</label>`);
       expect(html).toContain(`>${labels.einvoiceConnections.taxCode}</label>`);
       expect(html).toContain(`>${labels.marketplaceConnections.platform}</label>`);
+    }
+  });
+
+  it('wires every AccountRow control (feedFrom, bankAccount, legalEntity) to a unique visible <label for="..."> without redundant aria-label (#4221)', () => {
+    const entities: LegalEntity[] = [
+      entity,
+      { id: 'e2', name: 'Chi nhánh Hà Nội', kind: 'branch', taxCode: '0100109101', parentId: 'e1', isDefault: false, createdAt: at, updatedAt: at },
+    ];
+    const bankConnections: BankFeedConnectionView[] = [
+      { id: 'c1', provider: 'bank_sandbox', displayName: 'Ngân hàng thử', status: 'active', connectedAt: at },
+    ];
+    const bankListed = [{ externalAccountId: 'SBX-001', displayName: 'Tài khoản thanh toán', listedAt: at }];
+    const chartAccounts: ChartAccount[] = [
+      { code: '1121', name: 'Tiền Việt Nam', parentCode: '112', rootCode: '1121', active: true, custom: false },
+    ];
+
+    for (const locale of ['en', 'vi'] as const) {
+      const html = section({
+        bank: true,
+        providers: false,
+        entities,
+        bankConnections,
+        bankListed,
+        chartAccounts,
+        locale,
+      });
+      const forms = html.match(/<form[\s\S]*?<\/form>/g) ?? [];
+      expect(forms).toHaveLength(2);
+      assertLabeledControls(html, forms, 4);
+
+      const labels = locale === 'en' ? en : viMessages;
+      const mapFormLabel = labels.bankFeeds.mapForm.replace('{name}', 'Tài khoản thanh toán');
+      const mapForm = forms.find((f) => f.includes(`aria-label="${esc(mapFormLabel)}"`)) ?? '';
+      expect(mapForm).toBeTruthy();
+
+      const rowLabels = assertLabeledControls(mapForm, [mapForm], 3);
+      expect([...rowLabels.values()]).toEqual([
+        labels.bankFeeds.feedFromLabel,
+        labels.bankFeeds.bankAccount,
+        labels.bankFeeds.legalEntity,
+      ]);
+      expect(mapForm).toMatch(/<button[^>]*max-md:min-h-11/);
     }
   });
 });

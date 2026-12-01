@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What the database lets a queued post to a Slack or Teams channel carry (meetings integrations B4, #3168, owner decision of 2026-11-15 in the Meetings PO's chat): the body the worker reads out
-// through chat_post_get is the one thing of `crove_meetings` that returns meeting text besides the minutes webhook's, so its shape is pinned in the database. chat_body_ok accepts the title, the day,
+// through chat_post_get is the one thing of `ludy_meetings` that returns meeting text besides the minutes webhook's, so its shape is pinned in the database. chat_body_ok accepts the title, the day,
 // the summary, the decisions, the action items (title, owner as said, date) and the link back, with exact keys at every level and the limits of the message, and nothing else: no transcript, audio,
-// video, image, attachment, excerpt or attendee contact detail has a key to ride in, in the body, in an action item or beside it. Both objects must exist: the first test fails when `crove_meetings.chat_post_body` or `crove_meetings.chat_body_ok(jsonb)` is missing (dropped or renamed), so a later migration cannot make this file pass with zero checks running (#3285; before B4 landed the file tolerated their absence).
+// video, image, attachment, excerpt or attendee contact detail has a key to ride in, in the body, in an action item or beside it. Both objects must exist: the first test fails when `ludy_meetings.chat_post_body` or `ludy_meetings.chat_body_ok(jsonb)` is missing (dropped or renamed), so a later migration cannot make this file pass with zero checks running (#3285; before B4 landed the file tolerated their absence).
 // Part of the invariant suite: self-contained, imports nothing
 // from outside this directory but the code under test.
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,7 @@ const GOOD = {
 const SMUGGLERS = ['transcript', 'audio', 'video', 'image', 'images', 'attachment', 'attachments', 'file', 'files', 'excerpt', 'excerpts', 'attendees', 'attendee', 'email', 'emails', 'phone', 'contact', 'contacts', 'lines', 'segments', 'text', 'notes', 'media'];
 
 suite('the body of a queued post to a channel (B4, #3168)', () => {
-  const dbName = `crove_test_chat_body_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_chat_body_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
 
@@ -42,7 +42,7 @@ suite('the body of a queued post to a channel (B4, #3168)', () => {
       await c.end();
     }
   }
-  const ok = async (body: unknown) => (await admin((c) => c.query<{ ok: boolean }>('SELECT crove_meetings.chat_body_ok($1::jsonb) AS ok', [JSON.stringify(body)]))).rows[0]?.ok === true;
+  const ok = async (body: unknown) => (await admin((c) => c.query<{ ok: boolean }>('SELECT ludy_meetings.chat_body_ok($1::jsonb) AS ok', [JSON.stringify(body)]))).rows[0]?.ok === true;
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -65,8 +65,8 @@ suite('the body of a queued post to a channel (B4, #3168)', () => {
   });
 
   it('has both the body table and its check function, so no later migration can drop one and leave this file running nothing', async () => {
-    const found = (await admin((c) => c.query<{ fn: boolean; tbl: boolean }>(`SELECT to_regprocedure('crove_meetings.chat_body_ok(jsonb)') IS NOT NULL AS fn, EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = to_regclass('crove_meetings.chat_post_body') AND relkind = 'r') AS tbl`))).rows[0];
-    expect(found, 'crove_meetings.chat_body_ok(jsonb) and crove_meetings.chat_post_body must both exist').toEqual({ fn: true, tbl: true });
+    const found = (await admin((c) => c.query<{ fn: boolean; tbl: boolean }>(`SELECT to_regprocedure('ludy_meetings.chat_body_ok(jsonb)') IS NOT NULL AS fn, EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = to_regclass('ludy_meetings.chat_post_body') AND relkind = 'r') AS tbl`))).rows[0];
+    expect(found, 'ludy_meetings.chat_body_ok(jsonb) and ludy_meetings.chat_post_body must both exist').toEqual({ fn: true, tbl: true });
   });
 
   it('accepts exactly the message: title, day, summary, decisions, items and link, and a null link', async () => {
@@ -121,18 +121,18 @@ suite('the body of a queued post to a channel (B4, #3168)', () => {
   });
 
   it('is the check of the body table, and the table has a column for nothing else of the meeting', async () => {
-    const { rows } = await admin((c) => c.query<{ column_name: string }>(`SELECT column_name FROM information_schema.columns WHERE table_schema = 'crove_meetings' AND table_name = 'chat_post_body' ORDER BY ordinal_position`));
+    const { rows } = await admin((c) => c.query<{ column_name: string }>(`SELECT column_name FROM information_schema.columns WHERE table_schema = 'ludy_meetings' AND table_name = 'chat_post_body' ORDER BY ordinal_position`));
     expect(rows.map((r) => r.column_name)).toEqual(['org_id', 'id', 'post_id', 'body', 'created_at']);
     const checks = await admin((c) =>
-      c.query<{ def: string }>(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'crove_meetings.chat_post_body'::regclass AND contype = 'c'`),
+      c.query<{ def: string }>(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'ludy_meetings.chat_post_body'::regclass AND contype = 'c'`),
     );
     expect(checks.rows.map((r) => r.def).join('\n')).toContain('chat_body_ok(body)');
     // The log of a click holds ids, a state, a status, a code and two hashes: no column that could hold the text.
-    const post = await admin((c) => c.query<{ column_name: string }>(`SELECT column_name FROM information_schema.columns WHERE table_schema = 'crove_meetings' AND table_name = 'chat_post' ORDER BY ordinal_position`));
+    const post = await admin((c) => c.query<{ column_name: string }>(`SELECT column_name FROM information_schema.columns WHERE table_schema = 'ludy_meetings' AND table_name = 'chat_post' ORDER BY ordinal_position`));
     expect(post.rows.map((r) => r.column_name)).toEqual(['org_id', 'id', 'meeting_id', 'channel_id', 'user_id', 'facts_key', 'text_hash', 'state', 'attempts', 'http_status', 'code', 'created_at', 'handed_at', 'sending_at', 'settled_at']);
     // The type of every column, so a column cannot be widened into something that holds text (a jsonb or a long text) without this test saying so; the three text columns that carry words are bounded by a CHECK.
     const types = await admin((c) =>
-      c.query<{ column_name: string; data_type: string }>(`SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'crove_meetings' AND table_name = 'chat_post' ORDER BY ordinal_position`),
+      c.query<{ column_name: string; data_type: string }>(`SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'ludy_meetings' AND table_name = 'chat_post' ORDER BY ordinal_position`),
     );
     expect(Object.fromEntries(types.rows.map((r) => [r.column_name, r.data_type]))).toEqual({
       org_id: 'uuid',
@@ -151,7 +151,7 @@ suite('the body of a queued post to a channel (B4, #3168)', () => {
       sending_at: 'timestamp with time zone',
       settled_at: 'timestamp with time zone',
     });
-    const postChecks = (await admin((c) => c.query<{ def: string }>(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'crove_meetings.chat_post'::regclass AND contype = 'c'`))).rows.map((r) => r.def).join('\n');
+    const postChecks = (await admin((c) => c.query<{ def: string }>(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'ludy_meetings.chat_post'::regclass AND contype = 'c'`))).rows.map((r) => r.def).join('\n');
     expect(postChecks).toContain("facts_key ~ '^[0-9a-f]{64}$'");
     expect(postChecks).toContain("text_hash ~ '^[0-9a-f]{64}$'");
     expect(postChecks).toContain("code ~ '^[A-Z0-9_]{1,64}$'");

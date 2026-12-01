@@ -65,6 +65,7 @@ export const supplierPaymentBankFileGet = defineQuery({
   input: zSupplierPaymentBankFileQuery,
   access: MANAGERS,
   sensitive: true,
+  stepUp: true,
   // The kind of read is the fixed name the audit row says before a value is opened (an id is not a name, so the payments are not in it).
   auditDetail: () => ({ kind: 'supplier_payment_bank_file' }),
   handler: async (ctx, input): Promise<SupplierPaymentBankFile> => {

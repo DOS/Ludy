@@ -14,7 +14,7 @@ import { PgBoss } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import type { BankFeedProvider } from '@ludy/bank-feed';
+import { bankFeedHostedProviders, signTingeeRequest, type BankFeedProvider } from '@ludy/bank-feed';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { CredentialVault, mintContextToken, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -924,6 +924,84 @@ suite('Bank feed webhook (#4203)', () => {
         ),
       ).catch(() => {});
       await pgBoss.stop({ graceful: false }).catch(() => {});
+    }
+  });
+
+  it('preserves raw non-ASCII UTF-8 and BOM-prefixed bytes from HTTP hook ingress to Tingee worker HMAC verification (#2097)', async () => {
+    await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_webhook_notice'));
+    const realTingee = bankFeedHostedProviders({ tingee: true, uat: false }).bank_tingee as BankFeedProvider;
+    const rawSecret = 'raw-hook-utf8-secret-0123456789';
+    const rawClient = 'hook-raw-utf8-client';
+    const externalAccountId = `tingee-raw-${randomUUID().slice(0, 8)}`;
+    const sealed = vault.seal(JSON.stringify({ clientId: rawClient, secretToken: rawSecret }), {
+      orgId,
+      provider: 'bank_tingee',
+      externalAccountId,
+    });
+    const asMfa = { type: 'user' as const, userId: owner.userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const connected = await runtimeApi.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      { provider: 'bank_tingee', externalAccountId, displayName: 'Tingee raw UTF-8', scopes: [], expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+      { actor: asMfa, orgId, idempotencyKey: randomUUID() },
+    );
+    const hookRes = await hookSet(owner, connected.connectionId);
+    expect(hookRes.status).toBe(200);
+    const rawKey = String(hookRes.body.key);
+
+    const nonAscii = Buffer.from(JSON.stringify({ clientId: rawClient, transactionId: 'T-RAW-1', content: 'Thanh toán Nguyễn Văn Á' }), 'utf8');
+    const bomSigned = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), nonAscii]);
+    const sigNonAscii = signTingeeRequest(rawSecret, FRESH, nonAscii);
+    const sigBom = signTingeeRequest(rawSecret, FRESH, bomSigned);
+
+    const postBytes = (requestId: string, signature: string, payload: Uint8Array) =>
+      app.request(`/api/bank-feed/bank_tingee/webhook/${rawKey}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-request-id': requestId, 'x-request-timestamp': FRESH, 'x-signature': signature },
+        body: new Uint8Array(payload),
+      });
+
+    // Invalid UTF-8 bytes fail closed at the HTTP edge before DB lookup.
+    expect((await postBytes('raw-invalid-utf8', sigNonAscii, Uint8Array.from([0x7b, 0xff, 0x7d]))).status).toBe(400);
+
+    // Valid non-ASCII body and valid BOM-signed body both survive storage intact and verify as 'ok' in worker.
+    expect((await postBytes('raw-ok-1', sigNonAscii, nonAscii)).status).toBe(200);
+    expect((await postBytes('raw-ok-bom', sigBom, bomSigned)).status).toBe(200);
+
+    const pgBoss = new PgBoss({
+      connectionString: workerUrl,
+      schema: JOB_SCHEMA,
+      migrate: false,
+      createSchema: false,
+      supervise: false,
+      schedule: false,
+    });
+    pgBoss.on('error', () => {});
+    await pgBoss.start();
+    try {
+      expect(
+        await relayBankFeedHookBatch({
+          workerDb,
+          boss: pgBoss,
+          runtime: workerRuntime,
+          broker: vault,
+          providers: { bank_tingee: realTingee },
+        }),
+      ).toEqual({ claimed: 2, ok: 2, refused: 0, dropped: 0 });
+
+      // Unsigned BOM prepended to a body signed without BOM stays unstripped and is refused by the worker.
+      expect((await postBytes('raw-bad-bom', sigNonAscii, bomSigned)).status).toBe(200);
+      expect(
+        await relayBankFeedHookBatch({
+          workerDb,
+          boss: pgBoss,
+          runtime: workerRuntime,
+          broker: vault,
+          providers: { bank_tingee: realTingee },
+        }),
+      ).toEqual({ claimed: 1, ok: 0, refused: 1, dropped: 0 });
+    } finally {
+      await pgBoss.stop({ graceful: false }).catch(() => {});
+      await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_webhook_notice')).catch(() => {});
     }
   });
 });

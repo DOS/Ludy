@@ -103,6 +103,11 @@ export function withoutAccount(state: State, orgId: string): State {
 
 export const activeAccount = (state: State): Account | null => (state.activeOrg ? (state.accounts[state.activeOrg] ?? null) : null);
 
+export function scopeAddressMatches(address: string, state: Pick<State, 'appAddress' | 'apiAddress'>): boolean {
+  if (address === state.apiAddress) return true;
+  return state.appAddress === 'https://app.ludy.vn' && state.apiAddress === 'https://api.ludy.vn' && address === 'https://app.ludy.vn';
+}
+
 export const withFeature = (state: State, id: string, on: boolean): State => ({ ...state, enabled: { ...state.enabled, [id]: on } });
 
 export interface CaptureDraft {

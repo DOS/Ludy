@@ -163,8 +163,10 @@ const WEEKLY: Weekly = {
       cash: { amount: '120000000', previous: '100000000' },
       receivables: { amount: '15000000', previous: '20000000' },
       payables: { amount: '5000000', previous: '5000000' },
+      flows: { in: '30000000', out: '10000000' },
     },
-    tasks: { late: 1 },
+    tasks: { late: 1, done: 3 },
+    posts: { published: 2 },
   },
   writtenBy: 'vy',
   sentences: ['Tuần qua có 2 deal thắng.'],
@@ -479,7 +481,7 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
       unreadWork: 0,
       tasks: [],
       since: { items: [] },
-      weekly: { ...WEEKLY, figures: { from: '2026-11-16', to: '2026-11-22', before: '2026-11-15', deals: null, money: null, tasks: null } },
+      weekly: { ...WEEKLY, figures: { from: '2026-11-16', to: '2026-11-22', before: '2026-11-15', deals: null, money: null, tasks: null, posts: null } },
       posts: [],
       bookings: [],
       conversationsCounts: { new: 0, pending: 0, resolved: 0, unread: 0 },
@@ -618,7 +620,7 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     // tasksError surfaces an inline error in teamwork_my_work instead of falsely claiming zero tasks.
     const tasksErrLocale = seedOverviewCache({
       overview: ACTIVE_OVERVIEW,
-      weekly: { ...WEEKLY, figures: { from: '2026-11-16', to: '2026-11-22', before: '2026-11-15', deals: null, money: null, tasks: null } },
+      weekly: { ...WEEKLY, figures: { from: '2026-11-16', to: '2026-11-22', before: '2026-11-15', deals: null, money: null, tasks: null, posts: null } },
     });
     await state.client.prefetchQuery({
       queryKey: ['tasks', 'list'],

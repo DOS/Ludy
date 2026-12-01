@@ -65,7 +65,7 @@ import { personalDataCommands } from './personal-data.ts';
 import { notificationCommands } from './notifications.ts';
 import { pushCommands } from './push.ts';
 import { nativePushCommands } from './native-push.ts';
-import { INBOUND_RECEIVE_WRITES, inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
+import { FILE_INGEST_WRITES, INBOUND_RECEIVE_WRITES, inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
 import { savedViewCommands } from './saved-views.ts';
 import { todayMailCommands } from './today-mail.ts';
 import { offboardingCommands } from './offboarding.ts';
@@ -355,6 +355,7 @@ export const ingestFile = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: MEMBERS,
+  writes: FILE_INGEST_WRITES,
   handler: async (ctx, input) => {
     const filed = await ingestFileRow(ctx, input, ctx.actor.type === 'user' ? ctx.actor.userId : null);
     // The same document uploaded again in another entity (#1764): read again there when it may be.

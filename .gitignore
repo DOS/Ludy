@@ -37,6 +37,7 @@ pnpm-debug.log*
 
 # Temporary files
 *.tsbuildinfo
+.tsbuild
 next-env.d.ts
 
 # Local artifacts

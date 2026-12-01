@@ -386,6 +386,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'signing_token',
       'template',
       'template_direct_link',
+      'template_document',
       'template_field',
       'template_role',
       'webhook',

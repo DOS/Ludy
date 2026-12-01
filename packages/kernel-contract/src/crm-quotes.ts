@@ -219,6 +219,15 @@ export const zQuoteLinkCreated = z.strictObject({ linkId: z.string(), token: z.s
 export type QuoteLinkCreated = z.infer<typeof zQuoteLinkCreated>;
 export const zQuoteLinkRevoked = z.strictObject({ linkId: z.string(), revoked: z.literal(true) });
 export type QuoteLinkRevoked = z.infer<typeof zQuoteLinkRevoked>;
+// Keeping read (ADR-0053, #3361): live quote links (ids and state only, owner/admin) for revocation while CRM is off.
+export const zQuoteLinkLive = z.strictObject({
+  id: zId,
+  quoteId: zId,
+  state: z.literal('live'),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+});
+export type QuoteLinkLive = z.infer<typeof zQuoteLinkLive>;
 
 // The public document of a quote (crm.quote_link_view): one quote and the seller's letterhead, nothing else of the org. Amounts are decimal strings.
 export interface QuoteDocument {

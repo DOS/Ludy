@@ -32,6 +32,8 @@ export const AI_FEATURES = {
   'today.brief': 'kernel',
   // Vy's "Tuần này" on Home (#3257, Vy plan C5): the status of the last 7 days written from figures that code computed in the member's own context, and dropped sentence by sentence when it states a number they do not hold.
   'today.weekly': 'kernel',
+  // Interactive coworker chat routed through an external agent gateway (#5681, #5673): counts against kernel budget and requires withAiScope.
+  'kernel.coworker_chat': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
@@ -227,6 +229,10 @@ export const AI_FEATURES = {
   'sign.kyc_check': 'sign',
   // Vy (the general manager) checking cross-document consistency across 1-5 PDFs in a multi-document eSign packet (#4722): zero tools, 64 KiB text cap, every finding grounded to an exact document + page + verbatim quote and marked tainted ('De xuat').
   'sign.packet_consistency': 'sign',
+  // Vy (the general manager) pre-filling {{var_key}} placeholders on a native .docx eSign template from selected CRM contact/sales-order/notes context (#5436): zero tools, tainted values neutralized against {{}}/signing-tag injection, and 100% deterministic CRM mapping fallback when AI is off.
+  'sign.template_prefill': 'sign',
+  // Vy (the general manager) suggesting tainted title, dates, and clauses for a follow-up contract (renewal, addendum, or termination) from bounded parent metadata and confirmed obligations (#5662): zero tools, <<< >>> fenced data, 100% deterministic offline PDF templates when AI is off.
+  'sign.addendum_draft': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

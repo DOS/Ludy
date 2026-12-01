@@ -12,6 +12,10 @@ export const UI_BUNDLE_MIME: Readonly<Record<string, string>> = {
   'pill-ui.js': 'application/javascript; charset=utf-8',
   'worker.html': 'text/html; charset=utf-8',
   'worker.js': 'application/javascript; charset=utf-8',
+  'quick-add.html': 'text/html; charset=utf-8',
+  'quick-add-ui.js': 'application/javascript; charset=utf-8',
+  'settings.html': 'text/html; charset=utf-8',
+  'settings-ui.js': 'application/javascript; charset=utf-8',
   'pcm-worklet.js': 'application/javascript; charset=utf-8',
   'styles.css': 'text/css; charset=utf-8',
 };
@@ -21,6 +25,23 @@ const MIME_BY_LOWER_EXT: Readonly<Record<string, string>> = {
   '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
 };
+
+export interface IpcFrameLike {
+  readonly url: string | undefined;
+}
+
+export interface IpcSenderEventLike {
+  readonly sender: { readonly id: number };
+  readonly senderFrame: IpcFrameLike | null;
+}
+
+export interface IpcTargetWindowLike {
+  isDestroyed(): boolean;
+  readonly webContents: {
+    readonly id: number;
+    readonly mainFrame: IpcFrameLike | null;
+  };
+}
 
 export function isExpectedUiOrigin(urlStr: string | undefined, expectedOrigin = 'ludy-desktop://ui'): boolean {
   if (!urlStr) return false;
@@ -38,6 +59,27 @@ export function isExpectedUiOrigin(urlStr: string | undefined, expectedOrigin = 
   } catch {
     return false;
   }
+}
+
+export function isWindowMainFrameSender(
+  ev: IpcSenderEventLike,
+  win: IpcTargetWindowLike | null,
+  expectedOrigin = 'ludy-desktop://ui',
+): boolean {
+  if (!win || win.isDestroyed()) return false;
+  if (ev.sender.id !== win.webContents.id) return false;
+  if (!ev.senderFrame || ev.senderFrame !== win.webContents.mainFrame) return false;
+  return isExpectedUiOrigin(ev.senderFrame.url, expectedOrigin);
+}
+
+export function isActiveWorkerMainFrameSender(
+  ev: IpcSenderEventLike,
+  workerWindow: IpcTargetWindowLike | null,
+  activeWorkerWebContentsId: number | null,
+  expectedOrigin = 'ludy-desktop://ui',
+): boolean {
+  if (activeWorkerWebContentsId === null || ev.sender.id !== activeWorkerWebContentsId) return false;
+  return isWindowMainFrameSender(ev, workerWindow, expectedOrigin);
 }
 
 export function resolveUiBundleFile(uiRoot: string, requestUrl: string): { path: string; mimeType: string } | null {

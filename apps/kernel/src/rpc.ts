@@ -4,7 +4,8 @@ import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
-import { TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
@@ -32,7 +33,7 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
+import { CalDavAdapter, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -148,16 +149,20 @@ import {
   askSignVault,
   compareSignPdfVersions,
   evaluateEnvelopePlaybook,
+  prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
   proposeEnvelopeKycCheck,
   proposeEnvelopeObligations,
   proposeSignContractDraftClauses,
+  proposeSignFollowupDraft,
   signAi,
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
 import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
+import { authorizeReturnText } from './marketplace-authorize-return.ts';
+import { partnerConnectSecret } from './marketplace-partner-app.ts';
 import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { askBooks, askBooksAi } from './finance-ask-books.ts';
@@ -211,6 +216,19 @@ function tingeeConnectError(error: unknown): DomainError {
       return new DomainError('BANK_FEED_RATE_LIMITED', 429, 'Tingee báo gọi quá nhanh; hãy thử lại sau ít phút');
     default:
       return new DomainError('BANK_FEED_UPSTREAM', 503, 'Không gọi được Tingee lúc này; hãy thử lại sau');
+  }
+}
+
+// What a refused SePay test call says to the owner (S2 of #5492): a fixed sentence per kind, never SePay's own text or the API token.
+function sepayConnectError(error: unknown): DomainError {
+  if (!(error instanceof SepayError)) return new DomainError('BANK_FEED_SEPAY_UPSTREAM', 503, 'Không gọi được SePay lúc này; hãy thử lại sau');
+  switch (error.kind) {
+    case 'credentials':
+      return new DomainError('BANK_FEED_SEPAY_CREDENTIALS', 422, 'SePay không chấp nhận mã API này; hãy kiểm tra lại trong trang quản trị SePay');
+    case 'rate_limited':
+      return new DomainError('BANK_FEED_SEPAY_RATE_LIMITED', 429, 'SePay báo gọi quá nhanh; hãy thử lại sau ít phút');
+    default:
+      return new DomainError('BANK_FEED_SEPAY_UPSTREAM', 503, 'Không gọi được SePay lúc này; hãy thử lại sau');
   }
 }
 
@@ -424,6 +442,8 @@ export interface RpcChannels {
   sandbox: boolean;
   // Tests only: how the wake-up receiver's name is looked up before it is accepted (the system resolver by default; the egress guard checks every send again).
   wakeResolve?: WakeResolve;
+  // Tests only: the clock of the bank feed connect limits (Tingee, SePay), so a test that spends the whole budget does not depend on how fast the machine is. Left out: the real clock.
+  connectClock?: () => number;
   // The offline sandbox bank feed is enabled (BANK_FEED_SANDBOX, ADR-0039).
   bankFeedSandbox?: boolean;
   // The real bank feed adapters this deployment offers, by provider id (BANK_FEED_TINGEE, #2045): the connect call tests a credential once through the adapter, then seals it; the worker alone opens it.
@@ -432,6 +452,8 @@ export interface RpcChannels {
   einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
   // The marketplace providers this deployment offers, by adapter id (ADR-0045 point 7, #2519): the offline sandbox when MARKETPLACE_PROVIDERS names it.
   marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
+  // The adapters whose app-level push is on (#5491, MARKETPLACE_APP_PUSH): listed there AND on a complete partner app. A partner connection of any other adapter is read every 15 minutes (no push card).
+  marketplaceAppPush?: readonly string[];
   // Whether this deployment holds the integrator's ClientID for MISA AMIS (#3854): only that, never the value.
   misaAmis?: boolean;
   // Whether it holds the ClientID for MISA ASP too (#4111, S2 of #4103): each product is on only with its own.
@@ -552,6 +574,21 @@ function connectorFailure(error: unknown): DomainError {
   return new DomainError('OAUTH_PROVIDER_FAILED', 503, 'Nền tảng không phản hồi đúng, hãy thử lại sau');
 }
 
+// A CalDAV connect that did not work, as the answer the member sees (C6d, #2126). A fixed text for each reason the member can act on; never the server's own words, which can hold the account's
+// address, and never the password.
+function caldavFailure(error: unknown): DomainError {
+  const code = error instanceof ConnectorError ? error.code : undefined;
+  console.warn(`[calendar] CalDAV connect refused: ${error instanceof ConnectorError ? `${error.kind}${code ? ` (${code})` : ''}` : error instanceof Error ? error.name : typeof error}`);
+  if (code === 'UNAUTHORIZED') return new DomainError('CALDAV_UNAUTHORIZED', 422, 'Máy chủ lịch từ chối tên đăng nhập hoặc mật khẩu ứng dụng này, hãy kiểm tra và thử lại');
+  if (code === 'NO_CALENDAR') return new DomainError('CALDAV_NO_CALENDAR', 422, 'Không tìm thấy lịch nào ở địa chỉ này, hãy dán đúng địa chỉ CalDAV của một lịch');
+  if (code === 'NO_FREEBUSY') return new DomainError('CALDAV_NO_FREEBUSY', 422, 'Địa chỉ này chưa phải là một lịch cho xem giờ bận, hãy dán địa chỉ CalDAV của một lịch (không phải trang chủ của dịch vụ)');
+  if (code === 'NOT_HTTPS' || code === 'BAD_URL') return new DomainError('CALDAV_BAD_URL', 422, 'Địa chỉ máy chủ phải bắt đầu bằng https://, dùng cổng mặc định và không kèm tên đăng nhập');
+  if (code === 'REDIRECT' || code === 'OFF_ORIGIN') return new DomainError('CALDAV_REDIRECT', 422, 'Máy chủ chuyển sang một địa chỉ khác; Ludy không đi theo, hãy dán địa chỉ cuối cùng của lịch');
+  if (code === 'blocked' || code === 'invalid_url' || code === 'dns') return new DomainError('CALDAV_UNREACHABLE', 422, 'Không kết nối được tới địa chỉ này (chỉ nhận máy chủ công khai trên internet)');
+  if (code === 'NO_CREDENTIAL') return new DomainError('CALDAV_NO_CREDENTIAL', 422, 'Cần nhập tên đăng nhập và mật khẩu ứng dụng');
+  return new DomainError('CALDAV_PROVIDER_FAILED', 503, 'Máy chủ lịch không phản hồi đúng, hãy thử lại sau');
+}
+
 // sendInviteMail unset: invite mail is off (tests, or an embedder without mail). channels unset: no channel can be
 // connected through the API (the list and disconnect still work).
 // taxLookup unset: the public tax registry lookup is off (issue #324, TAX_CODE_LOOKUP_URL).
@@ -586,8 +623,14 @@ export function createRpcHandler(
   const os = implement(contract).$context<RpcContext>();
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
   // deployment a few more, so a loop of made-up credentials cannot use up the budget the workers' syncs share.
-  const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5 });
-  const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1 });
+  const connectClock = channels?.connectClock ? { now: channels.connectClock } : {};
+  const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
+  const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Connecting a CalDAV calendar makes calls from this server's address to a server the member names (C6d, #2126): a few tries a minute for a member, so it cannot be used to knock on a host.
+  const caldavConnects = new RateLimiter({ perMinute: 5 });
+  // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
+  const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
+  const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = new DraftBudget();
@@ -891,9 +934,25 @@ export function createRpcHandler(
   // The e-invoice provider this deployment offers under an adapter id (EINVOICE_SANDBOX and, later, one switch per real adapter), or nothing.
   // Whether this deployment can give a seller a push address for an adapter (#4348): the adapter takes pushes (its id is on the contract's list), the API's public URL is an https URL a platform can reach and a credential
   // broker runs, which the push route needs too. The providers list tells the card with it, so the card is not drawn where the command would refuse.
+  // On an adapter that runs on Ludy's own partner app (#5491) this is true too: a PARTNER connection gets pushes at the app's one callback address (no address to paste), an own-app connection its own key address.
   const pushOffered = (adapter: string): boolean =>
-    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) && marketplaceHookBaseUsable(channels?.apiUrl) && channels?.broker !== undefined && channels.broker.id !== 'none';
+    (MARKETPLACE_PUSH_ADAPTERS as readonly string[]).includes(adapter) &&
+    (marketplaceProviderOf(adapter)?.partnerApp === undefined || (channels?.marketplaceAppPush ?? []).includes(adapter)) &&
+    marketplaceHookBaseUsable(channels?.apiUrl) &&
+    channels?.broker !== undefined &&
+    channels.broker.id !== 'none';
+  // Whether a connection runs on Ludy's own partner app (#5491): the deployment runs the adapter on one AND the connection holds the app's public id (kept beside the sealed secret; the secret is never opened here).
+  const isPartnerConnection = (row: { appKey?: string | null | undefined }, provider: MarketplaceProvider | undefined): boolean => provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId;
   const marketplaceProviderOf = (id: string): MarketplaceProvider | undefined => (Object.hasOwn(channels?.marketplaceProviders ?? {}, id) ? channels?.marketplaceProviders?.[id] : undefined);
+  // The two answers about a connection and Ludy's own partner app (#5491, #5500, #5565), from ONE comparison, used by the list and by Authorize so they never disagree. `row.partnerApp` here is the raw marker the
+  // connect command wrote (the `partner_app` column), not the list's flow flag. `partnerApp` (the FLOW) follows the public id kept in the clear: it is the deployment's current partner id, the same comparison that picks the
+  // consent address. `partnerAppChanged` is true for a marked connection whose adapter is offered here and whose id is no longer the deployment's current one (or the deployment dropped its partner app): a partner seller
+  // has no key to fix, so the card words it as "connect again" and Authorize is refused. An adapter that is off says nothing. Public ids only; no secret is opened.
+  const partnerAppStateOf = (row: Pick<MarketplaceConnection, 'provider' | 'appKey' | 'partnerApp'>): { partnerApp: boolean; partnerAppChanged: boolean } => {
+    const provider = marketplaceProviderOf(row.provider.slice('marketplace_'.length));
+    const current = provider?.partnerApp !== undefined && row.appKey === provider.partnerApp.publicId;
+    return { partnerApp: current, partnerAppChanged: !current && row.partnerApp === true && provider !== undefined };
+  };
   const einvoiceProviderOf = (id: string): EInvoiceProvider | undefined => (Object.hasOwn(channels?.einvoiceProviders ?? {}, id) ? channels?.einvoiceProviders?.[id] : undefined);
   // The commands check the role again; this answers first, in words, before anything is sealed or called.
   const requireOwnerOrAdmin = async (context: RpcContext, message: string) => {
@@ -2456,6 +2515,7 @@ export function createRpcHandler(
         send: os.crm.quotes.send.handler(crmCommand('crm.quote.send')),
         createLink: os.crm.quotes.createLink.handler(crmCommand('crm.quote.create_link')),
         revokeLink: os.crm.quotes.revokeLink.handler(crmCommand('crm.quote.revoke_link')),
+        liveLinks: os.crm.quotes.liveLinks.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.live_links', {}, { actor, orgId }))),
         setting: os.crm.quotes.setting.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_setting.get', {}, { actor, orgId }))),
       },
       salesOrders: {
@@ -3021,6 +3081,7 @@ export function createRpcHandler(
       },
       reportLinks: {
         list: os.social.reportLinks.list.handler(socialQuery('social.report_link.list')),
+        live: os.social.reportLinks.live.handler(socialQuery('social.report_link.live')),
         create: os.social.reportLinks.create.handler(socialCommand('social.report_link.create')),
         revoke: os.social.reportLinks.revoke.handler(socialCommand('social.report_link.revoke')),
       },
@@ -3094,6 +3155,7 @@ export function createRpcHandler(
       attentionInbox: os.social.attentionInbox.handler(socialQuery('social.attention.inbox')),
       reviewLinks: {
         list: os.social.reviewLinks.list.handler(socialQuery('social.review_link.list')),
+        live: os.social.reviewLinks.live.handler(socialQuery('social.review_link.live')),
         create: os.social.reviewLinks.create.handler(socialCommand('social.review_link.create')),
         createPlan: os.social.reviewLinks.createPlan.handler(socialCommand('social.review_link.create_plan')),
         plans: os.social.reviewLinks.plans.handler(socialQuery('social.review_link.list_plans')),
@@ -3602,6 +3664,40 @@ export function createRpcHandler(
           return { ...done, displayName: account.displayName };
         }),
       ),
+      // CalDAV has no OAuth app: it is offered whenever the server can seal a credential (a key is set).
+      caldavAvailable: os.calendar.caldavAvailable.handler(({ context }) =>
+        guard(async () => {
+          await resolveMembership(runtime, context.user, context.orgSlug);
+          return Boolean(channels && channels.broker.id !== 'none' && channels.calendars?.caldav instanceof CalDavAdapter);
+        }),
+      ),
+      // The address, the user name and the app password come in here: the adapter checks them against the server (through the egress guard) and finds the calendar, the password is sealed at once and
+      // dropped, and only the envelope reaches the command. The password is in no log, error or audit row.
+      connectCaldav: os.calendar.connectCaldav.handler(({ context, input }) =>
+        guard(async () => {
+          const { orgId, actor, adapter, broker } = await calendarAdapter(context, 'caldav');
+          if (!(adapter instanceof CalDavAdapter)) throw new DomainError('CALENDAR_PROVIDER_DISABLED', 404, 'Loại lịch này chưa được cấu hình trên máy chủ');
+          const decision = caldavConnects.take(`${orgId}:${actor.userId}`);
+          if (!decision.allowed) throw new DomainError('CALDAV_CONNECT_LIMIT', 429, 'Bạn vừa thử kết nối nhiều lần; hãy đợi một phút rồi thử lại', { retryAfterSeconds: decision.retryAfterSeconds });
+          const account = await adapter.connect(input).catch((error: unknown) => {
+            throw caldavFailure(error);
+          });
+          const sealed = broker.seal(account.secret, calendarBinding(orgId, adapter.provider, account.externalAccount));
+          const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+            'kernel.calendar.connect',
+            {
+              provider: adapter.provider,
+              externalAccount: account.externalAccount,
+              displayName: account.displayName,
+              scopes: account.scopes,
+              expiresAt: account.expiresAt.toISOString(),
+              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+            },
+            { actor, orgId },
+          );
+          return { ...done, displayName: account.displayName };
+        }),
+      ),
       setWriteBack: os.calendar.setWriteBack.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back.set', input, { actor, orgId }))),
       // The cached meetings of the connection go at once, not when the worker finishes the revoke (the list hides them meanwhile, as the connection is no longer active).
       disconnect: os.calendar.disconnect.handler(({ context, input }) =>
@@ -4009,6 +4105,7 @@ export function createRpcHandler(
     },
     notifications: {
       list: os.notifications.list.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.notification.list', {}, { actor, orgId }))),
+      desktopFeed: os.notifications.desktopFeed.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.notification.desktop_feed', {}, { actor, orgId }))),
       read: os.notifications.read.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.notification.read', input, { actor, orgId }))),
       mute: os.notifications.mute.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.notification.mute', input, { actor, orgId }))),
       // Browser push (#1238, #3736): one subscription per browser serves every app's notices; each member reaches only their own devices.
@@ -4046,8 +4143,12 @@ export function createRpcHandler(
           }),
         ),
         register: os.notifications.nativePush.register.handler(({ context, input }) =>
-          inOrg(context, (orgId, actor) => {
-            if (!channels?.nativePush) throw new DomainError('NATIVE_PUSH_DISABLED', 404, 'Máy chủ này chưa bật thông báo đẩy cho ứng dụng di động');
+          inOrg(context, async (orgId, actor) => {
+            if (!channels?.nativePush) {
+              // Run a kernel query first so org-scoped session_check, membership, and extension-scope refusals fire before 404 NATIVE_PUSH_DISABLED.
+              await runtime.query('kernel.native_push.devices', {}, { actor, orgId });
+              throw new DomainError('NATIVE_PUSH_DISABLED', 404, 'Máy chủ này chưa bật thông báo đẩy cho ứng dụng di động');
+            }
             return runtime.execute<{ id: string }>('kernel.native_push.register', input, { actor, orgId });
           }),
         ),
@@ -4266,6 +4367,14 @@ export function createRpcHandler(
       ),
       remove: os.bankPartyRules.remove.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.bank_party_rule.remove', input, { actor, orgId })),
+      ),
+    },
+    bankAccountRules: {
+      list: os.bankAccountRules.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank_account_rules.list', input ?? {}, { actor, orgId })),
+      ),
+      remove: os.bankAccountRules.remove.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.bank_account_rule.remove', input, { actor, orgId })),
       ),
     },
     financeCashForecast: {
@@ -4592,6 +4701,8 @@ export function createRpcHandler(
             offline: provider.hosts.length === 0,
             push: pushOffered(id),
             connectFields: [...provider.connectFields],
+            // Ludy's own partner app (#5491): the form asks for no key; the card says the marketplace's notifications reach Ludy when `push` is true (an app-level route verifies them), else that the orders are read every 15 minutes.
+            ...(provider.partnerApp ? { partnerApp: true } : {}),
             platforms: (Object.keys(provider.capabilities.platforms) as Array<(typeof MARKETPLACE_PLATFORM_KEYS)[number]>).sort(),
           }));
           return {
@@ -4605,7 +4716,20 @@ export function createRpcHandler(
       ),
       // The org's own seller account at a marketplace (ADR-0045 point 7). The fields it types are sealed here, once; the command gets the envelope, never the secret, and only the worker opens it.
       connections: {
-        list: os.marketplace.connections.list.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.marketplace_connection.list', {}, { actor, orgId }))),
+        list: os.marketplace.connections.list.handler(({ context }) =>
+          inFinance(context, async (orgId, actor) => {
+            const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
+            // The flow follows the public id (#5491): a connection whose id is the deployment's current partner id is on the partner app (`partnerApp`), so the card and the consent address agree whatever the column says.
+            // The `partner_app` column (#5500) drives WORDING only: a connection made on Ludy's own app (marked) that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`.
+            // A partner seller has no key to fix, so the card tells them to connect again. An adapter that is off says nothing.
+            return rows.map((raw) => {
+              const { partnerApp: _marker, ...row } = raw;
+              const state = partnerAppStateOf(raw);
+              if (state.partnerApp) return { ...row, partnerApp: true };
+              return state.partnerAppChanged ? { ...row, partnerAppChanged: true } : row;
+            });
+          }),
+        ),
         connect: os.marketplace.connections.connect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được sàn thương mại điện tử');
@@ -4623,7 +4747,9 @@ export function createRpcHandler(
             const channelProvider = `marketplace_${input.adapter}`;
             const externalAccountId = `${target.legalEntityId}:${input.platform}`;
             // The offline provider has no account: it is sealed with its own fixed word, so a credential row exists for the flow and holds nothing of the org's.
-            const secret = provider.hosts.length === 0 ? SANDBOX_MARKETPLACE_SECRET : JSON.stringify(input.fields);
+            // On Ludy's own partner app (#5491) the seller types nothing: what is sealed is a mark and the app's PUBLIC id, never the app's secret (that stays in the deployment's environment).
+            const partner = provider.partnerApp;
+            const secret = provider.hosts.length === 0 ? SANDBOX_MARKETPLACE_SECRET : partner ? partnerConnectSecret({ publicField: provider.authorizePublicField ?? 'appKey', publicId: partner.publicId }) : JSON.stringify(input.fields);
             const sealed = channels.broker.seal(secret, { orgId, provider: channelProvider, externalAccountId });
             const connected = await runtime.execute<{ id: string }>(
               'finance.marketplace_connection.connect',
@@ -4634,7 +4760,9 @@ export function createRpcHandler(
                 displayName: provider.hosts.length === 0 ? `Sàn thử nghiệm (${input.platform})` : `${input.adapter} (${input.platform})`,
                 credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
                 // The App Key is a public identifier, stored in the clear beside the sealed secret it belongs to (the same handler makes both, so they never disagree).
-                ...(isMarketplaceAuthorized(input.adapter) ? { appKey: input.fields[provider.authorizePublicField ?? 'appKey'] } : {}),
+                ...(isMarketplaceAuthorized(input.adapter) ? { appKey: partner ? partner.publicId : input.fields[provider.authorizePublicField ?? 'appKey'] } : {}),
+                // The connection says it runs on Ludy's own app (#5500); the seller cannot send this (it is not in the public input).
+                ...(partner ? { partnerApp: true } : {}),
               },
               { actor, orgId },
             );
@@ -4709,6 +4837,8 @@ export function createRpcHandler(
             if (!row) throw new DomainError('MARKETPLACE_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối sàn này');
             const provider = marketplaceProviderOf(row.provider.slice('marketplace_'.length));
             if (!provider) throw new DomainError('MARKETPLACE_DISABLED', 404, 'Bộ kết nối sàn này chưa được bật');
+            // A partner connection whose Ludy app changed (#5565): the address would be built from the OLD public id, so the seller would authorize an app Ludy no longer runs. Refused up front, before any state is made.
+            if (partnerAppStateOf(row).partnerAppChanged) throw new DomainError('MARKETPLACE_PARTNER_APP_CHANGED', 409, 'Ứng dụng của Ludy cho sàn này đã thay đổi; hãy ngắt kết nối rồi kết nối lại');
             if (!provider.authorizeUrl) throw new DomainError('MARKETPLACE_AUTHORIZE_UNSUPPORTED', 422, 'Kết nối này không cần cấp quyền trên sàn');
             // Without the public address the return address would be a relative one that the platform refuses.
             if (!channels?.publicUrl) throw new DomainError('MARKETPLACE_DISABLED', 404, 'Bộ kết nối sàn này chưa được bật');
@@ -4726,7 +4856,8 @@ export function createRpcHandler(
             const found = await runtime.query<{ id: string; provider: string; externalAccountId: string }>('finance.marketplace_connection.authorize_lookup', { stateHash }, { actor, orgId });
             if (!marketplaceProviderOf(found.provider.slice('marketplace_'.length))?.authorizeUrl) throw new DomainError('MARKETPLACE_AUTHORIZE_UNSUPPORTED', 422, 'Kết nối này không cần cấp quyền trên sàn');
             // The code is sealed under a binding of its own and never opened here; the worker opens it.
-            const sealed = channels.broker.seal(input.code, { orgId, provider: found.provider, externalAccountId: found.externalAccountId });
+            // With the shop id Shopee's return names (#5491, slice 3), when it did: sealed with the code, so only the worker reads it. Without one the text is the bare code, as for every other platform.
+            const sealed = channels.broker.seal(authorizeReturnText(input.code, input.shopId), { orgId, provider: found.provider, externalAccountId: found.externalAccountId });
             return runtime.execute<{ id: string }>('finance.marketplace_connection.authorize_finish', { stateHash, codeKeyId: sealed.keyId, codeEnvelope: sealed.envelope.toString('base64') }, { actor, orgId });
           }),
         ),
@@ -4743,6 +4874,10 @@ export function createRpcHandler(
             const provider = marketplaceProviderOf(adapter);
             if (!pushAdapter || !provider || !channels?.apiUrl || !pushOffered(pushAdapter)) {
               throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Sàn này chưa nhận thông báo đẩy ở hệ thống này');
+            }
+            // A connection on Ludy's own partner app has no address to make: its pushes arrive at the app's one callback address (#5491). An own-app connection of the same deployment still makes and rotates its own.
+            if (isPartnerConnection(row, provider)) {
+              throw new DomainError('MARKETPLACE_PUSH_UNSUPPORTED', 422, 'Kết nối này dùng ứng dụng của Ludy nên không có địa chỉ riêng để dán; thông báo của sàn tự đến Ludy');
             }
             const made = await runtime.execute<{ adapter: (typeof MARKETPLACE_PUSH_ADAPTERS)[number]; key: string; created: boolean }>('finance.marketplace_connection.push_hook_set', { id: row.id }, { actor, orgId });
             return { adapter: made.adapter, address: marketplaceHookAddress(channels.apiUrl, made.adapter, made.key), created: made.created };
@@ -4976,6 +5111,30 @@ export function createRpcHandler(
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới từ chối được đề xuất khớp theo tên');
             await requireMisaConnectorOf(actor, orgId, input.connectionId);
             return runtime.execute<{ decided: boolean }>('finance.misa_amis_match.reject_name', input, { actor, orgId });
+          }),
+        ),
+      },
+      // Browsing the items of a connection's catalogue to pick its default item (#4153): the worker reads them (the API never opens the access code); the list is private to the member who asked and is emptied on close,
+      // after 10 minutes and with the connection. Owner or admin only. Nothing is sent by any of these, and a list already there stays readable and closable while the connector is switched off.
+      itemLookups: {
+        request: os.misaAmis.itemLookups.request.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới mở được danh sách mặt hàng của danh mục MISA');
+            // The job reads with the client of the connection's product and opens only an access code sealed for that product: a request is never queued to fail.
+            await requireMisaConnectorOf(actor, orgId, input.id);
+            return runtime.execute<{ queued: boolean; running: boolean }>('finance.misa_amis_item_lookup.request', input, { actor, orgId });
+          }),
+        ),
+        get: os.misaAmis.itemLookups.get.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách mặt hàng của danh mục MISA');
+            return runtime.query('finance.misa_amis_item_lookup.get', input, { actor, orgId });
+          }),
+        ),
+        close: os.misaAmis.itemLookups.close.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đóng được danh sách mặt hàng của danh mục MISA');
+            return runtime.execute<{ closed: boolean }>('finance.misa_amis_item_lookup.close', input, { actor, orgId });
           }),
         ),
       },
@@ -5352,6 +5511,39 @@ export function createRpcHandler(
           return { connectionId };
         }),
       ),
+      connectSepay: os.bankFeeds.connectSepay.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_sepay')) throw new DomainError('BANK_FEED_SEPAY_DISABLED', 404, 'Nguồn giao dịch SePay chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const provider = hosted.bank_sepay as BankFeedProvider;
+          // The org's own credential, as the one value the worker opens (the adapter reads it back). The account list tests it before anything is sealed, and names the connection (see bank-feed-sepay-key.ts).
+          const secret = JSON.stringify({ apiToken: input.apiToken, ...(input.webhookSecret === undefined ? {} : { webhookSecret: input.webhookSecret }) });
+          // The org's ticket first: a refused org must not spend the deployment's. Both limits are per process.
+          const own = sepayConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [sepayConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối SePay nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const listed = await provider.accounts(secret).catch((error: unknown) => {
+            throw sepayConnectError(error);
+          });
+          // SePay gives a token no id of its own: the connection is keyed by the lowest id of the active bank accounts the token lists, nothing derived from the token (a rotated token for the same accounts is the same connection).
+          const externalAccountId = sepayConnectionKey(listed);
+          if (!externalAccountId) throw new DomainError('BANK_FEED_SEPAY_NO_ACCOUNT', 422, 'Mã API này chưa có tài khoản ngân hàng nào đang hoạt động trong SePay; hãy liên kết tài khoản ngân hàng ở SePay rồi thử lại');
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId,
+            displayName: input.displayName ?? 'SePay',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
       // The webhook hook key (#4203): no idempotency key, so a replay never hands the secret out again; the answer is the key, shown once.
       hookSet: os.bankFeeds.hookSet.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.bank_feed.hook_set', input, { actor, orgId }))),
       hook: os.bankFeeds.hook.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.bank_feed.hook', input, { actor, orgId }))),
@@ -5399,6 +5591,8 @@ export function createRpcHandler(
           return rows.map((row) => ({ ...row, resultKinds: [...(channels?.adsPlatforms?.[row.provider]?.capabilities.resultKinds ?? [])] }));
         }),
       ),
+      liveAccounts: os.ads.liveAccounts.handler(({ context }) => inAds(context, (orgId, actor) => runtime.query('ads.account.live', {}, { actor, orgId }))),
+      liveLaunches: os.ads.liveLaunches.handler(({ context }) => inAds(context, (orgId, actor) => runtime.query('ads.launch.live', {}, { actor, orgId }))),
       connectSandbox: os.ads.connectSandbox.handler(({ context, input }) =>
         inAds(context, async (orgId, actor) => {
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
@@ -6446,8 +6640,10 @@ export function createRpcHandler(
         ),
         events: os.sign.envelope.events.handler(signQuery('sign.envelope.events')),
         by_source: os.sign.envelope.by_source.handler(signQuery('sign.envelope.by_source')),
+        lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
+        create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
         update: os.sign.envelope.update.handler(signCommand('sign.envelope.update')),
         shared_summary_set: os.sign.envelope.shared_summary_set.handler(signCommand('sign.envelope.shared_summary_set')),
         send: os.sign.envelope.send.handler(signNoIdempotencyCommand('sign.envelope.send')),
@@ -6551,6 +6747,20 @@ export function createRpcHandler(
           ),
         ),
         renderPdf: os.sign.drafter.renderPdf.handler(signQuery('sign.drafter.render_pdf')),
+        renderFollowupPdf: os.sign.drafter.renderFollowupPdf.handler(signQuery('sign.drafter.render_followup_pdf')),
+        proposeFollowup: os.sign.drafter.proposeFollowup.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            proposeSignFollowupDraft({
+              ai: signDrafterCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       template: {
         list: os.sign.template.list.handler(signQuery('sign.template.list')),
@@ -6574,8 +6784,26 @@ export function createRpcHandler(
         fields_set: os.sign.template.fields_set.handler(signCommand('sign.template.fields_set')),
         archive: os.sign.template.archive.handler(signCommand('sign.template.archive')),
         instantiate: os.sign.template.instantiate.handler(signNoIdempotencyCommand('sign.template.instantiate')),
+        prefill: os.sign.template.prefill.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            prefillSignTemplateVariables({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
         direct_link_set: os.sign.template.direct_link_set.handler(signNoIdempotencyCommand('sign.template.direct_link_set')),
         direct_link_rotate: os.sign.template.direct_link_rotate.handler(signNoIdempotencyCommand('sign.template.direct_link_rotate')),
+        document: {
+          add: os.sign.template.document.add.handler(signCommand('sign.template.document.add')),
+          remove: os.sign.template.document.remove.handler(signCommand('sign.template.document.remove')),
+          reorder: os.sign.template.document.reorder.handler(signCommand('sign.template.document.reorder')),
+        },
       },
       ca: {
         settings: os.sign.ca.settings.handler(({ context }) =>

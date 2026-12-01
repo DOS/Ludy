@@ -37,16 +37,16 @@ const CANARY = 'invariant-hook-canary-9a4e2c11-do-not-keep';
 const BODY = Buffer.concat([Buffer.from(`{"shop_id":"7495540735365777507","note":"${CANARY}"}`), Buffer.from([0xff, 0xfe])]);
 
 const DEFINERS: ReadonlyArray<{ sig: string; roles: readonly string[] }> = [
-  { sig: 'crove_finance.marketplace_hook_lookup(text,text)', roles: ['crove_app'] },
-  { sig: 'crove_finance.marketplace_hook_put_notice(uuid,text,text,text,bytea,text)', roles: ['crove_app'] },
-  { sig: 'crove_finance.marketplace_hook_set(uuid,text)', roles: ['crove_app'] },
-  { sig: 'crove_finance.marketplace_hook_status(uuid)', roles: ['crove_app'] },
-  { sig: 'crove_finance.personal_data_erase_marketplace_hook_notice(text,text)', roles: ['crove_app'] },
-  { sig: 'crove_finance.marketplace_hook_sweep()', roles: ['crove_worker'] },
-  { sig: 'crove_finance.marketplace_hook_claim(integer)', roles: ['crove_worker'] },
-  { sig: 'crove_finance.marketplace_hook_reject(uuid,integer)', roles: ['crove_worker'] },
-  { sig: 'crove_finance.marketplace_hook_reject(uuid)', roles: ['crove_worker'] },
-  { sig: 'crove_finance.marketplace_hook_rotate_guard()', roles: [] },
+  { sig: 'ludy_finance.marketplace_hook_lookup(text,text)', roles: ['crove_app'] },
+  { sig: 'ludy_finance.marketplace_hook_put_notice(uuid,text,text,text,bytea,text)', roles: ['crove_app'] },
+  { sig: 'ludy_finance.marketplace_hook_set(uuid,text)', roles: ['crove_app'] },
+  { sig: 'ludy_finance.marketplace_hook_status(uuid)', roles: ['crove_app'] },
+  { sig: 'ludy_finance.personal_data_erase_marketplace_hook_notice(text,text)', roles: ['crove_app'] },
+  { sig: 'ludy_finance.marketplace_hook_sweep()', roles: ['crove_worker'] },
+  { sig: 'ludy_finance.marketplace_hook_claim(integer)', roles: ['crove_worker'] },
+  { sig: 'ludy_finance.marketplace_hook_reject(uuid,integer)', roles: ['crove_worker'] },
+  { sig: 'ludy_finance.marketplace_hook_reject(uuid)', roles: ['crove_worker'] },
+  { sig: 'ludy_finance.marketplace_hook_rotate_guard()', roles: [] },
 ];
 
 suite('marketplace push hook security invariants (#4326)', () => {
@@ -93,7 +93,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const client = await appPool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [targetOrg, contextToken(userId, targetOrg)]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [targetOrg, contextToken(userId, targetOrg)]);
       const res = await client.query<T>(text, values);
       await client.query('COMMIT');
       return res.rows;
@@ -110,11 +110,11 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const connectionId = randomUUID();
     await withAdmin(async (c) => {
       await c.query(
-        "INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, 'Sàn invariant', $5)",
+        "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, 'Sàn invariant', $5)",
         [targetOrg, channelId, `marketplace_${adapter}`, `acct-${randomUUID().slice(0, 8)}`, by],
       );
       await c.query(
-        'INSERT INTO crove_finance.marketplace_connection (org_id, id, channel_connection_id, provider, platform) VALUES ($1, $2, $3, $4, $5)',
+        'INSERT INTO ludy_finance.marketplace_connection (org_id, id, channel_connection_id, provider, platform) VALUES ($1, $2, $3, $4, $5)',
         [targetOrg, connectionId, channelId, `marketplace_${adapter}`, adapter],
       );
     });
@@ -132,7 +132,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
@@ -140,8 +140,8 @@ suite('marketplace push hook security invariants (#4326)', () => {
       url.password = password;
       return url.toString();
     };
-    appPool = createDbPool({ connectionString: loginUrl('crove_app', 'test-app-pw'), max: 4 }, dbIds);
-    workerPool = createDbPool({ connectionString: loginUrl('crove_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    appPool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
     apiRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
@@ -160,7 +160,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
     orgId = (await createOrg(apiRuntime, asUser(users.owner), 'Công ty invariant push')).orgId;
     otherOrgId = (await createOrg(apiRuntime, asUser(users.outsider), 'Công ty khác invariant')).orgId;
     await withAdmin((c) =>
-      c.query("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [
         orgId,
         users.admin,
         users.member,
@@ -175,21 +175,21 @@ suite('marketplace push hook security invariants (#4326)', () => {
       shopeeHookId =
         (
           await c.query<{ id: string }>(
-            'INSERT INTO crove_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id',
+            'INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id',
             [orgId, shopeeConnId, sha(shopeeKey)],
           )
         ).rows[0]?.id ?? '';
       lazadaHookId =
         (
           await c.query<{ id: string }>(
-            'INSERT INTO crove_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id',
+            'INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id',
             [orgId, lazadaConnId, sha(lazadaKey)],
           )
         ).rows[0]?.id ?? '';
       otherTiktokHookId =
         (
           await c.query<{ id: string }>(
-            'INSERT INTO crove_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id',
+            'INSERT INTO ludy_finance.marketplace_hook (org_id, marketplace_connection_id, key_sha256) VALUES ($1, $2, $3) RETURNING id',
             [otherOrgId, otherTiktokConnId, sha(otherTiktokKey)],
           )
         ).rows[0]?.id ?? '';
@@ -208,7 +208,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
 
   it('keeps marketplace_hook and marketplace_hook_notice definer-only with RLS enabled and zero grants to any role', async () => {
     await withAdmin(async (c) => {
-      for (const table of ['crove_finance.marketplace_hook', 'crove_finance.marketplace_hook_notice']) {
+      for (const table of ['ludy_finance.marketplace_hook', 'ludy_finance.marketplace_hook_notice']) {
         const reg = dbIds!.table(table);
         const rls = await c.query<{ on: boolean }>('SELECT relrowsecurity AS on FROM pg_catalog.pg_class WHERE oid = pg_catalog.to_regclass($1)', [reg]);
         expect(rls.rows, table).toEqual([{ on: true }]);
@@ -277,16 +277,16 @@ suite('marketplace push hook security invariants (#4326)', () => {
       }
       const idx = await c.query<{ indexdef: string }>(
         "SELECT pg_catalog.pg_get_indexdef(i.indexrelid) AS indexdef FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid WHERE i.indrelid = pg_catalog.to_regclass($1) AND ic.relname = 'marketplace_hook_reject_token_uq' AND i.indisvalid",
-        [dbIds!.table('crove_finance.marketplace_hook')],
+        [dbIds!.table('ludy_finance.marketplace_hook')],
       );
       expect(idx.rows[0]?.indexdef).toContain('COALESCE(reject_token, id)');
       const trg = await c.query<{ tgenabled: string }>(
         "SELECT t.tgenabled FROM pg_catalog.pg_trigger t WHERE t.tgrelid = pg_catalog.to_regclass($1) AND t.tgname = 'marketplace_hook_rotate_guard_trg' AND NOT t.tgisinternal",
-        [dbIds!.table('crove_finance.marketplace_hook')],
+        [dbIds!.table('ludy_finance.marketplace_hook')],
       );
       expect(trg.rows).toEqual([{ tgenabled: 'O' }]);
     });
-    for (const table of ['crove_finance.marketplace_hook', 'crove_finance.marketplace_hook_notice']) {
+    for (const table of ['ludy_finance.marketplace_hook', 'ludy_finance.marketplace_hook_notice']) {
       await expect(appPool.query(`SELECT 1 FROM ${table}`)).rejects.toMatchObject({ code: '42501' });
       await expect(workerPool.query(`SELECT 1 FROM ${table}`)).rejects.toMatchObject({ code: '42501' });
     }
@@ -308,9 +308,9 @@ suite('marketplace push hook security invariants (#4326)', () => {
       }
     });
 
-    await expect(workerPool.query("SELECT * FROM crove_finance.marketplace_hook_lookup('shopee', $1)", ['0'.repeat(64)])).rejects.toMatchObject({ code: '42501' });
+    await expect(workerPool.query("SELECT * FROM ludy_finance.marketplace_hook_lookup('shopee', $1)", ['0'.repeat(64)])).rejects.toMatchObject({ code: '42501' });
     await expect(
-      workerPool.query('SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6)', [
+      workerPool.query('SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6)', [
         randomUUID(),
         '0'.repeat(64),
         '0'.repeat(64),
@@ -319,28 +319,28 @@ suite('marketplace push hook security invariants (#4326)', () => {
         null,
       ]),
     ).rejects.toMatchObject({ code: '42501' });
-    await expect(workerPool.query('SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, '0'.repeat(64)])).rejects.toMatchObject({ code: '42501' });
-    await expect(workerPool.query('SELECT * FROM crove_finance.marketplace_hook_status($1::uuid)', [shopeeConnId])).rejects.toMatchObject({ code: '42501' });
-    await expect(workerPool.query("SELECT crove_finance.personal_data_erase_marketplace_hook_notice('email', 'x@example.test')")).rejects.toMatchObject({ code: '42501' });
-    await expect(appPool.query('SELECT * FROM crove_finance.marketplace_hook_claim(10)')).rejects.toMatchObject({ code: '42501' });
-    await expect(appPool.query('SELECT crove_finance.marketplace_hook_reject($1::uuid, 1)', [randomUUID()])).rejects.toMatchObject({ code: '42501' });
-    await expect(appPool.query('SELECT crove_finance.marketplace_hook_reject($1::uuid)', [randomUUID()])).rejects.toMatchObject({ code: '42501' });
-    await expect(appPool.query('SELECT crove_finance.marketplace_hook_sweep()')).rejects.toMatchObject({ code: '42501' });
+    await expect(workerPool.query('SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, '0'.repeat(64)])).rejects.toMatchObject({ code: '42501' });
+    await expect(workerPool.query('SELECT * FROM ludy_finance.marketplace_hook_status($1::uuid)', [shopeeConnId])).rejects.toMatchObject({ code: '42501' });
+    await expect(workerPool.query("SELECT ludy_finance.personal_data_erase_marketplace_hook_notice('email', 'x@example.test')")).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT * FROM ludy_finance.marketplace_hook_claim(10)')).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT ludy_finance.marketplace_hook_reject($1::uuid, 1)', [randomUUID()])).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT ludy_finance.marketplace_hook_reject($1::uuid)', [randomUUID()])).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT ludy_finance.marketplace_hook_sweep()')).rejects.toMatchObject({ code: '42501' });
   });
 
   it('requires a sealed context, enforces owner/admin/owner-only roles, and isolates cross-org connections and keys', async () => {
-    await expect(appPool.query('SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, '0'.repeat(64)])).rejects.toMatchObject({ code: '42501' });
-    await expect(appPool.query('SELECT * FROM crove_finance.marketplace_hook_status($1::uuid)', [shopeeConnId])).rejects.toMatchObject({ code: '42501' });
-    await expect(appPool.query("SELECT crove_finance.personal_data_erase_marketplace_hook_notice('email', 'x@example.test')")).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, '0'.repeat(64)])).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query('SELECT * FROM ludy_finance.marketplace_hook_status($1::uuid)', [shopeeConnId])).rejects.toMatchObject({ code: '42501' });
+    await expect(appPool.query("SELECT ludy_finance.personal_data_erase_marketplace_hook_notice('email', 'x@example.test')")).rejects.toMatchObject({ code: '42501' });
 
-    await expect(withSealedApp(users.member, orgId, 'SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, '0'.repeat(64)])).rejects.toMatchObject({ code: '42501' });
-    await expect(withSealedApp(users.member, orgId, 'SELECT * FROM crove_finance.marketplace_hook_status($1::uuid)', [shopeeConnId])).rejects.toMatchObject({ code: '42501' });
-    await expect(withSealedApp(users.member, orgId, "SELECT crove_finance.personal_data_erase_marketplace_hook_notice('email', 'x@example.test')")).rejects.toMatchObject({ code: '42501' });
-    await expect(withSealedApp(users.admin, orgId, "SELECT crove_finance.personal_data_erase_marketplace_hook_notice('email', 'x@example.test')")).rejects.toMatchObject({ code: '42501' });
+    await expect(withSealedApp(users.member, orgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, '0'.repeat(64)])).rejects.toMatchObject({ code: '42501' });
+    await expect(withSealedApp(users.member, orgId, 'SELECT * FROM ludy_finance.marketplace_hook_status($1::uuid)', [shopeeConnId])).rejects.toMatchObject({ code: '42501' });
+    await expect(withSealedApp(users.member, orgId, "SELECT ludy_finance.personal_data_erase_marketplace_hook_notice('email', 'x@example.test')")).rejects.toMatchObject({ code: '42501' });
+    await expect(withSealedApp(users.admin, orgId, "SELECT ludy_finance.personal_data_erase_marketplace_hook_notice('email', 'x@example.test')")).rejects.toMatchObject({ code: '42501' });
 
     // Cross-org connection id: set refuses (22023 MARKETPLACE_HOOK_NOT_FOUND) and status returns empty.
-    await expect(withSealedApp(users.owner, orgId, 'SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [otherTiktokConnId, '0'.repeat(64)])).rejects.toMatchObject({ code: '22023' });
-    expect(await withSealedApp(users.owner, orgId, 'SELECT * FROM crove_finance.marketplace_hook_status($1::uuid)', [otherTiktokConnId])).toEqual([]);
+    await expect(withSealedApp(users.owner, orgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [otherTiktokConnId, '0'.repeat(64)])).rejects.toMatchObject({ code: '22023' });
+    expect(await withSealedApp(users.owner, orgId, 'SELECT * FROM ludy_finance.marketplace_hook_status($1::uuid)', [otherTiktokConnId])).toEqual([]);
 
     // Status never returns key or key hash, and command audit events never leak key, hash or address.
     const made = await apiRuntime.execute<{ adapter: string; key: string; created: boolean }>(
@@ -352,12 +352,12 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const status = await withSealedApp<{ created_at: Date; rotated_at: Date | null; last_seen_at: Date | null; rejected_count: number; stopped: boolean }>(
       users.admin,
       orgId,
-      'SELECT * FROM crove_finance.marketplace_hook_status($1::uuid)',
+      'SELECT * FROM ludy_finance.marketplace_hook_status($1::uuid)',
       [lazadaConnId],
     );
     expect(status).toHaveLength(1);
     expect(Object.keys(status[0] ?? {}).sort()).toEqual(['created_at', 'last_seen_at', 'rejected_count', 'rotated_at', 'stopped']);
-    const audit = await withAdmin((c) => c.query('SELECT * FROM crove_kernel.audit_event WHERE org_id = $1', [orgId]));
+    const audit = await withAdmin((c) => c.query('SELECT * FROM ludy_kernel.audit_event WHERE org_id = $1', [orgId]));
     for (const secret of [made.key, sha(made.key), sha(lazadaKey)]) {
       expect(JSON.stringify(status)).not.toContain(secret);
       expect(JSON.stringify(audit.rows)).not.toContain(secret);
@@ -374,16 +374,16 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const spoofedUrl = `${PUBLIC_URL}/api/marketplace/lazada/webhook/should-not-store`;
     expect(
       await appPool.query<{ put: string }>(
-        'SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
+        'SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
         [otherTiktokHookId, sha(otherTiktokKey), sha('inv-tiktok-url'), HEADER, BODY, spoofedUrl],
       ).then((r) => r.rows[0]?.put),
     ).toBe('accepted');
 
     const freshLazadaKey = randomBytes(16).toString('base64url');
-    await withSealedApp(users.owner, orgId, 'SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [lazadaConnId, sha(freshLazadaKey)]);
+    await withSealedApp(users.owner, orgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [lazadaConnId, sha(freshLazadaKey)]);
     expect(
       await appPool.query<{ put: string }>(
-        'SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
+        'SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
         [lazadaHookId, sha(freshLazadaKey), sha('inv-lazada-url'), HEADER, BODY, spoofedUrl],
       ).then((r) => r.rows[0]?.put),
     ).toBe('accepted');
@@ -391,7 +391,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
     // Verify persisted table rows BEFORE claim deletes them so request_url cannot merely be masked by claim.
     await withAdmin(async (c) => {
       const stored = await c.query<{ hook_id: string; request_url: string | null }>(
-        'SELECT hook_id, request_url FROM crove_finance.marketplace_hook_notice',
+        'SELECT hook_id, request_url FROM ludy_finance.marketplace_hook_notice',
       );
       expect(stored.rows.find((r) => r.hook_id === shopeeHookId)?.request_url).toBe(`${PUBLIC_URL}/api/marketplace/shopee/webhook/${shopeeKey}`);
       expect(stored.rows.find((r) => r.hook_id === otherTiktokHookId)?.request_url).toBeNull();
@@ -416,11 +416,11 @@ suite('marketplace push hook security invariants (#4326)', () => {
     expect(
       await acceptMarketplacePush(apiRuntime, 'shopee', { key: shopeeKey, authorization: HEADER, body: BODY }, budget, PUBLIC_URL),
     ).toEqual({ status: 200 });
-    await withAdmin((c) => c.query("UPDATE crove_kernel.tenant SET apps_off = ARRAY['finance'] WHERE org_id = $1", [orgId]));
+    await withAdmin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance'] WHERE org_id = $1", [orgId]));
     expect(await acceptMarketplacePush(apiRuntime, 'shopee', { key: shopeeKey, authorization: HEADER, body: BODY }, budget, PUBLIC_URL)).toEqual({ status: 404 });
     expect(
       await appPool
-        .query<{ put: string }>('SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put', [
+        .query<{ put: string }>('SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put', [
           shopeeHookId,
           sha(shopeeKey),
           sha('finance-off-put'),
@@ -432,10 +432,10 @@ suite('marketplace push hook security invariants (#4326)', () => {
     ).toBe('gone');
     expect(await workerDb.transaction().execute((trx) => claimMarketplaceHookNotices(trx))).toEqual([]);
     await withAdmin(async (c) => {
-      const left = await c.query<{ n: number }>('SELECT pg_catalog.count(*)::int AS n FROM crove_finance.marketplace_hook_notice');
+      const left = await c.query<{ n: number }>('SELECT pg_catalog.count(*)::int AS n FROM ludy_finance.marketplace_hook_notice');
       expect(left.rows[0]?.n).toBe(0);
     });
-    await withAdmin((c) => c.query("UPDATE crove_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1", [orgId]));
+    await withAdmin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1", [orgId]));
 
     // Revoking the channel connection isolates queued pushes independently even when Finance stays enabled.
     expect(
@@ -443,14 +443,14 @@ suite('marketplace push hook security invariants (#4326)', () => {
     ).toEqual({ status: 200 });
     await withAdmin((c) =>
       c.query(
-        "UPDATE crove_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = (SELECT channel_connection_id FROM crove_finance.marketplace_connection WHERE org_id = $1 AND id = $2)",
+        "UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = (SELECT channel_connection_id FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2)",
         [orgId, shopeeConnId],
       ),
     );
     expect(await acceptMarketplacePush(apiRuntime, 'shopee', { key: shopeeKey, authorization: HEADER, body: BODY }, budget, PUBLIC_URL)).toEqual({ status: 404 });
     expect(
       await appPool
-        .query<{ put: string }>('SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put', [
+        .query<{ put: string }>('SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put', [
           shopeeHookId,
           sha(shopeeKey),
           sha('revoked-conn-put'),
@@ -462,10 +462,10 @@ suite('marketplace push hook security invariants (#4326)', () => {
     ).toBe('gone');
     expect(await workerDb.transaction().execute((trx) => claimMarketplaceHookNotices(trx))).toEqual([]);
     await withAdmin(async (c) => {
-      const left = await c.query<{ n: number }>('SELECT pg_catalog.count(*)::int AS n FROM crove_finance.marketplace_hook_notice');
+      const left = await c.query<{ n: number }>('SELECT pg_catalog.count(*)::int AS n FROM ludy_finance.marketplace_hook_notice');
       expect(left.rows[0]?.n).toBe(0);
       await c.query(
-        "UPDATE crove_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = (SELECT channel_connection_id FROM crove_finance.marketplace_connection WHERE org_id = $1 AND id = $2)",
+        "UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = (SELECT channel_connection_id FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2)",
         [orgId, shopeeConnId],
       );
     });
@@ -476,7 +476,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const listener = new pg.Client({ connectionString: adminUrl });
     await listener.connect();
     listener.on('notification', (message) => heard.push(String(message.payload ?? '')));
-    const outboxChannel = dbIds?.isKernelLudy ? 'ludy_outbox' : 'crove_outbox';
+    const outboxChannel = 'ludy_outbox';
     await listener.query(`LISTEN ${outboxChannel}`);
 
     const budget = { take: () => ({ allowed: true, retryAfterSeconds: 1 }) };
@@ -492,7 +492,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
 
     await withAdmin(async (c) => {
       const tables = await c.query<{ table_schema: string; table_name: string }>(
-        "SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema IN ('crove_kernel', 'crove_jobs', 'crove_finance') AND table_type = 'BASE TABLE'",
+        "SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema IN ('ludy_kernel', 'ludy_jobs', 'ludy_finance') AND table_type = 'BASE TABLE'",
       );
       for (const { table_schema, table_name } of tables.rows) {
         const found = await c.query<{ hit: boolean }>(
@@ -504,10 +504,10 @@ suite('marketplace push hook security invariants (#4326)', () => {
           hit: false,
         });
       }
-      const purge = await c.query<{ def: string }>("SELECT pg_catalog.pg_get_functiondef('crove_kernel.org_purge(integer)'::regprocedure) AS def");
+      const purge = await c.query<{ def: string }>("SELECT pg_catalog.pg_get_functiondef('ludy_kernel.org_purge(integer)'::regprocedure) AS def");
       const def = purge.rows[0]?.def ?? '';
-      const noticePos = def.indexOf('crove_finance.marketplace_hook_notice');
-      const hookPos = def.search(/crove_finance\.marketplace_hook(?!_)/);
+      const noticePos = def.indexOf('ludy_finance.marketplace_hook_notice');
+      const hookPos = def.search(/ludy_finance\.marketplace_hook(?!_)/);
       expect(noticePos).toBeGreaterThan(-1);
       expect(hookPos).toBeGreaterThan(noticePos);
     });
@@ -522,16 +522,16 @@ suite('marketplace push hook security invariants (#4326)', () => {
 
     // Rotate before the post-commit reject runs: generation increments, reject_token rotates, and waiting pushes are dropped.
     const nextKey = randomBytes(16).toString('base64url');
-    await withSealedApp(users.owner, orgId, 'SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, sha(nextKey)]);
+    await withSealedApp(users.owner, orgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, sha(nextKey)]);
 
     // Stale generation refusal (both 2-arg and 1-arg compatibility shim) is a no-op and never increments or stops the rotated hook.
     expect(await rejectMarketplaceHook(workerDb, preRotation!.hookId, oldGeneration)).toBe(false);
-    expect((await workerPool.query<{ stopped: boolean }>('SELECT crove_finance.marketplace_hook_reject($1::uuid) AS stopped', [preRotation!.hookId])).rows[0]?.stopped).toBe(false);
+    expect((await workerPool.query<{ stopped: boolean }>('SELECT ludy_finance.marketplace_hook_reject($1::uuid) AS stopped', [preRotation!.hookId])).rows[0]?.stopped).toBe(false);
     expect(
       await withSealedApp<{ rejected_count: number; stopped: boolean }>(
         users.owner,
         orgId,
-        'SELECT rejected_count, stopped FROM crove_finance.marketplace_hook_status($1::uuid)',
+        'SELECT rejected_count, stopped FROM ludy_finance.marketplace_hook_status($1::uuid)',
         [shopeeConnId],
       ),
     ).toEqual([{ rejected_count: 0, stopped: false }]);
@@ -548,7 +548,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
       await withSealedApp<{ rejected_count: number; stopped: boolean }>(
         users.owner,
         orgId,
-        'SELECT rejected_count, stopped FROM crove_finance.marketplace_hook_status($1::uuid)',
+        'SELECT rejected_count, stopped FROM ludy_finance.marketplace_hook_status($1::uuid)',
         [shopeeConnId],
       ),
     ).toEqual([{ rejected_count: 0, stopped: false }]);
@@ -556,41 +556,41 @@ suite('marketplace push hook security invariants (#4326)', () => {
     // 1st refusal via 2-arg worker, then 2nd..10th via rolled-back 1-arg worker stop the rotated address on the 10th.
     expect(await rejectMarketplaceHook(workerDb, postRotation!.hookId, postRotation!.generation)).toBe(false);
     for (let n = 2; n < 10; n++) {
-      expect((await workerPool.query<{ stopped: boolean }>('SELECT crove_finance.marketplace_hook_reject($1::uuid) AS stopped', [postRotation!.hookId])).rows[0]?.stopped).toBe(false);
+      expect((await workerPool.query<{ stopped: boolean }>('SELECT ludy_finance.marketplace_hook_reject($1::uuid) AS stopped', [postRotation!.hookId])).rows[0]?.stopped).toBe(false);
     }
-    expect((await workerPool.query<{ stopped: boolean }>('SELECT crove_finance.marketplace_hook_reject($1::uuid) AS stopped', [postRotation!.hookId])).rows[0]?.stopped).toBe(true);
+    expect((await workerPool.query<{ stopped: boolean }>('SELECT ludy_finance.marketplace_hook_reject($1::uuid) AS stopped', [postRotation!.hookId])).rows[0]?.stopped).toBe(true);
     const stoppedAtTen = await withAdmin(async (c) => {
-      const ts = (await c.query<{ stopped_at: string | null }>('SELECT stopped_at::text AS stopped_at FROM crove_finance.marketplace_hook WHERE id = $1', [shopeeHookId])).rows[0]?.stopped_at ?? null;
+      const ts = (await c.query<{ stopped_at: string | null }>('SELECT stopped_at::text AS stopped_at FROM ludy_finance.marketplace_hook WHERE id = $1', [shopeeHookId])).rows[0]?.stopped_at ?? null;
       expect(ts).not.toBeNull();
       return ts;
     });
 
     // Additional refusals from the same current-generation batch keep updating rejected_count while preserving stopped_at.
     expect(await rejectMarketplaceHook(workerDb, postRotation!.hookId, postRotation!.generation)).toBe(true);
-    expect((await workerPool.query<{ stopped: boolean }>('SELECT crove_finance.marketplace_hook_reject($1::uuid) AS stopped', [postRotation!.hookId])).rows[0]?.stopped).toBe(true);
+    expect((await workerPool.query<{ stopped: boolean }>('SELECT ludy_finance.marketplace_hook_reject($1::uuid) AS stopped', [postRotation!.hookId])).rows[0]?.stopped).toBe(true);
     expect(
       await withSealedApp<{ rejected_count: number; stopped: boolean }>(
         users.owner,
         orgId,
-        'SELECT rejected_count, stopped FROM crove_finance.marketplace_hook_status($1::uuid)',
+        'SELECT rejected_count, stopped FROM ludy_finance.marketplace_hook_status($1::uuid)',
         [shopeeConnId],
       ),
     ).toEqual([{ rejected_count: 12, stopped: true }]);
     await withAdmin(async (c) => {
-      const stoppedAfter = (await c.query<{ stopped_at: string | null }>('SELECT stopped_at::text AS stopped_at FROM crove_finance.marketplace_hook WHERE id = $1', [shopeeHookId])).rows[0]?.stopped_at ?? null;
+      const stoppedAfter = (await c.query<{ stopped_at: string | null }>('SELECT stopped_at::text AS stopped_at FROM ludy_finance.marketplace_hook WHERE id = $1', [shopeeHookId])).rows[0]?.stopped_at ?? null;
       expect(stoppedAfter).toBe(stoppedAtTen);
     });
 
     // Rotating again invalidates the previous rotation's 1-arg token and 2-arg generation, while minting another distinct token.
     const gen3Key = randomBytes(16).toString('base64url');
-    await withSealedApp(users.owner, orgId, 'SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, sha(gen3Key)]);
+    await withSealedApp(users.owner, orgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, sha(gen3Key)]);
     expect(await rejectMarketplaceHook(workerDb, postRotation!.hookId, postRotation!.generation)).toBe(false);
-    expect((await workerPool.query<{ stopped: boolean }>('SELECT crove_finance.marketplace_hook_reject($1::uuid) AS stopped', [postRotation!.hookId])).rows[0]?.stopped).toBe(false);
+    expect((await workerPool.query<{ stopped: boolean }>('SELECT ludy_finance.marketplace_hook_reject($1::uuid) AS stopped', [postRotation!.hookId])).rows[0]?.stopped).toBe(false);
     expect(
       await withSealedApp<{ rejected_count: number; stopped: boolean }>(
         users.owner,
         orgId,
-        'SELECT rejected_count, stopped FROM crove_finance.marketplace_hook_status($1::uuid)',
+        'SELECT rejected_count, stopped FROM ludy_finance.marketplace_hook_status($1::uuid)',
         [shopeeConnId],
       ),
     ).toEqual([{ rejected_count: 0, stopped: false }]);
@@ -604,12 +604,12 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const guardKey = randomBytes(16).toString('base64url');
     await withAdmin((c) =>
       c.query(
-        'UPDATE crove_finance.marketplace_hook SET key_sha256 = $2, rotated_at = pg_catalog.clock_timestamp(), rejected_count = 0, rejected_window_start = NULL, stopped_at = NULL WHERE org_id = $1 AND id = $3',
+        'UPDATE ludy_finance.marketplace_hook SET key_sha256 = $2, rotated_at = pg_catalog.clock_timestamp(), rejected_count = 0, rejected_window_start = NULL, stopped_at = NULL WHERE org_id = $1 AND id = $3',
         [orgId, sha(guardKey), shopeeHookId],
       ),
     );
     expect(await rejectMarketplaceHook(workerDb, gen3Claim!.hookId, gen3Claim!.generation)).toBe(false);
-    expect((await workerPool.query<{ stopped: boolean }>('SELECT crove_finance.marketplace_hook_reject($1::uuid) AS stopped', [gen3Claim!.hookId])).rows[0]?.stopped).toBe(false);
+    expect((await workerPool.query<{ stopped: boolean }>('SELECT ludy_finance.marketplace_hook_reject($1::uuid) AS stopped', [gen3Claim!.hookId])).rows[0]?.stopped).toBe(false);
     expect(await acceptMarketplacePush(apiRuntime, 'shopee', { key: guardKey, authorization: HEADER, body: BODY }, budget, PUBLIC_URL)).toEqual({ status: 200 });
     const [guardClaim] = await workerDb.transaction().execute((trx) => claimMarketplaceHookNotices(trx));
     expect(guardClaim?.generation).toBe(oldGeneration + 3);
@@ -620,17 +620,17 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const email = 'erase.isolated@example.test';
     const body = Buffer.from(JSON.stringify({ buyer: 'Nguyễn Văn Tám', email }), 'utf8');
     const currentShopeeKey = randomBytes(16).toString('base64url');
-    await withSealedApp(users.owner, orgId, 'SELECT crove_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, sha(currentShopeeKey)]);
+    await withSealedApp(users.owner, orgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [shopeeConnId, sha(currentShopeeKey)]);
 
     expect(
       await appPool.query<{ put: string }>(
-        'SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
+        'SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
         [shopeeHookId, sha(currentShopeeKey), sha('erase-iso-org-a'), HEADER, body, `${PUBLIC_URL}/api/marketplace/shopee/webhook/${currentShopeeKey}`],
       ).then((r) => r.rows[0]?.put),
     ).toBe('accepted');
     expect(
       await appPool.query<{ put: string }>(
-        'SELECT crove_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
+        'SELECT ludy_finance.marketplace_hook_put_notice($1::uuid, $2, $3, $4, $5, $6) AS put',
         [otherTiktokHookId, sha(otherTiktokKey), sha('erase-iso-org-b'), HEADER, body, null],
       ).then((r) => r.rows[0]?.put),
     ).toBe('accepted');
@@ -638,17 +638,17 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const erased = await withSealedApp<{ rows: number }>(
       users.owner,
       orgId,
-      "SELECT crove_finance.personal_data_erase_marketplace_hook_notice('email', $1) AS rows",
+      "SELECT ludy_finance.personal_data_erase_marketplace_hook_notice('email', $1) AS rows",
       [email],
     );
     expect(erased).toEqual([{ rows: 1 }]);
 
     await withAdmin(async (c) => {
       const remaining = await c.query<{ org_id: string; hook_id: string }>(
-        'SELECT org_id, hook_id FROM crove_finance.marketplace_hook_notice ORDER BY received_at, id',
+        'SELECT org_id, hook_id FROM ludy_finance.marketplace_hook_notice ORDER BY received_at, id',
       );
       expect(remaining.rows).toEqual([{ org_id: otherOrgId, hook_id: otherTiktokHookId }]);
-      await c.query('DELETE FROM crove_finance.marketplace_hook_notice');
+      await c.query('DELETE FROM ludy_finance.marketplace_hook_notice');
     });
   });
 });

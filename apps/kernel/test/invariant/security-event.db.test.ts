@@ -1,4 +1,4 @@
-// Invariant suite (Decision 7): refusals before membership is established are noted in crove_kernel.security_event
+// Invariant suite (Decision 7): refusals before membership is established are noted in ludy_kernel.security_event
 // (issue #1006, plan §4.4 step 3, gate row T4, red-team S24): per caller, sampled, kept 30 days, readable by no tenant
 // or login role, written and pruned only by definers. Keep this directory self-contained: import package code under
 // test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser URL; each run creates and
@@ -18,15 +18,15 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const NOTE = 'crove_kernel.security_event_note(text,text,text,uuid)';
-const PRUNE = 'crove_kernel.security_event_prune(integer,integer)';
+const NOTE = 'ludy_kernel.security_event_note(text,text,text,uuid)';
+const PRUNE = 'ludy_kernel.security_event_prune(integer,integer)';
 const ROWS_PER_CALLER = 20;
 const WINDOW_MS = 3600 * 1000;
 
 const suite = ADMIN ? describe : describe.skip;
 
 suite('security_event: refusals before membership on PostgreSQL (#1006)', () => {
-  const dbName = `crove_test_secevent_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_secevent_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -59,7 +59,7 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
   const events = (userId: string) =>
     withAdmin(async (a) => {
       const { rows } = await a.query<{ command: string; code: string; target_org: string | null; overflow: boolean; refusals: number }>(
-        `SELECT command, code, target_org, overflow, refusals::int FROM crove_kernel.security_event
+        `SELECT command, code, target_org, overflow, refusals::int FROM ludy_kernel.security_event
           WHERE caller = $1 ORDER BY overflow, command, code, target_org`,
         [`user:${userId}`],
       );
@@ -76,15 +76,15 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     pool = createDbPool({ connectionString: appUrl, max: 8 }, dbIds);
     db = createDb(pool);
     workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
@@ -112,7 +112,7 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
 
   it("notes an outsider's refused command and query against the org, never in the org's audit", async () => {
     const outsider = await user('outsider');
-    const auditBefore = await withAdmin(async (a) => (await a.query(`SELECT count(*)::int AS n FROM crove_kernel.audit_event WHERE org_id = $1`, [orgA])).rows[0].n);
+    const auditBefore = await withAdmin(async (a) => (await a.query(`SELECT count(*)::int AS n FROM ludy_kernel.audit_event WHERE org_id = $1`, [orgA])).rows[0].n);
     for (let i = 0; i < 2; i++) {
       await expect(runtime.execute('kernel.org.set_contact_email', { email: null }, { actor: asUser(outsider), orgId: orgA })).rejects.toMatchObject({
         code: 'NOT_A_MEMBER',
@@ -124,7 +124,7 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
       { command: 'kernel.org.get', code: 'NOT_A_MEMBER', target_org: orgA, overflow: false, refusals: 1 },
       { command: 'kernel.org.set_contact_email', code: 'NOT_A_MEMBER', target_org: orgA, overflow: false, refusals: 2 },
     ]);
-    const auditAfter = await withAdmin(async (a) => (await a.query(`SELECT count(*)::int AS n FROM crove_kernel.audit_event WHERE org_id = $1`, [orgA])).rows[0].n);
+    const auditAfter = await withAdmin(async (a) => (await a.query(`SELECT count(*)::int AS n FROM ludy_kernel.audit_event WHERE org_id = $1`, [orgA])).rows[0].n);
     expect(auditAfter).toBe(auditBefore);
   });
 
@@ -159,8 +159,8 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
   it('is machinery: no role reads it, the note refuses a tenant context, and only the worker prunes', async () => {
     for (const url of [appUrl, workerUrl]) {
       await withClient(url, async (c) => {
-        await expect(c.query(`SELECT * FROM crove_kernel.security_event`)).rejects.toThrow(/permission denied/);
-        await expect(c.query(`INSERT INTO crove_kernel.security_event (window_start, caller, command, code) VALUES (now(), 'user:${randomUUID()}', 'x', 'X')`)).rejects.toThrow(
+        await expect(c.query(`SELECT * FROM ludy_kernel.security_event`)).rejects.toThrow(/permission denied/);
+        await expect(c.query(`INSERT INTO ludy_kernel.security_event (window_start, caller, command, code) VALUES (now(), 'user:${randomUUID()}', 'x', 'X')`)).rejects.toThrow(
           /permission denied/,
         );
       });
@@ -168,13 +168,13 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
     const acl = await withAdmin(async (a) => {
       const { rows } = await a.query<{ fn: string; role: string; can: boolean }>(
         `SELECT f.fn, r.role, has_function_privilege(r.role, f.fn, 'EXECUTE') AS can
-           FROM unnest($1::text[]) AS f(fn), unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant']) AS r(role)
+           FROM unnest($1::text[]) AS f(fn), unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']) AS r(role)
           ORDER BY 1, 2`,
         [[NOTE, PRUNE]],
       );
       return rows.filter((r) => r.can).map((r) => `${r.fn} ${r.role}`);
     });
-    expect(acl).toEqual([`${NOTE} crove_app`, `${NOTE} crove_worker`, `${PRUNE} crove_worker`]);
+    expect(acl).toEqual([`${NOTE} ludy_app`, `${NOTE} ludy_worker`, `${PRUNE} ludy_worker`]);
     const defs = await withAdmin(async (a) => {
       const { rows } = await a.query<{ definer: boolean; config: string[] }>(
         `SELECT p.prosecdef AS definer, p.proconfig AS config FROM pg_proc p WHERE p.oid IN ($1::regprocedure, $2::regprocedure)`,
@@ -188,17 +188,17 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
     ]);
 
     await withClient(appUrl, async (c) => {
-      await expect(c.query(`SELECT crove_kernel.security_event_note('user:not-a-uuid', 'x', 'X', NULL)`)).rejects.toMatchObject({ code: '22023' });
-      await expect(c.query(`SELECT crove_kernel.security_event_note($1, 'x', 'lower', NULL)`, [`user:${randomUUID()}`])).rejects.toMatchObject({ code: '22023' });
+      await expect(c.query(`SELECT ludy_kernel.security_event_note('user:not-a-uuid', 'x', 'X', NULL)`)).rejects.toMatchObject({ code: '22023' });
+      await expect(c.query(`SELECT ludy_kernel.security_event_note($1, 'x', 'lower', NULL)`, [`user:${randomUUID()}`])).rejects.toMatchObject({ code: '22023' });
       // A refusal after membership belongs to the org's audit, never here.
       await c.query('BEGIN');
       try {
-        await c.query(`SELECT crove_kernel.enter_user_context($1::uuid, $2::text)`, [orgA, contextToken(owner, orgA)]);
-        await expect(c.query(`SELECT crove_kernel.security_event_note($1, 'x', 'X', NULL)`, [`user:${owner}`])).rejects.toMatchObject({ code: '42501' });
+        await c.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgA, contextToken(owner, orgA)]);
+        await expect(c.query(`SELECT ludy_kernel.security_event_note($1, 'x', 'X', NULL)`, [`user:${owner}`])).rejects.toMatchObject({ code: '42501' });
       } finally {
         await c.query('ROLLBACK');
       }
-      await expect(c.query(`SELECT crove_kernel.security_event_prune(30, 10)`)).rejects.toThrow(/permission denied/);
+      await expect(c.query(`SELECT ludy_kernel.security_event_prune(30, 10)`)).rejects.toThrow(/permission denied/);
     });
   });
 
@@ -207,18 +207,18 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
     const recent = `user:${randomUUID()}`;
     await withAdmin((a) =>
       a.query(
-        `INSERT INTO crove_kernel.security_event (window_start, caller, command, code) VALUES
+        `INSERT INTO ludy_kernel.security_event (window_start, caller, command, code) VALUES
            (now() - interval '31 days', $1, 'kernel.org.set_contact_email', 'NOT_A_MEMBER'),
            (now() - interval '29 days', $2, 'kernel.org.set_contact_email', 'NOT_A_MEMBER')`,
         [old, recent],
       ),
     );
     expect(await pruneSecurityEvents(workerDb)).toBeGreaterThanOrEqual(1);
-    const left = await withAdmin(async (a) => (await a.query<{ caller: string }>(`SELECT caller FROM crove_kernel.security_event WHERE caller = ANY ($1)`, [[old, recent]])).rows);
+    const left = await withAdmin(async (a) => (await a.query<{ caller: string }>(`SELECT caller FROM ludy_kernel.security_event WHERE caller = ANY ($1)`, [[old, recent]])).rows);
     expect(left).toEqual([{ caller: recent }]);
     await withClient(workerUrl, async (c) => {
       for (const args of [[0, 10], [30, 0], [null, 10]]) {
-        await expect(c.query(`SELECT crove_kernel.security_event_prune($1, $2)`, args)).rejects.toMatchObject({ code: '22023' });
+        await expect(c.query(`SELECT ludy_kernel.security_event_prune($1, $2)`, args)).rejects.toMatchObject({ code: '22023' });
       }
     });
   });

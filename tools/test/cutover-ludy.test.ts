@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
@@ -342,7 +343,15 @@ case "$cmd" in
       fi
       exit 0
     fi
+    if [ -n "\${STUB_INSPECT_MOUNTS_FAIL:-}" ]; then
+      echo 'Cannot inspect container mounts' >&2
+      exit 1
+    fi
     printf '%b' "\${STUB_INSPECT_MOUNTS:-}"
+    exit 0
+    ;;
+  images)
+    printf '%b' "\${STUB_DOCKER_IMAGES:-}"
     exit 0
     ;;
   image)
@@ -455,6 +464,17 @@ case "$cmd" in
     case "$sub" in
       config)
         if [ "\${1:-}" = --services ]; then
+          if [ "$proj" = ludy ] && [ -n "\${STUB_FAIL_LUDY_SERVICES_ON_CALL:-}" ]; then
+            cnt_file="\${STUB_LOG}.ludy-svc-count"
+            cnt=0
+            if [ -f "$cnt_file" ]; then cnt="$(cat "$cnt_file")"; fi
+            cnt=$((cnt + 1))
+            printf '%s' "$cnt" >"$cnt_file"
+            if [ "$cnt" -eq "\${STUB_FAIL_LUDY_SERVICES_ON_CALL}" ]; then
+              echo 'compose config --services transient failure' >&2
+              exit 1
+            fi
+          fi
           for s in \${STUB_SERVICES:-db migrate auth auth-grants worker api caddy prober}; do echo "$s"; done
         elif [ -z "\${1:-}" ]; then
           if [ "$proj" = crove ] && [ -n "\${STUB_CONFIG_YAML_CROVE:-}" ]; then
@@ -545,7 +565,10 @@ case "$cmd" in
             if [ -n "\${STUB_LIVE_PGDATA:-}" ]; then echo "\${STUB_LIVE_PGDATA}"; fi
             ;;
           *pg_dump*) printf 'PGDMP-STUB\\n' ;;
-          *pg_restore*) cat >/dev/null ;;
+          *pg_restore*)
+            cat >/dev/null
+            if [ -n "\${STUB_PG_RESTORE_FAIL:-}" ]; then exit 1; fi
+            ;;
           *)
             case "$last" in
               *pg_control_system*)
@@ -1648,5 +1671,123 @@ describe.skipIf(!hasBash)('cutover-ludy.sh lifecycle & safety gates', { timeout:
     const loopCaddyIdx = loopLines.findIndex((l) => l.includes('dc ludy up ') && l.endsWith(' caddy'));
     expect(loopSmokeIndices).toHaveLength(1);
     expect(loopCaddyIdx).toBeGreaterThan(loopSmokeIndices[0]!);
+  });
+
+  it('hardens inspect formatting, caddy config --services errors, prune docker inspect fail-closed, and non-WAL db.dump retention (#4627)', { timeout: 60_000 }, () => {
+    // 1) do_inspect() lists matching volumes and db images without losing lines to Docker Go template leading-space trimming.
+    const fInspect = createCutoverFixture();
+    writeFileSync(fInspect.volsFile, ['other_vol', 'ludy_db-data', 'crove_db-data', ''].join('\n'));
+    const inspectMatch = runWithStubs(
+      fInspect,
+      ['inspect', '--dir', fInspect.deployDir],
+      { STUB_DOCKER_IMAGES: 'postgres:17\ncrove-db:local\nludy-db:local\n' },
+    );
+    expect(inspectMatch.status, inspectMatch.stderr).toBe(0);
+    expect(inspectMatch.stdout).toContain('\n  crove_db-data\n');
+    expect(inspectMatch.stdout).toContain('\n  ludy_db-data\n');
+    expect(inspectMatch.stdout).not.toContain('other_vol');
+    expect(inspectMatch.stdout).toContain('\n  crove-db:local\n');
+    expect(inspectMatch.stdout).toContain('\n  ludy-db:local\n');
+    expect(inspectMatch.stdout).not.toContain('postgres:17');
+    expect(inspectMatch.stdout).not.toContain('  (none)');
+
+    writeFileSync(fInspect.volsFile, ['other_vol', ''].join('\n'));
+    const inspectEmpty = runWithStubs(
+      fInspect,
+      ['inspect', '--dir', fInspect.deployDir],
+      { STUB_DOCKER_IMAGES: 'postgres:17\n' },
+    );
+    expect(inspectEmpty.status, inspectEmpty.stderr).toBe(0);
+    expect(inspectEmpty.stdout.match(/\[cutover\]   \(none\)/g)).toHaveLength(2);
+
+    // 2) cutover-stack fails loudly if `dc_proj ludy config --services` errors right before Caddy startup.
+    const fCaddyErr = createCutoverFixture();
+    const caddyErrRes = runWithStubs(
+      fCaddyErr,
+      ['cutover-stack', '--dir', fCaddyErr.deployDir, '--overlay-dir', fCaddyErr.overlayDir],
+      { STUB_FAIL_LUDY_SERVICES_ON_CALL: '2' },
+    );
+    expect(caddyErrRes.status).toBe(1);
+    expect(caddyErrRes.stderr).toContain('cannot list compose services for project ludy');
+    expect(caddyErrRes.stdout).not.toContain('cutover-stack SUCCEEDED');
+    expect(readFileSync(fCaddyErr.stubLog, 'utf8')).not.toContain('dc ludy up -d --no-build --no-deps --wait --wait-timeout 5 caddy');
+
+    // 3) prune-old-volumes fails closed if `docker inspect` returns non-zero when checking container mounts.
+    const fInspectFail = createCutoverFixture();
+    writeFileSync(
+      join(fInspectFail.deployDir, '.env'),
+      ['COMPOSE_PROJECT_NAME=ludy', 'COMPOSE_FILE=docker-compose.yml:compose.pilot.yml', 'LUDY_DOMAIN=api.example.com', ''].join('\n'),
+    );
+    writeFileSync(fInspectFail.volsFile, ['crove_db-data', 'ludy_db-data', ''].join('\n'));
+    writeFileSync(fInspectFail.populatedFile, ['crove_db-data', 'ludy_db-data', ''].join('\n'));
+    const inspectFailRes = runWithStubs(
+      fInspectFail,
+      ['prune-old-volumes', '--dir', fInspectFail.deployDir, '--overlay-dir', fInspectFail.overlayDir],
+      { STUB_PS_CONTAINERS: 'abc123\n', STUB_INSPECT_MOUNTS_FAIL: '1' },
+    );
+    expect(inspectFailRes.status).toBe(1);
+    expect(inspectFailRes.stderr).toContain('cannot inspect container mounts');
+    expect(readFileSync(fInspectFail.volsFile, 'utf8')).toContain('crove_db-data');
+    expect(readFileSync(fInspectFail.stubLog, 'utf8')).not.toContain('docker volume rm');
+
+    // 4) Non-WAL prune-old-volumes retains temporary db.dump when no verified cold ludy backup exists,
+    // rejects mismatched/corrupt cold backups, and removes temporary db.dump only once a verified cold backup passes.
+    const fNonWal = createCutoverFixture();
+    expect(runWithStubs(fNonWal, ['cutover-stack', '--dir', fNonWal.deployDir, '--overlay-dir', fNonWal.overlayDir]).status).toBe(0);
+    const nonWalBackupDirs = readdirSync(join(fNonWal.deployDir, '.deploy')).filter((n) => n.startsWith('cutover-backup-'));
+    expect(nonWalBackupDirs.length).toBeGreaterThan(0);
+    const nonWalDump = join(fNonWal.deployDir, '.deploy', nonWalBackupDirs[0] as string, 'db.dump');
+    expect(existsSync(nonWalDump)).toBe(true);
+
+    // 4a) No backup.sh run -> crove_* volumes pruned, temporary db.dump retained.
+    const pruneNoCold = runWithStubs(fNonWal, ['prune-old-volumes', '--dir', fNonWal.deployDir, '--overlay-dir', fNonWal.overlayDir]);
+    expect(pruneNoCold.status, pruneNoCold.stderr).toBe(0);
+    expect(pruneNoCold.stdout).toContain('retained 1 cutover db.dump file(s)');
+    expect(readFileSync(fNonWal.volsFile, 'utf8')).not.toContain('crove_');
+    expect(existsSync(nonWalDump)).toBe(true);
+
+    // 4b) Cold backup with wrong COMPOSE_PROJECT (crove) or mismatched SHA256SUMS -> db.dump still retained.
+    const coldBackupRoot = join(fNonWal.deployDir, 'cold-backups');
+    const runId = '20261129T020000Z';
+    const runDir = join(coldBackupRoot, runId);
+    mkdirSync(runDir, { recursive: true });
+    const dumpBytes = Buffer.from('PGDMP-COLD-TEST\n', 'utf8');
+    const dumpSha = createHash('sha256').update(dumpBytes).digest('hex');
+    writeFileSync(join(coldBackupRoot, 'last-success'), `RUN_ID=${runId}\nFINISHED_AT=2026-11-29T02:05:00Z\nSECOND_LOCATION=yes\nENCRYPTION=none\n`);
+    writeFileSync(join(runDir, 'db.dump'), dumpBytes);
+    writeFileSync(join(runDir, 'meta.env'), `RUN_ID=${runId}\nCOMPOSE_PROJECT=crove\n`);
+    writeFileSync(join(runDir, 'SHA256SUMS'), `${dumpSha}  db.dump\n`);
+    writeFileSync(join(fNonWal.deployDir, '.env'), readFileSync(join(fNonWal.deployDir, '.env'), 'utf8') + `BACKUP_DIR=${coldBackupRoot}\n`);
+
+    const pruneWrongProj = runWithStubs(fNonWal, ['prune-old-volumes', '--dir', fNonWal.deployDir, '--overlay-dir', fNonWal.overlayDir]);
+    expect(pruneWrongProj.status, pruneWrongProj.stderr).toBe(0);
+    expect(pruneWrongProj.stdout).toContain('retained 1 cutover db.dump file(s)');
+    expect(existsSync(nonWalDump)).toBe(true);
+
+    // Fix COMPOSE_PROJECT=ludy, break SHA256SUMS -> db.dump still retained.
+    writeFileSync(join(runDir, 'meta.env'), `RUN_ID=${runId}\nCOMPOSE_PROJECT=ludy\n`);
+    writeFileSync(join(runDir, 'SHA256SUMS'), `${'0'.repeat(64)}  db.dump\n`);
+    const pruneBadSha = runWithStubs(fNonWal, ['prune-old-volumes', '--dir', fNonWal.deployDir, '--overlay-dir', fNonWal.overlayDir]);
+    expect(pruneBadSha.status, pruneBadSha.stderr).toBe(0);
+    expect(pruneBadSha.stdout).toContain('retained 1 cutover db.dump file(s)');
+    expect(existsSync(nonWalDump)).toBe(true);
+
+    // Fix SHA256SUMS, fail pg_restore --list -> db.dump still retained.
+    writeFileSync(join(runDir, 'SHA256SUMS'), `${dumpSha}  db.dump\n`);
+    const pruneBadPgRestore = runWithStubs(
+      fNonWal,
+      ['prune-old-volumes', '--dir', fNonWal.deployDir, '--overlay-dir', fNonWal.overlayDir],
+      { STUB_PG_RESTORE_FAIL: '1' },
+    );
+    expect(pruneBadPgRestore.status, pruneBadPgRestore.stderr).toBe(0);
+    expect(pruneBadPgRestore.stdout).toContain('retained 1 cutover db.dump file(s)');
+    expect(existsSync(nonWalDump)).toBe(true);
+
+    // 4c) Valid verified cold ludy backup -> temporary db.dump is removed cleanly.
+    const pruneValidCold = runWithStubs(fNonWal, ['prune-old-volumes', '--dir', fNonWal.deployDir, '--overlay-dir', fNonWal.overlayDir]);
+    expect(pruneValidCold.status, pruneValidCold.stderr).toBe(0);
+    expect(pruneValidCold.stdout).toContain(`cold backup check passed (run=${runId} project=ludy)`);
+    expect(pruneValidCold.stdout).toContain('removed 1 temporary cutover db.dump file(s)');
+    expect(existsSync(nonWalDump)).toBe(false);
   });
 });

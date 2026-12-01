@@ -31,8 +31,6 @@ export function formatMoney(
   const match = DECIMAL_RE.exec(trimmed);
   if (!match) return trimmed;
 
-  const isZero = isZeroMoney(trimmed);
-  const sign = match[1] && !isZero ? '-' : '';
   const rawInt = (match[2] ?? '0').replace(/^0+(?=\d)/, '');
   let frac = (match[3] ?? '').replace(/0+$/, '');
 
@@ -42,6 +40,10 @@ export function formatMoney(
   if (normalizedCurrency && normalizedCurrency !== 'VND' && frac.length === 1) {
     frac = `${frac}0`;
   }
+
+  // Check zero after truncation so tiny negative inputs like -0.00000000001 render as 0, never -0.
+  const isZero = rawInt === '0' && frac === '';
+  const sign = match[1] && !isZero ? '-' : '';
 
   const thousandsSep = locale === 'vi' ? '.' : ',';
   const decimalSep = locale === 'vi' ? ',' : '.';

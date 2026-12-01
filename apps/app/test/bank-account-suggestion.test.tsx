@@ -28,6 +28,7 @@ const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
 const lineId = '00000000-0000-4000-8000-0000000000a2';
+const LEARNED: Answer = { ai: 'none', suggestion: { account: '635', name: 'Chi phí tài chính', source: 'learned' } };
 const KEYWORD: Answer = { ai: 'none', suggestion: { account: '6422', name: 'Chi phí quản lý doanh nghiệp', source: 'keyword' } };
 const PICKED: Answer = { ai: 'used', suggestion: { account: '635', name: 'Chi phí tài chính', source: 'ai' } };
 
@@ -47,6 +48,20 @@ describe('the account suggested under the lines of a voucher made from a bank li
   beforeEach(() => {
     cache.current.clear();
     cache.calls.length = 0;
+  });
+
+  it('shows a learned pick with its account, earlier-voucher provenance and a button to use it, in both languages', () => {
+    const vi_ = render(LEARNED, 'vi');
+    expect(vi_).toContain('data-testid="bank-account-suggestion"');
+    expect(vi_).toContain('role="note"');
+    expect(vi_).toContain('Gợi ý tài khoản 635 (Chi phí tài chính) theo chứng từ tương tự đã duyệt trước đây');
+    expect(vi_).toContain('Dùng tài khoản 635');
+    expect(vi_.toLowerCase()).not.toContain('trợ lý');
+    cache.current.clear();
+    const en = render(LEARNED, 'en');
+    expect(en).toContain('Suggested account 635 (Chi phí tài chính), learned from an earlier approved voucher');
+    expect(en).toContain('Use account 635');
+    expect(en.toLowerCase()).not.toContain('coworker');
   });
 
   it('shows a keyword pick with its account, where it comes from and a button to use it, in both languages', () => {

@@ -37,6 +37,7 @@ import type {
 import { AUDIENCE_BREAKDOWNS, AUDIENCE_MIN_FOLLOWERS, audienceOf, audienceSlices, type Audience, type AudienceBreakdown, type AudienceSlice } from './audience.ts';
 import { commentResult } from './comment.ts';
 import { graphTime, pagingCursor, platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from './recent.ts';
+import { platformUserHash } from './meta-conversation.ts';
 import { holdsLink } from './text.ts';
 import { allowlistedFetch, ConnectorError, type AuthorizeInput, type ExchangeInput, type Fetch, type OAuthConnector } from './oauth.ts';
 import { QUOTA_RETRY_MS, quotaExhausted } from './instagram.ts';
@@ -195,6 +196,8 @@ export class ThreadsConnector implements OAuthConnector {
         scopes: [...THREADS_SCOPES, ...(replies ? THREADS_REPLY_SCOPES : [])],
         expiresAt: expiryOf(long),
         secret: JSON.stringify({ accessToken: token }),
+        // Who granted it, as the keyed hash Meta's data deletion callback matches (#3138): the Threads app's own secret and the Threads user id.
+        grantedByHash: platformUserHash(this.app.appSecret, id),
       },
     ];
   }

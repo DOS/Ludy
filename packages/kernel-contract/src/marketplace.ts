@@ -270,7 +270,7 @@ export type MarketplaceSettlementProposal = z.infer<typeof zMarketplaceSettlemen
 // (kernel.proposal.request with command `finance.marketplace_payout.record`); every amount comes from the stored settlement's lines, the bank line only has to be money in, equal to the net the
 // settlement paid, and free. The server builds the entry again when the proposal is approved. Nothing is requested or posted until the accountant has confirmed the account map (#2520), and a
 // payout whose settlement is not posted yet is refused: MARKETPLACE_PAYOUT_SETTLEMENT_NOT_POSTED (409). Other codes: MARKETPLACE_POSTING_MAP_UNCONFIRMED (409), MARKETPLACE_PAYOUT_NOT_POSTABLE (422),
-// MARKETPLACE_PAYOUT_BANK_LINE (409 or 422), MARKETPLACE_PAYOUT_POSTED (409), MARKETPLACE_PAYOUT_MISMATCH (422), PERIOD_LOCKED (409), MARKETPLACE_SETTLEMENT_NOT_FOUND (404).
+// MARKETPLACE_PAYOUT_BANK_LINE (409 or 422), MARKETPLACE_PAYOUT_PENDING (409), MARKETPLACE_PAYOUT_POSTED (409), MARKETPLACE_PAYOUT_MISMATCH (422), PERIOD_LOCKED (409), MARKETPLACE_SETTLEMENT_NOT_FOUND (404).
 export const MARKETPLACE_PAYOUT_COMMAND = 'finance.marketplace_payout.record';
 // What a person says a settlement line's unexplained money is (#4303 S4, research rules 2, 3 and 4). The report gives only the residual `other` (net less what the named columns explain) and one withheld-tax figure,
 // no reason a reader can trust, so a person classifies each such line and the server never guesses: an unclassified line is refused as before. Each adjustment names a stored line of the settlement and its

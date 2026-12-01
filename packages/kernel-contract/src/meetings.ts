@@ -9,14 +9,18 @@ import { zPlaceValue } from './meeting-place.ts';
 import { zId } from './schemas.ts';
 
 // `in_call_chat`: the recorder pasted the recording notice in the call's chat (Meetings A1, #3159).
-// `platform_notice`: the meeting platform showed its own recording notice to everyone in the call and the importer confirms it (Meetings C1, #3173). A recording the platform already finished is
-// imported with this method only; it is not a written method (see WRITTEN_CONSENT_METHODS), so a strict org refuses it.
+// `platform_notice`: the meeting platform showed its own recording notice to everyone in the call and the importer confirms it (Meetings C1, #3173). It is not a written method (see WRITTEN_CONSENT_METHODS), so a strict org refuses it;
+// under a strict policy an import uses `in_invite` or `in_writing` instead (#3289).
 export const CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat', 'platform_notice'] as const;
 export type ConsentMethod = (typeof CONSENT_METHODS)[number];
 // The methods only an import may use. A live recording (the app's recorder, the extension) is made while the call runs, so it never offers these: the screens and the extension filter them out.
 export const IMPORT_ONLY_CONSENT_METHODS: readonly ConsentMethod[] = ['platform_notice'];
 export type LiveConsentMethod = Exclude<ConsentMethod, 'platform_notice'>;
 export const LIVE_CONSENT_METHODS: readonly LiveConsentMethod[] = CONSENT_METHODS.filter((m): m is LiveConsentMethod => !IMPORT_ONLY_CONSENT_METHODS.includes(m));
+// The consent methods accepted when importing a platform recording (#3173, #3289): `platform_notice` (standard policy only, default) or a written method (`in_invite`, `in_writing`) confirmed by the importer.
+export const IMPORT_CONSENT_METHODS = ['platform_notice', 'in_invite', 'in_writing'] as const;
+export type ImportConsentMethod = (typeof IMPORT_CONSENT_METHODS)[number];
+export const zImportConsentMethod = z.enum(IMPORT_CONSENT_METHODS);
 
 // Why a recording stopped without the recorder's own click (Meetings A1, #3159): a code, never text. The screens turn it into
 // plain words ("Tab họp đã đóng", "Micro bị mất"...). Same set as the CHECK on ludy_meetings.meeting.recording_stop_reason.
@@ -181,8 +185,9 @@ export const zMeetingCreate = z.strictObject({
 });
 export type MeetingCreate = z.infer<typeof zMeetingCreate>;
 
-// The click on "Nhập" for a recording a meeting platform finished (C1, #3173): one command makes the meeting with its consent record and links the recording. The consent is the platform's own notice,
-// confirmed by the importer, and the notice text shown is the import one; nothing else is accepted here. Audio first: no video, no live notes.
+// The click on "Nhập" for a recording a meeting platform finished (C1, #3173; strict-org written route, #3289): one command makes the meeting with its consent record and links the recording.
+// By default (`standard` policy) the consent is `platform_notice`; under `strict` (or when the importer chooses it), the importer confirms a written method (`in_invite` or `in_writing`).
+// The notice text shown is the import one; nothing else is accepted here. Audio first: no video, no live notes.
 export const zMeetingImportStart = z.strictObject({
   recordingId: zId,
   // Absent means the recording's own title.
@@ -191,7 +196,7 @@ export const zMeetingImportStart = z.strictObject({
   visibility: zMeetingVisibility.default('attendees'),
   readerUserIds: z.array(zId).optional(),
   summaryTemplate: zBuiltInSummaryTemplate.default('general'),
-  consentMethod: z.literal('platform_notice'),
+  consentMethod: zImportConsentMethod.default('platform_notice'),
   consentNoticeVersion: z.literal(IMPORT_CONSENT_NOTICE_VERSION),
   consentConfirmed: z.literal(true),
 });
@@ -459,6 +464,7 @@ export type MeetingConsentPolicy = (typeof MEETING_CONSENT_POLICIES)[number];
 export const zMeetingConsentPolicyValue = z.enum(MEETING_CONSENT_POLICIES);
 export const WRITTEN_CONSENT_METHODS: readonly ConsentMethod[] = ['in_invite', 'in_writing', 'in_call_chat'];
 export const consentMethodAllowed = (policy: MeetingConsentPolicy, method: ConsentMethod): boolean => policy === 'standard' || WRITTEN_CONSENT_METHODS.includes(method);
+export const importConsentMethodsFor = (policy: MeetingConsentPolicy): readonly ImportConsentMethod[] => IMPORT_CONSENT_METHODS.filter((m) => consentMethodAllowed(policy, m));
 export const zMeetingConsentPolicyGet = z.strictObject({});
 export const zMeetingConsentPolicy = z.strictObject({ policy: zMeetingConsentPolicyValue });
 export type MeetingConsentPolicyState = z.infer<typeof zMeetingConsentPolicy>;

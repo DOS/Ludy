@@ -162,7 +162,7 @@ export function MisaAmisPreviewPanel({
               {t('serviceItem')}
             </label>
             <Input id={`${id}-service`} className="min-w-40" maxLength={50} autoComplete="off" value={serviceItemCode} onChange={(e) => setServiceItemCode(e.target.value)} />
-            {push && <MisaAmisDefaultItem connectionId={push.connectionId} role="service" typed={serviceItemCode} saved={defaults?.service ?? null} canManage={checkConnectionId !== undefined} />}
+            {push && <MisaAmisDefaultItem connectionId={push.connectionId} role="service" typed={serviceItemCode} saved={defaults?.service ?? null} canManage={checkConnectionId !== undefined} onPick={setServiceItemCode} />}
           </div>
         )}
         {kind === 'sales' && (
@@ -171,7 +171,7 @@ export function MisaAmisPreviewPanel({
               {t('salesItem')}
             </label>
             <Input id={`${id}-sales`} className="min-w-40" maxLength={50} autoComplete="off" value={salesItemCode} onChange={(e) => setSalesItemCode(e.target.value)} />
-            {push && <MisaAmisDefaultItem connectionId={push.connectionId} role="sales" typed={salesItemCode} saved={defaults?.sales ?? null} canManage={checkConnectionId !== undefined} />}
+            {push && <MisaAmisDefaultItem connectionId={push.connectionId} role="sales" typed={salesItemCode} saved={defaults?.sales ?? null} canManage={checkConnectionId !== undefined} onPick={setSalesItemCode} />}
           </div>
         )}
         {kind === 'sales' && product === 'asp' && push && (

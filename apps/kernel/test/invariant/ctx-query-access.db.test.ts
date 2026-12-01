@@ -55,7 +55,7 @@ const viaCommand = defineCommand({
 const suite = ADMIN ? describe : describe.skip;
 
 suite('ctx.query access (ADR-0031, #199)', () => {
-  const dbName = `crove_test_ctx_query_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_ctx_query_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -75,9 +75,9 @@ suite('ctx.query access (ADR-0031, #199)', () => {
     adminUrl = url.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 2 }, dbIds);
     db = createDb(pool);
@@ -92,7 +92,7 @@ suite('ctx.query access (ADR-0031, #199)', () => {
     orgId = (await createOrg(runtime, asUser(users.owner), 'Ctx Query')).orgId;
     const seed = createDbClient({ connectionString: adminUrl }, dbIds);
     await seed.connect();
-    await seed.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`, [
+    await seed.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`, [
       orgId,
       users.member,
       users.viewer,

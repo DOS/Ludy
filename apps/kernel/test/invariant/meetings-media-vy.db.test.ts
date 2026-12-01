@@ -21,7 +21,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
-  const dbName = `crove_test_inv_media_vy_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_inv_media_vy_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -51,21 +51,21 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     const id = randomUUID();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
          VALUES ($1, $2, 'Họp', 'vi', now(), now() + interval '10 minutes', 600, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
         [inOrg, id, users[recorder]],
       );
       const sha = randomUUID().replaceAll('-', '').padEnd(64, '0');
       const file = randomUUID();
-      await c.query(`INSERT INTO crove_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'a.opus', 'audio/ogg', 100, 'meeting_audio')`, [inOrg, file, sha, `org/${inOrg}/${sha}`]);
-      await c.query(`INSERT INTO crove_meetings.audio_segment (org_id, id, meeting_id, file_id, segment_order, start_offset_seconds, length_seconds) VALUES ($1, $2, $3, $4, 0, 0, 600)`, [inOrg, randomUUID(), id, file]);
+      await c.query(`INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'a.opus', 'audio/ogg', 100, 'meeting_audio')`, [inOrg, file, sha, `org/${inOrg}/${sha}`]);
+      await c.query(`INSERT INTO ludy_meetings.audio_segment (org_id, id, meeting_id, file_id, segment_order, start_offset_seconds, length_seconds) VALUES ($1, $2, $3, $4, 0, 0, 600)`, [inOrg, randomUUID(), id, file]);
       audioFile[id] = file;
       const vsha = randomUUID().replaceAll('-', '').padEnd(64, '1');
       const video = randomUUID();
-      await c.query(`INSERT INTO crove_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'v.webm', 'video/webm', 100, 'meeting_video')`, [inOrg, video, vsha, `org/${inOrg}/${vsha}`]);
-      await c.query(`INSERT INTO crove_meetings.meeting_video (org_id, id, meeting_id, file_id, length_seconds, video_retention_date) VALUES ($1, $2, $3, $4, 600, current_date + 7)`, [inOrg, randomUUID(), id, video]);
+      await c.query(`INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'v.webm', 'video/webm', 100, 'meeting_video')`, [inOrg, video, vsha, `org/${inOrg}/${vsha}`]);
+      await c.query(`INSERT INTO ludy_meetings.meeting_video (org_id, id, meeting_id, file_id, length_seconds, video_retention_date) VALUES ($1, $2, $3, $4, 600, current_date + 7)`, [inOrg, randomUUID(), id, video]);
       videoFile[id] = video;
-      await c.query(`INSERT INTO crove_meetings.media_key (org_id, id, meeting_id, key_id, kind, wrapped_key) VALUES ($1, $2, $3, 'k1', 'audio', $4)`, [inOrg, randomUUID(), id, Buffer.alloc(60, 7)]);
+      await c.query(`INSERT INTO ludy_meetings.media_key (org_id, id, meeting_id, key_id, kind, wrapped_key) VALUES ($1, $2, $3, 'k1', 'audio', $4)`, [inOrg, randomUUID(), id, Buffer.alloc(60, 7)]);
     });
     return id;
   }
@@ -73,7 +73,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   // A run of `who`'s Vy for `meeting`, started by the member's own command as the app does.
   async function startRun(who: string, meeting: string, inOrg: string = orgId): Promise<{ agentId: string; runId: string }> {
     const started = await app.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.transcribe', subjectType: 'meeting', subjectId: meeting }, { actor: asUser(who), orgId: inOrg });
-    const agent = await admin((c) => c.query<{ id: string }>(`SELECT id FROM crove_kernel.agent WHERE org_id = $1 AND member_user_id = $2 AND kind = 'member_vy'`, [inOrg, users[who]]));
+    const agent = await admin((c) => c.query<{ id: string }>(`SELECT id FROM ludy_kernel.agent WHERE org_id = $1 AND member_user_id = $2 AND kind = 'member_vy'`, [inOrg, users[who]]));
     return { agentId: agent.rows[0]?.id as string, runId: started.runId };
   }
 
@@ -87,15 +87,15 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const appPool = createDbPool({ connectionString: appUrl, max: 3 }, dbIds);
     const workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
     pools.push(appPool, workerPool);
@@ -106,7 +106,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'inv-media-vy', subject: key, email: `${key}@inv-media-vy.test`, name: null });
     }
     orgId = (await createOrg(app, { type: 'user', userId: users.owner as string, aal: 'aal1' }, 'Invariant media vy')).orgId;
-    await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.recorder, users.other]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.recorder, users.other]));
     otherOrgId = (await createOrg(app, { type: 'user', userId: users.stranger as string, aal: 'aal1' }, 'Invariant media vy 2')).orgId;
     meetings.strangers = await seedMeeting('stranger', otherOrgId);
     runs.stranger = await startRun('stranger', meetings.strangers as string, otherOrgId);
@@ -132,8 +132,8 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, run.agentId, run.runId]);
-      return (await c.query<{ id: string }>('SELECT id FROM crove_kernel.file WHERE org_id = $1', [orgId])).rows.map((r) => r.id);
+      await c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, run.agentId, run.runId]);
+      return (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.file WHERE org_id = $1', [orgId])).rows.map((r) => r.id);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
       await c.end();
@@ -162,7 +162,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   const asRun = (who: string) => (c: pg.Client) => {
     const run = runs[who] as { agentId: string; runId: string };
     const org = who === 'stranger' ? otherOrgId : orgId;
-    return c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [org, run.agentId, run.runId]);
+    return c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [org, run.agentId, run.runId]);
   };
 
   // The set form the file policy reads once per statement: the segment file ids of the run's own meeting, an empty set for everything else.
@@ -172,7 +172,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     try {
       await c.query('BEGIN');
       await enter(c);
-      return (await c.query<{ m: string }>('SELECT m FROM crove_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m);
+      return (await c.query<{ m: string }>('SELECT m FROM ludy_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
       await c.end();
@@ -188,10 +188,10 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
   });
 
   it('member_vy_media_files is empty for a user and the system context', async () => {
-    const asUserCtx = (who: string) => (c: pg.Client) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users[who] as string, orgId)]);
+    const asUserCtx = (who: string) => (c: pg.Client) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users[who] as string, orgId)]);
     expect(await mediaFiles(asUserCtx('recorder'), appUrl), 'the recorder as a user').toEqual([]);
     expect(await mediaFiles(asUserCtx('owner'), appUrl), 'an owner as a user').toEqual([]);
-    expect(await mediaFiles((c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId])), 'the system').toEqual([]);
+    expect(await mediaFiles((c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId])), 'the system').toEqual([]);
   });
 
   // The three cases the Platform PO's review of #2875 left open (#2903).
@@ -202,14 +202,14 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, run.agentId, run.runId]);
-      const before = (await c.query<{ m: string }>('SELECT m FROM crove_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m);
+      await c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, run.agentId, run.runId]);
+      const before = (await c.query<{ m: string }>('SELECT m FROM ludy_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m);
       expect(before, 'active: its own meeting segment file').toEqual([audioFile[meetings.mine as string]]);
       // The agent write guard is set aside for the statement that pauses the agent (a superuser's session_replication_role), as the seeding of the other tests does.
       await c.query('SET LOCAL session_replication_role = replica');
       for (const status of ['paused', 'retired']) {
-        await c.query('UPDATE crove_kernel.agent SET status = $1 WHERE org_id = $2 AND id = $3', [status, orgId, run.agentId]);
-        const during = (await c.query<{ m: string }>('SELECT m FROM crove_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m);
+        await c.query('UPDATE ludy_kernel.agent SET status = $1 WHERE org_id = $2 AND id = $3', [status, orgId, run.agentId]);
+        const during = (await c.query<{ m: string }>('SELECT m FROM ludy_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m);
         expect(during, `${status}: an empty set, not an error`).toEqual([]);
       }
     } finally {
@@ -225,21 +225,21 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
       await c.query('BEGIN');
       await asRun('recorder')(c);
       // No org filter at all: every file row the context may read.
-      const everything = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.file')).rows.map((r) => r.id);
-      const set = (await c.query<{ m: string }>('SELECT m FROM crove_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m);
+      const everything = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.file')).rows.map((r) => r.id);
+      const set = (await c.query<{ m: string }>('SELECT m FROM ludy_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m);
       const strangers = [audioFile[meetings.strangers as string], videoFile[meetings.strangers as string]];
       for (const file of strangers) expect(everything, 'a file row of another org').not.toContain(file);
       // The helper's set is exactly the run's own meeting file (this pins the file policy and the helper together: neither layer is isolated here).
       expect(set).toEqual([audioFile[meetings.mine as string]]);
       // And a direct ask by id.
-      expect((await c.query('SELECT 1 FROM crove_kernel.file WHERE id = ANY($1::uuid[])', [strangers])).rowCount).toBe(0);
+      expect((await c.query('SELECT 1 FROM ludy_kernel.file WHERE id = ANY($1::uuid[])', [strangers])).rowCount).toBe(0);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
       await c.end();
     }
   });
 
-  it('a login that is not a crove_worker member is refused the member-Vy context entry, and even with a valid sealed context the helper answers it an empty set, not an error', async () => {
+  it('a login that is not a ludy_worker member is refused the member-Vy context entry, and even with a valid sealed context the helper answers it an empty set, not an error', async () => {
     const run = runs.recorder as { agentId: string; runId: string };
     // (a) The app login cannot enter the context at all (no EXECUTE on the entry function), and with no context the helper answers an empty set.
     const c = createDbClient({ connectionString: appUrl }, dbIds);
@@ -247,9 +247,9 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     try {
       await c.query('BEGIN');
       await c.query('SAVEPOINT entry');
-      await expect(c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, run.agentId, run.runId])).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/permission denied for function/) });
+      await expect(c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, run.agentId, run.runId])).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/permission denied for function/) });
       await c.query('ROLLBACK TO SAVEPOINT entry');
-      expect((await c.query('SELECT m FROM crove_meetings.member_vy_media_files() AS m')).rows).toEqual([]);
+      expect((await c.query('SELECT m FROM ludy_meetings.member_vy_media_files() AS m')).rows).toEqual([]);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
       await c.end();
@@ -260,10 +260,10 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     await d.connect();
     try {
       await d.query('BEGIN');
-      await d.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, run.agentId, run.runId]);
-      expect((await d.query<{ m: string }>('SELECT m FROM crove_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m), 'a worker-capable session').toEqual([audioFile[meetings.mine as string]]);
-      await d.query('SET SESSION AUTHORIZATION crove_app');
-      expect((await d.query<{ m: string }>('SELECT m FROM crove_meetings.member_vy_media_files() AS m')).rows, 'the app login').toEqual([]);
+      await d.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [orgId, run.agentId, run.runId]);
+      expect((await d.query<{ m: string }>('SELECT m FROM ludy_meetings.member_vy_media_files() AS m')).rows.map((r) => r.m), 'a worker-capable session').toEqual([audioFile[meetings.mine as string]]);
+      await d.query('SET SESSION AUTHORIZATION ludy_app');
+      expect((await d.query<{ m: string }>('SELECT m FROM ludy_meetings.member_vy_media_files() AS m')).rows, 'the app login').toEqual([]);
     } finally {
       await d.query('ROLLBACK').catch(() => {});
       await d.end();
@@ -276,7 +276,7 @@ suite('a member Vy run sees only its own meeting segment files (#2874)', () => {
     try {
       await c.query('BEGIN');
       await asRun('recorder')(c);
-      const plan = (await c.query<{ 'QUERY PLAN': string }>('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) SELECT id FROM crove_kernel.file WHERE org_id = $1', [orgId])).rows
+      const plan = (await c.query<{ 'QUERY PLAN': string }>('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) SELECT id FROM ludy_kernel.file WHERE org_id = $1', [orgId])).rows
         .map((r) => r['QUERY PLAN'])
         .join('\n');
       expect(plan).toMatch(/Function Scan on member_vy_media_files[^\n]*loops=1\b/);

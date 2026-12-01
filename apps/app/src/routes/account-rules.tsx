@@ -485,6 +485,13 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
         ? { filterLabel: t('filterParty'), sharedLabel: t('allParties'), emptyText: t('filteredEmptyParty') }
         : { filterLabel: t('filterVendor'), sharedLabel: t('allVendors'), emptyText: t('filteredEmpty') };
 
+  const emptyText =
+    validFilter === '' && directionFilter === 'sale'
+      ? t('filteredEmptySale')
+      : validFilter === '' && directionFilter === 'purchase'
+        ? t('filteredEmptyPurchase')
+        : partyScope.emptyText;
+
   // Clear stale filter state when switching entities or after deleting a party's last rule so it never reactivates later.
   useEffect(() => {
     setDirectionFilter('');
@@ -554,7 +561,9 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
             )}
           </div>
           {filteredRules.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground">{partyScope.emptyText}</p>
+            <p className="mt-3 text-sm text-subtle-foreground" data-testid="account-rules-filtered-empty">
+              {emptyText}
+            </p>
           ) : (
             <ul className="mt-3 divide-y">
               {filteredRules.map((r) => (

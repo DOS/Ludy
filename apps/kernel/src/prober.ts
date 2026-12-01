@@ -21,6 +21,7 @@ import { createS3Client } from '@ludy/kernel-runtime';
 import pg from 'pg';
 import { z } from 'zod';
 import { hasRetiredModulesWithoutReplacement, isHostedSupabase, modulesSetting } from './config.ts';
+import { WAL_ARCHIVE_MODE_SQL, WAL_ARCHIVE_QUERY_SQL } from './prober-wal-query.ts';
 import { probeStatus, writeStatusFile } from './status-page.ts';
 import { FULL_VERIFY_ALERT_DAYS, LocalArchiveStore, S3ArchiveStore, readVerifyMarker, type ArchiveS3Sender, type ArchiveStore } from './worm.ts';
 import { effectiveRepeatSeconds, memoryAlertGate, pgAlertGate, problemKey, type AlertGate, type GateResult } from './alert-gate.ts';
@@ -623,18 +624,9 @@ export async function readHealth(databaseUrl: string, deadLetterWindowSeconds: n
     // The WAL archiving of the database itself (#2120), when it is on: pg_stat_archiver and the WAL position are readable
     // by any login.
     // Asked only while archiving is on: a database without it is not asked about WAL positions at all.
-    const { rows: mode } = await client.query<{ mode: string }>(`SELECT pg_catalog.current_setting('archive_mode') AS mode`);
+    const { rows: mode } = await client.query<{ mode: string }>(WAL_ARCHIVE_MODE_SQL);
     const archiving = mode[0]?.mode === 'on' || mode[0]?.mode === 'always';
-    const { rows: wal } = archiving
-      ? await client.query<WalArchive & { segment_bytes: number | string }>(
-          `SELECT a.last_archived_wal,
-                  CASE WHEN pg_catalog.pg_is_in_recovery() THEN NULL ELSE pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_lsn()) END AS current_wal,
-                  extract(epoch FROM pg_catalog.now() - coalesce(a.last_archived_time, a.stats_reset, pg_catalog.pg_postmaster_start_time()))::float8 AS since_archived_seconds,
-                  (a.last_failed_time IS NOT NULL AND (a.last_archived_time IS NULL OR a.last_failed_time > a.last_archived_time)) AS failing,
-                  pg_catalog.pg_size_bytes(pg_catalog.current_setting('wal_segment_size'))::float8 AS segment_bytes
-           FROM pg_catalog.pg_stat_archiver a`,
-        )
-      : { rows: [] };
+    const { rows: wal } = archiving ? await client.query<WalArchive & { segment_bytes: number | string }>(WAL_ARCHIVE_QUERY_SQL) : { rows: [] };
     await client.query('COMMIT');
     return {
       ...row,
@@ -981,6 +973,9 @@ export async function checkVerifyMarker(settings: NonNullable<ProberConfig['arch
     // must keep happening (#2121), or a full pass the database owner keeps stopping would hide behind the nightly runs.
     if (!state.key || !state.incremental) return null;
     const fullLimit = FULL_VERIFY_ALERT_DAYS * 86_400;
+    if (state.fullPassAt && state.fullPassAt.getTime() > now.getTime() + 3_600_000) {
+      return finding(null, `the newest WORM verification marker ${state.key} cannot be trusted: it records a full pass in the future`);
+    }
     const fullAge = state.fullPassAt ? Math.max(Math.floor((now.getTime() - state.fullPassAt.getTime()) / 1000), 0) : null;
     if (fullAge !== null && fullAge <= fullLimit) return null;
     const message =

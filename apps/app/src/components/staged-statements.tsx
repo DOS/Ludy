@@ -148,7 +148,7 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
   const staged = mergeStagedStatementPages(firstPage?.items ?? [], activeExtra?.items ?? []).filter(isStagedStatementFile);
   const activeNextCursor = activeExtra ? activeExtra.nextCursor : (firstPage?.nextCursor ?? null);
   const totalCount =
-    activeExtra && activeExtra.fetchedAt > listed.dataUpdatedAt
+    activeExtra && activeExtra.fetchedAt >= listed.dataUpdatedAt
       ? activeExtra.totalCount
       : (firstPage?.totalCount ?? staged.length);
   const hasMore = activeNextCursor !== null;

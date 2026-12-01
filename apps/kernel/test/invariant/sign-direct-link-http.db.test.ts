@@ -126,7 +126,7 @@ function assertNoReferrerNoStore(res: Response) {
 }
 
 suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
-  const dbName = `crove_test_sign_direct_http_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_direct_http_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let tmpWebDist = '';
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
@@ -308,7 +308,7 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'http-direct-app-pw', crove_worker: 'http-direct-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'http-direct-app-pw', ludy_worker: 'http-direct-worker-pw' }, dbIds);
 
     const login = (u: string, pw: string) => {
       const url = new URL(adminUrl);
@@ -317,8 +317,8 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
       return url.toString();
     };
 
-    const appUrl = login('crove_app', 'http-direct-app-pw');
-    const workerUrl = login('crove_worker', 'http-direct-worker-pw');
+    const appUrl = login('ludy_app', 'http-direct-app-pw');
+    const workerUrl = login('ludy_worker', 'http-direct-worker-pw');
 
     pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     workerPool = createDbPool({ connectionString: workerUrl, max: 3 }, dbIds);
@@ -486,7 +486,7 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
       const due = await admin(async (c) =>
         (
           await c.query<{ id: string; template_key: string }>(
-            "SELECT id, template_key FROM crove_kernel.mail_message WHERE org_id = $1 AND status = 'queued' ORDER BY created_at ASC",
+            "SELECT id, template_key FROM ludy_kernel.mail_message WHERE org_id = $1 AND status = 'queued' ORDER BY created_at ASC",
             [orgId],
           )
         ).rows,

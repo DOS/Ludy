@@ -1,4 +1,4 @@
--- Conformance smoke (plan §5.4 "Tenant conventions", §10 G3, issue #1627): catalog meta-tests over every crove_*
+-- Conformance smoke (plan §5.4 "Tenant conventions", §10 G3, issue #1627): catalog meta-tests over every ludy_*
 -- schema after every migration. The full rule set, with its reasoned exceptions and its broken fixtures, is
 -- packages/db/test/invariant/conformance.db.test.ts (#1200); the hardening guard in packages/db/src/migrate.ts already
 -- refuses an unpinned function at deploy. These are the rules that hold with no exception today, in pgTAP. A gate file:

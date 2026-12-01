@@ -7,8 +7,8 @@
 //   the gate, that the settlement stands (it is no reversal and has none), is not posted yet, its period is open, and its accounts are usable, then returns the proposal. It writes nothing.
 // - finance.marketplace_settlement.record (R3): runs only through kernel.proposal.approve. It builds the entry again from the stored lines, in the approver's context, and refuses a stored proposal that
 //   differs from it (a proposal row written some other way cannot post lines the settlement does not hold). Then, in the same transaction, it finds the platform's party (ludy_finance.marketplace_party;
-//   created with its link on the platform's first posting, one per entity and platform) and records the voucher with the settlement on it (one voucher per settlement and month: a unique index holds it,
-//   20270103020000), and ALL the months of the settlement in this one transaction: a settlement is either posted in full or not at all, and the payout's check is that its vouchers stand and posts its entry. The database checks at commit that the proposal has such a voucher (ludy_finance.ledger_effect_recorded).
+//   created with its link on the platform's first posting, one per entity and platform) and records the voucher with the settlement on it (one live voucher per settlement and month: a slot trigger holds it,
+//   20270405030000), and ALL the months of the settlement in this one transaction: a settlement is either posted in full or not at all, and the payout's check is that its vouchers stand and posts its entry. The database checks at commit that the proposal has such a voucher (ludy_finance.ledger_effect_recorded).
 // The commands are made by createMarketplaceSettlementCommands so a test registers a set with a confirmed map; the shipped set uses MARKETPLACE_POSTING_MAPS, whose sales path is confirmed (#4303 S3b) and whose household tax path is not, so it posts a settlement and refuses one that carries a household's withheld tax.
 // No model call is made: everything here is deterministic over stored facts.
 import { sql } from 'kysely';
@@ -94,10 +94,10 @@ async function buildSettlement(ctx: QueryContext, maps: Maps, settlementId: stri
   if (settlement.reversal_of !== null) throw notPostable('Đây là bản đảo của một kỳ đối soát khác nên không hạch toán', { reason: 'REVERSAL' });
   const reversed = await ctx.trx.selectFrom('ludy_finance.channel_settlement').select('id').where('org_id', '=', ctx.orgId).where('reversal_of', '=', settlement.id).executeTakeFirst();
   if (reversed) throw notPostable('Kỳ đối soát này đã bị đảo nên không hạch toán', { reason: 'REVERSED' });
-  // Any posting voucher, reversed or not (the database holds one per settlement and month for good), or one that posted the whole settlement before the months, counts as posted: all the months of a
-  // settlement are posted together by one proposal, so a settlement with a voucher has all of them.
+  // Only live (unreversed) posting vouchers count as posted (#3106): if every voucher of the settlement was reversed, the settlement is free to be prepared and posted again in full (all months in one transaction);
+  // if any voucher still stands (including a half-reversed settlement), posting stays refused until the remaining standing vouchers are reversed.
   const postings = (await postingsOf(ctx, [settlement.id])).get(settlement.id) ?? [];
-  if (postings.length > 0) throw new DomainError('MARKETPLACE_SETTLEMENT_POSTED', 409, 'Kỳ đối soát này của sàn đã được hạch toán');
+  if (postings.some((p) => !p.reversed)) throw new DomainError('MARKETPLACE_SETTLEMENT_POSTED', 409, 'Kỳ đối soát này của sàn đã được hạch toán');
   // The months of the settlement: a sale with no delivery day makes the whole settlement wait, and a settlement with no month has no net to post.
   const { months, waiting } = (await settlementMonthsFor(ctx, [{ id: settlement.id, periodEnd: periodTo }])).get(settlement.id) ?? { months: [], waiting: 0 };
   if (waiting > 0) {

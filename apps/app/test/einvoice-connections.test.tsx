@@ -85,7 +85,9 @@ describe('EInvoiceConnectionsCard', () => {
 
   it.each<Role>(['owner', 'admin'])('as %s: lists the connection with its status, the buttons to test and disconnect, and the connect form', (role) => {
     const html = card(role);
+    expect(html).toContain('role="region"');
     expect(html).toContain(`aria-label="${en.einvoiceConnections.title}"`);
+    expect(html).toMatch(new RegExp(`<div[^>]*data-slot="card"[^>]*role="region"[^>]*aria-label="${rx(en.einvoiceConnections.title)}"`));
     expect(html).toContain('Nhà cung cấp hóa đơn thử nghiệm');
     expect(html).toContain(`>${en.einvoiceConnections.status.active}<`);
     expect(html).toContain(en.einvoiceConnections.neverTested);
@@ -105,6 +107,8 @@ describe('EInvoiceConnectionsCard', () => {
 
   it.each<Role>(['member', 'viewer'])('as %s: reads the connection and its test, with no button and no form', (role) => {
     const html = card(role, { connections: [connection({ lastTestState: 'works', lastTestedAt: at })], series: [series('s1', '1', 'C26TSB', true)] });
+    expect(html).toContain('role="region"');
+    expect(html).toContain(`aria-label="${en.einvoiceConnections.title}"`);
     expect(html).toContain(en.einvoiceConnections.states.works);
     expect(html).toContain('C26TSB');
     expect(html).not.toContain(`>${en.einvoiceConnections.test}<`);
@@ -191,6 +195,8 @@ describe('EInvoiceConnectionsCard', () => {
 
   it('is in Vietnamese with the same keys', () => {
     const html = card('owner', { locale: 'vi', connections: [connection({ lastTestState: 'works', lastTestedAt: at })] });
+    expect(html).toContain('role="region"');
+    expect(html).toContain(`aria-label="${viMessages.einvoiceConnections.title}"`);
     expect(html).toContain('Kết nối dùng được');
     expect(html).toContain('Kiểm tra kết nối');
   });

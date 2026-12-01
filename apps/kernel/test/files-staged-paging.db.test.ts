@@ -432,6 +432,15 @@ suite('kernel.files.staged cursor pagination and RLS (#2187)', () => {
     expect((await rpc('files/staged', ownerToken, { cursor: { createdAt: '2026-11-29T00:00:00+16:00', id: page1DefaultFileId } })).status).toBe(400);
     expect((await rpc('files/staged', ownerToken, { cursor: { createdAt: '2026-11-29T00:00:00Z', id: 'not-a-uuid' } })).status).toBe(400);
     expect((await rpc('files/staged', ownerToken, { unknownKey: true })).status).toBe(400);
+    expect((await rpc('files/staged', ownerToken, { countOnly: true, limit: 1 })).status).toBe(400);
+    expect(
+      (
+        await rpc('files/staged', ownerToken, {
+          countOnly: true,
+          cursor: { createdAt: '2026-11-29T05:00:00.123456Z', id: page1DefaultFileId },
+        })
+      ).status,
+    ).toBe(400);
   });
 
   it('enforces org_id isolation and le_scope visibility across paged results, and surfaces totalCount in finance.today', async () => {
@@ -504,5 +513,64 @@ suite('kernel.files.staged cursor pagination and RLS (#2187)', () => {
       count: totalStaged,
       href: '/inbox',
     });
+  });
+
+  it('supports countOnly fast path under member/le_scope RLS and org_id isolation without hydrating FileStatus rows (#2187)', async () => {
+    const ownerRes = await rpc('files/staged', await tokenFor(owner), { countOnly: true });
+    expect(ownerRes.status).toBe(200);
+    expect(ownerRes.body).toEqual({ items: [], nextCursor: null, totalCount: totalStaged });
+
+    const memberRes = await rpc('files/staged', await tokenFor(member), { countOnly: true });
+    expect(memberRes.status).toBe(200);
+    expect(memberRes.body).toEqual({ items: [], nextCursor: null, totalCount: totalStaged });
+
+    const viewerRes = await rpc('files/staged', await tokenFor(viewer), { countOnly: true });
+    expect(viewerRes.status).toBe(200);
+    expect(viewerRes.body).toEqual({ items: [], nextCursor: null, totalCount: totalStaged });
+
+    // Scoped member sees branchEntity hidden by le_scope RLS -> totalStaged - 1.
+    const scopedRes = await rpc('files/staged', await tokenFor(scopedMember), { countOnly: true });
+    expect(scopedRes.status).toBe(200);
+    expect(scopedRes.body).toEqual({ items: [], nextCursor: null, totalCount: totalStaged - 1 });
+
+    // Outsider org sees only its own 1 staged statement.
+    const outsiderRes = await rpc('files/staged', await tokenFor(outsider), { countOnly: true }, otherSlug);
+    expect(outsiderRes.status).toBe(200);
+    expect(outsiderRes.body).toEqual({ items: [], nextCursor: null, totalCount: 1 });
+
+    // Verify countOnly executes only the count query and skips buildFileStatusQuery + hydrateFileStatusRows.
+    const executedSql: string[] = [];
+    const origConnect = pool.connect.bind(pool) as unknown as () => Promise<pg.PoolClient>;
+    Reflect.set(pool, 'connect', async () => {
+      const client = await origConnect();
+      const origQuery = client.query.bind(client) as (...args: unknown[]) => unknown;
+      const origRelease = client.release.bind(client);
+      Reflect.set(client, 'query', (...args: unknown[]) => {
+        const first = args[0];
+        const text = typeof first === 'string' ? first : (first as { text?: string } | undefined)?.text;
+        if (typeof text === 'string') executedSql.push(text);
+        return origQuery(...args);
+      });
+      client.release = (err?: Error | boolean) => {
+        Reflect.set(client, 'query', origQuery);
+        client.release = origRelease;
+        return err === undefined ? origRelease() : origRelease(err);
+      };
+      return client;
+    });
+    try {
+      const directCount = await runtime.query<StagedStatementsPage>(
+        'kernel.files.staged',
+        { countOnly: true },
+        { actor: asUser(owner), orgId },
+      );
+      expect(directCount).toEqual({ items: [], nextCursor: null, totalCount: totalStaged });
+    } finally {
+      Reflect.deleteProperty(pool, 'connect');
+    }
+
+    const sqlText = executedSql.join('\n').toLowerCase();
+    expect(sqlText).toMatch(/count\(\*\)/);
+    expect(sqlText).not.toMatch(/\b(proposal|usage_deferral|audit_event|member_profiles|legal_entity|inbound_message)\b/);
   });
 });
