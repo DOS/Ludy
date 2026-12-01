@@ -1504,7 +1504,7 @@ describe('Facebook and Instagram comment images (#3300)', () => {
   });
 
   it('extracts customer image URLs on Instagram comment webhooks and history rows without breaking IG Graph fields', async () => {
-    const now = 1762000800 * 1000;
+    const now = 1762000801 * 1000;
     const payload = {
       object: 'instagram',
       entry: [
