@@ -15,7 +15,7 @@ import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, t
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
-import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput, QuoteLinkCreated } from '@ludy/kernel-contract';
+import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -2482,8 +2482,8 @@ export function createRpcHandler(
                   ? { reason: 'quote_viewed' as const, quoteId: input.quoteId }
                   : { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId };
             const source = await runtime.query<FollowupSource>('crm.followup.source', queryInput, { actor, orgId });
-            const makeLink = (quoteId: string) => runtime.execute<QuoteLinkCreated>('crm.quote.create_link', { quoteId }, { actor, orgId });
-            return draftCrmFollowup({ ai: followupCoworker, publicUrl: channels?.publicUrl ?? '', makeLink }, orgId, actor.userId, source, input.hint);
+            // No link is made here (#3114): the person's own crm.quotes.createLink makes it when they use the text.
+            return draftCrmFollowup({ ai: followupCoworker }, orgId, actor.userId, source, input.hint);
           }),
         ),
       },
