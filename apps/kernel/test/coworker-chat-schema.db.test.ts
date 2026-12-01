@@ -204,9 +204,13 @@ suite('coworker chat schema and RLS isolation on PostgreSQL (#5681)', () => {
         [insertedA?.id],
       );
       expect(updated.rows).toEqual([{ status: 'disabled' }]);
-      await expect(c.query('UPDATE ludy_kernel.org_coworker_entitlement SET org_id = $1', [orgB.orgId])).rejects.toMatchObject({ code: '42501' });
-      await expect(c.query("UPDATE ludy_kernel.org_coworker_entitlement SET coworker_key = 'sales'")).rejects.toMatchObject({ code: '42501' });
     });
+    await expect(
+      asApp(orgA.orgId, orgA.owner, (c) => c.query('UPDATE ludy_kernel.org_coworker_entitlement SET org_id = $1', [orgB.orgId])),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      asApp(orgA.orgId, orgA.owner, (c) => c.query("UPDATE ludy_kernel.org_coworker_entitlement SET coworker_key = 'sales'")),
+    ).rejects.toMatchObject({ code: '42501' });
   });
 
   it('enforces strict per-member, cross-org, system, and member_vy isolation on member_coworker_thread', async () => {
@@ -239,9 +243,13 @@ suite('coworker chat schema and RLS isolation on PostgreSQL (#5681)', () => {
         [threadA?.id],
       );
       expect(renamed.rows).toEqual([{ title: 'Renamed thread' }]);
-      await expect(c.query('UPDATE ludy_kernel.member_coworker_thread SET member_user_id = $1', [orgA.memberB])).rejects.toMatchObject({ code: '42501' });
-      await expect(c.query("UPDATE ludy_kernel.member_coworker_thread SET external_session_id = 'hijack'")).rejects.toMatchObject({ code: '42501' });
     });
+    await expect(
+      asApp(orgA.orgId, orgA.memberA, (c) => c.query('UPDATE ludy_kernel.member_coworker_thread SET member_user_id = $1', [orgA.memberB])),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      asApp(orgA.orgId, orgA.memberA, (c) => c.query("UPDATE ludy_kernel.member_coworker_thread SET external_session_id = 'hijack'")),
+    ).rejects.toMatchObject({ code: '42501' });
 
     // Member B (and owner) in the same org read zero rows, update/delete zero rows, and cannot insert for Member A.
     for (const otherUser of [orgA.memberB, orgA.owner]) {
