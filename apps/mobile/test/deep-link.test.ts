@@ -28,6 +28,7 @@ describe('parseNativePushRoute for /o/<slug>/meetings/<uuid>', () => {
     expect(parseNativePushRoute({ path: `/o/acme/../other/meetings/${MEETING_ID}` })).toBeNull();
     expect(parseNativePushRoute({ path: `/o/acme/%2e%2e/other/meetings/${MEETING_ID}` })).toBeNull();
     expect(parseNativePushRoute({ path: `/o/acme\\other/meetings/${MEETING_ID}` })).toBeNull();
-    expect(parseNativePushRoute({ path: `/o/acme/meetings/${MEETING_ID}\n` })).toBeNull();
+    expect(parseNativePushRoute({ path: `/o/acme/meetings\n/${MEETING_ID}` })).toBeNull();
+    expect(parseNativePushRoute({ path: `/o/acme/meetings/${MEETING_ID}\r\nfoo` })).toBeNull();
   });
 });

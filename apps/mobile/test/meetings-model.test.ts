@@ -289,8 +289,12 @@ describe('meetings screens wiring and regression guards', () => {
   const screensSource = readFileSync(join(mobileRoot, 'src', 'ui', 'screens.tsx'), 'utf8');
 
   it('uses undefined (never null) for FlatList ListEmptyComponent/ListFooterComponent and preserves deep-link selection', () => {
-    expect(listSource).not.toMatch(/ListEmptyComponent=\{[\s\S]*?:\s*null\s*\}/);
-    expect(listSource).not.toMatch(/ListFooterComponent=\{[\s\S]*?:\s*null\s*\}/);
+    const emptyBlock = listSource.slice(listSource.indexOf('ListEmptyComponent={'), listSource.indexOf('ListFooterComponent={'));
+    const footerBlock = listSource.slice(listSource.indexOf('ListFooterComponent={'), listSource.indexOf('renderItem={'));
+    expect(emptyBlock).toContain(': undefined');
+    expect(emptyBlock).not.toMatch(/:\s*null\s*\}/);
+    expect(footerBlock).toContain(': undefined');
+    expect(footerBlock).not.toMatch(/:\s*null\s*\}/);
     expect(listSource).toContain('}, [serverUrl, orgSlug, userId]);');
     expect(listSource).not.toContain('}, [serverUrl, orgSlug, userId, initialMeetingId]);');
     expect(listSource).toContain("t('meetings.error.forbidden')");
