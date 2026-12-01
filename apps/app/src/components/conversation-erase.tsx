@@ -4,14 +4,17 @@
 // confirmation is a modal dialog that names the person, says what is lost and what stays, and gives the counts the screen already holds.
 // Owners and admins only; the command, its step-up and its idempotency key are unchanged (kernel.conversation.erase_contact, R3).
 import { useMutation } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_OTHERS_MAX, type ConversationDetail, type ConversationMessage } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
+import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { focusElement, isFocusLost, useIsomorphicLayoutEffect } from '../lib/conversation-focus.ts';
+import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
 
 // The newest messages the thread read returns (the kernel's CONVERSATION_MESSAGES_MAX): a thread that shows this many may hold more.
@@ -73,21 +76,59 @@ export function eraseTargets(detail: ConversationDetail, contactName: string, an
   return targets;
 }
 
-function EraseCustomer({ conversation, target, kind, onErased }: { conversation: { id: string; channelName: string }; target: EraseTarget; kind: 'contact' | 'author'; onErased: () => void }) {
+function EraseCustomer({
+  conversation,
+  target,
+  kind,
+  onErased,
+  onAuthorErased,
+  triggerRef: externalTriggerRef,
+}: {
+  conversation: { id: string; channelName: string };
+  target: EraseTarget;
+  kind: 'contact' | 'author';
+  onErased: () => void;
+  onAuthorErased?: () => void;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
+}) {
   const t = useTranslations('conversations.erase');
   const [open, setOpen] = useState(false);
+  const internalTriggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = externalTriggerRef ?? internalTriggerRef;
+  const confirmedCloseRef = useRef(false);
+  const restoreAfterEraseRef = useRef(false);
+  const wasStepUpRef = useRef(false);
   // One key per confirmed attempt, kept across the step-up retry, so a lost answer is retried to the same result.
   const [attempt] = useState(() => crypto.randomUUID());
   const erase = useMutation({
     mutationFn: () => client.conversations.eraseContact({ conversationId: conversation.id, ...(target.messageId ? { messageId: target.messageId } : {}), confirm: true, idempotencyKey: attempt }),
     onSuccess: (done) => {
+      restoreAfterEraseRef.current = false;
       toast(t('done', { threads: done.threads, messages: done.messages, name: target.name }));
-      // The thread's own customer going takes the thread with them; another commenter going leaves it, shorter, and the refresh below redraws it.
+      // The thread's own customer going takes the thread with them; another commenter going leaves it, shorter, and moves focus to a control that stays mounted.
       if (kind === 'contact') onErased();
+      else onAuthorErased?.();
       void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
     },
   });
   const stepUp = isStepUpRequired(erase.error);
+  const hasNonStepUpErrorRef = useRef(false);
+  hasNonStepUpErrorRef.current = Boolean(erase.error && !stepUp);
+  // Return keyboard focus to the erase trigger if step-up is cancelled or a non-step-up erase error settles once the trigger re-enables (#2358).
+  useIsomorphicLayoutEffect(() => {
+    if (stepUp) {
+      wasStepUpRef.current = true;
+      return;
+    }
+    const stepUpClosed = wasStepUpRef.current;
+    wasStepUpRef.current = false;
+    if (erase.isPending) return;
+    if (!stepUpClosed && !(restoreAfterEraseRef.current && erase.error)) return;
+    restoreAfterEraseRef.current = false;
+    if (isFocusLost(triggerRef.current?.ownerDocument)) {
+      focusElement(triggerRef.current);
+    }
+  }, [stepUp, erase.isPending, erase.error, triggerRef]);
   const more = (flag: boolean) => (flag ? 'yes' : 'no');
   const values = {
     name: target.name,
@@ -104,18 +145,35 @@ function EraseCustomer({ conversation, target, kind, onErased }: { conversation:
     <div className="space-y-2">
       <ConfirmDialog
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={(next) => {
+          if (next) confirmedCloseRef.current = false;
+          setOpen(next);
+        }}
+        finalFocus={() => (confirmedCloseRef.current && !hasNonStepUpErrorRef.current ? false : (triggerRef.current ?? true))}
         destructive
         title={t('title', { name: target.name })}
         description={body}
         confirm={kind === 'contact' ? t('confirmContact', values) : t('confirmAuthor', { name: target.name })}
         cancel={t('keep')}
-        onConfirm={() => erase.mutate()}
-        render={<Button type="button" size="sm" variant="outline" disabled={erase.isPending} className="h-auto min-h-8 w-full justify-start whitespace-normal text-left text-destructive" data-testid={kind === 'contact' ? 'conversation-erase-open' : 'conversation-message-erase-open'} />}
+        onConfirm={() => {
+          confirmedCloseRef.current = true;
+          restoreAfterEraseRef.current = true;
+          erase.mutate();
+        }}
+        render={<Button ref={triggerRef} type="button" size="sm" variant="outline" disabled={erase.isPending} className={cn('h-auto min-h-8 w-full justify-start whitespace-normal text-left text-destructive', TOUCH_BUTTON)} data-testid={kind === 'contact' ? 'conversation-erase-open' : 'conversation-message-erase-open'} />}
       >
         {kind === 'contact' ? t('open') : t('openAuthor', { name: target.name })}
       </ConfirmDialog>
-      {stepUp && <StepUpPrompt action={t('stepUp')} onVerified={() => erase.mutate()} onCancel={() => erase.reset()} />}
+      {stepUp && (
+        <StepUpPrompt
+          action={t('stepUp')}
+          onVerified={() => erase.mutate()}
+          onCancel={() => {
+            restoreAfterEraseRef.current = true;
+            erase.reset();
+          }}
+        />
+      )}
       {erase.error && !stepUp && <ErrorText>{errorMessage(erase.error)}</ErrorText>}
     </div>
   );
@@ -125,22 +183,36 @@ function EraseCustomer({ conversation, target, kind, onErased }: { conversation:
 export function PersonalDataSection({ detail, contactName, onErased }: { detail: ConversationDetail; contactName: string; onErased: () => void }) {
   const t = useTranslations('conversations.erase');
   const ta = useTranslations('conversations');
+  const sectionRef = useRef<HTMLElement>(null);
+  const ownTriggerRef = useRef<HTMLButtonElement>(null);
   const c = detail.conversation;
   const [own, ...commenters] = eraseTargets(detail, contactName, (tail) => ta('anonymous', { tail }));
   if (!own) return null;
   const conversation = { id: c.id, channelName: c.channel.displayName };
   return (
-    <section className="space-y-2 border-t border-border pt-3" aria-labelledby={`personal-data-${c.id}`} data-testid="conversation-personal-data">
+    <section ref={sectionRef} className="space-y-2 border-t border-border pt-3" aria-labelledby={`personal-data-${c.id}`} data-testid="conversation-personal-data">
       <h3 id={`personal-data-${c.id}`} className="text-sm font-semibold text-foreground">
         {t('heading')}
       </h3>
       <p className="text-xs text-muted-foreground">{t('hint')}</p>
-      <EraseCustomer conversation={conversation} target={own} kind="contact" onErased={onErased} />
+      <EraseCustomer conversation={conversation} target={own} kind="contact" onErased={onErased} triggerRef={ownTriggerRef} />
       {commenters.length > 0 && (
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">{t('commenters')}</p>
           {commenters.map((target) => (
-            <EraseCustomer key={target.messageId} conversation={conversation} target={target} kind="author" onErased={onErased} />
+            <EraseCustomer
+              key={target.messageId}
+              conversation={conversation}
+              target={target}
+              kind="author"
+              onErased={onErased}
+              onAuthorErased={() => {
+                const doc = ownTriggerRef.current?.ownerDocument ?? (typeof document === 'undefined' ? undefined : document);
+                if (isFocusLost(doc) || Boolean(doc?.activeElement && sectionRef.current?.contains(doc.activeElement))) {
+                  focusElement(ownTriggerRef.current);
+                }
+              }}
+            />
           ))}
         </div>
       )}

@@ -18,6 +18,7 @@ import { dismissContactMatch, dismissedContactMatches } from '../lib/conversatio
 import { installedModules } from '../lib/org-modules.ts';
 import { canInsertQuoteLink } from '../lib/quote-reply.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { handleInlineEscape, useInlineDisclosureFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { ContactDeals } from './contact-deals.tsx';
 import { ConversationTasks } from './conversation-tasks.tsx';
@@ -73,7 +74,13 @@ export function ContactSuggestions({ conversationId, lastSeq, enabled = true }: 
       <p className="text-xs text-muted-foreground">{t('suggestedHint')}</p>
       <ul className="divide-y divide-border rounded-md border border-border">
         {candidates.map((c) => (
-          <li key={c.partyId} className="space-y-1.5 px-2 py-1.5">
+          <li
+            key={c.partyId}
+            className="space-y-1.5 px-2 py-1.5"
+            onKeyDown={(e) => {
+              if (confirming === c.partyId) handleInlineEscape(e, () => setConfirming(null), link.isPending);
+            }}
+          >
             <div className="space-y-1.5">
               <span className="block min-w-0">
                 <span className="block break-words text-foreground">{c.name}</span>
@@ -129,6 +136,9 @@ function LinkContact({ conversationId, defaultName, hasParty, paused = false, ma
   const [text, setText] = useState('');
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState(defaultName);
+  const createTriggerRef = useRef<HTMLButtonElement>(null);
+  const createInputRef = useRef<HTMLInputElement>(null);
+  useInlineDisclosureFocus({ open: creating && !masked, openTargetRef: createInputRef, returnTargetRef: createTriggerRef });
   const term = useDebounced(text.trim(), SEARCH_PAUSE_MS);
   const found = useQuery({ ...orpc.search.query.queryOptions({ input: { q: term } }), enabled: !paused && !masked && term.length >= 2 });
   const link = useMutation({
@@ -180,6 +190,7 @@ function LinkContact({ conversationId, defaultName, hasParty, paused = false, ma
       {creating ? (
         <form
           className="space-y-2"
+          onKeyDown={(e) => handleInlineEscape(e, () => setCreating(false), create.isPending)}
           onSubmit={(e: FormEvent) => {
             e.preventDefault();
             if (name.trim()) create.mutate();
@@ -188,19 +199,19 @@ function LinkContact({ conversationId, defaultName, hasParty, paused = false, ma
           <label className="block text-xs font-medium text-muted-foreground" htmlFor={`create-${conversationId}`}>
             {t('createName')}
           </label>
-          <Input id={`create-${conversationId}`} value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
+          <Input ref={createInputRef} id={`create-${conversationId}`} value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
           <div className="flex gap-2">
             <Button type="submit" size="sm" className={TOUCH_BUTTON} loading={create.isPending} disabled={name.trim() === ''}>
               {t('createSave')}
             </Button>
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" onClick={() => setCreating(false)}>
+            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" disabled={create.isPending} data-testid="contact-create-cancel" onClick={() => setCreating(false)}>
               {t('cancel')}
             </Button>
           </div>
           {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
         </form>
       ) : (
-        <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" onClick={() => setCreating(true)}>
+        <Button ref={createTriggerRef} type="button" size="sm" className={TOUCH_BUTTON} variant="outline" data-testid="contact-create-open" onClick={() => setCreating(true)}>
           {t('create')}
         </Button>
       )}
