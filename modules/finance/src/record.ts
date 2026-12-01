@@ -395,7 +395,9 @@ export const revisePurchase = defineCommand({
     const rated = exchangeRate ? withEnteredRate(before, exchangeRate) : before;
     const movesEntity = legalEntityId !== undefined && legalEntityId !== before.legalEntityId;
     const withEntity = movesEntity ? { ...rated, legalEntityId: await resolveLegalEntity(ctx, legalEntityId) } : rated;
-    const payload = changesDueDate ? { ...withEntity, invoice: { ...withEntity.invoice, dueDate } } : withEntity;
+    const payload = changesDueDate
+      ? { ...withEntity, invoice: { ...withEntity.invoice, dueDate, dueDateSource: 'entered' as const } }
+      : withEntity;
     const lineNos = new Set(payload.lines.map((l) => l.lineNo));
     if (lineAccounts.some((l) => !lineNos.has(l.lineNo))) throw new DomainError('UNKNOWN_LINE', 422, 'Có dòng không thuộc hóa đơn này');
     const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l.debitAccount]));
