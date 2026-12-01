@@ -7,15 +7,15 @@ import { N } from './roster';
 export const esignEn: EsignCopy = {
   appName: 'Ludy eSign',
   meta: {
-    title: 'Ludy eSign: sign PDFs and CRM-merged .docx bundles via Zalo, QR, 1-5 doc templates and API',
+    title: 'Ludy eSign: sign PDFs and CRM-merged .docx bundles via Zalo, QR, 1-click renewals and API',
     description:
-      'Ludy eSign converts .docx to A4 PDFs, fills template variables 1-by-1 from Ludy CRM or sales orders, reuses 1-5 file template bundles, sends Zalo OA or QR links, handles remote VietQR deposits, seals with SHA-256, checks an SME playbook and exposes webhooks, MCP and REST API.',
+      'Ludy eSign converts .docx to A4 PDFs, fills CRM variables 1-by-1, reuses 1-5 file templates, sends Zalo OA or QR links, handles VietQR deposits, chains 1-click renewals, addenda and terminations with auto-cleared alerts, seals SHA-256, checks SME playbooks and exposes API/MCP.',
   },
-  ogTitle: 'Sign PDFs and CRM-filled .docx template bundles via Zalo or QR scan, through to VietQR deposits and renewals.',
+  ogTitle: 'Sign PDFs and CRM-filled .docx template bundles via Zalo or QR scan, through to VietQR deposits and 1-click renewals.',
   crumbLabel: 'Breadcrumb',
   hero: {
     title: 'Sign PDFs and CRM-filled Word (.docx) bundles via Zalo or QR scan, sealed with SHA-256.',
-    lead: `Upload PDFs or Word (.docx), save reusable 1-5 file template bundles with {{var_key}} placeholders auto-filled 1-by-1 from Ludy CRM and sales orders or hand off from Engage, Meetings, Projects and HR, with 11 optional suggestions from ${N.gm} inside your AI budget. Send via Zalo OA or QR scan-to-sign, attach post-sign VietQR deposits and verify offline.`,
+    lead: `Upload PDFs or Word (.docx), save reusable 1-5 file template bundles with {{var_key}} placeholders auto-filled 1-by-1 from Ludy CRM and sales orders or hand off from Engage, Meetings, Projects and HR, with 12 optional suggestions from ${N.gm} inside your AI budget. Send via Zalo OA or QR scan-to-sign, attach VietQR deposits, chain 1-click renewals and verify offline.`,
     primary: 'Start free trial',
     secondary: 'Self-host for free',
     note: 'Start free on Ludy Cloud with zero setup, or self-host open source under AGPL-3.0.',
@@ -43,8 +43,8 @@ export const esignEn: EsignCopy = {
         tone: 'ok',
       },
       {
-        name: 'Seal, deposit & track',
-        body: 'Flatten signatures, stamps and certificate pages (with per-document bookmarks and hashes on 2-5 PDF packets); show non-blocking VietQR/transfer deposit cards after remote signing (CK-...) proposed for accountant matching in Ludy Finance; verify SHA-256 offline and track renewals on Today.',
+        name: 'Seal, deposit & chain',
+        body: 'Flatten signatures, stamps and certificate pages (with bookmarks and hashes on 2-5 PDF packets); show non-blocking VietQR deposit cards after remote signing proposed for Ludy Finance matching; chain 1-click renewals, addenda or terminations and auto-clear old expiry alerts once the renewal seals.',
         outcome: 'Sealed with SHA-256',
         tone: 'ok',
       },
@@ -63,7 +63,7 @@ export const esignEn: EsignCopy = {
           `Word (.docx) merge variables & 1-by-1 Ludy CRM auto-fill: detects up to 40 {{var_key}} placeholders even across split Word XML runs, pre-fills each agreement 1-by-1 from Ludy CRM contacts, organizations or sales orders (with 100% manual input when CRM/AI are off) plus optional ${N.gm} prefill (sign.template_prefill), neutralizes {{ / }} against tag injection, blocks public direct links on variable templates and requires draft PDF review before sending (never bulk CSV mail-merge spam)`,
           'Reusable multi-document template bundles & signing packets (1-5 PDF or .docx files within 25 MiB and 200 pages total): group recurring packets (such as Main Contract + Pricing Annex + NDA) into one template, add, remove and reorder documents, place per-document fields once and instantiate atomically into a multi-document envelope with one unified consent; 2-5 PDF packets seal into one bookmarked PDF with a unified per-document SHA-256 audit certificate, deterministic missing-signature checks and optional AI cross-doc consistency review (sign.packet_consistency)',
           'Offline Vietnamese and bilingual starter contract drafter (Mutual NDA, Service Agreement, Acceptance Minutes, Liquidation Minutes, Freelancer Contract) generating A4 PDFs with {{signature, r1}} and {{date, r1}} signing-field placeholders, plus optional AI clause drafts as proposals',
-          'Reusable template library supporting Signer, Approver and CC roles, with deterministic PDF text tag parsing ({{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}}) inside the sandbox with zero AI needed (permanent direct links stay supported for single-document templates with zero merge variables)',
+          'Reusable template library (paired with Envelopes in one tabbed workspace, with Verify one click from the header and Settings under Settings > Connections) supporting Signer, Approver and CC roles, with deterministic PDF text tag parsing ({{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}}) inside the sandbox with zero AI needed (permanent direct links stay supported for single-document templates with zero merge variables)',
           'Pure-JS browser PDF viewer (zero .wasm assets) with 9 field types (Signature, Initials, Company/Title Stamp, Date, Name/Title, Checkbox, Dropdown, Radio up to 50 options, Supporting Attachment), saved personal signatures/org stamps, 1-click initial all pages and deterministic v1/v2 revision diff with optional AI risk delta summary',
         ],
       },
@@ -105,11 +105,12 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'obligations-playbook-and-vy',
-        title: 'SME contract playbook, post-signature renewals, Today alerts and Vault Q&A',
-        lead: 'Track renewals, deposit terms and obligations after signing, alert owners proactively on Today and query contracts strictly inside each reader’s permissions.',
+        title: 'SME playbook, 1-click renewal/addendum chains, Today alerts and Vault Q&A',
+        lead: 'Track renewals, chain 1-click renewals, addenda or terminations with auto-cleared alerts, alert owners proactively on Today and query contracts strictly inside each reader’s permissions.',
         points: [
           'Ships 6 editable Vietnam SME playbook rules out of the box (including Commercial Law 2005 Article 301 8% penalty cap, 30-day payment terms, balanced termination notice, auto-renewal notice, Vietnam dispute venue and acceptance criteria): runs deterministic keyword checks offline or metered AI review with page quotes and 1-click copyable suggested redlines',
           'Post-signature obligation and renewal tracker in the Renewals / Obligations tab storing confirmed effective/expiry dates, renewal notice windows, decimal-string contract values and payment or delivery milestones, edited manually or proposed by AI with page citations and deposit suggestions',
+          `1-click Contract Renewal, Addendum & Termination chain: from any completed contract (excluding meeting minutes), create a draft renewal, addendum or termination linked in a permission-scoped parent-child lineage chain; generate deterministic Vietnamese/English A4 PDFs offline even with AI off plus optional ${N.gm} clause proposals (sign.addendum_draft), copy prior signers and automatically clear old renewal alerts across Renewals, Today and MCP once a renewal or termination seals (addenda keep parent renewal alerts active)`,
           'Deterministic Today alerts (zero AI cost) surface envelopes expiring within 48h, unacknowledged declines, 30-day renewal notice windows and overdue obligations, plus up to one automatic 24h pre-expiry reminder email to pending email signers',
           'Permission-scoped Contract Vault Search & Q&A: instant keyword search over titles, confirmed obligations and approved summaries when AI is off, or page-cited natural-language Q&A filtering HR contracts and private meeting minutes before any search count or model call',
         ],
@@ -144,19 +145,19 @@ export const esignEn: EsignCopy = {
   },
   coworker: {
     title: `What ${N.gm} does in Ludy eSign`,
-    lead: `${N.gm} is the AI general manager and coworker coordinating across Ludy apps. In Ludy eSign, ${N.gm} ships 11 metered features inside the Ludy AI budget meter only when requested; .docx conversion, CRM/sales-order template mapping, reusable 1-5 file template bundles, QR handoffs, Zalo OA drafts, VietQR deposits, playbook checks, KYC checks, Vault search and webhooks all work identically with AI off.`,
+    lead: `${N.gm} is the AI general manager and coworker coordinating across Ludy apps. In Ludy eSign, ${N.gm} ships 12 metered features inside the Ludy AI budget meter only when requested; .docx conversion, CRM/sales-order template mapping, reusable 1-5 file template bundles, 1-click renewal/addendum/termination PDFs, QR handoffs, Zalo OA drafts, VietQR deposits, playbook checks, KYC checks, Vault search and webhooks all work identically with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
       'Reads extracted PDF text to propose signature, initial, date and text coordinates per recipient, and proposes .docx merge variable values (sign.template_prefill) from Ludy CRM contacts, sales orders and operator notes',
-      'Summarizes key terms, flags risk clauses, compares commercial risk deltas between revisions v1 and v2 and drafts custom starter contract clauses as proposals',
+      'Summarizes key terms, flags risk clauses, compares commercial risk deltas between revisions v1 and v2, drafts starter contract clauses and proposes follow-up renewal, addendum or termination clauses (sign.addendum_draft)',
       'On 2-5 PDF packets (sign.packet_consistency), proposes flags for mismatched totals, effective dates or party names with document, page and verbatim quotes (paired with deterministic checks for annexes missing signature fields)',
       'Evaluates contracts against your SME playbook with page-verified quotes and copyable redlines, and summarizes completed project tasks for acceptance minutes',
       'Extracts candidate post-signature obligations, deposit suggestions and renewal dates, compares signer KYC attachments against party details and answers Contract Vault questions with page citations inside your permissions',
-      'Obeys monthly AI budgets, per-feature kill switches and the Stop AI switch in Ludy AI, falling back to deterministic CRM field mapping, rule checks and manual workflows whenever AI is off',
+      'Obeys monthly AI budgets, per-feature kill switches and the Stop AI switch in Ludy AI, falling back to deterministic CRM field mapping, offline follow-up PDF drafting, rule checks and manual workflows whenever AI is off',
     ],
     doesNotTitle: `${N.gm} does not`,
     doesNot: [
-      'Never promotes proposed fields, auto-merges or sends variable .docx templates, or saves packet consistency findings, playbook verdicts, renewal terms or KYC matches without a human review and confirmation click',
+      'Never promotes proposed fields, auto-merges or sends variable .docx templates, auto-creates or sends renewal/addendum/termination envelopes, or saves packet consistency findings, playbook verdicts, renewal terms or KYC matches without a human review and confirmation click',
       'Never sends Zalo OA messages (Zalo OA drafts use deterministic Vietnamese templates for human review and send) and never modifies VietQR payee snapshots or auto-posts bank statement matches',
       'Never mints signing tokens, emails invitations, alters sealed PDFs, declines on a signer’s behalf or runs LLM calls on public signing pages (/-/sign, /-/sign/d, /-/sign/p)',
       'Never leaks HR labor contracts or private meeting minutes outside reader permissions, and never replaces legal counsel or statutory public CA signatures',
@@ -193,7 +194,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Do all shipped eSign features keep working when AI is turned off?',
-        a: `Yes. Native .docx to A4 PDF conversion (up to 10 MB), {{var_key}} merge variable pre-fill from Ludy CRM contacts or sales orders and manual inputs, reusable 1-5 file (PDF or .docx) template bundle assembly and deterministic checks for annexes missing signature fields (with senders reviewing cross-document content manually when AI is off), QR scan-to-sign, Zalo OA Engage drafts (when connected), remote post-sign VietQR deposits and CK-... matching proposed for Ludy Finance accountant approval, 9 field types, 5 starter A4 contracts, v1/v2 revision diff, SME playbook keyword checks, deterministic MST/CCCD extraction, Vault keyword search, webhooks, REST API, mobile signing and offline verification all run without AI. All 11 ${N.gm} features are strictly optional.`,
+        a: `Yes. Native .docx to A4 PDF conversion (up to 10 MB), {{var_key}} merge variable pre-fill from Ludy CRM contacts or sales orders and manual inputs, reusable 1-5 file (PDF or .docx) template bundle assembly and deterministic checks for annexes missing signature fields (with senders reviewing cross-document content manually when AI is off), 1-click offline renewal, addendum and termination A4 PDF generation with automatic alert clearing on seal, QR scan-to-sign, Zalo OA Engage drafts (when connected), remote post-sign VietQR deposits and CK-... matching proposed for Ludy Finance accountant approval, 9 field types, 5 starter A4 contracts, v1/v2 revision diff, SME playbook keyword checks, deterministic MST/CCCD extraction, Vault keyword search, webhooks, REST API, mobile signing and offline verification all run without AI. All 12 ${N.gm} features are strictly optional.`,
       },
       {
         q: 'How are HR contracts and private meeting minutes protected from unauthorized access?',
@@ -361,7 +362,7 @@ export const esignEn: EsignCopy = {
       caBadge: 'Sandbox PAdES ready · Emails unified PDF + certificate.json',
     },
     obligationsAndPlaybook: {
-      title: 'SME playbook, post-signature renewals & Contract Vault Q&A',
+      title: 'SME playbook, 1-click renewal/addendum chain & Contract Vault Q&A',
       playbookTitle: '6-rule Vietnam SME contract playbook',
       playbookRule: 'Commercial Law 2005 Art. 301: penalty cap <= 8%',
       playbookVerdict: 'Pass · Page 3',
@@ -370,10 +371,14 @@ export const esignEn: EsignCopy = {
       renewalTitle: 'Renewal tracking & Today alerts',
       renewalMeta: 'Bao Bì Phú Thịnh · 120,000,000 VND · Expires 31/12/2026',
       renewalBadge: '30-day notice · 24h auto pre-expiry email',
+      lineageTitle: '1-click Renewal, Addendum & Termination chain',
+      lineageCode: 'sign.addendum_draft',
+      lineageBadge: 'Auto-clears old alert on seal',
+      lineageNote: 'Parent 2026 -> 2027 Renewal (offline A4 PDF + copied signers; clears superseded expiry alert when sealed).',
       vaultTitle: 'Contract Vault Q&A (permission-scoped)',
       vaultQuery: 'Which contracts auto-renew this quarter?',
       vaultAnswer: '1 matching contract (Page 2): auto-renews unless 30-day notice is given. Excludes restricted HR and meetings.',
-      aiOffNote: 'With AI off, .docx conversion, 1-5 PDF packets, QR, Zalo OA, VietQR, keyword playbook, Vault search and Renewals work identically.',
+      aiOffNote: 'With AI off, .docx conversion, 1-5 PDF packets, 1-click renewal/addendum PDFs, QR, Zalo OA, VietQR, keyword playbook, Vault search and Renewals work identically.',
     },
     integrations: {
       title: 'HMAC webhooks, 4 read-only MCP tools & /api/v1/sign/* REST API',
@@ -398,7 +403,7 @@ export const esignEn: EsignCopy = {
   comparison: {
     title: 'How Ludy eSign compares with Documenso, DocuSign and MISA',
     lead: 'Side-by-side comparison for one-person companies and Vietnamese SMEs: self-hosted AGPL with zero per-seat fees, Zalo and QR signing, pure-JS .docx and 1-5 PDF packets, post-sign VietQR deposits, an SME playbook, and a transparent boundary on live CA credentials awaiting legal review (#62).',
-    caption: 'Feature comparison between Ludy eSign, Documenso, DocuSign, and MISA AMIS WeSign + MISA eSign across 8 Vietnamese SME e-signature capabilities.',
+    caption: 'Feature comparison between Ludy eSign, Documenso, DocuSign, and MISA AMIS WeSign + MISA eSign across 9 Vietnamese SME e-signature capabilities.',
     capabilityLabel: 'Capability',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL self-host' },
@@ -471,10 +476,20 @@ export const esignEn: EsignCopy = {
         id: 'ai-coworker-parity',
         label: 'Metered AI coworker with AI-off parity',
         values: [
-          `11 metered ${N.gm} features across fields, template prefill, clauses, 6-rule SME playbook, obligations, Vault Q&A and 2-5 PDF packet checks, keeping 100% deterministic CRM mapping and manual fallback when AI is off.`,
+          `12 metered ${N.gm} features across fields, template prefill, clauses, renewals/addenda, 6-rule SME playbook, obligations, Vault Q&A and 2-5 PDF packet checks, keeping 100% deterministic CRM mapping, offline renewal PDFs and manual fallback when AI is off.`,
           'Rate-limited document AI query helper and MCP server, without a Vietnam SME playbook.',
           'Paid Iris AI and Agent Studio add-ons on IAM tiers, without a local AI-off parity mode.',
           'Workflow routing and reusable templates without a bundled AI playbook or clause redline review.',
+        ],
+      },
+      {
+        id: 'renewal-addendum-chain',
+        label: 'Contract renewal, addendum chains & auto-cleared alerts',
+        values: [
+          '1-click follow-up from completed contracts into renewals, addenda or terminations: offline bilingual A4 PDFs plus clause proposals, parent-child lineage and auto-cleared old expiry alerts once the renewal seals.',
+          'Standalone per-envelope requests with no built-in parent-child renewal/addendum lineage or alert clearing.',
+          'Agreement Manager tracks renewals on upper IAM tiers, without 1-click offline Vietnamese addendum PDFs.',
+          'Supports addendum and liquidation templates without automatic chain-wide clearing of parent renewal alerts.',
         ],
       },
       {
