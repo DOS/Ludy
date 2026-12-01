@@ -205,7 +205,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
