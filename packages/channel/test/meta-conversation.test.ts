@@ -549,7 +549,23 @@ describe('FacebookPageConversations adapter (#2307)', () => {
     });
     expect(resClosed).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' });
 
-    // 4. Private reply to comment (`threadId: "private:<comment_id>"`)
+    // 3b. Missing/invalid lastInboundAt on an outbound-only thread -> rejected locally with FB_WINDOW_CLOSED (never silently sends RESPONSE)
+    expect(
+      await conversations.reply({
+        secret: TOKEN,
+        externalAccountId: PAGE_ID,
+        kind: 'direct',
+        threadId: psid,
+        postId: null,
+        contactId: psid,
+        text: 'Outbound only thread',
+        lastInboundAt: null,
+        callKey: 'dm-null',
+      }),
+    ).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' });
+    expect(sentPayloads).toHaveLength(2);
+
+    // 4. Private reply to comment (`threadId: "private:<comment_id>"`) returns recipientId for linking customer answers
     const resPriv = await conversations.reply({
       secret: TOKEN,
       externalAccountId: PAGE_ID,
@@ -560,7 +576,7 @@ describe('FacebookPageConversations adapter (#2307)', () => {
       text: 'Chào bạn, tiệm nhắn riêng báo giá nhé!',
       callKey: 'priv-1',
     });
-    expect(resPriv).toEqual({ kind: 'accepted', externalId: 'm_out_3' });
+    expect(resPriv).toEqual({ kind: 'accepted', externalId: 'm_out_3', recipientId: psid });
     expect(sentPayloads[2]).toEqual({
       recipient: { comment_id: '900800700600500_111' },
       message: { text: 'Chào bạn, tiệm nhắn riêng báo giá nhé!' },
@@ -627,6 +643,67 @@ describe('FacebookPageConversations adapter (#2307)', () => {
         callKey: 'err-551',
       }),
     ).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'FB_RECIPIENT_UNAVAILABLE' });
+  });
+
+  it('repairs Messenger-only Page subscriptions during history sync without reading published_posts (#2658)', async () => {
+    const calls: Array<{ method: string; path: string; fields: string | null }> = [];
+    const fetchOk: Fetch = async (input, init) => {
+      const url = new URL(input);
+      const form = new URLSearchParams(typeof init?.body === 'string' ? init.body : '');
+      calls.push({ method: init?.method ?? 'GET', path: url.pathname, fields: form.get('subscribed_fields') });
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/subscribed_apps`) {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      throw new Error(`unexpected call ${init?.method ?? 'GET'} ${url.pathname}`);
+    };
+    const conversations = new FacebookPagePublisher({ appSecret: SECRET }, fetchOk).conversations!;
+    const res = await conversations.history!({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+      scopes: ['pages_show_list', 'pages_manage_posts', 'pages_manage_metadata', 'pages_messaging'],
+    });
+    expect(res).toEqual({ kind: 'ok', events: [], complete: true, oldest: null });
+    expect(calls).toEqual([
+      { method: 'POST', path: `/v24.0/${PAGE_ID}/subscribed_apps`, fields: 'messages,message_echoes' },
+    ]);
+
+    // Transient subscribe failure on Messenger-only grant asks the queue to retry instead of succeeding silently.
+    const fetchErr: Fetch = async () => new Response(JSON.stringify({ error: { message: 'temporarily unavailable', code: 2 } }), { status: 503 });
+    const errRes = await new FacebookPagePublisher({ appSecret: SECRET }, fetchErr).conversations!.history!({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+      scopes: ['pages_manage_metadata', 'pages_messaging'],
+    });
+    expect(errRes).toMatchObject({ kind: 'failed', retry: true });
+
+    // Combined scopes still fall back from feed,messages,message_echoes -> feed -> messages,message_echoes on permission errors.
+    const fallbackFields: string[] = [];
+    const fetchFallback: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/subscribed_apps`) {
+        const fields = new URLSearchParams(String(init.body ?? '')).get('subscribed_fields') ?? '';
+        fallbackFields.push(fields);
+        if (fields === 'messages,message_echoes') return new Response(JSON.stringify({ success: true }), { status: 200 });
+        return new Response(JSON.stringify({ error: { message: 'permission denied', code: 10 } }), { status: 403 });
+      }
+      if (url.pathname === `/v24.0/${PAGE_ID}/published_posts`) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      throw new Error(`unexpected fallback call ${url.pathname}`);
+    };
+    const fallbackRes = await new FacebookPagePublisher({ appSecret: SECRET }, fetchFallback).conversations!.history!({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+      scopes: ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'],
+    });
+    expect(fallbackRes).toEqual({ kind: 'ok', events: [], complete: true, oldest: null });
+    expect(fallbackFields).toEqual(['feed,messages,message_echoes', 'feed', 'messages,message_echoes']);
   });
 });
 
@@ -894,6 +971,20 @@ describe('parseInstagramNotices & InstagramConversations (#2309)', () => {
     });
     expect(dmTooLong).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'IG_TEXT_LENGTH' });
 
+    expect(
+      await conversations.reply({
+        secret: IG_SECRET,
+        externalAccountId: IG_ID,
+        kind: 'direct',
+        threadId: IGSID,
+        postId: null,
+        contactId: IGSID,
+        text: 'Outbound only IG thread',
+        lastInboundAt: null,
+        callKey: 'ig-dm-null',
+      }),
+    ).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' });
+
     // 3. Private reply to an Instagram comment
     const privReply = await conversations.reply({
       secret: IG_SECRET,
@@ -905,7 +996,7 @@ describe('parseInstagramNotices & InstagramConversations (#2309)', () => {
       text: 'Shop gửi báo giá qua tin nhắn riêng nhé!',
       callKey: 'ig-priv-1',
     });
-    expect(privReply).toEqual({ kind: 'accepted', externalId: 'ig_out_4' });
+    expect(privReply).toEqual({ kind: 'accepted', externalId: 'ig_out_4', recipientId: IGSID });
     expect(calls[3]?.json).toEqual({
       recipient: { comment_id: '17900000000000111' },
       message: { text: 'Shop gửi báo giá qua tin nhắn riêng nhé!' },

@@ -12225,6 +12225,7 @@ export const vi = {
       linesValue: '{lines} dòng ({news} mới, {duplicates} đã có)',
       linesValueWithFeed: '{lines} dòng ({news} mới, {duplicates} đã có, {feedSkipped} bỏ qua theo nguồn tự động)',
       feedSkipped: 'Đã bỏ qua {count, plural, other {# dòng}} từ ngày {from} trở đi: tài khoản ngân hàng này lấy giao dịch tự động từ kết nối ngân hàng kể từ ngày đó, nhập thêm sẽ bị ghi hai lần. Các dòng trước ngày đó vẫn nhập như thường.',
+      feedLifted: 'Tài khoản ngân hàng này không còn bỏ qua giao dịch từ ngày {from} theo nguồn tự động nữa: {count, plural, other {# dòng}} mà thẻ từng báo bỏ qua sẽ được nhập như thường.',
       source: 'Nguồn',
       sourceEmail: 'Nhận qua thư gửi đến địa chỉ nhận chứng từ của tổ chức, lúc {when}. Thư không có gì chứng minh người gửi là ai.',
       sourceEmailFrom: 'Nhận qua thư từ {from} gửi đến địa chỉ nhận chứng từ của tổ chức, lúc {when}. Địa chỉ người gửi do chính thư khai, không có gì chứng minh đúng.',
@@ -20247,6 +20248,7 @@ export const vi = {
         resume: 'Bật lại một đối tượng quảng cáo đang tạm dừng (đề xuất đã duyệt)',
         sync_state: 'Ghi trạng thái duyệt mà nền tảng báo về các đối tượng quảng cáo của một lần chạy',
         sync_target: 'Xem các lần chạy quảng cáo cần đọc trạng thái từ nền tảng',
+        prune_state_reads: 'Dọn các bản ghi đọc trạng thái nền tảng cũ của các lần chạy quảng cáo',
       },
       launches: {
         prepare_unblock: 'Đề nghị mở lại các lần chạy quảng cáo',

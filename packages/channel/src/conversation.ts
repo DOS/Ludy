@@ -78,7 +78,8 @@ export class ConversationNoticeError extends Error {
 export type ConversationErrorKind = 'token_expired' | 'permission' | 'bad_request' | 'rate_limited' | 'transient';
 
 export type ConversationCallResult =
-  | { kind: 'accepted'; externalId: string }
+  // `recipientId`: for a comment private reply, the customer's PSID/IGSID returned by the platform so follow-up DMs link to the thread.
+  | { kind: 'accepted'; externalId: string; recipientId?: string }
   | { kind: 'rejected'; error: ConversationErrorKind; code?: string; retryAt?: Date }
   | { kind: 'unknown'; code?: string };
 
@@ -133,6 +134,8 @@ export interface ConversationHistoryInput {
   since: Date;
   // The most chats read in one pass.
   maxChats: number;
+  // Granted OAuth scopes of the connection, when the adapter uses them to scope webhook re-subscription or skip comment reads on DM-only grants.
+  scopes?: readonly string[] | undefined;
 }
 export type ConversationHistoryResult =
   // `complete`: every chat read reached back to `since` (or its beginning), so no gap is left; `oldest` is the date of the oldest
