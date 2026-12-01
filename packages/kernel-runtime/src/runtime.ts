@@ -727,10 +727,33 @@ export function isPreMembershipRefusal(refusal: DomainError): boolean {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// The code a security event notes for a refusal: the specific reason an MCP member grant could not enter (kept out of the client's answer), else the code.
+// The code a security event notes for a refusal: the specific reason an MCP grant could not enter (kept out of the client's answer), else the code.
 function specificRefusal(refusal: DomainError): string {
   const reason = refusal.audit?.mcpRefusal;
   return typeof reason === 'string' && /^[A-Z][A-Z0-9_]{0,99}$/.test(reason) ? reason : refusal.code;
+}
+
+// The database-side MCP entry refusal codes recorded in the org's audit log through ludy_kernel.mcp_entry_refusal_audit (#3249).
+const MCP_ENTRY_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'MCP_GRANT_INVALID',
+  'MCP_GRANT_REVOKED',
+  'MCP_GRANT_EXPIRED',
+  'MCP_GRANT_NOT_COMPANY',
+  'MCP_GRANT_NOT_MEMBER',
+  'MCP_MEMBER_GRANTS_OFF',
+  'MCP_GRANT_SCOPE',
+  'MCP_WRITE_READ_ONLY',
+  'MCP_CONTEXT_READ_ONLY',
+  'MCP_CONTEXT_API_ONLY',
+  'MCP_CONTEXT_WORKER_ONLY',
+]);
+
+function mcpEntryRefusalCode(refusal: DomainError): string | null {
+  const reason = refusal.audit?.mcpRefusal;
+  if (typeof reason === 'string' && MCP_ENTRY_REFUSAL_CODES.has(reason)) return reason;
+  if (MCP_ENTRY_REFUSAL_CODES.has(refusal.code)) return refusal.code;
+  if (refusal.code === 'FORBIDDEN' && refusal.details?.rule === 'mcp_scope') return 'MCP_GRANT_SCOPE';
+  return null;
 }
 
 export function isSecurityRefusal(refusal: DomainError): boolean {
@@ -3467,10 +3490,15 @@ export class Runtime {
       if (entered && !orgIsNew && AUDITED_REFUSAL_STATUSES.has(domain.status) && !((domain.code === 'MODULE_OFF' || domain.code === 'MCP_WAKE_SCOPE') && actor.type === 'system')) {
         // The refusal of an MCP call to a proposal command is audited under the target's name with NO target: the target's id would come from the client's payload.
         await this.writeRefusalAudit((mcpTarget ?? def).name, mcpTarget ? withoutTarget(mcpTarget) : def, mcpTarget ? { payload: (input as { payload: unknown }).payload } : input, canonical, actor, orgId, domain);
-      } else if ((!entered || orgIsNew) && isPreMembershipRefusal(domain)) {
-        // Refused before the caller was a member of the org (or the org-less command's new org rolled back with
-        // it): there is no org to audit in, so it is noted in security_event (plan §4.4 step 3, issue #1006).
-        await this.noteSecurityEvent(name, actor, orgIsNew ? null : orgId || null, domain.code);
+      } else if (!entered || orgIsNew) {
+        if (isPreMembershipRefusal(domain)) {
+          // Refused before the caller was a member of the org (or the org-less command's new org rolled back with
+          // it): there is no org to audit in, so it is noted in security_event (plan §4.4 step 3, issue #1006).
+          await this.noteSecurityEvent(name, actor, orgIsNew ? null : orgId || null, specificRefusal(domain));
+        }
+        if (!entered && !orgIsNew && actor.type === 'user' && actor.mcp && orgId) {
+          await this.writeMcpEntryRefusalAudit((mcpTarget ?? def).name, actor, orgId, domain);
+        }
       }
       if (domain.code === 'INTERNAL') logInternal(`execute ${name}`, error, { orgId, actor });
       throw domain;
@@ -3554,6 +3582,44 @@ export class Runtime {
         refusal: code,
         sqlState: typeof sqlState === 'string' ? sqlState : null,
       });
+    }
+  }
+
+  // Records a database-side MCP context entry refusal in the org's audit log (#3249) through a definer that verifies
+  // the grant row itself (org, grant, user) without trusting the claim and bounds writes through refusal_tally. Best
+  // effort: a failure is logged with ids and codes only and never replaces the caller's refusal.
+  private async writeMcpEntryRefusalAudit(name: string, actor: UserActor, orgId: string, refusal: DomainError): Promise<void> {
+    if (!actor.mcp || this.#mcpEntry === 'worker') return;
+    const code = mcpEntryRefusalCode(refusal);
+    if (code === null) return;
+    if (!UUID_RE.test(orgId) || !UUID_RE.test(actor.mcp.grantId) || !UUID_RE.test(actor.userId)) return;
+    const limits = this.refusalAudit === 'unbounded' ? DEFAULT_REFUSAL_AUDIT_LIMITS : this.refusalAudit;
+    try {
+      const db = await this.#cells.resolveTenant(orgId);
+      await sql`
+        SELECT ludy_kernel.mcp_entry_refusal_audit(
+          ${orgId}::uuid,
+          ${actor.mcp.grantId}::uuid,
+          ${actor.userId}::uuid,
+          ${name}::text,
+          ${code}::text,
+          ${limits.perActor}::integer,
+          ${limits.perOrg}::integer,
+          ${limits.reserve}::integer,
+          ${limits.windowSeconds}::integer
+        )`.execute(db);
+    } catch (auditError) {
+      const lost = toDomainError(auditError);
+      const sqlState = auditError instanceof DomainError ? null : (auditError as { code?: unknown } | null)?.code;
+      console.error(`[mcp entry ${name}] AUDIT_WRITE_FAILED`, {
+        orgId,
+        grantId: actor.mcp.grantId,
+        actorId: actor.userId,
+        refusal: code,
+        error: lost.code,
+        sqlState: typeof sqlState === 'string' ? sqlState : null,
+      });
+      if (contextTaint(auditError)) logInternal(`mcp entry ${name} refusal audit`, auditError, { orgId, actor });
     }
   }
 
@@ -3797,8 +3863,14 @@ export class Runtime {
       });
     } catch (error) {
       const domain = toDomainError(error);
-      if (!reached && isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
-      else if (this.shouldNoteQueryRefusal(def, audited, domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      if (!reached) {
+        if (isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
+        if (options.actor.type === 'user' && options.actor.mcp) {
+          await this.writeMcpEntryRefusalAudit(name, options.actor, options.orgId, domain);
+        }
+      } else if (this.shouldNoteQueryRefusal(def, audited, domain)) {
+        await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      }
       if (domain.code === 'INTERNAL') logInternal(`query ${name}`, error, options);
       throw domain;
     }
@@ -3926,8 +3998,14 @@ export class Runtime {
         });
     } catch (error) {
       const domain = toDomainError(error);
-      if (!reached && isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
-      else if (this.shouldNoteQueryRefusal(def, audited, domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      if (!reached) {
+        if (isPreMembershipRefusal(domain)) await this.noteSecurityEvent(name, options.actor, options.orgId, specificRefusal(domain));
+        if (options.actor.type === 'user' && options.actor.mcp) {
+          await this.writeMcpEntryRefusalAudit(name, options.actor, options.orgId, domain);
+        }
+      } else if (this.shouldNoteQueryRefusal(def, audited, domain)) {
+        await this.noteSecurityEvent(name, options.actor, options.orgId, domain.code);
+      }
       if (domain.code === 'INTERNAL') logInternal(`stream ${name}`, error, options);
       throw domain;
     }
