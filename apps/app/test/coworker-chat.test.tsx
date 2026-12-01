@@ -814,6 +814,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(drawer.attrs.get('aria-modal')).toBe('true');
     expect(drawer.attrs.get('aria-labelledby')).toBeTruthy();
 
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-status')), 'unconfigured status shown');
     const statusBox = findByTestId(container, 'coworker-chat-status')!;
     expect(statusBox.attrs.get('data-status')).toBe('unconfigured');
 

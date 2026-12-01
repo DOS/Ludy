@@ -112,6 +112,7 @@ export function CoworkerChatPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   const [interruptedNotice, setInterruptedNotice] = useState(false);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const hydratedThreadRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!initialPrompt) return;
@@ -127,6 +128,7 @@ export function CoworkerChatPanel({
   useEffect(() => {
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
+    hydratedThreadRef.current = null;
     setIsStreaming(false);
     setSelectedKey('gm');
     setActiveThreadId(null);
@@ -201,7 +203,7 @@ export function CoworkerChatPanel({
         limit: 200,
         signal,
       }),
-    enabled: canLoadThreads && activeThreadId !== null && !isStreaming,
+    enabled: canLoadThreads && activeThreadId !== null && !isStreaming && hydratedThreadRef.current !== activeThreadId,
     staleTime: 5_000,
     retry: false,
   });
@@ -209,10 +211,12 @@ export function CoworkerChatPanel({
   useEffect(() => {
     if (isStreaming) return;
     if (activeThreadId === null) {
+      hydratedThreadRef.current = null;
       setChatState(createInitialChatState());
       return;
     }
-    if (eventsQuery.isSuccess) {
+    if (eventsQuery.isSuccess && hydratedThreadRef.current !== activeThreadId) {
+      hydratedThreadRef.current = activeThreadId;
       setChatState(replayEventsToChatState(eventsQuery.data.events));
     }
   }, [activeThreadId, eventsQuery.isSuccess, eventsQuery.data, isStreaming]);
@@ -235,6 +239,7 @@ export function CoworkerChatPanel({
           threads: [thread, ...(prev?.threads ?? []).filter((item) => item.id !== thread.id)],
         }),
       );
+      hydratedThreadRef.current = thread.id;
       setDraftNewThread(false);
       setActiveThreadId(thread.id);
       setChatState(createInitialChatState());
@@ -268,6 +273,7 @@ export function CoworkerChatPanel({
     if (key === selectedKey) return;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
+    hydratedThreadRef.current = null;
     setIsStreaming(false);
     setSelectedKey(key);
     setActiveThreadId(null);
@@ -282,6 +288,7 @@ export function CoworkerChatPanel({
     if (threadId === activeThreadId && !draftNewThread) return;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
+    hydratedThreadRef.current = null;
     setIsStreaming(false);
     setDraftNewThread(false);
     setActiveThreadId(threadId);
@@ -294,6 +301,7 @@ export function CoworkerChatPanel({
   const handleStartNewThread = () => {
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
+    hydratedThreadRef.current = null;
     setIsStreaming(false);
     setDraftNewThread(true);
     setActiveThreadId(null);
@@ -535,7 +543,7 @@ export function CoworkerChatPanel({
             <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('threadsLabel')} data-testid="coworker-chat-threads">
               {threads.map((thread, index) => {
                 const selected = !draftNewThread && activeThreadId === thread.id;
-                const label = thread.title?.trim() || t('untitledThread', { index: index + 1 });
+                const label = thread.title?.trim() || t('untitledThread', { index: String(index + 1) });
                 return (
                   <Button
                     key={thread.id}
