@@ -419,6 +419,7 @@ export const inboxGet = defineQuery({
     const row = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
       .selectAll()
+      .select(sql<string | null>`pg_catalog.to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('decided_at_iso'))
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .executeTakeFirst();
@@ -471,7 +472,7 @@ export const inboxGet = defineQuery({
           originalRun?.inFlight !== true &&
           own !== undefined &&
           latest.createdAtIso > own.created_at_iso &&
-          (row.decided_at === null || latest.createdAt.getTime() >= new Date(row.decided_at).getTime()) &&
+          (row.decided_at_iso === null || latest.createdAtIso >= row.decided_at_iso) &&
           (originalRun === undefined || latest.createdAtIso > originalRun.createdAtIso)));
     const shown = readElsewhere ? (pdfAfterDecision ? latest : originalRun) : latest;
     const proposalVersion = readElsewhere && pdfAfterDecision ? null : (own?.version ?? null);
