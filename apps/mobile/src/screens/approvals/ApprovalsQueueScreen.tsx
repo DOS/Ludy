@@ -46,11 +46,12 @@ export interface ApprovalsQueueScreenProps {
   userId: string | null;
   locale: Locale;
   canSwitchOrg: boolean;
+  isReadOnly?: boolean;
   onSwitchOrg: () => void;
 }
 
 export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
-  const { serverUrl, orgSlug, orgName, role, userId, locale } = props;
+  const { serverUrl, orgSlug, orgName, role, userId, locale, isReadOnly = false } = props;
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -60,6 +61,7 @@ export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
   const [filter, setFilter] = useState<QueueFilter>('all');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -153,15 +155,50 @@ export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
         .catch(() => undefined);
       return live;
     },
-    enabled: cacheLoaded,
+    enabled: cacheLoaded && !isReadOnly,
   });
 
-  const isNetworkOffline = Boolean(queueQuery.isError && isLikelyNetworkError(queueQuery.error));
-  const isNonNetworkError = Boolean(queueQuery.isError && !isNetworkOffline);
-  const liveData = isNonNetworkError ? undefined : queueQuery.data;
+  const isNetworkOffline = Boolean(isReadOnly || (queueQuery.isError && isLikelyNetworkError(queueQuery.error)));
+  const isNonNetworkError = Boolean(!isReadOnly && queueQuery.isError && !isNetworkOffline);
+  const liveData = isReadOnly || isNonNetworkError ? undefined : queueQuery.data;
   const activeSnapshot = isNonNetworkError ? null : (liveData ?? cachedSnapshot);
   const isShowingOfflineBanner = Boolean(isNetworkOffline && activeSnapshot !== null);
-  const isCachedPreview = !liveData || isNetworkOffline;
+  const isCachedPreview = isReadOnly || !liveData || isNetworkOffline;
+
+  async function handleRefresh() {
+    if (isReadOnly) {
+      const res = await session.reconnect();
+      if (!res.ok) {
+        if (res.reason === 'offline') setBannerMessage(t('lock.reconnectOffline'));
+        return;
+      }
+      await qc.invalidateQueries();
+      return;
+    }
+    await queueQuery.refetch();
+  }
+
+  async function handleVerifyMfa() {
+    if (isReadOnly || verifyingMfa) return;
+    setVerifyingMfa(true);
+    try {
+      const mfa = await session.stepUpMfa();
+      if (!mfa.ok) {
+        setBannerMessage(
+          mfa.reason === 'cancelled'
+            ? t('stepUp.mfaCancelled')
+            : mfa.reason === 'account-mismatch'
+              ? t('stepUp.accountMismatch')
+              : t('stepUp.mfaFailed'),
+        );
+        return;
+      }
+      setBannerMessage(null);
+      await qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
+    } finally {
+      setVerifyingMfa(false);
+    }
+  }
 
   const items = activeSnapshot?.items ?? [];
   const todayNotices = activeSnapshot?.todayNotices ?? [];
@@ -228,7 +265,7 @@ export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
         contentContainerStyle={styles.scrollContent}
         refreshControl={
           <RefreshControl
-            onRefresh={() => void queueQuery.refetch()}
+            onRefresh={() => void handleRefresh()}
             refreshing={queueQuery.isRefetching}
           />
         }
@@ -256,7 +293,15 @@ export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
             <Body tone="danger">
               {isMfaRequired(queueQuery.error) ? t('home.error.mfa') : t('home.error.generic')}
             </Body>
-            <PrimaryButton label={t('home.retry')} onPress={() => void queueQuery.refetch()} />
+            {isMfaRequired(queueQuery.error) ? (
+              <PrimaryButton
+                label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                busy={verifyingMfa}
+                onPress={() => void handleVerifyMfa()}
+              />
+            ) : (
+              <PrimaryButton label={t('home.retry')} onPress={() => void handleRefresh()} />
+            )}
           </Banner>
         ) : null}
 
@@ -285,7 +330,7 @@ export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
         {isNetworkOffline && !activeSnapshot ? (
           <Banner tone="danger">
             <Body tone="danger">{t('home.error.generic')}</Body>
-            <PrimaryButton label={t('home.retry')} onPress={() => void queueQuery.refetch()} />
+            <PrimaryButton label={t('home.retry')} onPress={() => void handleRefresh()} />
           </Banner>
         ) : null}
 
@@ -330,7 +375,7 @@ export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
               })}
             </ScrollView>
 
-            {queueQuery.isPending && !activeSnapshot ? (
+            {!isReadOnly && queueQuery.isPending && !activeSnapshot ? (
               <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
                 <ActivityIndicator accessibilityLabel={t('approvals.loading')} />
                 <Body tone="muted">{t('approvals.loading')}</Body>
@@ -339,7 +384,7 @@ export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
               <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
                 <SectionHeading>{t('approvals.emptyTitle')}</SectionHeading>
                 <Body tone="muted">{t('approvals.emptyBody')}</Body>
-                <PrimaryButton label={t('approvals.refresh')} onPress={() => void queueQuery.refetch()} />
+                <PrimaryButton label={t('approvals.refresh')} onPress={() => void handleRefresh()} />
               </View>
             ) : (
               filteredItems.map((item) => {

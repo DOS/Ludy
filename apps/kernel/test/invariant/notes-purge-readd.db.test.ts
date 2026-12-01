@@ -1,6 +1,6 @@
 // A former member's purge and their re-add on PostgreSQL 17 (issues #1722 and #1757, ADR-0037 §4). Both take the
-// membership lock (crove_kernel.membership_lock): a re-add (crove_kernel.invite_accept) that commits while
-// crove_notes.member_items_purge waits keeps the member's private notes and to-dos, and a re-add that comes while a
+// membership lock (ludy_kernel.membership_lock): a re-add (ludy_kernel.invite_accept) that commits while
+// ludy_notes.member_items_purge waits keeps the member's private notes and to-dos, and a re-add that comes while a
 // purge holds the lock waits for it and joins after. The purge delay's audit read (in member_items_purge and
 // former_members_due) uses audit_event_member_remove_idx. Part of the invariant suite; it imports package code under
 // test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its
@@ -23,7 +23,7 @@ const BLOCKED_MS = 500;
 const suite = ADMIN ? describe : describe.skip;
 
 suite("a former member's purge and their re-add (#1722, #1757)", () => {
-  const dbName = `crove_test_notes_purge_readd_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_notes_purge_readd_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -64,18 +64,18 @@ suite("a former member's purge and their re-add (#1722, #1757)", () => {
   }
   const items = (userId: string) =>
     admin(async (c) => {
-      const notes = (await c.query('SELECT 1 FROM crove_notes.note WHERE org_id = $1 AND author_user_id = $2', [orgId, userId])).rowCount ?? 0;
-      const todos = (await c.query('SELECT 1 FROM crove_notes.todo WHERE org_id = $1 AND owner_user_id = $2', [orgId, userId])).rowCount ?? 0;
+      const notes = (await c.query('SELECT 1 FROM ludy_notes.note WHERE org_id = $1 AND author_user_id = $2', [orgId, userId])).rowCount ?? 0;
+      const todos = (await c.query('SELECT 1 FROM ludy_notes.todo WHERE org_id = $1 AND owner_user_id = $2', [orgId, userId])).rowCount ?? 0;
       return notes + todos;
     });
   const isMember = (userId: string) =>
-    admin(async (c) => (await c.query('SELECT 1 FROM crove_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rowCount === 1);
+    admin(async (c) => (await c.query('SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, userId])).rowCount === 1);
   // A purge in the org's system context, as notes.member_items.purge runs it, left open for the test to commit.
   async function startPurge(userId: string) {
     const c = await connect(workerUrl);
     await c.query('BEGIN');
-    await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
-    const result = c.query<{ n: string }>('SELECT crove_notes.member_items_purge($1::uuid) AS n', [userId]).then((r) => Number(r.rows[0]?.n));
+    await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+    const result = c.query<{ n: string }>('SELECT ludy_notes.member_items_purge($1::uuid) AS n', [userId]).then((r) => Number(r.rows[0]?.n));
     return { c, result };
   }
   // An invite accepted through the command the API runs (kernel.member.invite.accept, with its audit row), which
@@ -110,15 +110,15 @@ suite("a former member's purge and their re-add (#1722, #1757)", () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     const db = createDb(pool);
     app = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
@@ -127,10 +127,10 @@ suite("a former member's purge and their re-add (#1722, #1757)", () => {
     }
     orgId = (await createOrg(app, asUser(users.owner), 'Mời lại')).orgId;
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.readded, users.gone]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.readded, users.gone]);
       for (const [i, user] of [users.readded, users.gone].entries()) {
-        await c.query(`INSERT INTO crove_notes.note (org_id, id, author_user_id, title, body, visibility) VALUES ($1, $2, $3, 'Riêng', 'Riêng', 'private')`, [orgId, randomUUID(), user]);
-        await c.query(`INSERT INTO crove_notes.todo (org_id, id, owner_user_id, title, status, sort_key) VALUES ($1, $2, $3, 'Việc', 'open', $4)`, [orgId, randomUUID(), user, `k${i}`]);
+        await c.query(`INSERT INTO ludy_notes.note (org_id, id, author_user_id, title, body, visibility) VALUES ($1, $2, $3, 'Riêng', 'Riêng', 'private')`, [orgId, randomUUID(), user]);
+        await c.query(`INSERT INTO ludy_notes.todo (org_id, id, owner_user_id, title, status, sort_key) VALUES ($1, $2, $3, 'Việc', 'open', $4)`, [orgId, randomUUID(), user, `k${i}`]);
       }
     });
     for (const user of [users.readded, users.gone]) await app.execute('kernel.member.remove', { userId: user }, { actor: asMfa(users.owner), orgId });
@@ -138,7 +138,7 @@ suite("a former member's purge and their re-add (#1722, #1757)", () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
-      await c.query(`UPDATE crove_kernel.audit_event SET occurred_at = occurred_at - interval '31 days' WHERE org_id = $1 AND command = 'kernel.member.remove'`, [orgId]);
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - interval '31 days' WHERE org_id = $1 AND command = 'kernel.member.remove'`, [orgId]);
       await c.query('COMMIT');
     });
     for (const key of ['readded', 'gone'] as const) {
@@ -164,7 +164,7 @@ suite("a former member's purge and their re-add (#1722, #1757)", () => {
     let purge: Awaited<ReturnType<typeof startPurge>> | undefined;
     try {
       await gate.query('BEGIN');
-      await gate.query('SELECT crove_kernel.membership_lock($1::uuid, $2::uuid)', [orgId, users.readded]);
+      await gate.query('SELECT ludy_kernel.membership_lock($1::uuid, $2::uuid)', [orgId, users.readded]);
       const readd = accept(users.readded, tokens.readded);
       void readd.catch(() => {});
       await lockWaiters(1);
@@ -210,9 +210,9 @@ suite("a former member's purge and their re-add (#1722, #1757)", () => {
       async (c) =>
         (
           await c.query<{ role: string; can: boolean; definer: boolean }>(
-            `SELECT r.role, pg_catalog.has_function_privilege(r.role, 'crove_kernel.membership_lock(uuid, uuid)', 'EXECUTE') AS can,
-                    (SELECT p.prosecdef FROM pg_catalog.pg_proc p WHERE p.oid = 'crove_kernel.membership_lock(uuid, uuid)'::regprocedure) AS definer
-             FROM pg_catalog.unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_prober']) AS r(role)
+            `SELECT r.role, pg_catalog.has_function_privilege(r.role, 'ludy_kernel.membership_lock(uuid, uuid)', 'EXECUTE') AS can,
+                    (SELECT p.prosecdef FROM pg_catalog.pg_proc p WHERE p.oid = 'ludy_kernel.membership_lock(uuid, uuid)'::regprocedure) AS definer
+             FROM pg_catalog.unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober']) AS r(role)
              WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_roles x WHERE x.rolname = r.role)`,
           )
         ).rows,
@@ -228,14 +228,14 @@ suite("a former member's purge and their re-add (#1722, #1757)", () => {
     const org = `'${orgId}'::uuid`;
     const user = `'${users.gone}'::uuid`;
     const reads = {
-      member_items_purge: `SELECT 1 FROM crove_kernel.audit_event a
+      member_items_purge: `SELECT 1 FROM ludy_kernel.audit_event a
         WHERE a.org_id = ${org} AND a.occurred_at > now() - interval '30 days'
           AND a.command = 'kernel.member.remove' AND a.outcome = 'ok' AND a.target_id = ${user}`,
-      former_members_due: `SELECT 1 FROM crove_kernel.audit_event a
+      former_members_due: `SELECT 1 FROM ludy_kernel.audit_event a
         WHERE a.org_id = ${org} AND a.command = 'kernel.member.remove' AND a.outcome = 'ok' AND a.target_id = ${user}`,
     };
     const plans = await admin(async (c) => {
-      await c.query('ANALYZE crove_kernel.audit_event');
+      await c.query('ANALYZE ludy_kernel.audit_event');
       await c.query('BEGIN');
       await c.query('SET LOCAL enable_seqscan = off');
       const out: Record<string, string> = {};

@@ -138,18 +138,27 @@ const VERDICT = /\b(?:approve[ds]?|approving|an\s+toan|dung\s+roi|chinh\s+xac|sa
 const APPROVE_VI = /(?<!\bcho\s)\bduyet\b/;
 const IMPERATIVE_VI = /(?<![\p{L}])hãy(?![\p{L}])/u;
 
+/**
+ * Whether a coworker's figure-free text must be refused as a whole (never repaired): too long or too many sentences; any digit, number in words, scaled number, link, invisible format character or
+ * emoji; a script other than Latin; the future tense, a promise, a claim that something was done; advice on an account, an order, or a verdict. The rules every note whose screen holds all its figures
+ * shares (the marketplace note, the note on an original that differs, #2376); a note adds its own refusals (a platform's name) beside it.
+ */
+export function figureFreeNoteRefused(text: string, max: number, sentences: number): boolean {
+  if (Array.from(text).length > max || sentencesIn(text) > sentences) return true;
+  const read = text.normalize('NFKC');
+  // No digit of any script (the screen holds every figure and account), and with no figures given a scaled number, a number in words, an invisible format character or a link is refused by the shared check.
+  if (/\p{N}/u.test(read) || statedFiguresProblem(text, []) || COUNT_WORDS.test(fold(read)) || NUMERIC_SYMBOL.test(text) || PICTOGRAPH.test(text)) return true;
+  // Only the Latin script (Vietnamese is Latin): a Cyrillic or Greek look-alike inside a word could hide one of the words checked here.
+  if (/[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u.test(text)) return true;
+  const folded = fold(text);
+  if (marketplaceLineClaimsDone(text) || FUTURE.test(folded) || PROMISE.test(folded)) return true;
+  return ADVICE_VI.test(folded) || ADVICE_EN.test(folded) || VERDICT.test(folded) || APPROVE_VI.test(folded) || IMPERATIVE_VI.test(read.toLowerCase());
+}
+
 /** The note the model gave if it stands, or why none does. Pure: the model call is the caller's. */
 export function checkMarketplaceProposalNote(_facts: MarketplaceProposalNoteFacts, output: { note?: string } | null): MarketplaceProposalNoteResult {
   const text = (output?.note ?? '').replace(/\s+/g, ' ').trim();
   if (text === '') return { kind: 'none', code: 'EMPTY' };
-  if (Array.from(text).length > MARKETPLACE_PROPOSAL_NOTE_MAX || sentencesIn(text) > MARKETPLACE_PROPOSAL_NOTE_SENTENCES) return { kind: 'none', code: 'REFUSED' };
-  const read = text.normalize('NFKC');
-  // No digit of any script (the screen holds every figure and account), and with no figures given a scaled number, a number in words, an invisible format character or a link is refused by the shared check.
-  if (/\p{N}/u.test(read) || statedFiguresProblem(text, []) || COUNT_WORDS.test(fold(read)) || NUMERIC_SYMBOL.test(text) || PICTOGRAPH.test(text)) return { kind: 'none', code: 'REFUSED' };
-  // Only the Latin script (Vietnamese is Latin): a Cyrillic or Greek look-alike inside a word could hide one of the words checked here.
-  if (/[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u.test(text)) return { kind: 'none', code: 'REFUSED' };
-  const folded = fold(text);
-  if (MARKETPLACE_PLATFORM_NAMES.test(folded) || marketplaceLineClaimsDone(text) || FUTURE.test(folded) || PROMISE.test(folded)) return { kind: 'none', code: 'REFUSED' };
-  if (ADVICE_VI.test(folded) || ADVICE_EN.test(folded) || VERDICT.test(folded) || APPROVE_VI.test(folded) || IMPERATIVE_VI.test(read.toLowerCase())) return { kind: 'none', code: 'REFUSED' };
+  if (figureFreeNoteRefused(text, MARKETPLACE_PROPOSAL_NOTE_MAX, MARKETPLACE_PROPOSAL_NOTE_SENTENCES) || MARKETPLACE_PLATFORM_NAMES.test(fold(text))) return { kind: 'none', code: 'REFUSED' };
   return { kind: 'note', text };
 }

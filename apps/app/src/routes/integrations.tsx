@@ -38,13 +38,13 @@ export function IntegrationsSection({ role, orgSlug }: { role: Role; orgSlug: st
   }, [shown]);
   if (!shown) return null;
   return (
-    <section id="integrations" aria-labelledby={headingId} className="scroll-mt-4 lg:col-span-2">
+    <section id="integrations" aria-labelledby={headingId} className="scroll-mt-4">
       <h2 id={headingId} className="text-base font-semibold text-foreground">
         {t('title')}
       </h2>
       <p className="mt-1 text-sm text-muted-foreground">{t('lead')}</p>
       <div className="mt-4 grid gap-6 lg:grid-cols-2">
-        {bank && <BankFeedsCard key={`bank-feeds:${orgSlug}`} role={role} offers={{ sandbox: Boolean(getConfig().bankFeeds?.sandbox), tingee: Boolean(getConfig().bankFeeds?.tingee) }} />}
+        {bank && <BankFeedsCard key={`bank-feeds:${orgSlug}`} role={role} offers={{ sandbox: Boolean(getConfig().bankFeeds?.sandbox), tingee: Boolean(getConfig().bankFeeds?.tingee), sepay: Boolean(getConfig().bankFeeds?.sepay) }} />}
         {einvoice && <EInvoiceConnectionsCard key={`einvoice-connections:${orgSlug}`} role={role} />}
         {marketplace && <MarketplaceConnectionsCard key={`marketplace-connections:${orgSlug}`} role={role} orgSlug={orgSlug} />}
         {misaAmis && <MisaAmisConnectionsCard key={`misa-amis-connections:${orgSlug}`} role={role} />}

@@ -1,10 +1,10 @@
 // A document's timeline (#672): what happened to a proposal and everything it touched, oldest first (the newest
-// TIMELINE_LIMIT entries when there are more). It reads the activity rows of the proposal, of the file it came from,
-// of the records its approval produced (the document and journal entry in its result, which is where a later reversal
-// leaves its "voided" and "reversed" entries), and of every record a command of the proposal named as its target. So
-// received, read, proposed, edited, approved or rejected, recorded and reversed all show. Every member who can open
-// the proposal can read it, minus the rows of records of legal entities outside the member's scope (activity's
-// le_scope policy, #1716).
+// TIMELINE_LIMIT entries when there are more). It reads the activity rows of the proposal, of the file it came from
+// (and the original XML file when that revised a PDF reading, #2269, #2326), of the records its approval produced
+// (the document and journal entry in its result, which is where a later reversal leaves its "voided" and "reversed"
+// entries), and of every record a command of the proposal named as its target. So received, read, proposed, edited,
+// approved or rejected, recorded and reversed all show. Every member who can open the proposal can read it, minus the
+// rows of records of legal entities outside the member's scope (activity's le_scope policy, #1716).
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { zId, type TimelineEntry } from '@ludy/kernel-contract';
@@ -31,11 +31,19 @@ export const proposalTimeline = defineQuery({
   handler: async (ctx, input): Promise<{ items: TimelineEntry[]; more: boolean }> => {
     const proposal = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'source_file_id', 'created_at', 'result'])
+      .select(['id', 'source_file_id', 'extraction_id', 'created_at', 'result'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .executeTakeFirst();
     if (!proposal) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đề xuất');
+    const extraction = proposal.extraction_id
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.extraction')
+          .select('file_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', proposal.extraction_id)
+          .executeTakeFirst()
+      : undefined;
     // The records the proposal's commands acted on, from its creation on (audit_event_time_idx keeps the scan to that
     // time): its own command's row names it in proposal_id, the commands its edit and execution run in
     // detail.under_proposal (#1706). Only successful commands: a refused one changed nothing.
@@ -49,6 +57,8 @@ export const proposalTimeline = defineQuery({
     const add = (type: string, id: string) => records.set(`${type}:${id}`, { type, id });
     add('kernel.proposal', proposal.id);
     if (proposal.source_file_id) add('kernel.file', proposal.source_file_id);
+    // An upgraded proposal keeps source_file_id on the initial PDF while extraction_id points to the XML run (#2269, #2326).
+    if (extraction?.file_id) add('kernel.file', extraction.file_id);
     for (const t of targets) add(t.target_type, t.target_id);
     const result = proposal.result && typeof proposal.result === 'object' && !Array.isArray(proposal.result) ? (proposal.result as Record<string, unknown>) : {};
     for (const [key, type] of Object.entries(RESULT_RECORDS)) {

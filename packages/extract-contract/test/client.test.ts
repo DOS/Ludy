@@ -16,6 +16,7 @@ import {
   zDocxToPdfResult,
   zDocxToPdfWarning,
   zExtractResponse,
+  zExtractedMarketplaceOrders,
   zPdfEmbedCmsInput,
   zPdfEmbedCmsResult,
   zPdfInspectResult,
@@ -501,6 +502,116 @@ describe('crove-extract client concurrency (#2119)', () => {
     if (!tooLarge.ok) expect(tooLarge.code).toBe('too_large');
 
     const res = await client.extract('docx_to_pdf', new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
-    expect(res).toEqual(valid);
+    expect(res).toEqual({ ...valid, detectedVariables: [] });
+  });
+
+  it('validates docx_merge_to_pdf request encoding, limits, reserved tag keys, and result schema', async () => {
+    const {
+      DocxMergeToPdfInputError,
+      encodeDocxMergeToPdfInput,
+      decodeDocxMergeToPdfInput,
+      zDocxMergeToPdfResult,
+    } = await import('../src/index.ts');
+
+    expect(maxRequestBytes('docx_merge_to_pdf')).toBe(EXTRACT_LIMITS.maxDocxMergeRequestBytes);
+    const sampleDocxBase64 = Buffer.from('PK\x03\x04test-docx').toString('base64');
+    const encoded = encodeDocxMergeToPdfInput({
+      docxBase64: sampleDocxBase64,
+      variables: { company_name: 'Cty TNHH Ludy', tax_code: '0101234567' },
+    });
+    expect(decodeDocxMergeToPdfInput(encoded)).toEqual({
+      docxBase64: sampleDocxBase64,
+      variables: { company_name: 'Cty TNHH Ludy', tax_code: '0101234567' },
+    });
+
+    expect(() =>
+      encodeDocxMergeToPdfInput({
+        docxBase64: sampleDocxBase64,
+        variables: { signature: 'bad' },
+      }),
+    ).toThrow(DocxMergeToPdfInputError);
+
+    expect(() =>
+      encodeDocxMergeToPdfInput({
+        docxBase64: sampleDocxBase64,
+        variables: { long_val: 'x'.repeat(501) },
+      }),
+    ).toThrow(DocxMergeToPdfInputError);
+
+    const validMergeResult = {
+      ok: true,
+      kind: 'docx_merge_to_pdf',
+      pdfBase64: Buffer.from('%PDF-1.7\n').toString('base64'),
+      pageCount: 1,
+      pageDimensions: [{ page: 1, widthPt: 595.28, heightPt: 841.89, rotation: 0 }],
+      warnings: [],
+      detectedVariables: ['company_name', 'tax_code'],
+      detectedTags: [],
+    };
+    expect(zDocxMergeToPdfResult.safeParse(validMergeResult).success).toBe(true);
+    expect(zExtractResponse.safeParse(validMergeResult).success).toBe(true);
+  });
+});
+
+describe('marketplace_orders schema bounds (#2635 L2)', () => {
+  const baseLine = {
+    rowNo: 2,
+    orderNo: '2611A001',
+    lineKey: 'QC-1',
+    orderedAt: '2026-11-01',
+    shippedAt: '2026-11-02',
+    deliveredAt: null,
+    stage: 'completed' as const,
+    statusLabel: 'Hoàn thành',
+    sku: 'QC-1',
+    itemName: 'Áo thun',
+    quantity: '2',
+    unitPrice: '50000',
+    amount: '100000',
+  };
+  const payload = (linePatch: Record<string, unknown>) => ({
+    recognized: true,
+    platform: 'shopee' as const,
+    profile: { version: 'shopee-2026-11-b', confirmed: false },
+    columns: [],
+    tooMany: false,
+    lines: [{ ...baseLine, ...linePatch }],
+    skipped: [],
+    skippedCount: 0,
+    unknownStatuses: [],
+  });
+
+  it('accepts numeric(20,4) amounts and nullable non-empty text fields', () => {
+    for (const value of ['0', '-0', '100', '-100.5', '1234567890123456.1234', '-1234567890123456.1234', null]) {
+      expect(zExtractedMarketplaceOrders.safeParse(payload({ unitPrice: value, amount: value })).success, String(value)).toBe(true);
+    }
+    expect(zExtractedMarketplaceOrders.safeParse(payload({ sku: null, itemName: null, statusLabel: null })).success).toBe(true);
+    expect(zExtractedMarketplaceOrders.safeParse(payload({ sku: 'S', itemName: 'N', statusLabel: 'L' })).success).toBe(true);
+  });
+
+  it('rejects oversized integer digits, >4 fractional digits, and malformed money strings', () => {
+    for (const bad of ['12345678901234567', '-12345678901234567', '12345678901234567.1', '1.12345', '-0.00001', '1.', '.5', '+100', '1e5', '']) {
+      expect(zExtractedMarketplaceOrders.safeParse(payload({ unitPrice: bad })).success, `unitPrice:${bad}`).toBe(false);
+      expect(zExtractedMarketplaceOrders.safeParse(payload({ amount: bad })).success, `amount:${bad}`).toBe(false);
+    }
+  });
+
+  it('rejects empty sku, itemName, and statusLabel strings', () => {
+    expect(zExtractedMarketplaceOrders.safeParse(payload({ sku: '' })).success).toBe(false);
+    expect(zExtractedMarketplaceOrders.safeParse(payload({ itemName: '' })).success).toBe(false);
+    expect(zExtractedMarketplaceOrders.safeParse(payload({ statusLabel: '' })).success).toBe(false);
+  });
+
+  it('keeps wider zMoney precision intact on other extract schemas such as einvoice_xml', () => {
+    const res = zExtractResponse.safeParse({
+      ok: true,
+      kind: 'einvoice_xml',
+      invoice: {
+        ...invoice,
+        exchangeRate: '25432.123456',
+        total: '123456789012345678.12345678',
+      },
+    });
+    expect(res.success).toBe(true);
   });
 });

@@ -36,6 +36,8 @@ export interface PublicConfig {
   supportUrl?: string | null;
   // The Ludy extension ids that may sign in (EXTENSION_IDS, #2740); absent from an older kernel: none.
   extensionIds?: string[];
+  // Ludy Desktop sign-in (DESKTOP_SIGN_IN, #4586): on by default; false refuses desktop sign-in requests.
+  desktopSignIn?: boolean;
   // Ludy Desktop recording (ADR-0055 slice 3, #4516): off until #2585 legal answers are recorded.
   meetingsDesktopCapture?: boolean;
   // The deployment runs the MCP endpoint (#2975): Settings lists the AI apps connected to the org.
@@ -59,7 +61,7 @@ export interface PublicConfig {
   taxPortalSync?: boolean;
   // The offline sandbox channel can be connected (CHANNEL_SANDBOX); `oauth` lists the providers connected through
   // their OAuth dialog that the server has app credentials for.
-  bankFeeds?: { sandbox: boolean; tingee?: boolean };
+  bankFeeds?: { sandbox: boolean; tingee?: boolean; sepay?: boolean };
   // The ad platforms the deployment offers (ADR-0040): the offline sandbox.
   ads?: { sandbox: boolean };
   channels?: { sandbox: boolean; bluesky?: boolean; telegram?: boolean; mastodon?: boolean; discord?: boolean; wordpress?: boolean; whatsapp?: boolean; oauth?: string[] };

@@ -120,6 +120,7 @@ services:
     image: ludy:split
     command: ['api']
     restart: unless-stopped
+    stop_grace_period: 20s
     environment:
       <<: *ludy-env
     ports:
@@ -144,6 +145,7 @@ services:
     image: ludy:split
     command: ['worker']
     restart: unless-stopped
+    stop_grace_period: 20s
     # The image's healthcheck probes the API port, which the worker does not open.
     healthcheck:
       disable: true

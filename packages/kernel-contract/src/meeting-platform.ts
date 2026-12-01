@@ -138,15 +138,83 @@ export function meetingPlatformBinding(orgId: string, provider: MeetingPlatformP
 }
 
 // What an adapter lists for one recording (the sweep stores it as a suggestion), as the definer reads it from JSON.
+export const MEETING_PLATFORM_LIST_PAGE_MAX = 100;
+// Matches the SQL definer bounds (`^[0-9]{1,9}$` for integer seconds, `^[0-9]{1,15}$` for bigint bytes).
+export const MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS = 999_999_999;
+export const MEETING_PLATFORM_LIST_SIZE_MAX_BYTES = 999_999_999_999_999;
+
 export const zMeetingPlatformListed = z.strictObject({
-  id: z.string().min(1).max(1024),
-  title: z.string().max(200),
-  startedAt: zInstant,
-  lengthSeconds: z.number().int().min(0).nullable(),
-  sizeBytes: z.number().int().min(0).nullable(),
+  id: z.string().min(1).max(1024).refine((value) => !value.includes('\0') && value.isWellFormed()),
+  title: z.string().max(200).refine((value) => !value.includes('\0') && value.isWellFormed()),
+  startedAt: zInstant.refine((value) => !value.startsWith('0000-')),
+  lengthSeconds: z.number().int().min(0).max(MEETING_PLATFORM_LIST_LENGTH_MAX_SECONDS).nullable(),
+  sizeBytes: z.number().int().min(0).max(MEETING_PLATFORM_LIST_SIZE_MAX_BYTES).nullable(),
   hasAudio: z.boolean(),
   hasVideo: z.boolean(),
   hasTranscript: z.boolean(),
   meetingKey: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
 });
 export type MeetingPlatformListed = z.infer<typeof zMeetingPlatformListed>;
+
+export const MEETING_PLATFORM_LISTED_SKIP_CODES = [
+  'invalid_id',
+  'invalid_title',
+  'invalid_started_at',
+  'invalid_length',
+  'invalid_size',
+  'invalid_flags',
+  'invalid_meeting_key',
+  'malformed_row',
+] as const;
+export type MeetingPlatformListedSkipCode = (typeof MEETING_PLATFORM_LISTED_SKIP_CODES)[number];
+
+const LISTED_SKIP_CODE_BY_FIELD: Readonly<Record<string, MeetingPlatformListedSkipCode>> = {
+  id: 'invalid_id',
+  title: 'invalid_title',
+  startedAt: 'invalid_started_at',
+  lengthSeconds: 'invalid_length',
+  sizeBytes: 'invalid_size',
+  hasAudio: 'invalid_flags',
+  hasVideo: 'invalid_flags',
+  hasTranscript: 'invalid_flags',
+  meetingKey: 'invalid_meeting_key',
+};
+
+function listedRowSkipCode(issues: readonly { path: readonly PropertyKey[] }[]): MeetingPlatformListedSkipCode {
+  const firstField = issues[0]?.path[0];
+  return typeof firstField === 'string' && Object.hasOwn(LISTED_SKIP_CODE_BY_FIELD, firstField)
+    ? (LISTED_SKIP_CODE_BY_FIELD[firstField] ?? 'malformed_row')
+    : 'malformed_row';
+}
+
+export interface ValidatedMeetingPlatformListedPage {
+  rows: MeetingPlatformListed[];
+  skipped: number;
+  skippedCodes: Partial<Record<MeetingPlatformListedSkipCode, number>>;
+}
+
+/**
+ * Validates a platform listing page row-by-row against `zMeetingPlatformListed` so one oversize or malformed row
+ * never rejects the whole page. Returns only fixed skip codes and counts, never raw external values or PII.
+ */
+export function validateMeetingPlatformListedPage(
+  candidates: readonly unknown[],
+  maxRows = MEETING_PLATFORM_LIST_PAGE_MAX,
+): ValidatedMeetingPlatformListedPage {
+  const rows: MeetingPlatformListed[] = [];
+  const skippedCodes: Partial<Record<MeetingPlatformListedSkipCode, number>> = {};
+  let skipped = 0;
+
+  for (const candidate of candidates.slice(0, maxRows)) {
+    const parsed = zMeetingPlatformListed.safeParse(candidate);
+    if (parsed.success) {
+      rows.push(parsed.data);
+      continue;
+    }
+    skipped += 1;
+    const code = listedRowSkipCode(parsed.error.issues);
+    skippedCodes[code] = (skippedCodes[code] ?? 0) + 1;
+  }
+
+  return { rows, skipped, skippedCodes };
+}

@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FileStatus } from '@ludy/kernel-contract';
+import { STAGED_STATEMENTS_LIMIT, type FileStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -14,7 +14,7 @@ import { LookupOriginalCard } from './lookup-original-card.tsx';
 import { StagedMarketplace } from './staged-marketplace.tsx';
 import { StagedMarketplaceColumns } from './staged-marketplace-columns.tsx';
 import { StagedMarketplaceIncome } from './staged-marketplace-income.tsx';
-import { StagedStatements } from './staged-statements.tsx';
+import { StagedStatements, normalizeStagedStatementsPage } from './staged-statements.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -348,14 +348,18 @@ export function InboxActionStrip({
   const stagedMarketplace = useQuery({ ...orpc.marketplace.staged.queryOptions({ input: {} }), enabled: finance && canDecide, refetchInterval: refetch30 });
   const stagedColumns = useQuery({ ...orpc.marketplace.columnsFiles.queryOptions({ input: {} }), enabled: finance && canDecide, refetchInterval: refetch30 });
   const stagedIncome = useQuery({ ...orpc.marketplace.incomeStaged.queryOptions({ input: {} }), enabled: finance && canDecide, refetchInterval: refetch30 });
-  const stagedStatements = useQuery({ ...orpc.files.staged.queryOptions(), enabled: finance, refetchInterval: refetch30 });
+  const stagedStatements = useQuery({
+    ...orpc.files.staged.queryOptions({ input: { limit: STAGED_STATEMENTS_LIMIT } }),
+    enabled: finance,
+    refetchInterval: refetch30,
+  });
   const raised = useQuery({ ...orpc.inbox.raised.queryOptions({ input: {} }), enabled: canAdmin, refetchInterval: refetch60 });
   const originals = useQuery({ ...orpc.inbox.originals.queryOptions({ input: {} }), enabled: finance && canDecide, refetchInterval: refetch60 });
   const bankOpen = useQuery({ ...orpc.bank.openLines.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: finance && entity.ready });
   const socialAttention = useQuery({ ...orpc.social.attentionInbox.queryOptions({ input: {} }), enabled: social, refetchInterval: refetch30 });
   const inboundMails = useQuery({ ...orpc.inbound.recent.queryOptions(), enabled: social && canDecide });
 
-  const stagedStatementsCount = (stagedStatements.data ?? []).filter((file) => file.status === 'staged' && file.statement !== null).length;
+  const stagedStatementsCount = normalizeStagedStatementsPage(stagedStatements.data)?.totalCount ?? 0;
   const bankOpenCount = (bankOpen.data?.accounts ?? []).filter((a) => a.open > 0).reduce((sum, a) => sum + a.open, 0);
   const socialMailsCount = (inboundMails.data ?? []).filter((m) => m.hasText || m.subject?.trim()).length;
 

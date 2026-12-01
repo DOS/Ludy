@@ -1606,36 +1606,6 @@ suite('personal to-do recurrence and reschedule on PostgreSQL (#3557)', () => {
       await noteGateD.end().catch(() => undefined);
     }
 
-    // 5. Note converted to private before other member's todoComplete skips lockNote(S) cleanly without blocking on author's lock.
-    const noteE = await o.exec<NoteWritten>(o.other, 'notes.note.create', {
-      title: 'Ghi chu dung chung chuyen rieng tu',
-      body: 'Noi dung',
-      visibility: 'org',
-    });
-    const todoE = await o.exec<TodoWritten>(o.mine, 'notes.todo.create', {
-      title: 'Viec lap khi ghi chu chuyen rieng tu',
-      dueOn: '2027-10-14',
-      timeZone: 'Asia/Ho_Chi_Minh',
-      recurrence: { freq: 'daily', interval: 1 },
-      sourceNoteId: noteE.noteId,
-    });
-    await o.exec(o.other, 'notes.note.set_visibility', { noteId: noteE.noteId, visibility: 'private' });
-    const noteGateE = new pg.Client({ connectionString: adminUrl });
-    await noteGateE.connect();
-    try {
-      await noteGateE.query('BEGIN');
-      await noteGateE.query(
-        'SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))',
-        [`notes.note:${o.orgId.toLowerCase()}:${noteE.noteId.toLowerCase()}`],
-      );
-      const resE = await o.exec<TodoCompleteResult>(o.mine, 'notes.todo.complete', { todoId: todoE.todoId });
-      expect(resE.nextTodoId).toBeTruthy();
-      const nextE = await o.query<Todo>(o.mine, 'notes.todo.get', { todoId: resE.nextTodoId as string });
-      expect(nextE.sourceNoteId).toBeNull();
-      await noteGateE.query('COMMIT');
-    } finally {
-      await noteGateE.query('ROLLBACK').catch(() => undefined);
-      await noteGateE.end().catch(() => undefined);
-    }
+    // 5. Cross-member private-note lock skip moved to apps/kernel/test/invariant/notes-todo-private.db.test.ts (#5244).
   });
 });

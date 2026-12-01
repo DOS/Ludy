@@ -25,6 +25,7 @@ import {
   BlobIntegrityError,
   BlobNotFoundError,
   BlobTooLargeError,
+  BlobWrongOrgError,
   DOWNLOAD_TTL_SECONDS,
   UPLOAD_TTL_SECONDS,
   assertContentAddress,
@@ -34,6 +35,7 @@ import {
   assertStagedKey,
   assertStorageKey,
   contentGeneration,
+  isContentAddressedKey,
   isListedKey,
   isStagingKey,
   newStagingKey,
@@ -58,6 +60,9 @@ import {
 // example Cloudflare R2), generations are content:<sha256> and integrity rests on the sha256 check alone.
 // Parts of a streamed write (S3 needs at least 5 MiB for all but the last).
 const MULTIPART_PART_BYTES = 8 * 1024 * 1024;
+// Re-uploading matching bytes onto an org/ object older than 3 hours refreshes LastModified (and creates a fresh
+// version when versioned) so concurrent orphan GC sweeps (6h cutoff) cannot reap an object before commit (#5009).
+const ORG_DEDUPE_REFRESH_MS = 3 * 60 * 60 * 1000;
 
 export type S3Versioning = 'required' | 'off';
 
@@ -74,6 +79,9 @@ export interface S3StoreOptions {
   versioning?: S3Versioning | undefined;
   // Presigned URLs for browsers (plan §7.6): on unless false.
   presign?: boolean | undefined;
+  // Signed read URLs for platforms that fetch media by URL (#2192): on unless false (#2208). false is the explicit opt-out for a deployment that must
+  // never hand a platform a signed address, whatever the endpoint looks like (a plain https host that is internal passes the reachability test below).
+  platformFetchUrls?: boolean | undefined;
   // The endpoint browsers reach, when it differs from `endpoint` (for example http://localhost:9000 for a MinIO the
   // kernel reaches as http://minio:9000). The host is part of the signature, so presigned URLs are signed for it.
   publicEndpoint?: string | undefined;
@@ -271,6 +279,7 @@ interface Fetched {
   bytes: Uint8Array;
   versionId: string | undefined;
   retainUntil: Date | undefined;
+  lastModified: Date | undefined;
 }
 
 export interface S3BlobStoreOptions {
@@ -284,6 +293,10 @@ export interface S3BlobStoreOptions {
   flavor?: 's3' | 'gcs' | undefined;
   archiveLock?: ArchiveLock | undefined;
   now?: () => Date;
+  // Where one-time operational warnings (such as a failed multipart abort) go.
+  log?: ((message: string) => void) | undefined;
+  // Per-chunk idle timeout when digestCurrent streams an object for verification (defaults to FETCH_VERIFY_TIMEOUT_MS).
+  verifyIdleTimeoutMs?: number | undefined;
 }
 
 // S3-compatible object storage (AWS S3, MinIO, Cloudflare R2, GCS interoperability). Shared by the API and the
@@ -311,6 +324,8 @@ export class S3BlobStore implements BlobStore {
   private readonly flavor: 's3' | 'gcs';
   private readonly archiveLock: ArchiveLock | undefined;
   private readonly now: () => Date;
+  private readonly log: (message: string) => void;
+  private readonly verifyIdleTimeoutMs: number;
   readonly direct: DirectTransfers | undefined;
   readonly fetchUrls: FetchUrls | undefined;
   readonly holds: EvidenceHolds;
@@ -322,6 +337,8 @@ export class S3BlobStore implements BlobStore {
     this.flavor = options.flavor ?? 's3';
     this.archiveLock = options.archiveLock;
     this.now = options.now ?? (() => new Date());
+    this.log = options.log ?? ((message) => console.warn(`[s3-store] ${message}`));
+    this.verifyIdleTimeoutMs = options.verifyIdleTimeoutMs ?? FETCH_VERIFY_TIMEOUT_MS;
     const presigner = options.presigner;
     this.direct = presigner
       ? {
@@ -332,7 +349,7 @@ export class S3BlobStore implements BlobStore {
         }
       : undefined;
     const fetchSigner = options.fetchSigner;
-    this.fetchUrls = fetchSigner ? { presign: (ref, file, signal) => this.presignFetch(fetchSigner, ref, file, signal) } : undefined;
+    this.fetchUrls = fetchSigner ? { presign: (ref, file, options) => this.presignFetch(fetchSigner, ref, file, options) } : undefined;
     this.holds = { available: () => this.holdsAvailable(), hold: (ref, retainUntil) => this.hold(ref, retainUntil) };
   }
 
@@ -347,7 +364,7 @@ export class S3BlobStore implements BlobStore {
     // A platform fetches over the internet: a plain http endpoint (a MinIO the kernel reaches as http://minio:9000) would
     // only hand it an address it cannot reach, and name an internal host. AWS (no endpoint) is https.
     const signedFor = options.publicEndpoint || options.endpoint;
-    const fetchSigner = signedFor && new URL(signedFor).protocol !== 'https:' ? undefined : signer;
+    const fetchSigner = options.platformFetchUrls === false || (signedFor && new URL(signedFor).protocol !== 'https:') ? undefined : signer;
     return new S3BlobStore(client, options.bucket, {
       versioning: options.versioning,
       presigner,
@@ -397,6 +414,9 @@ export class S3BlobStore implements BlobStore {
     let partLength = 0;
     let size = 0;
     let completed = false;
+    let aborted = false;
+    let abortLogged = false;
+    let allPartsConfirmed = true;
     const sendPart = async () => {
       const body = part.subarray(0, partLength);
       const checksum = createHash('sha256').update(body).digest('base64');
@@ -413,11 +433,30 @@ export class S3BlobStore implements BlobStore {
       );
       if (!out.ETag) throw new Error(`part ${parts.length + 1} was not acknowledged: ${staging}`);
       if (out.ChecksumSHA256 !== undefined && out.ChecksumSHA256 !== checksum) throw new Error(`part ${parts.length + 1} failed its sha256 check: ${staging}`);
+      if (out.ChecksumSHA256 === undefined) allPartsConfirmed = false;
       parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ChecksumSHA256: checksum });
       partLength = 0;
     };
     const cleanup = async () => {
-      if (!completed) await this.client.send(new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: staging, UploadId: uploadId })).catch(() => undefined);
+      if (!completed && !aborted) {
+        try {
+          await this.client.send(new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: staging, UploadId: uploadId }));
+          aborted = true;
+        } catch (error) {
+          if (!abortLogged) {
+            abortLogged = true;
+            const name = errorName(error) ?? 'Error';
+            const status = httpStatus(error);
+            try {
+              this.log(
+                `multipart upload abort failed for ${staging}: ${name}${status !== undefined ? ` (status ${status})` : ''}`,
+              );
+            } catch {
+              // Never let a failing logger mask an underlying commit or abort error.
+            }
+          }
+        }
+      }
       await this.delete(staging).catch(() => undefined);
     };
     return {
@@ -436,33 +475,67 @@ export class S3BlobStore implements BlobStore {
       commit: async (place, contentType) => {
         try {
           if (partLength > 0 || parts.length === 0) await sendPart();
-          await this.client.send(
+          const completedOut = await this.client.send(
             new CompleteMultipartUploadCommand({ Bucket: this.bucket, Key: staging, UploadId: uploadId, MultipartUpload: { Parts: parts } }),
           );
           completed = true;
-          const sha256 = whole.digest('hex');
+          const wholeDigest = whole.digest();
+          const sha256 = wholeDigest.toString('hex');
+          const wholeChecksum = wholeDigest.toString('base64');
           const key = place({ sha256, size });
           assertStorageKey(key);
           assertStagedKey(key, directory, sha256);
           // The object S3 holds is the size that was sent, or it is not recorded.
-          const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: staging }));
+          const completedVersion =
+            this.flavor === 's3' && this.versioning !== 'off' && completedOut.VersionId && completedOut.VersionId !== 'null'
+              ? completedOut.VersionId
+              : undefined;
+          const head = await this.client.send(
+            new HeadObjectCommand({
+              Bucket: this.bucket,
+              Key: staging,
+              ...(completedVersion ? { VersionId: completedVersion } : {}),
+            }),
+          );
           if (head.ContentLength !== size) throw new Error(`staged object has ${head.ContentLength} bytes, ${size} were written: ${staging}`);
-          let existing: string | null = null;
+          let existingLastModified: Date | undefined;
+          let hasExisting = false;
           try {
-            existing = (await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }))).VersionId ?? 'unversioned';
+            const currentHead = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+            hasExisting = true;
+            existingLastModified = currentHead.LastModified;
           } catch (error) {
             if (!isMissingObject(error)) throw error;
           }
-          if (existing !== null) {
-            const current = await this.digestCurrent(key, size);
-            if (current.sha256 !== sha256) throw new BlobConflictError(key);
-            return { key, generation: this.generation(key, current.versionId, sha256), sha256, size, created: false };
+          let existed = false;
+          if (hasExisting) {
+            let current: { sha256: string; versionId: string | undefined } | null = null;
+            try {
+              current = await this.digestCurrent(key, size);
+            } catch (error) {
+              if (!(error instanceof BlobNotFoundError)) throw error;
+            }
+            if (current !== null) {
+              if (current.sha256 !== sha256) throw new BlobConflictError(key);
+              if (!this.isStaleOrgDedupe(key, existingLastModified)) {
+                return { key, generation: this.generation(key, current.versionId, sha256), sha256, size, created: false };
+              }
+              existed = true;
+            }
           }
+          const sourceVersion =
+            this.flavor === 's3' && this.versioning !== 'off'
+              ? (completedVersion ?? (head.VersionId && head.VersionId !== 'null' ? head.VersionId : undefined))
+              : undefined;
+          const sourceETag = head.ETag ?? completedOut.ETag;
           const copied = await this.client.send(
             new CopyObjectCommand({
               Bucket: this.bucket,
               Key: key,
-              CopySource: `${this.bucket}/${staging}`,
+              CopySource: sourceVersion ? `${this.bucket}/${staging}?versionId=${encodeURIComponent(sourceVersion)}` : `${this.bucket}/${staging}`,
+              ...(sourceETag ? { CopySourceIfMatch: sourceETag } : {}),
+              // GCS interoperability relies on digestCurrent() and may reject S3 checksum headers.
+              ...(this.flavor === 's3' ? { ChecksumAlgorithm: 'SHA256' as const } : {}),
               ContentType: contentType || 'application/octet-stream',
               MetadataDirective: 'REPLACE',
               // No tags carried over from the staging object: the retention tag is set only by delete(). Sent only where tagging exists (S3 and compatible stores with versioning):
@@ -470,12 +543,66 @@ export class S3BlobStore implements BlobStore {
               ...(this.flavor === 's3' && this.versioning !== 'off' ? { TaggingDirective: 'REPLACE' as const } : {}),
             }),
           );
-          const landed = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+          const copiedVersion =
+            this.versioning === 'off' ? undefined : copied.VersionId && copied.VersionId !== 'null' ? copied.VersionId : undefined;
+          const rawCopyChecksum = copied.CopyObjectResult?.ChecksumSHA256;
+          const copyChecksumType = copied.CopyObjectResult?.ChecksumType;
+          // Accept a server-reported copy checksum only as a pure 44-char base64 SHA-256 (not COMPOSITE / -<partCount>).
+          const copyChecksum =
+            (copyChecksumType === undefined || copyChecksumType === 'FULL_OBJECT') &&
+            rawCopyChecksum !== undefined &&
+            /^[A-Za-z0-9+/]{43}=$/.test(rawCopyChecksum)
+              ? rawCopyChecksum
+              : undefined;
+          if (copyChecksum !== undefined && copyChecksum !== wholeChecksum) {
+            if (!existed) await this.delete(key).catch(() => undefined);
+            throw new Error(`stored blob failed its sha256 check: ${key}`);
+          }
+          // For content-addressed keys, CopyObject has no create-only precondition, so never delete on transient/unverified errors
+          // (network, 500, timeout, BlobStoreVersioningError): a concurrent writer may hold the same key. Delete only on proven
+          // byte/size mismatches or for non-content-addressed random keys, and never delete a pre-existing deduped object (existed).
+          const deleteOnFailure = !existed && !isContentAddressedKey(key);
+          let landed;
+          try {
+            landed = await this.client.send(
+              new HeadObjectCommand({
+                Bucket: this.bucket,
+                Key: key,
+                ...(copiedVersion ? { VersionId: copiedVersion } : {}),
+              }),
+            );
+          } catch (error) {
+            if (deleteOnFailure) await this.delete(key).catch(() => undefined);
+            throw error;
+          }
           if (landed.ContentLength !== size) {
-            await this.delete(key).catch(() => undefined);
+            if (!existed) await this.delete(key).catch(() => undefined);
             throw new Error(`stored blob has ${landed.ContentLength} bytes, ${size} were written: ${key}`);
           }
-          return { key, generation: this.generation(key, copied.VersionId ?? landed.VersionId, sha256), sha256, size, created: true };
+          const landedVersion =
+            this.versioning === 'off' ? undefined : landed.VersionId && landed.VersionId !== 'null' ? landed.VersionId : undefined;
+          let finalVersion = copiedVersion ?? landedVersion;
+          const fullCopyConfirmed = copyChecksum === wholeChecksum && (allPartsConfirmed || copyChecksumType === 'FULL_OBJECT');
+          if (!fullCopyConfirmed) {
+            let verified: { sha256: string; versionId: string | undefined };
+            try {
+              verified = await this.digestCurrent(key, size, undefined, finalVersion);
+            } catch (error) {
+              if (deleteOnFailure || (!existed && error instanceof BlobTooLargeError)) await this.delete(key).catch(() => undefined);
+              throw error;
+            }
+            if (verified.sha256 !== sha256) {
+              if (!existed) await this.delete(key).catch(() => undefined);
+              throw new Error(`stored blob failed its sha256 check: ${key}`);
+            }
+            finalVersion = finalVersion ?? verified.versionId;
+          }
+          try {
+            return { key, generation: this.generation(key, finalVersion, sha256), sha256, size, created: !existed };
+          } catch (error) {
+            if (deleteOnFailure) await this.delete(key).catch(() => undefined);
+            throw error;
+          }
         } finally {
           await cleanup();
         }
@@ -519,6 +646,7 @@ export class S3BlobStore implements BlobStore {
         // The key already holds an object: accept it only if it has exactly these bytes, and record the version
         // that holds them. If it was deleted between the 412 and the read-back, write it once more.
         if (status === 412) {
+          let staleOrg = false;
           try {
             const current = await this.fetch(key);
             if (sha256Hex(current.bytes) !== sha256) throw new BlobConflictError(key);
@@ -534,7 +662,8 @@ export class S3BlobStore implements BlobStore {
                 }),
               );
             }
-            return this.generation(key, current.versionId, sha256);
+            staleOrg = this.isStaleOrgDedupe(key, current.lastModified);
+            if (!staleOrg) return this.generation(key, current.versionId, sha256);
           } catch (readError) {
             if (!(readError instanceof BlobNotFoundError)) throw readError;
             // Vanished twice: the key is being written and deleted concurrently. That is not a missing blob.
@@ -542,6 +671,18 @@ export class S3BlobStore implements BlobStore {
             retriedMissing = true;
             continue;
           }
+          const refreshed = await this.client.send(
+            new PutObjectCommand({
+              Bucket: this.bucket,
+              Key: key,
+              Body: bytes,
+              ContentType: contentType || 'application/octet-stream',
+              ContentLength: bytes.byteLength,
+              ChecksumSHA256: checksum,
+              ...lock,
+            }),
+          );
+          return this.finishPut(key, sha256, checksum, refreshed.ChecksumSHA256, refreshed.VersionId, true);
         }
         // Another conditional write to the same key is in flight; retry so one of them wins.
         if (status === 409 && attempt < CONFLICT_RETRIES) {
@@ -550,15 +691,30 @@ export class S3BlobStore implements BlobStore {
         }
         throw error;
       }
-      if (confirmed === checksum) return this.generation(key, versionId, sha256);
-      // The server did not confirm the checksum (or confirmed another one): verify what it stored.
-      if (confirmed === undefined) {
-        const stored = await this.fetch(key, this.versioning === 'off' ? undefined : versionId);
-        if (sha256Hex(stored.bytes) === sha256) return this.generation(key, versionId ?? stored.versionId, sha256);
-      }
-      await this.delete(key);
-      throw new Error(`stored blob failed its sha256 check: ${key}`);
+      return this.finishPut(key, sha256, checksum, confirmed, versionId);
     }
+  }
+
+  private isStaleOrgDedupe(key: string, lastModified: Date | undefined): boolean {
+    return key.startsWith('org/') && lastModified !== undefined && this.now().getTime() - lastModified.getTime() >= ORG_DEDUPE_REFRESH_MS;
+  }
+
+  private async finishPut(
+    key: string,
+    sha256: string,
+    checksum: string,
+    confirmed: string | undefined,
+    versionId: string | undefined,
+    preserveExisting = false,
+  ): Promise<string> {
+    if (confirmed === checksum) return this.generation(key, versionId, sha256);
+    // The server did not confirm the checksum (or confirmed another one): verify what it stored.
+    if (confirmed === undefined) {
+      const stored = await this.fetch(key, this.versioning === 'off' ? undefined : versionId);
+      if (sha256Hex(stored.bytes) === sha256) return this.generation(key, versionId ?? stored.versionId, sha256);
+    }
+    if (!preserveExisting) await this.delete(key);
+    throw new Error(`stored blob failed its sha256 check: ${key}`);
   }
 
   // maxBytes: a larger object is refused (BlobTooLargeError) by its declared length, or while it streams, never read
@@ -570,7 +726,7 @@ export class S3BlobStore implements BlobStore {
       const out = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key, ...(versionId ? { VersionId: versionId } : {}) }));
       if (!out.Body) throw new BlobNotFoundError(key);
       const bytes = maxBytes === undefined ? await out.Body.transformToByteArray() : await cappedBytes(out.Body.transformToWebStream(), out.ContentLength, key, maxBytes);
-      return { bytes, versionId: out.VersionId, retainUntil: out.ObjectLockRetainUntilDate };
+      return { bytes, versionId: out.VersionId, retainUntil: out.ObjectLockRetainUntilDate, lastModified: out.LastModified };
     } catch (error) {
       if (error instanceof BlobNotFoundError || error instanceof BlobTooLargeError) throw error;
       if (isMissingObject(error)) throw new BlobNotFoundError(key);
@@ -616,6 +772,32 @@ export class S3BlobStore implements BlobStore {
     }
   }
 
+  private shouldTagOnDelete(options?: BlobDeleteOptions): boolean {
+    return options?.retention === 'expire' && this.flavor === 's3' && this.versioning !== 'off';
+  }
+
+  private async tagForExpiry(key: string): Promise<string | undefined> {
+    try {
+      const out = await this.client.send(
+        new PutObjectTaggingCommand({ Bucket: this.bucket, Key: key, Tagging: { TagSet: [{ Key: RETENTION_TAG_KEY, Value: RETENTION_TAG_VALUE }] } }),
+      );
+      return out.VersionId;
+    } catch (error) {
+      // Nothing current to tag: absent, or already behind a delete marker (S3 answers 405 with x-amz-delete-marker: true), so what was there was tagged by the delete before it.
+      // A bare 405 is not that: a store that does not support tagging answers it for a live object, and deleting then would leave the version untagged for good.
+      if (!isMissingObject(error) && !isDeleteMarkerAnswer(error)) throw error;
+      return undefined;
+    }
+  }
+
+  private async deleteObject(key: string): Promise<void> {
+    try {
+      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+    } catch (error) {
+      if (!isMissingObject(error)) throw error;
+    }
+  }
+
   async delete(key: string, options?: BlobDeleteOptions): Promise<void> {
     assertStorageKey(key);
     // Retention delete (#2789): on a versioned S3 bucket the delete only adds a marker and the version stays. The tag goes on that version first (a tag belongs to a
@@ -623,22 +805,42 @@ export class S3BlobStore implements BlobStore {
     // No tag, no delete: any failure but a missing object (or a delete marker) stops here, and the retention job retries the file on its next run. A tag can stay on a version
     // that is still current when the delete then fails: harmless, the rule only expires noncurrent versions. GCS and S3_VERSIONING=off delete without a tag on purpose (a stalled
     // retention job would keep the original readable, which is worse); the runbook says what the operator does there.
-    if (options?.retention === 'expire' && this.flavor === 's3' && this.versioning !== 'off') {
-      try {
-        await this.client.send(
-          new PutObjectTaggingCommand({ Bucket: this.bucket, Key: key, Tagging: { TagSet: [{ Key: RETENTION_TAG_KEY, Value: RETENTION_TAG_VALUE }] } }),
-        );
-      } catch (error) {
-        // Nothing current to tag: absent, or already behind a delete marker (S3 answers 405 with x-amz-delete-marker: true), so what was there was tagged by the delete before it.
-        // A bare 405 is not that: a store that does not support tagging answers it for a live object, and deleting then would leave the version untagged for good.
-        if (!isMissingObject(error) && !isDeleteMarkerAnswer(error)) throw error;
+    if (this.shouldTagOnDelete(options)) {
+      await this.tagForExpiry(key);
+    }
+    await this.deleteObject(key);
+  }
+
+  async deleteIfUnmodifiedBefore(key: string, before: Date, options?: BlobDeleteOptions): Promise<boolean> {
+    assertStorageKey(key);
+    let lastModified: Date | undefined;
+    let headVersionId: string | undefined;
+    try {
+      const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+      lastModified = head.LastModified;
+      headVersionId = head.VersionId;
+    } catch (error) {
+      if (isMissingObject(error)) return false;
+      if (httpStatus(error) === 403) throw new BlobStoreAccessError(this.bucket, key, error);
+      throw error;
+    }
+    // Fail closed when the store omits LastModified so unversioned/broken responses cannot trigger deletion.
+    if (lastModified === undefined || lastModified.getTime() >= before.getTime()) return false;
+    if (this.shouldTagOnDelete(options)) {
+      if (!headVersionId) return false;
+      const taggedVersion = await this.tagForExpiry(key);
+      if (!taggedVersion || taggedVersion !== headVersionId) {
+        if (taggedVersion && taggedVersion !== headVersionId) {
+          // Best-effort clear of the expiry tag placed on the newer concurrent version using existing s3:PutObjectTagging.
+          await this.client
+            .send(new PutObjectTaggingCommand({ Bucket: this.bucket, Key: key, Tagging: { TagSet: [] } }))
+            .catch(() => undefined);
+        }
+        return false;
       }
     }
-    try {
-      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
-    } catch (error) {
-      if (!isMissingObject(error)) throw error;
-    }
+    await this.deleteObject(key);
+    return true;
   }
 
   // Object Lock on the bucket is what makes per-object retention possible; without it S3 refuses every retention call.
@@ -735,7 +937,7 @@ export class S3BlobStore implements BlobStore {
     }
   }
 
-  // Lists inbound/, export/ or tmp/ in key order (ListObjectsV2 with StartAfter), page after page until `limit` keys were
+  // Lists inbound/, export/, tmp/ or org/ in key order (ListObjectsV2 with StartAfter), page after page until `limit` keys were
   // looked at. Keys outside the prefix's pattern, or without a modification time, are skipped but still move the
   // cursor. Needs s3:ListBucket, which the store already requires. Lists current objects only: on a versioned bucket a
   // deleted object's noncurrent versions are the lifecycle rule's job.
@@ -806,9 +1008,12 @@ export class S3BlobStore implements BlobStore {
   // change under it. An unpinned one (versioning off, a content: generation, a row from before ADR-0013) is streamed
   // through sha256 first and signed only when the bytes are the recorded ones; on a versioned bucket the version just
   // read is then pinned, and with versioning off (R2 refuses a version on reads) the 60 second URL is the whole window.
-  private async presignFetch(signer: S3Client, ref: BlobRef, file: { filename: string; contentType: string }, callerSignal?: AbortSignal): Promise<string> {
+  private async presignFetch(signer: S3Client, ref: BlobRef, file: { filename: string; contentType: string }, options: { orgId: string; signal?: AbortSignal }): Promise<string> {
+    const { orgId, signal: callerSignal } = options;
     assertStorageKey(ref.key);
     if (!ref.key.startsWith('org/')) throw new Error('only org files are signed for a platform');
+    // Defense in depth (#2208): the caller names the org it signs for, and a key of another org is refused before any request.
+    if (!ref.key.startsWith(`org/${orgId}/`)) throw new BlobWrongOrgError();
     let versionId = this.pinned(ref.generation);
     if (!versionId) {
       const read = await this.digestCurrent(ref.key, FETCH_VERIFY_MAX_BYTES, callerSignal);
@@ -830,42 +1035,74 @@ export class S3BlobStore implements BlobStore {
   }
 
   // The sha256 of the object now under the key, streamed so it is never held whole, refusing one over maxBytes.
-  private async digestCurrent(key: string, maxBytes: number, callerSignal?: AbortSignal): Promise<{ sha256: string; versionId: string | undefined }> {
-    // One deadline for the request and the whole stream, the store's own or the caller's if that comes first: past it the
-    // request is aborted, so nothing keeps reading.
-    const own = AbortSignal.timeout(FETCH_VERIFY_TIMEOUT_MS);
-    const signal = callerSignal ? AbortSignal.any([own, callerSignal]) : own;
-    let out;
-    try {
-      out = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal: signal });
-    } catch (error) {
-      if (isMissingObject(error)) throw new BlobNotFoundError(key);
-      if (httpStatus(error) === 403) throw new BlobStoreAccessError(this.bucket, key, error);
-      throw error;
+  // Aborts if the request or any read chunk stalls past `verifyIdleTimeoutMs`, or if `callerSignal` aborts, so an
+  // active multi-gigabyte stream is never cut at a fixed total deadline while a stall still fails closed.
+  private async digestCurrent(
+    key: string,
+    maxBytes: number,
+    callerSignal?: AbortSignal,
+    versionId?: string | null,
+  ): Promise<{ sha256: string; versionId: string | undefined }> {
+    const controller = new AbortController();
+    const onCallerAbort = () => controller.abort(callerSignal?.reason);
+    if (callerSignal) {
+      if (callerSignal.aborted) controller.abort(callerSignal.reason);
+      else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
     }
-    if (!out.Body) throw new BlobNotFoundError(key);
-    const stream = out.Body.transformToWebStream();
-    if (out.ContentLength !== undefined && out.ContentLength > maxBytes) {
-      await stream.cancel().catch(() => undefined);
-      throw new BlobTooLargeError(key, maxBytes);
-    }
-    const hash = createHash('sha256');
-    let size = 0;
-    const reader = stream.getReader();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resetIdle = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), this.verifyIdleTimeoutMs);
+      timer.unref?.();
+    };
+    resetIdle();
     try {
-      for (;;) {
-        signal.throwIfAborted();
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > maxBytes) throw new BlobTooLargeError(key, maxBytes);
-        hash.update(value);
+      let out;
+      try {
+        out = await this.client.send(
+          new GetObjectCommand({ Bucket: this.bucket, Key: key, ...(versionId ? { VersionId: versionId } : {}) }),
+          { abortSignal: controller.signal },
+        );
+      } catch (error) {
+        if (isMissingObject(error)) throw new BlobNotFoundError(key);
+        if (httpStatus(error) === 403) throw new BlobStoreAccessError(this.bucket, key, error);
+        throw error;
       }
-    } catch (error) {
-      await reader.cancel().catch(() => undefined);
-      throw error;
+      if (!out.Body) throw new BlobNotFoundError(key);
+      const stream = out.Body.transformToWebStream();
+      if (out.ContentLength !== undefined && out.ContentLength > maxBytes) {
+        await stream.cancel().catch(() => undefined);
+        throw new BlobTooLargeError(key, maxBytes);
+      }
+      const hash = createHash('sha256');
+      let size = 0;
+      const reader = stream.getReader();
+      try {
+        for (;;) {
+          controller.signal.throwIfAborted();
+          resetIdle();
+          let onReadAbort: (() => void) | undefined;
+          const step = await new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
+            onReadAbort = () => reject(controller.signal.reason);
+            controller.signal.addEventListener('abort', onReadAbort, { once: true });
+            reader.read().then(resolve, reject);
+          }).finally(() => {
+            if (onReadAbort) controller.signal.removeEventListener('abort', onReadAbort);
+          });
+          if (step.done) break;
+          size += step.value.byteLength;
+          if (size > maxBytes) throw new BlobTooLargeError(key, maxBytes);
+          hash.update(step.value);
+        }
+      } catch (error) {
+        await reader.cancel().catch(() => undefined);
+        throw error;
+      }
+      return { sha256: hash.digest('hex'), versionId: out.VersionId };
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
     }
-    return { sha256: hash.digest('hex'), versionId: out.VersionId };
   }
 
   // A staged object as a stream of its pieces: the declared length above maxBytes is refused before a byte is read, and a body

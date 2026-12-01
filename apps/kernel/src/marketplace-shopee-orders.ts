@@ -20,7 +20,7 @@
 // cursor only when it found orders. When a window holds more eligible returns than SHOPEE_MAX_RETURN_DETAILS (or pushes orders past PAGE_SIZE), returns are taken deterministically by `(update_time, return_sn)`
 // while they fit, orders advance to `end`, and `;r:<iso>[;rs:<n>]` holds the returns window before the first untaken return (without re-applying the 10-minute overlap) until returns catch up to `o:`.
 import { money, toMoney } from '@ludy/l10n-vn';
-import { MARKETPLACE_PLATFORM_LIMITS, MarketplaceProviderError, marketplaceCellText, type MarketplaceOrder, type MarketplaceOrderLine, type MarketplaceOrderPage, type MarketplaceOrderStage, type MarketplacePlatformKey, type MarketplaceProvider, type MarketplaceTestResult } from '@ludy/mod-finance';
+import { MARKETPLACE_PLATFORM_LIMITS, MarketplaceProviderError, type MarketplaceOrder, type MarketplaceOrderLine, type MarketplaceOrderPage, type MarketplaceOrderStage, type MarketplacePlatformKey, type MarketplaceProvider, type MarketplaceTestResult } from '@ludy/mod-finance';
 import { cleanLabel, marketplaceDigits, marketplaceIdentifier, marketplaceMoney, notRecognized, pickAllowed } from './marketplace-adapter-kit.ts';
 import { SHOPEE_MAX_RETURN_DETAILS, goodsBackLines, mayBringGoodsBack, readReturnDetail, readReturnList, type ReturnsWindow, type ShopeeReturn } from './marketplace-shopee-returns.ts';
 import { SHOPEE_HOSTS, parseShopeeAnswer, parseShopeeSecret, shopeeCaller, testShopeeConnection, type ShopeeCaller, type ShopeeCredential, type ShopeeOptions } from './marketplace-shopee.ts';
@@ -238,13 +238,8 @@ function parseOrder(entry: unknown, latestMs: number): RawOrder {
   };
 }
 
-// The base of the key the intake gives a Shopee line (packages/l10n-vn marketplace-orders.ts, orderLines): the SKU cell when there is one, else `<name>|<variation>`, and the Shopee report has no variation column. Two
-// lines of one order with the same base are told apart only by their ROW ORDER, so the comparison is on exactly this text (a SKU that ends in `|` and a line with no SKU and the same name make the same base).
-// The name goes through the writer's own cell rule first (a name that starts a formula gets a leading `'`, which the reader then keeps), so the comparison is on the text the reader sees.
-const intakeBaseKey = (line: MarketplaceOrderLine): string => (line.sku !== null && line.sku.trim() !== '' ? line.sku.trim() : `${marketplaceCellText(line.itemName).trim()}|`);
-
 // The port orders of the raw ones, sorted by number. An order with lines whose goods came back answers as TWO port orders of one number: the returned lines first (stage `returned`), then the rest in the stage the
-// order had, so a line never moves back (the intake dedupes by order and line and moves a stage forward only). Dates only where the stage makes them true.
+// order had, so a line never moves back (the intake reads each line's own key from the report, dedupes by order and line, and moves a stage forward only). Dates only where the stage makes them true.
 function toPortOrders(orders: readonly RawOrder[]): MarketplaceOrder[] {
   const out: MarketplaceOrder[] = [];
   for (const o of [...orders].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
@@ -423,9 +418,6 @@ export function shopeeMarketplace(options: ShopeeOptions, caller: ShopeeCaller =
         if (!order) throw notRecognized();
         // An order that has not shipped (or was cancelled) cannot have goods coming back: no call is made for it.
         if (order.stage !== 'shipped' && order.stage !== 'completed') continue;
-        // The intake names a Shopee line by its SKU (else its name) and numbers a repeat `#2` in ROW ORDER, so writing the returned lines first would give a returned line the key of its sibling. An order whose lines
-        // do not all have their own key is therefore never split: its returns are left to a person (stock understated, never invented).
-        if (new Set(order.lines.map(intakeBaseKey)).size !== order.lines.length) continue;
         const detail = await readReturnDetail(caller, credential, ret, nowMs);
         const held = new Map(order.lines.map((l) => [l.lineKey, Number(l.quantity)] as const));
         const back = goodsBackLines(detail, held);

@@ -44,7 +44,7 @@ interface Account {
 }
 
 suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276, self-host db adapter)', () => {
-  const dbName = `crove_test_oauth_bound_sessions_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_oauth_bound_sessions_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const clientId = randomUUID();
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
@@ -121,12 +121,12 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
   }
 
   const sessionRows = (sessionId: string) =>
-    sql('SELECT status FROM crove_kernel.auth_session WHERE session_id = $1', [sessionId]).then((r) => r.rows as Array<{ status: string }>);
-  const orgsNamed = (name: string) => sql('SELECT 1 FROM crove_kernel.tenant WHERE name = $1', [name]).then((r) => r.rowCount);
+    sql('SELECT status FROM ludy_kernel.auth_session WHERE session_id = $1', [sessionId]).then((r) => r.rows as Array<{ status: string }>);
+  const orgsNamed = (name: string) => sql('SELECT 1 FROM ludy_kernel.tenant WHERE name = $1', [name]).then((r) => r.rowCount);
   const readerColumns = () =>
     sql(
       `SELECT column_name FROM information_schema.column_privileges
-       WHERE grantee = 'crove_auth_reader' AND table_schema = 'auth' AND table_name = 'sessions' ORDER BY 1`,
+       WHERE grantee = 'ludy_auth_reader' AND table_schema = 'auth' AND table_name = 'sessions' ORDER BY 1`,
     ).then((r) => r.rows.map((row) => row.column_name as string));
 
   // A read query, an R1 command (the user revoking their own browser session, so an accepted token would end it), an
@@ -156,7 +156,7 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
     await sql('CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin');
     // auth.sessions as Supabase Auth v2.197.0 has it: the OAuth server's oauth_client_id and scopes included.
     await asAuth(`
@@ -179,7 +179,7 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
       ALTER TABLE auth.mfa_factors ENABLE ROW LEVEL SECURITY;`);
     await applyAuthGrants({ adminUrl, timeoutMs: 5000, pollMs: 100 });
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     db = createDb(pool);
@@ -223,11 +223,11 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
     expect(await readerColumns()).toEqual(['id', 'not_after', 'oauth_client_id', 'user_id']);
     const fn = await sql(
       `SELECT pg_get_userbyid(p.proowner) AS owner, p.prosecdef AS definer, p.proconfig AS config,
-              has_function_privilege('crove_app', p.oid, 'EXECUTE') AS app,
+              has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app,
               EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0) AS public
-       FROM pg_proc p WHERE p.oid = 'crove_kernel.auth_session_oauth_bound(uuid)'::regprocedure`,
+       FROM pg_proc p WHERE p.oid = 'ludy_kernel.auth_session_oauth_bound(uuid)'::regprocedure`,
     );
-    expect(fn.rows).toEqual([{ owner: 'crove_auth_reader', definer: true, config: ['search_path=pg_catalog, pg_temp'], app: false, public: false }]);
+    expect(fn.rows).toEqual([{ owner: 'ludy_auth_reader', definer: true, config: ['search_path=pg_catalog, pg_temp'], app: false, public: false }]);
   });
 
   it("refuses a browser-shaped token whose session_id names an OAuth-bound session, and changes nothing; the user's browser session keeps working", async () => {
@@ -274,7 +274,7 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
     const fresh = { subject, email: `fresh-${subject.slice(0, 8)}@sessions.test`, session: randomUUID(), oauthSession: randomUUID() };
     await authRows(fresh);
     expect(await rpc('me/get', await tokenFor(fresh, fresh.oauthSession))).toMatchObject({ status: 401, body: { code: 'OAUTH_CLIENT_TOKEN_REFUSED' } });
-    expect((await sql('SELECT 1 FROM crove_kernel.user_account WHERE subject = $1', [subject])).rowCount).toBe(0);
+    expect((await sql('SELECT 1 FROM ludy_kernel.user_account WHERE subject = $1', [subject])).rowCount).toBe(0);
     expect(await sessionRows(fresh.oauthSession)).toEqual([]);
     // The same user's browser session signs in.
     expect((await rpc('me/get', await tokenFor(fresh, fresh.session))).status).toBe(200);
@@ -294,8 +294,8 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
   });
 
   it('fails closed with 503 while the column exists but the reader may not select it, until auth-grants runs again', async () => {
-    await sql('REVOKE SELECT (oauth_client_id) ON auth.sessions FROM crove_auth_reader');
-    expect((await sql('SELECT crove_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
+    await sql('REVOKE SELECT (oauth_client_id) ON auth.sessions FROM ludy_auth_reader');
+    expect((await sql('SELECT ludy_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
     const browser = await tokenFor(account, account.session);
     expect(await rpc('me/get', browser)).toMatchObject({ status: 503, body: { code: 'AUTH_NOT_READY' } });
     expect(await rpc('inbox/list', browser, {}, account.orgSlug)).toMatchObject({ status: 503, body: { code: 'AUTH_NOT_READY' } });
@@ -319,7 +319,7 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
     // auth-grants does not wait for the optional column and grants nothing for it.
     await applyAuthGrants({ adminUrl, timeoutMs: 1000, pollMs: 100 });
     expect(await readerColumns()).toEqual(['id', 'not_after', 'user_id']);
-    expect((await sql('SELECT crove_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: true }]);
+    expect((await sql('SELECT ludy_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: true }]);
     expect(await (await app.request('/readyz')).json()).toEqual({ ready: true });
     await expectBrowserWorks(account);
     // A new browser session and a first sign-in work too.
@@ -336,7 +336,7 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
     // The OAuth server without the column (a release that renamed or dropped it): OAuth sessions could not be told
     // apart, so the check fails closed and auth-grants names the column, never a skipped check.
     await asAuth('CREATE TABLE auth.oauth_clients (id uuid PRIMARY KEY, client_name text)');
-    expect((await sql('SELECT crove_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
+    expect((await sql('SELECT ludy_kernel.auth_grants_ready() AS ok')).rows).toEqual([{ ok: false }]);
     expect(await rpc('me/get', await tokenFor(account, account.session))).toMatchObject({ status: 503, body: { code: 'AUTH_NOT_READY' } });
     await expect(applyAuthGrants({ adminUrl, timeoutMs: 300, pollMs: 100 })).rejects.toThrow(/auth\.sessions\.oauth_client_id do not exist/);
 

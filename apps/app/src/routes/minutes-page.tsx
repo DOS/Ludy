@@ -34,6 +34,9 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
   return (
     <main className="mx-auto max-w-3xl space-y-6 px-4 py-6 print:max-w-none print:p-0" data-testid="minutes-page">
       <ScreenTitle name={page ? title : t('heading')} />
+      {!page && (
+        <h1 className="break-words text-xl font-semibold text-foreground">{t('heading')}</h1>
+      )}
       {view.kind === 'loading' && <Spinner />}
       {view.kind === 'invalid' && (
         // A link that does not open says the same thing whatever the reason (expired, revoked, never made, switched off): the reader cannot fix it, the sender can.

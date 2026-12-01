@@ -60,7 +60,7 @@ const notFound = () => new DomainError('ADS_ACCOUNT_NOT_FOUND', 404, 'Không tì
 export const writeOff = () => new DomainError('ADS_WRITE_OFF', 409, 'Chủ sở hữu chưa bật việc chạy quảng cáo cho tổ chức này');
 export const onlyApproved = () => new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
 
-interface Setting {
+export interface Setting {
   id: string;
   write_enabled: boolean;
   launches_blocked: boolean;

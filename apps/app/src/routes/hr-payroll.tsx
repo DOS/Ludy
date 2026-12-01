@@ -33,8 +33,10 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from '../components/bank-select.tsx';
+import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
+import { HrPayslipPublishPanel, HrPolicyPublishPanel } from '../components/hr-stage7e-payroll-panels.tsx';
 import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TOTAL_RULE, TableSkeleton } from '../components/ui.tsx';
@@ -1449,6 +1451,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {!draft && <p className="mt-4 text-sm text-muted-foreground">{t('frozenNote')}</p>}
       {s.run.status === 'approved' && <Settlement runId={runId} />}
       {s.run.status === 'approved' && <BankFile runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
+      {!draft && <HrPayslipPublishPanel runId={runId} />}
       {s.rules.length > 0 && (
         <details className="mt-6 text-xs text-muted-foreground">
           <summary className="cursor-pointer">{t('rulesUsed', { count: String(s.rules.length) })}</summary>
@@ -1490,6 +1493,7 @@ export function HrPayrollPage() {
         <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
       ) : (
         <>
+          <HrExecutiveDashboard />
           <Card className="mb-6 block p-4" aria-label={t('openTitle')}>
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
@@ -1531,6 +1535,7 @@ export function HrPayrollPage() {
               ))}
             </DataTable>
           )}
+          <HrPolicyPublishPanel />
         </>
       )}
     </>

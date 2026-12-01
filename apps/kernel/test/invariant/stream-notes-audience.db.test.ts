@@ -54,7 +54,7 @@ interface SseEvent {
 }
 
 suite('invariant: the hints of to-dos and notes reach only the members who may read them', () => {
-  const dbName = `crove_test_stream_notes_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_stream_notes_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -159,7 +159,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
     return admin(
       async (a) =>
         (
-          await a.query<{ id: string }>(`INSERT INTO crove_notes.note (org_id, author_user_id, visibility, title) VALUES ($1, $2, $3, 'Ghi chú') RETURNING id`, [
+          await a.query<{ id: string }>(`INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title) VALUES ($1, $2, $3, 'Ghi chú') RETURNING id`, [
             orgId,
             userIds.get(name),
             visibility,
@@ -172,7 +172,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
     return admin(
       async (a) =>
         (
-          await a.query<{ id: string }>(`INSERT INTO crove_notes.todo (org_id, owner_user_id, title, sort_key) VALUES ($1, $2, 'Việc', 'a0') RETURNING id`, [
+          await a.query<{ id: string }>(`INSERT INTO ludy_notes.todo (org_id, owner_user_id, title, sort_key) VALUES ($1, $2, 'Việc', 'a0') RETURNING id`, [
             orgId,
             userIds.get(name),
           ])
@@ -181,7 +181,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
   }
 
   async function setVisibility(id: string, visibility: 'private' | 'org'): Promise<void> {
-    await admin((a) => a.query('UPDATE crove_notes.note SET visibility = $3, revision = revision + 1 WHERE org_id = $1 AND id = $2', [orgId, id, visibility]));
+    await admin((a) => a.query('UPDATE ludy_notes.note SET visibility = $3, revision = revision + 1 WHERE org_id = $1 AND id = $2', [orgId, id, visibility]));
   }
 
   // A file recorded in the org through execute(): an org-wide row, whose hint reaches every stream.
@@ -223,9 +223,9 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 8 }, dbIds);
     const db = createDb(pool);
@@ -279,12 +279,12 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
     await join('accountant', 'member');
     await admin(async (a) => {
       branch = (
-        await a.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [
+        await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [
           orgId,
           userIds.get('author'),
         ])
       ).rows[0]?.id as string;
-      await a.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+      await a.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
         orgId,
         userIds.get('accountant'),
         branch,
@@ -308,9 +308,9 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
     await listener.connect();
     const payloads: string[] = [];
     listener.on('notification', (m) => {
-      if (m.channel === (dbIds?.streamChannel ?? 'crove_stream') && m.payload) payloads.push(m.payload);
+      if (m.channel === (dbIds?.streamChannel ?? 'ludy_stream') && m.payload) payloads.push(m.payload);
     });
-    await listener.query('LISTEN crove_stream');
+    await listener.query('LISTEN ludy_stream');
     try {
       const author = userIds.get('author') as string;
       const task = await todo('author');
@@ -352,8 +352,8 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
       let reads = false;
       try {
         await c.query('BEGIN');
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userIds.get(name) as string, orgId)]);
-        reads = (await c.query('SELECT 1 FROM crove_notes.note WHERE org_id = $1 AND id = $2', [orgId, shared])).rowCount === 1;
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userIds.get(name) as string, orgId)]);
+        reads = (await c.query('SELECT 1 FROM ludy_notes.note WHERE org_id = $1 AND id = $2', [orgId, shared])).rowCount === 1;
       } finally {
         await c.query('ROLLBACK');
         c.release();
@@ -424,7 +424,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
     }
   });
   // #1973: a hard-deleted to-do or note tells the streams that could read it, and no others, so their open lists drop
-  // it. The private note goes through the trash sweep the worker runs (crove_notes.trash_empty); the others are deleted
+  // it. The private note goes through the trash sweep the worker runs (ludy_notes.trash_empty); the others are deleted
   // by the database owner (the trigger fires for every path that deletes a row).
   it('sends the hint of a deleted to-do or note to the streams that could read it, and no others', async () => {
     const streams = Object.fromEntries(await Promise.all(ACTORS.map(async (name) => [name, await streamFor(name)] as const))) as Record<
@@ -441,24 +441,24 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
 
       // The private note into the trash 31 days ago (a change, so a second hint; the sweep keeps 30 days), then emptied
       // by the worker's sweep.
-      await admin((a) => a.query(`UPDATE crove_notes.note SET deleted_at = now() - interval '31 days', revision = revision + 1 WHERE org_id = $1 AND id = $2`, [orgId, privateNote]));
+      await admin((a) => a.query(`UPDATE ludy_notes.note SET deleted_at = now() - interval '31 days', revision = revision + 1 WHERE org_id = $1 AND id = $2`, [orgId, privateNote]));
       await streams.author.waitFor((e) => got(e, privateNote) >= 2, 5_000);
       const workerUrl = new URL(adminUrl);
-      workerUrl.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+      workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
       workerUrl.password = 'test-worker-pw';
       const worker = createDbClient({ connectionString: workerUrl.toString() }, dbIds);
       await worker.connect();
       try {
         await worker.query('BEGIN');
-        await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]);
-        await worker.query('SELECT crove_notes.trash_empty(now())');
+        await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        await worker.query('SELECT ludy_notes.trash_empty(now())');
         await worker.query('COMMIT');
       } finally {
         await worker.end();
       }
       await admin(async (a) => {
-        await a.query('DELETE FROM crove_notes.todo WHERE org_id = $1 AND id = $2', [orgId, task]);
-        await a.query('DELETE FROM crove_notes.note WHERE org_id = $1 AND id = $2', [orgId, shared]);
+        await a.query('DELETE FROM ludy_notes.todo WHERE org_id = $1 AND id = $2', [orgId, task]);
+        await a.query('DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = $2', [orgId, shared]);
       });
       // Written last: once every stream has its hint, every earlier hint has had its chance to arrive.
       const file = await ingest();
@@ -471,7 +471,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
         async (a) =>
           (
             await a.query<{ n: number }>(
-              `SELECT (SELECT count(*) FROM crove_notes.note WHERE id = ANY($1)) + (SELECT count(*) FROM crove_notes.todo WHERE id = ANY($1)) AS n`,
+              `SELECT (SELECT count(*) FROM ludy_notes.note WHERE id = ANY($1)) + (SELECT count(*) FROM ludy_notes.todo WHERE id = ANY($1)) AS n`,
               [[task, privateNote, shared]],
             )
           ).rows[0]?.n,
@@ -514,8 +514,8 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
       const before = Object.fromEntries(ACTORS.map((name) => [name, streams[name].events.length])) as Record<Actor, number>;
 
       await admin(async (a) => {
-        await a.query('DELETE FROM crove_notes.todo WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, tasks]);
-        await a.query('DELETE FROM crove_notes.note WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, [...privates, ...shared]]);
+        await a.query('DELETE FROM ludy_notes.todo WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, tasks]);
+        await a.query('DELETE FROM ludy_notes.note WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, [...privates, ...shared]]);
       });
       // Written last: once every stream has its hint, every earlier hint has had its chance to arrive.
       const file = await ingest();

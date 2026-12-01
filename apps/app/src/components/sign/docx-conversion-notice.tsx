@@ -130,6 +130,7 @@ export function DocxConversionNotice({
   }
 
   if (status === 'ready' && result) {
+    const vars = result.detectedVariables ?? [];
     return (
       <div className="space-y-2">
         <p
@@ -140,6 +141,14 @@ export function DocxConversionNotice({
         >
           {t('docxConvertedReady', { pages: String(result.pageCount), filename: result.filename })}
         </p>
+        {vars.length > 0 ? (
+          <p className="text-xs text-muted-foreground" data-testid="sign-docx-detected-vars">
+            {t('docxDetectedVars', {
+              count: String(vars.length),
+              vars: vars.map((v) => `{{${v}}}`).join(', '),
+            })}
+          </p>
+        ) : null}
         <DocxWarningsAlert warnings={result.warnings} />
       </div>
     );

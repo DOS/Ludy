@@ -1,5 +1,5 @@
 // Invariant suite (Decision 7): who may purge and close an org (issue #1024). Only the worker login role may execute
-// crove_kernel.org_purge_check and crove_kernel.org_purge, the definers behind the operator's org-purge role; nobody
+// ludy_kernel.org_purge_check and ludy_kernel.org_purge, the definers behind the operator's org-purge role; nobody
 // executes org_purge_refusal or the close trigger's function. The definers refuse any other session even when EXECUTE
 // is granted by mistake, and the purge runs only in the org's sealed system context. No login role closes an org by
 // itself: an UPDATE of the status to closed is refused to the API and to the worker (outside the purge definer), and
@@ -22,9 +22,9 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const WORKER_ONLY = ['crove_kernel.org_purge_check(text)', 'crove_kernel.org_purge(integer)'];
-const NOBODY = ['crove_kernel.org_purge_refusal(uuid,integer)', 'crove_kernel.tenant_close_requires_purge()'];
-const ROLES = ['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant', 'crove_auth_reader', 'crove_prober', 'crove_reporter'];
+const WORKER_ONLY = ['ludy_kernel.org_purge_check(text)', 'ludy_kernel.org_purge(integer)'];
+const NOBODY = ['ludy_kernel.org_purge_refusal(uuid,integer)', 'ludy_kernel.tenant_close_requires_purge()'];
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter'];
 const DAY = 24 * 60 * 60 * 1000;
 
 const noBlobs: BlobStore = {
@@ -40,7 +40,7 @@ const noBlobs: BlobStore = {
 const suite = ADMIN ? describe : describe.skip;
 
 suite('org purge invariants on PostgreSQL (#1024)', () => {
-  const dbName = `crove_test_orgpurgeinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_orgpurgeinv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -60,7 +60,7 @@ suite('org purge invariants on PostgreSQL (#1024)', () => {
     }
   }
   const status = (orgId: string) =>
-    withClient(adminUrl, async (c) => (await c.query<{ status: string }>('SELECT status FROM crove_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]?.status);
+    withClient(adminUrl, async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]?.status);
 
   // An org in offboarding with an export of the current format recorded `exportedDaysAgo` days ago, set up as staff.
   async function offboarded(exportedDaysAgo: number) {
@@ -70,14 +70,14 @@ suite('org purge invariants on PostgreSQL (#1024)', () => {
     await withClient(adminUrl, async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
-      await c.query(`UPDATE crove_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [org.orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [org.orgId]);
       await c.query('COMMIT');
       for (const [command, actorType, actorId, daysAgo, detail] of [
         ['kernel.org.offboard', 'user', owner, exportedDaysAgo + 5, {}],
         ['kernel.org.export.record', 'system', null, exportedDaysAgo, { format: 'crove.org-export.v2' }],
       ] as const) {
         await c.query(
-          `INSERT INTO crove_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
            VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
           [org.orgId, new Date(Date.now() - daysAgo * DAY), actorType, actorId, command, randomUUID(), '0'.repeat(64), JSON.stringify(detail)],
         );
@@ -96,15 +96,15 @@ suite('org purge invariants on PostgreSQL (#1024)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const loginUrl = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     const registry = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
@@ -137,22 +137,22 @@ suite('org purge invariants on PostgreSQL (#1024)', () => {
       );
       return { matrix: rows, shape: defs };
     });
-    expect(matrix.map((r) => `${r.fn} ${r.role}`).sort()).toEqual(WORKER_ONLY.map((fn) => `${fn} crove_worker`).sort());
+    expect(matrix.map((r) => `${r.fn} ${r.role}`).sort()).toEqual(WORKER_ONLY.map((fn) => `${fn} ludy_worker`).sort());
     expect(shape).toEqual([...WORKER_ONLY, ...NOBODY].map(() => ({ definer: true, config: ['search_path=pg_catalog, pg_temp'], public: false })));
 
-    await expect(withClient(appUrl, (c) => c.query('SELECT * FROM crove_kernel.org_purge(30)'))).rejects.toThrow(/permission denied for function org_purge/);
-    await expect(withClient(appUrl, (c) => c.query(`SELECT * FROM crove_kernel.org_purge_check('x')`))).rejects.toThrow(/permission denied for function org_purge_check/);
+    await expect(withClient(appUrl, (c) => c.query('SELECT * FROM ludy_kernel.org_purge(30)'))).rejects.toThrow(/permission denied for function org_purge/);
+    await expect(withClient(appUrl, (c) => c.query(`SELECT * FROM ludy_kernel.org_purge_check('x')`))).rejects.toThrow(/permission denied for function org_purge_check/);
 
-    // The session_user check holds on its own: with EXECUTE granted to crove_app (rolled back), both are refused.
+    // The session_user check holds on its own: with EXECUTE granted to ludy_app (rolled back), both are refused.
     await withClient(adminUrl, async (c) => {
       for (const [fn, call] of [
-        ['crove_kernel.org_purge(integer)', 'SELECT * FROM crove_kernel.org_purge(30)'],
-        ['crove_kernel.org_purge_check(text)', `SELECT * FROM crove_kernel.org_purge_check('x')`],
+        ['ludy_kernel.org_purge(integer)', 'SELECT * FROM ludy_kernel.org_purge(30)'],
+        ['ludy_kernel.org_purge_check(text)', `SELECT * FROM ludy_kernel.org_purge_check('x')`],
       ] as const) {
         await c.query('BEGIN');
         try {
-          await c.query(`GRANT EXECUTE ON FUNCTION ${fn} TO crove_app`);
-          await c.query('SET SESSION AUTHORIZATION crove_app');
+          await c.query(`GRANT EXECUTE ON FUNCTION ${fn} TO ludy_app`);
+          await c.query('SET SESSION AUTHORIZATION ludy_app');
           await expect(c.query(call)).rejects.toMatchObject({ code: '42501', message: 'ORG_PURGE_WORKER_ONLY' });
         } finally {
           await c.query('ROLLBACK');
@@ -168,8 +168,8 @@ suite('org purge invariants on PostgreSQL (#1024)', () => {
     await expect(
       withClient(appUrl, async (c) => {
         await c.query('BEGIN');
-        await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(org.owner, org.orgId)]);
-        await c.query(`UPDATE crove_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [org.orgId]);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(org.owner, org.orgId)]);
+        await c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [org.orgId]);
         await c.query('COMMIT');
       }),
     ).rejects.toThrow(/TENANT_STATUS_TRANSITION/);
@@ -178,17 +178,17 @@ suite('org purge invariants on PostgreSQL (#1024)', () => {
       // The worker in the org's system context, but outside the definer: a plain UPDATE is refused.
       await c.query('BEGIN');
       try {
-        await c.query('SELECT crove_kernel.enter_system_context($1)', [org.orgId]);
-        await expect(c.query(`UPDATE crove_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [org.orgId])).rejects.toThrow(/TENANT_STATUS_TRANSITION/);
+        await c.query('SELECT ludy_kernel.enter_system_context($1)', [org.orgId]);
+        await expect(c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [org.orgId])).rejects.toThrow(/TENANT_STATUS_TRANSITION/);
       } finally {
         await c.query('ROLLBACK');
       }
       // The definer outside a system context.
-      await expect(c.query('SELECT * FROM crove_kernel.org_purge(30)')).rejects.toMatchObject({ code: '42501', message: 'ORG_PURGE_SYSTEM_CONTEXT' });
+      await expect(c.query('SELECT * FROM ludy_kernel.org_purge(30)')).rejects.toMatchObject({ code: '42501', message: 'ORG_PURGE_SYSTEM_CONTEXT' });
       // The definer in the system context, but without the command's audit row: refused at commit.
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_system_context($1)', [org.orgId]);
-      const { rows } = await c.query<{ outcome: string }>('SELECT outcome FROM crove_kernel.org_purge(30)');
+      await c.query('SELECT ludy_kernel.enter_system_context($1)', [org.orgId]);
+      const { rows } = await c.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(30)');
       expect(rows).toEqual([{ outcome: 'ok' }]);
       await expect(c.query('COMMIT')).rejects.toThrow(/ORG_CLOSE_UNAUDITED/);
     });
@@ -206,8 +206,8 @@ suite('org purge invariants on PostgreSQL (#1024)', () => {
       withClient(workerUrl, async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('SELECT crove_kernel.enter_system_context($1)', [young.orgId]);
-          return (await c.query<{ outcome: string }>('SELECT outcome FROM crove_kernel.org_purge(1)')).rows;
+          await c.query('SELECT ludy_kernel.enter_system_context($1)', [young.orgId]);
+          return (await c.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(1)')).rows;
         } finally {
           await c.query('ROLLBACK');
         }
@@ -223,7 +223,7 @@ suite('org purge invariants on PostgreSQL (#1024)', () => {
       withClient(workerUrl, async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('SELECT crove_kernel.enter_system_context($1)', [due.orgId]);
+          await c.query('SELECT ludy_kernel.enter_system_context($1)', [due.orgId]);
         } finally {
           await c.query('ROLLBACK');
         }

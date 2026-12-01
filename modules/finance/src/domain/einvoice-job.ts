@@ -15,9 +15,21 @@ export function nextCheckDelaySeconds(attempts: number): number {
 // After a call whose answer was lost the next try waits a minute, then asks the provider by the key before anything is sent again.
 export const AMBIGUOUS_RETRY_SECONDS = 60;
 
-// The signed XML of an issued invoice is fetched again this long after a failed fetch, or after a connection that stopped working: a quarter of an hour, so the 1000 calls the
-// ledger allows a key last for days, not for hours.
-export const FILES_RETRY_SECONDS = 900;
+// The signed XML of an issued invoice is fetched again after a wait, never on every sweep (the sweep runs each minute): a failed fetch, a connection that stopped working, an adapter
+// this deployment has off and a ledger key closed at 1000 calls all set it (#2619 L4). The wait grows with the age of the invoice: a quarter of an hour for the first 6 hours (the
+// provider's files are usually ready by then), an hour up to the first day, then 6 hours for as long as it takes. That is about 40 fetches in the first day and 4 a day after, so the 1000
+// calls the ledger allows a key last for months, and a deployment that switched an adapter off does not wake the worker for the invoice every minute.
+const FILES_RETRY_STEPS = [
+  { upToHours: 6, seconds: 900 },
+  { upToHours: 24, seconds: 3600 },
+] as const;
+const FILES_RETRY_LONG_SECONDS = 21_600;
+export function filesRetryDelaySeconds(issuedAt: Date | null, now: Date): number {
+  // An invoice with no issue time is treated as new: the shortest wait, never none.
+  const ageHours = issuedAt === null ? 0 : Math.max(0, (now.getTime() - issuedAt.getTime()) / 3_600_000);
+  for (const step of FILES_RETRY_STEPS) if (ageHours < step.upToHours) return step.seconds;
+  return FILES_RETRY_LONG_SECONDS;
+}
 
 // A call started this long ago may still be in flight (the provider's timeout and a margin) or be retried after a crash: it is not asked about before it is older.
 export const IN_FLIGHT_SECONDS = 150;
@@ -32,6 +44,7 @@ export const EINVOICE_ERROR_CODES = {
   providerNotReady: 'PROVIDER_NOT_READY',
   taxCodeNeeded: 'TAX_CODE_NEEDED',
   sellerTaxCodeChanged: 'SELLER_TAX_CODE_CHANGED',
+  sellerNameChanged: 'SELLER_NAME_CHANGED',
   draftMismatch: 'DRAFT_MISMATCH',
   credentials: 'CREDENTIALS',
   providerUnavailable: 'PROVIDER_UNAVAILABLE',

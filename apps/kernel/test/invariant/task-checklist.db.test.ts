@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Security invariants for task checklists (#2606):
-// 1) Agents cannot mutate crove_kernel.task.checklist (AGENT_TASK_FIELD) or inject checklist steps on insert
+// 1) Agents cannot mutate ludy_kernel.task.checklist (AGENT_TASK_FIELD) or inject checklist steps on insert
 //    (task_before_insert forces checklist = '[]'::jsonb).
 // 2) Viewers cannot mutate checklists (403 FORBIDDEN); cross-org and legal-entity (le_scope) boundaries hide tasks
 //    and their checklists across kernel.task.get, projects.board, and direct SQL.
@@ -26,7 +26,7 @@ const SYSTEM = { type: 'system' as const, component: 'kernel.agent' };
 const suite = ADMIN ? describe : describe.skip;
 
 suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_scope', () => {
-  const dbName = `crove_inv_checklist_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_inv_checklist_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -73,7 +73,7 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]);
+      await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]);
       return await fn(c);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
@@ -104,15 +104,15 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const uApp = new URL(adminUrl);
-    uApp.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    uApp.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     uApp.password = 'test-app-pw';
     appUrl = uApp.toString();
 
     const uWorker = new URL(adminUrl);
-    uWorker.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    uWorker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     uWorker.password = 'test-worker-pw';
     workerUrl = uWorker.toString();
 
@@ -167,19 +167,19 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
 
     await expect(
       inAgentContext(org.orgId, actor, (c) =>
-        c.query(`UPDATE crove_kernel.task SET checklist = '[{"text":"Hack","done":true}]'::jsonb WHERE org_id = $1 AND id = $2`, [org.orgId, taskId]),
+        c.query(`UPDATE ludy_kernel.task SET checklist = '[{"text":"Hack","done":true}]'::jsonb WHERE org_id = $1 AND id = $2`, [org.orgId, taskId]),
       ),
     ).rejects.toMatchObject({ code: '42501', message: 'AGENT_TASK_FIELD' });
 
     await expect(
       inAgentContext(org.orgId, actor, (c) =>
-        c.query(`UPDATE crove_kernel.task SET revision = 999 WHERE org_id = $1 AND id = $2`, [org.orgId, taskId]),
+        c.query(`UPDATE ludy_kernel.task SET revision = 999 WHERE org_id = $1 AND id = $2`, [org.orgId, taskId]),
       ),
     ).rejects.toMatchObject({ code: '42501', message: 'AGENT_TASK_FIELD' });
 
     const escalationRow = await inAgentContext(org.orgId, actor, async (c) => {
       const { rows } = await c.query<{ checklist: unknown; revision: number }>(
-        `INSERT INTO crove_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, created_by_type, checklist, revision)
+        `INSERT INTO ludy_kernel.task (org_id, title, kind, assignee_position_id, parent_task_id, source, created_by_type, checklist, revision)
          VALUES ($1, 'Xin ý kiến chủ sở hữu', 'escalation', NULL, $2, 'agent', 'agent', '[{"text":"Không được phép","done":false}]'::jsonb, 42)
          RETURNING checklist, revision`,
         [org.orgId, taskId],
@@ -201,21 +201,21 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
 
     const entityB = await withAdmin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
         [orgA.orgId, limitedA.userId, viewerA.userId],
       );
       const entities = await c.query<{ id: string }>(
-        `SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC`,
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC`,
         [orgA.orgId],
       );
       const defaultEntity = entities.rows[0]!.id;
       const insertedB = await c.query<{ id: string }>(
-        `INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`,
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`,
         [orgA.orgId, ownerA.userId],
       );
       const branchB = insertedB.rows[0]!.id;
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [orgA.orgId, limitedA.userId, defaultEntity, ownerA.userId],
       );
       return branchB;
@@ -227,7 +227,7 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
     });
     const taskInB = await withAdmin(async (c) => {
       const { rows } = await c.query<{ id: string }>(
-        `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, legal_entity_id, checklist)
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id, checklist)
          VALUES ($1, 'Việc chi nhánh B', 'human', 'user', $2, '[{"text":"Bí mật chi nhánh B","done":false}]'::jsonb)
          RETURNING id`,
         [orgA.orgId, entityB],
@@ -242,7 +242,7 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
 
     await expect(query(ownerB.userId, orgB.orgId, 'kernel.task.get', { id: taskInB })).rejects.toMatchObject({ status: 404 });
     const crossRows = await inUserContext(ownerB.userId, orgB.orgId, (c) =>
-      c.query(`SELECT id, checklist FROM crove_kernel.task WHERE id = $1`, [taskInB]),
+      c.query(`SELECT id, checklist FROM ludy_kernel.task WHERE id = $1`, [taskInB]),
     );
     expect(crossRows.rows).toHaveLength(0);
 
@@ -250,7 +250,7 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
     const limitedBoard = await query<ProjectBoard>(limitedA.userId, orgA.orgId, 'projects.board', { projectId });
     expect(limitedBoard.tasks.some((t) => t.id === taskInB)).toBe(false);
     const leSql = await inUserContext(limitedA.userId, orgA.orgId, (c) =>
-      c.query(`SELECT id FROM crove_kernel.task WHERE org_id = $1 AND id = $2`, [orgA.orgId, taskInB]),
+      c.query(`SELECT id FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`, [orgA.orgId, taskInB]),
     );
     expect(leSql.rows).toHaveLength(0);
   });

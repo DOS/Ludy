@@ -156,6 +156,34 @@ describe('statementLines', () => {
     expect(sheet?.skippedCount).toBe(4);
   });
 
+  it('skips summary labels in the date column without flagging missing-date warnings while still warning on dateless non-summary rows (#2188, #5364)', () => {
+    const table = grid({
+      1: ['Ngày giao dịch', 'Diễn giải', 'Ghi nợ', 'Ghi có', 'Số dư'],
+      2: ['01/09/2026', 'Thu tiền hàng', null, '2.000.000', '12.000.000'],
+      3: ['15 Sep 2026', 'Thu bổ sung', null, '100.000', '12.100.000'],
+      4: ['Subtotal', null, '250.000', '500.000', null],
+      5: ['Đầu kỳ', null, null, '10.000.000', '10.000.000'],
+      6: ['Cuối kỳ', null, '250.000', '12.100.000', '12.100.000'],
+      7: ['Tồn đầu kỳ', null, null, '10.000.000', '10.000.000'],
+      8: ['Subtotal 2026', null, '250.000', '2.100.000', null],
+      9: ['Đầu kỳ 09/2026', null, null, '10.000.000', '10.000.000'],
+      // Non-summary dateless cells holding amounts must still trigger skipped warnings.
+      10: ['', 'Chưa nhập ngày', '300.000', null, null],
+      11: ['Chờ ngày', 'Giao dịch chờ xác nhận', null, '450.000', null],
+    });
+    const mapping = findColumns(table) as NonNullable<ReturnType<typeof findColumns>>;
+    const sheet = readStatementSheet(table, mapping, 100);
+    expect(sheet?.lines.map((l) => [l.rowNo, l.date])).toEqual([
+      [2, '01/09/2026'],
+      [3, '15 Sep 2026'],
+    ]);
+    expect(sheet?.skipped).toEqual([
+      { rowNo: 10, amount: '-300000' },
+      { rowNo: 11, amount: '450000' },
+    ]);
+    expect(sheet?.skippedCount).toBe(2);
+  });
+
   it('bounds skipped samples while keeping total skippedCount and handles signed or extreme amounts (#2188)', () => {
     const entries: Record<number, Array<string | number | null>> = {
       1: ['Ngày', 'Nội dung', 'Số tiền'],

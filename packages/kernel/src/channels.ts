@@ -52,6 +52,17 @@ function requireUser(ctx: CommandContext): string {
   return ctx.actor.userId;
 }
 
+// Finance connector channels are bound to one legal entity via external_account_id: accounting_<product> and einvoice_<adapter>
+// use `<legalEntityId>`, and marketplace_<adapter> uses `<legalEntityId>:<platform>` (#3910). Returns null for org-wide channels.
+function channelLegalEntityId(provider: string, externalAccountId: string): string | null {
+  if (provider.startsWith('accounting_') || provider.startsWith('einvoice_')) return externalAccountId.toLowerCase();
+  if (provider.startsWith('marketplace_')) {
+    const colon = externalAccountId.indexOf(':');
+    return (colon === -1 ? externalAccountId : externalAccountId.slice(0, colon)).toLowerCase();
+  }
+  return null;
+}
+
 export const zChannelConnect = z.strictObject({
   provider: zProvider,
   // Trimmed before the checks so surrounding whitespace never reaches `channel_connection.external_account_id` and every pod
@@ -200,6 +211,16 @@ export const channelDisconnect = defineCommand({
       .where('id', '=', input.connectionId)
       .executeTakeFirst();
     if (!target) throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kênh đã kết nối này');
+    // An admin/caller limited to specific legal entities (ctx_le_scope without '*') cannot revoke another entity's
+    // accounting, e-invoice or marketplace channel via generic channels.disconnect (#3910). Checked before acquiring locks.
+    const entityId = channelLegalEntityId(target.provider, target.external_account_id);
+    if (entityId !== null) {
+      const { rows: scopeRows } = await sql<{ scope: string[] | null }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(ctx.trx);
+      const scope = (scopeRows[0]?.scope ?? []).map((entry) => entry.toLowerCase());
+      if (!scope.includes('*') && !scope.includes(entityId)) {
+        throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kênh đã kết nối này');
+      }
+    }
     // Skip cross-org handover locks for an already-revoked row so idempotent disconnect/credential drop never stalls a new holder.
     if (target.status !== 'revoked') {
       await acquireChannelLocksForStoredRow(ctx.trx, ctx.orgId, target.provider, target.external_account_id);

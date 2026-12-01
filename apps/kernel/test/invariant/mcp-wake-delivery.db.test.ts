@@ -25,7 +25,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
-  const dbName = `crove_test_mcp_wake_delivery_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_mcp_wake_delivery_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -57,7 +57,7 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     const id = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
          VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now() ${extra}, now() ${extra} + interval '30 days', $3)`,
         [orgId, id, userId, `oauth-${id}`, `client-${id}`],
       ),
@@ -86,12 +86,12 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    url.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
     workerUrl = url.toString();
     const pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
@@ -106,7 +106,7 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     }
     orgA = (await createOrg(runtime, browser(users.ownerA), 'Org A')).orgId;
     orgB = (await createOrg(runtime, browser(users.ownerB), 'Org B')).orgId;
-    await admin((c) => c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgA, users.adminA, users.memberA]));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgA, users.adminA, users.memberA]));
   }, 120_000);
 
   afterAll(async () => {
@@ -120,7 +120,7 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
 
   it('is reachable by no login role: not the tables, and the functions only by the delivery worker', async () => {
     await admin(async (c) => {
-      for (const table of ['crove_kernel.agent_wake_delivery', 'crove_kernel.agent_wake_signal_seen']) {
+      for (const table of ['ludy_kernel.agent_wake_delivery', 'ludy_kernel.agent_wake_signal_seen']) {
         const privs = await auditRoleTablePrivileges(
           c,
           dbIds,
@@ -136,17 +136,17 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
         expect((await c.query(`SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = $1::regclass`, [table])).rows[0].relrowsecurity, `${table} row-level security`).toBe(true);
       }
       const worker = [
-        'crove_kernel.mcp_wake_due(integer)',
-        'crove_kernel.mcp_wake_open(integer)',
-        'crove_kernel.mcp_wake_delivery_get(uuid, uuid)',
-        'crove_kernel.mcp_wake_enqueue(uuid, uuid, text, jsonb, text[])',
-        'crove_kernel.mcp_wake_touch(uuid)',
-        'crove_kernel.mcp_wake_record(uuid, text, integer)',
-        'crove_kernel.mcp_wake_signals_check(uuid, text[], text[])',
+        'ludy_kernel.mcp_wake_due(integer)',
+        'ludy_kernel.mcp_wake_open(integer)',
+        'ludy_kernel.mcp_wake_delivery_get(uuid, uuid)',
+        'ludy_kernel.mcp_wake_enqueue(uuid, uuid, text, jsonb, text[])',
+        'ludy_kernel.mcp_wake_touch(uuid)',
+        'ludy_kernel.mcp_wake_record(uuid, text, integer)',
+        'ludy_kernel.mcp_wake_signals_check(uuid, text[], text[])',
       ];
-      const nobody = ['crove_kernel.mcp_wake_body_ok(jsonb, uuid, uuid, uuid, text)', 'crove_kernel.mcp_wake_system()'];
+      const nobody = ['ludy_kernel.mcp_wake_body_ok(jsonb, uuid, uuid, uuid, text)', 'ludy_kernel.mcp_wake_system()'];
       // The test ping is asked for by a person through the API's login (step c2), never by the worker.
-      const app = ['crove_kernel.mcp_wake_test(uuid)'];
+      const app = ['ludy_kernel.mcp_wake_test(uuid)'];
       const grants: Array<[string, string[]]> = [
         ...worker.map((f): [string, string[]] => [f, ['crove_worker']]),
         ...app.map((f): [string, string[]] => [f, ['crove_app']]),
@@ -172,15 +172,15 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     await asApp.connect();
     await asWorker.connect();
     try {
-      await expect(asApp.query(`SELECT * FROM crove_kernel.mcp_wake_due(10)`)).rejects.toThrow(/permission denied/);
-      await expect(asApp.query(`SELECT * FROM crove_kernel.agent_wake_delivery`)).rejects.toThrow(/permission denied/);
-      await expect(asWorker.query(`SELECT * FROM crove_kernel.agent_wake_delivery`)).rejects.toThrow(/permission denied/);
-      const due = await asWorker.query(`SELECT * FROM crove_kernel.mcp_wake_due(10)`);
+      await expect(asApp.query(`SELECT * FROM ludy_kernel.mcp_wake_due(10)`)).rejects.toThrow(/permission denied/);
+      await expect(asApp.query(`SELECT * FROM ludy_kernel.agent_wake_delivery`)).rejects.toThrow(/permission denied/);
+      await expect(asWorker.query(`SELECT * FROM ludy_kernel.agent_wake_delivery`)).rejects.toThrow(/permission denied/);
+      const due = await asWorker.query(`SELECT * FROM ludy_kernel.mcp_wake_due(10)`);
       expect(due.fields.map((f) => f.name)).toEqual(['org_id', 'grant_id', 'user_id', 'schedule_due', 'due_day', 'signals_due']);
-      const open = await asWorker.query(`SELECT * FROM crove_kernel.mcp_wake_open(10)`);
+      const open = await asWorker.query(`SELECT * FROM ludy_kernel.mcp_wake_open(10)`);
       expect(open.fields.map((f) => f.name)).toEqual(['org_id', 'id', 'kind']);
       // A write outside a system context in an org is refused whoever calls: the worker without a context has none.
-      await expect(asWorker.query(`SELECT crove_kernel.mcp_wake_touch($1)`, [randomUUID()])).rejects.toThrow(/NO_CONTEXT/);
+      await expect(asWorker.query(`SELECT ludy_kernel.mcp_wake_touch($1)`, [randomUUID()])).rejects.toThrow(/NO_CONTEXT/);
     } finally {
       await asApp.end();
       await asWorker.end();
@@ -229,10 +229,10 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     ];
     for (const [name, body, ok] of bodies) {
       const type = (body as { type: string }).type;
-      const row = admin((c) => c.query(`INSERT INTO crove_kernel.agent_wake_delivery (org_id, id, grant_id, type, body) VALUES ($1, $2, $3, $4, $5::jsonb)`, [orgA, id, grant, type === 'note.created' ? 'ping' : type, JSON.stringify(body)]));
+      const row = admin((c) => c.query(`INSERT INTO ludy_kernel.agent_wake_delivery (org_id, id, grant_id, type, body) VALUES ($1, $2, $3, $4, $5::jsonb)`, [orgA, id, grant, type === 'note.created' ? 'ping' : type, JSON.stringify(body)]));
       if (ok) {
         await row;
-        await admin((c) => c.query(`DELETE FROM crove_kernel.agent_wake_delivery WHERE id = $1`, [id]));
+        await admin((c) => c.query(`DELETE FROM ludy_kernel.agent_wake_delivery WHERE id = $1`, [id]));
       } else {
         await expect(row, name).rejects.toThrow();
       }
@@ -243,9 +243,9 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     const minutes = { ...head, type: 'meetings.minutes_published' };
     const minutesData = { meeting_id: randomUUID(), published_at: '2026-11-12T02:59:58.123Z' };
     const insertMinutes = (body: unknown) =>
-      admin((c) => c.query(`INSERT INTO crove_kernel.agent_wake_delivery (org_id, id, grant_id, type, body) VALUES ($1, $2, $3, 'meetings.minutes_published', $4::jsonb)`, [orgA, id, grant, JSON.stringify(body)]));
+      admin((c) => c.query(`INSERT INTO ludy_kernel.agent_wake_delivery (org_id, id, grant_id, type, body) VALUES ($1, $2, $3, 'meetings.minutes_published', $4::jsonb)`, [orgA, id, grant, JSON.stringify(body)]));
     await insertMinutes({ ...minutes, data: minutesData }).then(
-      () => admin((c) => c.query(`DELETE FROM crove_kernel.agent_wake_delivery WHERE id = $1`, [id])),
+      () => admin((c) => c.query(`DELETE FROM ludy_kernel.agent_wake_delivery WHERE id = $1`, [id])),
       () => undefined,
     );
     const hostileMinutes: Array<[string, unknown]> = [
@@ -266,7 +266,7 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     for (const [name, body] of hostileMinutes) await expect(insertMinutes(body), name).rejects.toThrow();
     // The function itself answers false, never NULL, for a body without created_at, for every type: the CHECK and the trigger treat NULL as a pass for a CHECK, so the answer must be a plain false (#4026).
     const verdict = async (body: unknown, type: string) =>
-      (await admin((c) => c.query<{ ok: boolean | null }>(`SELECT crove_kernel.mcp_wake_body_ok($1::jsonb, $2::uuid, $3::uuid, $4::uuid, $5::text) AS ok`, [JSON.stringify(body), id, orgA, grant, type]))).rows[0]?.ok;
+      (await admin((c) => c.query<{ ok: boolean | null }>(`SELECT ludy_kernel.mcp_wake_body_ok($1::jsonb, $2::uuid, $3::uuid, $4::uuid, $5::text) AS ok`, [JSON.stringify(body), id, orgA, grant, type]))).rows[0]?.ok;
     const { created_at: _omitted, ...noInstant } = head;
     expect(await verdict({ ...noInstant, type: 'ping', data: {} }, 'ping')).toBe(false);
     expect(await verdict({ ...noInstant, type: 'schedule.due', data: { date: '2026-11-12' } }, 'schedule.due')).toBe(false);
@@ -276,7 +276,7 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     expect(await verdict({ ...head, type: 'ping', data: {} }, 'ping'), 'control: the same body with created_at').toBe(true);
     // The signal keys table holds only a rule's short name and ids.
     for (const key of ['Nguyen Van A', 'deal_without_invoice', 'deal_without_invoice:not-an-id', `Deal:${randomUUID()}`, 'x'.repeat(300)]) {
-      await expect(admin((c) => c.query(`INSERT INTO crove_kernel.agent_wake_signal_seen (org_id, grant_id, key) VALUES ($1, $2, $3)`, [orgA, grant, key])), key).rejects.toThrow();
+      await expect(admin((c) => c.query(`INSERT INTO ludy_kernel.agent_wake_signal_seen (org_id, grant_id, key) VALUES ($1, $2, $3)`, [orgA, grant, key])), key).rejects.toThrow();
     }
   });
 
@@ -309,6 +309,6 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
         expect(error.status, `${who} ${name}`).toBeLessThanOrEqual(403);
       }
     }
-    expect(await admin((c) => c.query(`SELECT count(*)::int AS n FROM crove_kernel.agent_wake_delivery WHERE grant_id = $1`, [grant]).then((r) => r.rows[0].n))).toBe(0);
+    expect(await admin((c) => c.query(`SELECT count(*)::int AS n FROM ludy_kernel.agent_wake_delivery WHERE grant_id = $1`, [grant]).then((r) => r.rows[0].n))).toBe(0);
   });
 });

@@ -2,7 +2,7 @@
 // Invariant suite (Decision 7): security, CHECK validation, RLS, ownership column locks, non-user actor denial,
 // and recipient-scoped SSE stream invalidation for ludy_kernel.member_home_layout (#4925).
 // Keep this file self-contained: import package code under test, never helpers from outside test/invariant/.
-// Set CROVE_TEST_ADMIN_URL (or LUDY_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
@@ -31,7 +31,7 @@ import {
 } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
-const ADMIN = process.env.CROVE_TEST_ADMIN_URL ?? process.env.LUDY_TEST_ADMIN_URL;
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const SECRET = 'home-layout-invariant-secret-0123456789-abcdefghij';
 const ISSUER = 'http://localhost:9999';
@@ -44,7 +44,7 @@ interface SseEvent {
 }
 
 suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream (#4925)', () => {
-  const dbName = `crove_test_home_layout_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_home_layout_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -75,7 +75,7 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     await client.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       const out = await fn(client);
       await client.query('COMMIT');
       return out;
@@ -95,7 +95,7 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     const viewer = await person('viewer');
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role)
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
          VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
         [orgId, member, viewer],
       );
@@ -193,15 +193,15 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const app = new URL(adminUrl);
-    app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     appUrl = app.toString();
 
     const worker = new URL(adminUrl);
-    worker.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
 
@@ -293,19 +293,19 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     ];
 
     for (const payload of malformedPayloads) {
-      const fnCheck = await admin((c) => c.query<{ ok: boolean }>('SELECT crove_kernel.member_home_layout_ok($1::jsonb) AS ok', [payload]));
+      const fnCheck = await admin((c) => c.query<{ ok: boolean }>('SELECT ludy_kernel.member_home_layout_ok($1::jsonb) AS ok', [payload]));
       expect(fnCheck.rows[0]?.ok, `member_home_layout_ok(${payload})`).toBe(false);
 
       await expect(
         asApp(o.orgId, o.owner, (c) =>
-          c.query('INSERT INTO crove_kernel.member_home_layout (org_id, user_id, layout_json) VALUES ($1, $2, $3::jsonb)', [o.orgId, o.owner, payload]),
+          c.query('INSERT INTO ludy_kernel.member_home_layout (org_id, user_id, layout_json) VALUES ($1, $2, $3::jsonb)', [o.orgId, o.owner, payload]),
         ),
         `CHECK insert(${payload})`,
       ).rejects.toMatchObject({ code: '23514' });
     }
 
     // NULL explicitly returns false, never NULL.
-    const nullCheck = await admin((c) => c.query<{ ok: boolean }>('SELECT crove_kernel.member_home_layout_ok(NULL::jsonb) AS ok'));
+    const nullCheck = await admin((c) => c.query<{ ok: boolean }>('SELECT ludy_kernel.member_home_layout_ok(NULL::jsonb) AS ok'));
     expect(nullCheck.rows[0]?.ok).toBe(false);
 
     // > 4096-byte JSONB payload rejected.
@@ -313,7 +313,7 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
       v: 1,
       blocks: Array.from({ length: 120 }, () => ({ id: 'teamwork_my_work', visible: true })),
     });
-    const hugeCheck = await admin((c) => c.query<{ ok: boolean }>('SELECT crove_kernel.member_home_layout_ok($1::jsonb) AS ok', [huge]));
+    const hugeCheck = await admin((c) => c.query<{ ok: boolean }>('SELECT ludy_kernel.member_home_layout_ok($1::jsonb) AS ok', [huge]));
     expect(hugeCheck.rows[0]?.ok).toBe(false);
   });
 
@@ -339,30 +339,33 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     // Direct SQL RLS under app login user context:
     expect(
       await asApp(orgA.orgId, orgA.member, async (c) =>
-        (await c.query<{ user_id: string }>('SELECT user_id FROM crove_kernel.member_home_layout')).rows.map((r) => r.user_id),
+        (await c.query<{ user_id: string }>('SELECT user_id FROM ludy_kernel.member_home_layout')).rows.map((r) => r.user_id),
       ),
     ).toEqual([orgA.member]);
 
     expect(
-      await asApp(orgB.orgId, orgB.owner, async (c) => (await c.query('SELECT 1 FROM crove_kernel.member_home_layout')).rowCount),
+      await asApp(orgB.orgId, orgB.owner, async (c) => (await c.query('SELECT 1 FROM ludy_kernel.member_home_layout')).rowCount),
     ).toBe(0);
 
     await expect(
       asApp(orgA.orgId, orgA.viewer, (c) =>
         c.query(
-          `INSERT INTO crove_kernel.member_home_layout (org_id, user_id, layout_json) VALUES ($1, $2, '{"v":1,"blocks":[{"id":"teamwork_my_work","visible":true}]}'::jsonb)`,
+          `INSERT INTO ludy_kernel.member_home_layout (org_id, user_id, layout_json) VALUES ($1, $2, '{"v":1,"blocks":[{"id":"teamwork_my_work","visible":true}]}'::jsonb)`,
           [orgA.orgId, orgA.owner],
         ),
       ),
     ).rejects.toThrow(/row-level security/);
-    expect(await asApp(orgA.orgId, orgA.viewer, async (c) => (await c.query('DELETE FROM crove_kernel.member_home_layout')).rowCount)).toBe(0);
+    expect(await asApp(orgA.orgId, orgA.viewer, async (c) => (await c.query('DELETE FROM ludy_kernel.member_home_layout')).rowCount)).toBe(0);
 
-    // Ownership columns cannot be updated by tenant role.
+    // Identity and ownership columns cannot be updated by tenant role.
     await expect(
-      asApp(orgA.orgId, orgA.member, (c) => c.query('UPDATE crove_kernel.member_home_layout SET user_id = $1', [orgA.viewer])),
+      asApp(orgA.orgId, orgA.member, (c) => c.query('UPDATE ludy_kernel.member_home_layout SET id = $1', [randomUUID()])),
     ).rejects.toThrow(/permission denied/);
     await expect(
-      asApp(orgA.orgId, orgA.member, (c) => c.query('UPDATE crove_kernel.member_home_layout SET org_id = $1', [orgB.orgId])),
+      asApp(orgA.orgId, orgA.member, (c) => c.query('UPDATE ludy_kernel.member_home_layout SET user_id = $1', [orgA.viewer])),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      asApp(orgA.orgId, orgA.member, (c) => c.query('UPDATE ludy_kernel.member_home_layout SET org_id = $1', [orgB.orgId])),
     ).rejects.toThrow(/permission denied/);
   });
 
@@ -389,27 +392,27 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
-        `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, created_by, kind)
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, created_by, kind)
          VALUES ($1, $2, 'finance.chief_accountant', 'Ly', $3, 'org_chart')`,
         [o.orgId, orgAgentId, o.owner],
       );
       await c.query(
-        `INSERT INTO crove_kernel.position (org_id, id, title, module, role_key, holder_agent_id, status)
+        `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_agent_id, status)
          VALUES ($1, $2, 'Finance', 'finance', 'finance.chief_accountant', $3, 'active')`,
         [o.orgId, posId, orgAgentId],
       );
       await c.query(
-        `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at)
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at)
          VALUES ($1, $2, $3, 'finance', 'finance.home', 'running', true, pg_catalog.now(), pg_catalog.now() + interval '4 hours')`,
         [o.orgId, orgRunId, orgAgentId],
       );
       await c.query(
-        `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
          VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
         [o.orgId, vyAgentId, o.owner],
       );
       await c.query(
-        `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at)
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at)
          VALUES ($1, $2, $3, 'notes', 'notes.summary', 'running', true, pg_catalog.now(), pg_catalog.now() + interval '4 hours')`,
         [o.orgId, vyRunId, vyAgentId],
       );
@@ -440,20 +443,20 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     await workerClient.connect();
     try {
       await workerClient.query('BEGIN');
-      await workerClient.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [o.orgId, vyAgentId, vyRunId]);
-      const seen = await workerClient.query('SELECT 1 FROM crove_kernel.member_home_layout');
+      await workerClient.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [o.orgId, vyAgentId, vyRunId]);
+      const seen = await workerClient.query('SELECT 1 FROM ludy_kernel.member_home_layout');
       expect(seen.rowCount).toBe(0);
       await workerClient.query('SAVEPOINT sp_insert');
       await expect(
         workerClient.query(
-          `INSERT INTO crove_kernel.member_home_layout (org_id, user_id, layout_json) VALUES ($1, $2, '{"v":1,"blocks":[{"id":"teamwork_my_work","visible":true}]}'::jsonb)`,
+          `INSERT INTO ludy_kernel.member_home_layout (org_id, user_id, layout_json) VALUES ($1, $2, '{"v":1,"blocks":[{"id":"teamwork_my_work","visible":true}]}'::jsonb)`,
           [o.orgId, o.owner],
         ),
       ).rejects.toMatchObject({ code: '42501', message: 'AGENT_FORBIDDEN' });
       await workerClient.query('ROLLBACK TO SAVEPOINT sp_insert');
-      const updated = await workerClient.query('UPDATE crove_kernel.member_home_layout SET updated_at = pg_catalog.now()');
+      const updated = await workerClient.query('UPDATE ludy_kernel.member_home_layout SET updated_at = pg_catalog.now()');
       expect(updated.rowCount).toBe(0);
-      const deleted = await workerClient.query('DELETE FROM crove_kernel.member_home_layout');
+      const deleted = await workerClient.query('DELETE FROM ludy_kernel.member_home_layout');
       expect(deleted.rowCount).toBe(0);
     } finally {
       await workerClient.query('ROLLBACK').catch(() => {});
@@ -466,7 +469,7 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     const bob = await setupHttpUser('bob');
     const created = await createOrg(rt, asUser(alice.userId), `Stream Home ${randomUUID().slice(0, 6)}`);
     await admin((c) =>
-      c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [created.orgId, bob.userId]),
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [created.orgId, bob.userId]),
     );
 
     const listener = createDbClient({ connectionString: adminUrl }, dbIds);

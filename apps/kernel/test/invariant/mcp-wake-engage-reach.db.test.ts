@@ -27,7 +27,7 @@ const SYSTEM = { type: 'system' as const, component: 'crm.deal_stale' };
 const SCOPES = ['ludy.read', 'ludy.engage.write'];
 
 suite('who reaches the wake reads of Engage, and what they give back (#3862)', () => {
-  const dbName = `crove_test_wake_reach_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_wake_reach_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
@@ -49,21 +49,21 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
     const owner = (await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@reach.test`, name: null })) as string;
     const member = (await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 'test', subject: randomUUID(), email: `m-${randomUUID().slice(0, 8)}@reach.test`, name: null })) as string;
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${name}`);
-    await rows("INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]);
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]);
     const channel = randomUUID();
-    await rows(`INSERT INTO crove_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'facebook_page', $3, $4, $5)`, [orgId, channel, `ext-${channel.slice(0, 8)}`, `Trang ${CANARY}`, owner]);
+    await rows(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'facebook_page', $3, $4, $5)`, [orgId, channel, `ext-${channel.slice(0, 8)}`, `Trang ${CANARY}`, owner]);
     const thread = async () => {
       const id = randomUUID();
       const identity = randomUUID();
-      await rows(`INSERT INTO crove_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'facebook', $3, $4)`, [orgId, identity, `u-${id.slice(0, 8)}`, CANARY]);
-      await rows(`INSERT INTO crove_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, status, last_seq, last_inbound_at, reply_window_until) VALUES ($1, $2, $3, 'direct', $4, $5, 'new', 1, now() - interval '6 hours', now() + interval '90 minutes')`, [orgId, id, channel, `t-${id}`, identity]);
-      await rows(`INSERT INTO crove_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, tainted) VALUES ($1, $2, $3, 'direct', 1, 'in', now() - interval '6 hours', now() - interval '6 hours', 'contact', $4, true)`, [orgId, id, channel, `${CANARY} cần báo giá gấp`]);
+      await rows(`INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'facebook', $3, $4)`, [orgId, identity, `u-${id.slice(0, 8)}`, CANARY]);
+      await rows(`INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, status, last_seq, last_inbound_at, reply_window_until) VALUES ($1, $2, $3, 'direct', $4, $5, 'new', 1, now() - interval '6 hours', now() + interval '90 minutes')`, [orgId, id, channel, `t-${id}`, identity]);
+      await rows(`INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, tainted) VALUES ($1, $2, $3, 'direct', 1, 'in', now() - interval '6 hours', now() - interval '6 hours', 'contact', $4, true)`, [orgId, id, channel, `${CANARY} cần báo giá gấp`]);
       return id;
     };
     const grant = async (scopes: string[], kind: 'company' | 'member' = 'company') => {
       const grantId = randomUUID();
       await rows(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES ($1, $2, $3, $5, 'Dy', 'client.example.com', $6::text[], $4, now(), now() + interval '30 days', $3, $7, $8)`,
         [orgId, grantId, owner, `oauth-${grantId}`, `client-${grantId}`, scopes, kind, kind === 'member' ? owner : null],
       );
@@ -85,15 +85,15 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (user: string, password: string) => {
       const u = new URL(adminUrl);
       u.username = dbIds ? dbIds.roleName(user) : user;
       u.password = password;
       return u.toString();
     };
-    const appPool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
-    const workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     const registered = { commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries] };
     rt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registered);
@@ -134,10 +134,10 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
     await o.thread();
     const stages = await rt.execute<unknown[]>('crm.pipeline.setup', {}, { actor: asUser(o.owner), orgId: o.orgId });
     void stages;
-    const party = (await rows<{ id: string }>("INSERT INTO crove_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [o.orgId, CANARY]))[0]?.id;
+    const party = (await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [o.orgId, CANARY]))[0]?.id;
     const deal = await rt.execute<Deal>('crm.deal.create', { partyId: party, title: `Hợp đồng ${CANARY}`, amount: '15000000', expectedClose: null }, { actor: asUser(o.owner), orgId: o.orgId });
     const draft = await rt.execute<{ id: string }>('crm.quote.save', { dealId: deal.id, lines: [{ kind: 'item', description: `Dòng ${CANARY}`, unit: 'cái', quantity: '1', unitPrice: '1000', vatRate: '10%' }] }, { actor: asUser(o.owner), orgId: o.orgId });
-    await rows("UPDATE crove_crm.quote SET status = 'sent', number = 'BG-2026-0001', sent_at = now() - interval '8 days', sent_via = 'link', valid_until = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30 WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]);
+    await rows("UPDATE ludy_crm.quote SET status = 'sent', number = 'BG-2026-0001', sent_at = now() - interval '8 days', sent_via = 'link', valid_until = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30 WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]);
     await worker.execute('crm.next_step.raise', {}, { actor: SYSTEM, orgId: o.orgId });
     const grantId = await o.grant(SCOPES);
     const conversations = await worker.query<EngageWakeConversations>('kernel.wake.conversations', { unansweredHours: 4, replyWindowHours: 3 }, { actor: o.actor(grantId), orgId: o.orgId });

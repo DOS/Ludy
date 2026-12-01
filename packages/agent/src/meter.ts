@@ -32,6 +32,8 @@ export const AI_FEATURES = {
   'today.brief': 'kernel',
   // Vy's "Tuần này" on Home (#3257, Vy plan C5): the status of the last 7 days written from figures that code computed in the member's own context, and dropped sentence by sentence when it states a number they do not hold.
   'today.weekly': 'kernel',
+  // Interactive coworker chat routed through an external agent gateway (#5681, #5673): counts against kernel budget and requires withAiScope.
+  'kernel.coworker_chat': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
@@ -47,6 +49,8 @@ export const AI_FEATURES = {
   'finance.month_close_explain': 'finance',
   // The finance coworker's note on the year-end checklist (#5283): it puts the open items that can be done now in the order to do them and says why, told which items are open and no count, date or amount; refused when it states a number, a date, a link, a promise or a certainty, a done step or advice about money, or when its order is not exactly the open items.
   'finance.year_end_explain': 'finance',
+  // The finance coworker's plain-words explanation of the household annual PIT worksheet 02/CNKD-TNCN-QTT (#5293): reads the worksheet result only (zero PII), explains where revenue, the six cost groups, rate band, withheld/prepaid tax, 30% cut memo and holds come from; refused on ungrounded figures/percentages/dates, links, legal/filing/payment commands, promises, urgency or formatting.
+  'finance.household_qtt_explain': 'finance',
   // The finance coworker's possible reason per flagged expense line on the expense variance card (#4392): code found which costs moved and who is behind them; the model is told no figure at all (a fixed kind of expense, the direction, a supplier name when it may be told, the kind of voucher, single or several) and a note is dropped when it states any number, date or name it was not given, claims certainty or is not marked as a possibility. A read; a person decides.
   'finance.expense_variance_note': 'finance',
   // The finance coworker's possible thing to look at per hit of the monthly review of unusual posted entries (#5182): code found the entries by five deterministic rules and computed every figure; the model is told fixed labels only (no figure, date, account code, voucher number or name) and its note is refused when it states a number, a date or a name, says the entry is wrong, advises or is not marked as a possibility.
@@ -56,11 +60,15 @@ export const AI_FEATURES = {
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): written from the figures and dates code computed, in words only (it states no figure and no date, the card carries them), and refused
   // when it holds a digit, a link, advice about money or a promise.
   'finance.cash_forecast_explain': 'finance',
+  // The accounting coworker's words on an original (XML) that arrived after its invoice was posted and differs from it or is not verified (#2376): code compared them and the card shows every figure; the model is told closed codes only (which totals differ and which way, whether the lines line up, the signature state), never an amount or a word of the original, and its text is refused as a whole when it holds a digit, a link, a promise, a claim that something was done, advice or a verdict.
+  'finance.original_difference_note': 'finance',
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no
   // number, date, name, advice or promise. Code validates the choice, resolves the period and runs the read as the asking member; a person reads the card.
   'finance.ask_books': 'finance',
   // The finance coworker's sentence naming the late sales invoices of a VAT working and their original periods (#3540): written from invoice numbers and periods only, dropped when it names one that is not in the lists.
   'finance.vat_late_explain': 'finance',
+  // The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422): told closed facts only (flags and enums derived by code, no amount, count, date or name); refused on any figure, date, link, verdict, advice, promise, urgency or claim the facts do not hold.
+  'finance.vat_working_explain': 'finance',
   // The finance coworker on stock (#2514): which item of the org a line of an invoice or an order is most likely about (it only suggests; a person confirms), and the wording of a reorder
   // message to a supplier from the item names and quantities it was given (a figure, link or address it was not given refuses the text).
   'finance.stock_match': 'finance',
@@ -87,6 +95,7 @@ export const AI_FEATURES = {
   // The finance coworker's one line on why a bank statement line may be a payroll payment (#2532): code decided by the amount, the model only words it from the kind, month, amount and date (no name, no
   // description, no account); a line that states a figure it was not given is refused, and a person asks for the payment and approves it.
   'finance.bank_match_explain': 'finance',
+  'finance.bank_line_account': 'finance',
   // The finance coworker's one line on the Sàn screen (#2516 slice E): code read the facts from the books (settlements waiting to be posted, what the platforms owe, fees awaiting an invoice), the model
   // only words them from those four numbers; a line that states a figure it was not given, a link, or says something was posted, approved or paid is refused. A read, never a post.
   'finance.marketplace_line': 'finance',
@@ -196,6 +205,10 @@ export const AI_FEATURES = {
   'hr.okr_checkin_draft': 'hr',
   // Ly's pseudonymized weekly shift coverage suggestions (#5216 Stage 7A): reads E1..En aliases and deterministic conflict/candidate lists only; never mutates roster or swaps.
   'hr.shift_coverage_suggest': 'hr',
+  // Ly's executive HR & payroll digest (#5380 Stage 7C): reads D1..Dn anonymized department totals only; zero employee PII, read-only.
+  'hr.executive_digest': 'hr',
+  // Ly's pseudonymized team absence coverage summary (#5379 Stage 7B): reads E1..En / D1..Dk aliases, dates, and headcounts only; never approves or rejects requests.
+  'hr.absence_coverage_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
@@ -216,6 +229,10 @@ export const AI_FEATURES = {
   'sign.kyc_check': 'sign',
   // Vy (the general manager) checking cross-document consistency across 1-5 PDFs in a multi-document eSign packet (#4722): zero tools, 64 KiB text cap, every finding grounded to an exact document + page + verbatim quote and marked tainted ('De xuat').
   'sign.packet_consistency': 'sign',
+  // Vy (the general manager) pre-filling {{var_key}} placeholders on a native .docx eSign template from selected CRM contact/sales-order/notes context (#5436): zero tools, tainted values neutralized against {{}}/signing-tag injection, and 100% deterministic CRM mapping fallback when AI is off.
+  'sign.template_prefill': 'sign',
+  // Vy (the general manager) suggesting tainted title, dates, and clauses for a follow-up contract (renewal, addendum, or termination) from bounded parent metadata and confirmed obligations (#5662): zero tools, <<< >>> fenced data, 100% deterministic offline PDF templates when AI is off.
+  'sign.addendum_draft': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

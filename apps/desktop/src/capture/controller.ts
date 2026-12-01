@@ -124,6 +124,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   let phase: CaptureTrayState['phase'] = 'idle';
   let pendingStart: { controller: AbortController; cancelled: boolean } | null = null;
+  let activeStartCleanup: Promise<void> | null = null;
   let windows: OfferedWindow[] = [];
   let agendaEvents: AgendaEvent[] = [];
   let active: {
@@ -205,6 +206,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     deps.onTrayState({ phase: 'preparing', warning: null });
     deps.ui.updateConsentState(currentView({ busy: true }));
 
+    const prevCleanup = activeStartCleanup;
+    let releaseStartDone!: () => void;
+    const startDone = new Promise<void>((resolve) => {
+      releaseStartDone = resolve;
+    });
+    activeStartCleanup = startDone;
+
     const recordingId = randomUUID();
     const joinUrl = sanitizePastedJoinUrl(draft.joinUrl);
     const liveQueue = createDesktopLiveSender({
@@ -225,6 +233,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     let initialWarning: string | null = null;
     const pendingLiveChunks: Array<{ bytes: Uint8Array; mimeType: string; durationMs: number }> = [];
     try {
+      if (prevCleanup) {
+        await prevCleanup;
+      }
+      if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+        throw new CaptureCancelledError();
+      }
       await deps.recordingStore.prepareDir(recordingId);
       if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
         throw new CaptureCancelledError();
@@ -270,14 +284,20 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       }
 
       // Step 2: Create the server meeting with the confirmed consent record BEFORE recording/storing/sending any audio.
-      const created = await createDesktopMeeting(deps.fetch, session.ludyUrl, session.token, {
-        title: draft.title.trim(),
-        consentMethod: draft.consentMethod as ConsentMethod,
-        consentNoticeVersion: RECORDING_NOTICE.version,
-        liveNotes: draft.liveNotes,
-        ...(draft.agendaId ? { agendaId: draft.agendaId } : {}),
-        ...(joinUrl ? { joinUrl } : {}),
-      });
+      const created = await createDesktopMeeting(
+        deps.fetch,
+        session.ludyUrl,
+        session.token,
+        {
+          title: draft.title.trim(),
+          consentMethod: draft.consentMethod as ConsentMethod,
+          consentNoticeVersion: RECORDING_NOTICE.version,
+          liveNotes: draft.liveNotes,
+          ...(draft.agendaId ? { agendaId: draft.agendaId } : {}),
+          ...(joinUrl ? { joinUrl } : {}),
+        },
+        { signal: startAttempt.controller.signal },
+      );
       if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
         throw new CaptureCancelledError();
       }
@@ -323,12 +343,16 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       deps.ui.showPill({ meetingId: created.meetingId, title, elapsedMs: 0, warning: initialWarning });
       return { ok: true, meetingId: created.meetingId };
     } catch (error) {
-      if (pendingStart === startAttempt) pendingStart = null;
       if (startedCapture.open) {
         await deps.capture.stop().catch(() => undefined);
       }
       await deps.recordingStore.remove(recordingId).catch(() => undefined);
-      if (startAttempt.cancelled || (error as { code?: unknown })?.code === CAPTURE_CANCELLED) {
+      if (pendingStart === startAttempt) pendingStart = null;
+      if (
+        startAttempt.cancelled ||
+        (error as { code?: unknown })?.code === CAPTURE_CANCELLED ||
+        activeStartCleanup !== startDone
+      ) {
         return { ok: false, error: 'Đã hủy ghi cuộc họp.' };
       }
       phase = 'consent';
@@ -355,6 +379,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       const msg = error instanceof Error ? error.message : 'Không thể bắt đầu ghi cuộc họp';
       deps.ui.updateConsentState(currentView({ busy: false, error: msg }));
       return { ok: false, error: msg };
+    } finally {
+      if (pendingStart === startAttempt) pendingStart = null;
+      if (activeStartCleanup === startDone) activeStartCleanup = null;
+      releaseStartDone();
     }
   }
 

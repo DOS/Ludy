@@ -59,9 +59,12 @@ function renderSearchResultState(
 }
 
 describe('personal-data pending note attachments warning and export scrubbing (#5127)', () => {
-  it('renders shared-only, private-only, and combined warnings in Vietnamese and English', () => {
+  it('renders shared-only, private-only, and combined warnings in Vietnamese and English with status semantics', () => {
     const viShared = renderWarning('vi', { shared: 2, private: null });
     expect(viShared).toContain('data-testid="personal-data-pending-note-attachments"');
+    expect(viShared).toContain('role="status"');
+    expect(viShared).toContain('bg-warning/10');
+    expect(viShared).toContain('text-warning');
     expect(viShared).toContain('2 tệp đính kèm ghi chú chung');
 
     const enShared = renderWarning('en', { shared: 1, private: 0 });
@@ -106,6 +109,38 @@ describe('personal-data pending note attachments warning and export scrubbing (#
     expect('privateItems' in body).toBe(false);
     expect('meetingText' in body).toBe(false);
     expect('pendingNoteAttachments' in body).toBe(false);
+
+    const skewedPayload = {
+      kind: 'digits',
+      matches: [
+        {
+          column: 'ludy_kernel.party.phone',
+          handling: 'keep_legal',
+          reason: 'legal retention',
+          rowId: undefined,
+          row: { id: 'p1', phone: '0901234567' },
+          internalScore: 0.99,
+        },
+      ],
+      privateItems: null,
+      meetingText: null,
+      futureInternalField: { secret: true },
+    } as unknown as PersonalDataResult;
+    expect(personalDataExportBody('0901234567', skewedPayload)).toEqual({
+      value: '0901234567',
+      kind: 'digits',
+      matches: [
+        {
+          column: 'ludy_kernel.party.phone',
+          handling: 'keep_legal',
+          reason: 'legal retention',
+          rowId: null,
+          row: { id: 'p1', phone: '0901234567' },
+        },
+      ],
+      meetingTextSkipped: false,
+      truncated: false,
+    });
   });
 
   it('shows incomplete-search warnings and qualified empty text even when zero rows matched', () => {
@@ -113,8 +148,10 @@ describe('personal-data pending note attachments warning and export scrubbing (#
     expect(enComplete).toContain('No data matches');
     expect(enComplete).not.toContain('in the records searched so far');
 
-    const enMeetingSkipped = renderSearchResultState('en', { meetingTextSkipped: true, truncated: false });
+    const enMeetingSkipped = renderSearchResultState('en', { meetingTextSkipped: true, truncated: true });
     expect(enMeetingSkipped).toContain('data-testid="personal-data-meeting-text-skipped"');
+    expect(enMeetingSkipped).toContain('data-testid="personal-data-truncated"');
+    expect(enMeetingSkipped).toContain('role="status"');
     expect(enMeetingSkipped).toContain('No data matches in the records searched so far');
 
     const viPending = renderSearchResultState('vi', {

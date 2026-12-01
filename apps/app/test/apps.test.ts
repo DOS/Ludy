@@ -125,6 +125,9 @@ describe('apps of the shell (#1528, #3225)', () => {
     expect(tabGroupOfPath('/o/acme/social/new')).toBeNull();
     expect(tabGroupOfPath('/o/acme/journal')).toBeNull();
     expect(tabGroupOfPath('/o/acme/documents')?.menu).toBe('inbox');
+    expect(tabGroupOfPath('/o/acme/sign/envelopes')?.menu).toBe('sign/envelopes');
+    expect(tabGroupOfPath('/o/acme/sign/templates')?.menu).toBe('sign/envelopes');
+    expect(tabGroupOfPath('/o/acme/sign/envelopes/0190-abc')).toBeNull();
   });
   // The menu marks an item current by `currentMenuItem`, one answer per screen. Walk every item of every menu (and a screen under it, and every tab) and
   // check the item itself is the one marked: an item whose path is the start of another item's path (Posts `social` and the Inbox `social/inbox`)
@@ -155,6 +158,8 @@ describe('apps of the shell (#1528, #3225)', () => {
     expect(currentMenuItem('/o/acme/social/new')).toBe('/o/$slug/social');
     expect(currentMenuItem('/o/acme/social/notifications')).toBe('/o/$slug/social/notifications');
     expect(currentMenuItem('/o/acme/documents')).toBe('/o/$slug/inbox');
+    expect(currentMenuItem('/o/acme/sign/templates')).toBe('/o/$slug/sign/envelopes');
+    expect(currentMenuItem('/o/acme/sign/verify')).toBe('/o/$slug/sign/verify');
     expect(currentMenuItem('/o/acme/nowhere')).toBeNull();
     expect(currentMenuItem('/clients')).toBeNull();
 
@@ -170,20 +175,36 @@ describe('apps of the shell (#1528, #3225)', () => {
     expect(isSettingsPath('/o/acme/audit')).toBe(false);
     expect(isSettingsPath('/o/acme/settings-other')).toBe(false);
   });
-  // The "Thêm" group (#4790): `more: true` on a nav declaration moves the item to the app's last group. The real manifests flag none until the per-app trims (F2 to F9), so this builds the apps from a copy that flags a few.
+  // The "Thêm" group (#4790, #4797): `more: true` on a nav declaration moves the item to the app's last group.
   it('moves a flagged item to a last "Thêm" group of its app, in the manifests\' order, and adds none where nothing is flagged', () => {
     expect(APPS.every((app) => app.groups.every((g) => g.id !== 'more' || app.groups.at(-1) === g))).toBe(true);
+    const signReal = APPS.find((a) => a.id === 'sign');
+    expect(signReal?.groups.map((g) => [g.id, g.items.map((i) => i.to)])).toEqual([
+      ['sign', ['/o/$slug/sign/envelopes']],
+      ['more', ['/o/$slug/sign/verify']],
+    ]);
     const flagged = (flags: readonly string[]): Array<[ModuleId, ModuleScreens]> =>
-      (Object.entries(MODULE_SCREENS) as Array<[ModuleId, ModuleScreens]>).map(([id, screens]) => [id, { ...screens, nav: screens.nav.map((nav) => (flags.includes(nav.path) ? { ...nav, more: true as const } : nav)) }]);
+      (Object.entries(MODULE_SCREENS) as Array<[ModuleId, ModuleScreens]>).map(([id, screens]) => [
+        id,
+        {
+          ...screens,
+          nav: screens.nav.map((nav) => {
+            const { more: _, ...rest } = nav as { more?: true } & typeof nav;
+            return flags.includes(nav.path) ? { ...rest, more: true as const } : rest;
+          }),
+        },
+      ]);
     const none = buildApps(flagged([]));
     expect(none.flatMap((a) => a.groups.map((g) => g.id))).not.toContain('more');
-    expect(none.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])])).toEqual(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])]));
+    expect(none.filter((a) => a.id !== 'sign').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])])).toEqual(
+      APPS.filter((a) => a.id !== 'sign').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])]),
+    );
     // Two items of Tài chính flagged: they leave their groups for the last one, in the order ITEM_ORDER gives (the ledger before the VAT screen); a group left with no item is gone.
     const finance = buildApps(flagged(['vat', 'ledger', 'journal', 'fixed-assets'])).find((a) => a.id === 'finance');
     expect(finance?.groups.map((g) => g.id)).toEqual(['books', 'sell', 'buy', 'more']);
     expect(finance?.groups.at(-1)?.items.map((i) => i.to)).toEqual(['/o/$slug/journal', '/o/$slug/ledger', '/o/$slug/fixed-assets', '/o/$slug/vat']);
     // An app whose items are all flagged keeps just the one group, and still opens on a screen.
-    const sign = buildApps(flagged(['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings'])).find((a) => a.id === 'sign');
+    const sign = buildApps(flagged(['sign/envelopes', 'sign/verify'])).find((a) => a.id === 'sign');
     expect(sign?.groups.map((g) => g.id)).toEqual(['more']);
     // The flagged item carries the flag and the module filter is untouched: the apps still list only what the modules run.
     expect(buildApps(flagged(['vat'])).find((a) => a.id === 'finance')?.groups.at(-1)?.items[0]).toMatchObject({ label: 'tax', module: 'finance', more: true });

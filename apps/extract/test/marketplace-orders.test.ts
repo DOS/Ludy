@@ -137,6 +137,21 @@ describe('readMarketplaceOrders', () => {
       ['2610B3', 'unknown'],
     ]);
   });
+
+  it('reads a Shopee CSV with the stable line key column regardless of row order or duplicate SKUs', () => {
+    const csv = [
+      '"Ludy marketplace connection 0192a000-0000-7000-8000-00000000000a"',
+      '"Mã đơn hàng","Mã dòng đơn hàng","Ngày đặt hàng","Ngày gửi hàng","Trạng Thái Đơn Hàng","SKU phân loại hàng","Tên sản phẩm","Giá ưu đãi","Số lượng","Tổng giá bán (sản phẩm)","Thời gian hoàn thành đơn hàng"',
+      '"2611A1","2600144045-5074620259","2026-11-20","2026-11-21","Hoàn trả","SAME","Áo thun","100000","2","200000","2026-11-22"',
+      '"2611A1","2600144043-5074620257","2026-11-20","2026-11-21","Hoàn thành","SAME","Áo thun","100000","1","100000","2026-11-22"',
+    ].join('\n');
+    const read = readMarketplaceOrders(new TextEncoder().encode(csv));
+    expect(read).toMatchObject({ recognized: true, platform: 'shopee', skippedCount: 0 });
+    expect(read.lines.map((l) => [l.orderNo, l.lineKey, l.stage, l.quantity])).toEqual([
+      ['2611A1', '2600144045-5074620259', 'returned', '2'],
+      ['2611A1', '2600144043-5074620257', 'completed', '1'],
+    ]);
+  });
 });
 
 describe('the contract and the profiles agree', () => {

@@ -12,7 +12,16 @@ import {
   formatCaptureAlreadyRunning,
   noticeToCopy,
 } from '../src/capture/consent.ts';
-import { UI_BUNDLE_MIME, UI_CSP, isExpectedUiOrigin, resolveUiBundleFile } from '../src/capture/ui-bundle.ts';
+import {
+  UI_BUNDLE_MIME,
+  UI_CSP,
+  isExpectedUiOrigin,
+  isWindowMainFrameSender,
+  resolveUiBundleFile,
+  type IpcFrameLike,
+  type IpcTargetWindowLike,
+} from '../src/capture/ui-bundle.ts';
+import { CAPTURE_UI_SPECS } from '../src/capture/desktop-capture.ts';
 import { bootConsentUi, type ConsentViewState } from '../src/capture/ui/consent-ui.ts';
 
 async function loadCanonicalNotice(): Promise<typeof RECORDING_NOTICE> {
@@ -104,6 +113,80 @@ describe('UI bundle allowlist, CSP, contrast & strict origin matching', () => {
     const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
     expect(css).toContain('--accent: #1d4ed8;');
     expect(css).toContain('--danger-fill: #b91c1c;');
+  });
+
+  it('verifies main-frame identity and expected UI origin in isWindowMainFrameSender for consent, pill, quick-add, and settings windows', () => {
+    const makeWindow = (id: number, url: string | undefined, destroyed = false): { win: IpcTargetWindowLike; mainFrame: IpcFrameLike } => {
+      const mainFrame: IpcFrameLike = { url };
+      return {
+        mainFrame,
+        win: {
+          isDestroyed: () => destroyed,
+          webContents: { id, mainFrame },
+        },
+      };
+    };
+
+    for (const page of ['consent.html', 'pill.html', 'quick-add.html', 'settings.html']) {
+      const { win, mainFrame } = makeWindow(10, `${CAPTURE_UI_SPECS.origin}/${page}`);
+      expect(isWindowMainFrameSender({ sender: { id: 10 }, senderFrame: mainFrame }, win, CAPTURE_UI_SPECS.origin)).toBe(true);
+    }
+
+    const consent = makeWindow(21, `${CAPTURE_UI_SPECS.origin}/consent.html`);
+    const pill = makeWindow(22, `${CAPTURE_UI_SPECS.origin}/pill.html`);
+
+    // Null or destroyed windows are rejected.
+    expect(isWindowMainFrameSender({ sender: { id: 21 }, senderFrame: consent.mainFrame }, null, CAPTURE_UI_SPECS.origin)).toBe(false);
+    const destroyedConsent = makeWindow(21, `${CAPTURE_UI_SPECS.origin}/consent.html`, true);
+    expect(isWindowMainFrameSender({ sender: { id: 21 }, senderFrame: destroyedConsent.mainFrame }, destroyedConsent.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+
+    // Mismatched sender webContents id is rejected.
+    expect(isWindowMainFrameSender({ sender: { id: 999 }, senderFrame: consent.mainFrame }, consent.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+    expect(isWindowMainFrameSender({ sender: { id: 21 }, senderFrame: pill.mainFrame }, pill.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+
+    // Missing senderFrame (navigated/destroyed frame) or null mainFrame is rejected.
+    expect(isWindowMainFrameSender({ sender: { id: 21 }, senderFrame: null }, consent.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+    expect(isWindowMainFrameSender({ sender: { id: 22 }, senderFrame: null }, pill.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+    const nullMainFrameWin: IpcTargetWindowLike = {
+      isDestroyed: () => false,
+      webContents: { id: 23, mainFrame: null },
+    };
+    expect(isWindowMainFrameSender({ sender: { id: 23 }, senderFrame: null }, nullMainFrameWin, CAPTURE_UI_SPECS.origin)).toBe(false);
+    expect(
+      isWindowMainFrameSender(
+        { sender: { id: 23 }, senderFrame: { url: `${CAPTURE_UI_SPECS.origin}/consent.html` } },
+        nullMainFrameWin,
+        CAPTURE_UI_SPECS.origin,
+      ),
+    ).toBe(false);
+
+    // Subframe (different frame object, even with identical expected-origin URL) is rejected.
+    const consentSubframe: IpcFrameLike = { url: `${CAPTURE_UI_SPECS.origin}/consent.html` };
+    const pillSubframe: IpcFrameLike = { url: `${CAPTURE_UI_SPECS.origin}/pill.html` };
+    expect(isWindowMainFrameSender({ sender: { id: 21 }, senderFrame: consentSubframe }, consent.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+    expect(isWindowMainFrameSender({ sender: { id: 22 }, senderFrame: pillSubframe }, pill.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+
+    // Foreign, malformed, or unexpected origins on mainFrame are rejected.
+    for (const badUrl of [
+      undefined,
+      '',
+      'about:blank',
+      'https://evil.example/consent.html',
+      'file:///consent.html',
+      'ludy-desktop://ui_evil/pill.html',
+      'ludy-desktop://user:pass@ui/consent.html',
+      'ludy-desktop://ui:8080/pill.html',
+    ]) {
+      const foreign = makeWindow(30, badUrl);
+      expect(isWindowMainFrameSender({ sender: { id: 30 }, senderFrame: foreign.mainFrame }, foreign.win, CAPTURE_UI_SPECS.origin)).toBe(false);
+    }
+
+    // Main process wires all four interactive desktop windows through isWindowMainFrameSender.
+    const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
+    expect(mainSrc).toContain('isWindowMainFrameSender(ev, consentWindow, CAPTURE_UI_SPECS.origin)');
+    expect(mainSrc).toContain('isWindowMainFrameSender(ev, pillWindow, CAPTURE_UI_SPECS.origin)');
+    expect(mainSrc).toContain('isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin)');
+    expect(mainSrc).toContain('isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin)');
   });
 });
 

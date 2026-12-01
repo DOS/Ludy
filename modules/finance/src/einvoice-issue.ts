@@ -75,7 +75,7 @@ export const einvoicePrepareIssue = defineCommand({
       throw new DomainError('EINVOICE_DRAFT_MISMATCH', 409, 'Số tiền của bản nháp không khớp với các dòng của nó; hãy lưu lại bản nháp');
     }
     // The entity has a working connection to the series' provider under the tax code it has now, so nothing is asked of an approver that the job could not send.
-    const ready = await connectionFor(ctx, { legal_entity_id: draft.legalEntityId, series_id: draft.seriesId, channel_connection_id: null }, true);
+    const ready = await connectionFor(ctx, { legal_entity_id: draft.legalEntityId, series_id: draft.seriesId, channel_connection_id: null, pinned_seller_name: null }, true);
     if ('code' in ready) {
       if (ready.code === EINVOICE_ERROR_CODES.taxCodeNeeded) throw new DomainError('EINVOICE_TAX_CODE_NEEDED', 422, 'Hãy nhập mã số thuế của công ty trong Cài đặt trước khi phát hành hóa đơn');
       if (ready.code === EINVOICE_ERROR_CODES.sellerTaxCodeChanged) throw new DomainError('EINVOICE_TAX_CODE_MISMATCH', 422, 'Mã số thuế của công ty đã đổi so với kết nối nhà cung cấp; hãy kết nối lại với mã số thuế mới');
@@ -162,19 +162,23 @@ export const einvoiceIssueRequest = defineQuery({
     if (!payload?.success) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
     const draftId = payload.data.draftId.toLowerCase();
     const draft = await loadDraft(ctx, draftId, await databaseToday(ctx.trx));
-    const series = draft.seriesId
-      ? await ctx.trx.selectFrom('ludy_finance.einvoice_series').select(['template_no', 'symbol']).where('org_id', '=', ctx.orgId).where('id', '=', draft.seriesId).executeTakeFirst()
-      : undefined;
-    // The orders this draft's lines came from, each once in the order of the first line that names it (the card asks Engage whether one was cancelled; ADR-0050 point 2, #2849).
-    const sourced = await ctx.trx
-      .selectFrom('ludy_finance.einvoice_draft_line')
-      .select(['source_id', 'line_no'])
-      .where('org_id', '=', ctx.orgId)
-      .where('draft_id', '=', draftId)
-      .where('source_kind', '=', ORDER_SOURCE_KIND)
-      .where('source_id', 'is not', null)
-      .orderBy('line_no')
-      .execute();
+    const [draftRow, entity, series, sourced] = await Promise.all([
+      ctx.trx.selectFrom('ludy_finance.einvoice_draft').select('pinned_seller_name').where('org_id', '=', ctx.orgId).where('id', '=', draftId).executeTakeFirst(),
+      ctx.trx.selectFrom('ludy_kernel.legal_entity').select('name').where('org_id', '=', ctx.orgId).where('id', '=', draft.legalEntityId).executeTakeFirst(),
+      draft.seriesId
+        ? ctx.trx.selectFrom('ludy_finance.einvoice_series').select(['template_no', 'symbol']).where('org_id', '=', ctx.orgId).where('id', '=', draft.seriesId).executeTakeFirst()
+        : Promise.resolve(undefined),
+      // The orders this draft's lines came from, each once in the order of the first line that names it (the card asks Engage whether one was cancelled; ADR-0050 point 2, #2849).
+      ctx.trx
+        .selectFrom('ludy_finance.einvoice_draft_line')
+        .select(['source_id', 'line_no'])
+        .where('org_id', '=', ctx.orgId)
+        .where('draft_id', '=', draftId)
+        .where('source_kind', '=', ORDER_SOURCE_KIND)
+        .where('source_id', 'is not', null)
+        .orderBy('line_no')
+        .execute(),
+    ]);
     const sourceOrderIds = [...new Set(sourced.map((l) => (l.source_id as string).toLowerCase()))];
     const hash = (await sql<{ hash: string | null }>`SELECT ludy_finance.einvoice_content_hash(${ctx.orgId}::uuid, ${draftId}::uuid) AS hash`.execute(ctx.trx)).rows[0]?.hash;
     return {
@@ -186,6 +190,7 @@ export const einvoiceIssueRequest = defineQuery({
       currency: draft.currency,
       total: draft.total,
       lineCount: draft.lines.length,
+      sellerName: draftRow?.pinned_seller_name ?? entity?.name ?? null,
       buyerKind: draft.buyer.kind,
       buyerName: draft.buyer.name,
       buyerTaxCode: draft.buyer.taxCode,

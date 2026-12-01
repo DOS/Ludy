@@ -29,8 +29,10 @@ describe('buildConnectUrl', () => {
     });
     expect(url.searchParams.has('scope')).toBe(false);
   });
-  it('names the device with a short, clean host name', () => {
+  it('names the device with a short, clean host name on Windows and macOS', () => {
     expect(deviceNameFor('DESKTOP-ABC123')).toBe('Ludy Desktop, Windows, DESKTOP-ABC123');
+    expect(deviceNameFor('MacBook-Pro', 'darwin')).toBe('Ludy Desktop, macOS, MacBook-Pro');
+    expect(deviceNameFor('', 'darwin')).toBe('Ludy Desktop, macOS');
     expect(deviceNameFor('')).toBe('Ludy Desktop, Windows');
     expect(deviceNameFor('a'.repeat(200)).length).toBeLessThanOrEqual(80);
     expect(deviceNameFor('pc<script>\n')).toBe('Ludy Desktop, Windows, pcscript');

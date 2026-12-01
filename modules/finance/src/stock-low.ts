@@ -77,13 +77,9 @@ async function suppliersOf(ctx: Ctx, itemIds: readonly string[]): Promise<Map<st
   return found;
 }
 
-/** The items running low (see the header), the shortest cover first, then by code; `legalEntityId` limits the read to one entity (the caller's row policies keep an entity they may not
- * see out of it either way). */
-export async function lowStockItems(ctx: Ctx, options: { legalEntityId?: string | undefined; leadDays?: number | undefined; limit: number; suppliers?: boolean }): Promise<StockLowItem[]> {
-  const leadDays = options.leadDays ?? (await readStockLeadDays(ctx));
-  const today = await databaseToday(ctx.trx);
-  const entity = options.legalEntityId ?? null;
-  const { rows } = await sql<PaceRow>`
+/** Builds the exact SQL query used by `lowStockItems` so query-plan tests can EXPLAIN the compiled statement (#2687). */
+export function buildLowStockItemsQuery(orgId: string, today: string, legalEntityId: string | null = null) {
+  return sql<PaceRow>`
     WITH out_moves AS (
       -- What left through a sale or a shipped order line, and what undid it. A return of an order line, and the reversal of one, count on the day the line shipped; any other reversal on the day
       -- of the move it undoes. A shipment or a sale is read only inside the window, so the rows read are the window's plus the (few) returns and reversals of the org.
@@ -95,12 +91,16 @@ export async function lowStockItems(ctx: Ctx, options: { legalEntityId?: string 
       LEFT JOIN ludy_finance.stock_move o ON o.org_id = m.org_id AND o.id = m.reverses_move_id
       LEFT JOIN ludy_finance.stock_move sh ON sh.org_id = m.org_id AND m.order_move = 'return' AND sh.order_line_id = m.order_line_id AND sh.order_move = 'ship' AND sh.order_attempt = m.order_attempt
       LEFT JOIN ludy_finance.stock_move osh ON osh.org_id = o.org_id AND o.order_move = 'return' AND osh.order_line_id = o.order_line_id AND osh.order_move = 'ship' AND osh.order_attempt = o.order_attempt
-      WHERE m.org_id = ${ctx.orgId}::uuid
+      WHERE m.org_id = ${orgId}::uuid
+        -- Pure base-table disjunctions so PostgreSQL 17 matches each arm to its partial index without joining o first;
+        -- stock_move_source_ck enforces order_move IN ('ship', 'return') for every 'order_line' move.
         AND (
           (m.source_type = 'document_line' AND m.quantity < 0 AND m.move_date > (${today}::date - ${LOW_WINDOW_DAYS}::int))
-          OR (m.source_type = 'order_line' AND (m.order_move = 'return' OR m.move_date > (${today}::date - ${LOW_WINDOW_DAYS}::int)))
-          OR (m.source_type = 'reversal' AND (o.source_type = 'order_line' OR (o.source_type = 'document_line' AND o.quantity < 0)))
+          OR (m.source_type = 'order_line' AND m.order_move = 'ship' AND m.move_date > (${today}::date - ${LOW_WINDOW_DAYS}::int))
+          OR (m.source_type = 'order_line' AND m.order_move = 'return')
+          OR m.source_type = 'reversal'
         )
+        AND (m.source_type <> 'reversal' OR o.source_type = 'order_line' OR (o.source_type = 'document_line' AND o.quantity < 0))
     ), sold AS (
       SELECT item_id, -pg_catalog.sum(quantity) AS sold
       FROM out_moves
@@ -110,7 +110,7 @@ export async function lowStockItems(ctx: Ctx, options: { legalEntityId?: string 
       -- Only the items that sold in the window need their balance.
       SELECT m.item_id, pg_catalog.sum(m.quantity) AS on_hand, pg_catalog.min(m.move_date) AS first_move
       FROM ludy_finance.stock_move m
-      WHERE m.org_id = ${ctx.orgId}::uuid AND m.item_id IN (SELECT item_id FROM sold)
+      WHERE m.org_id = ${orgId}::uuid AND m.item_id IN (SELECT item_id FROM sold)
       GROUP BY m.item_id
     )
     SELECT i.id::text AS item_id, i.legal_entity_id::text AS legal_entity_id, i.code, i.name, i.unit,
@@ -118,9 +118,17 @@ export async function lowStockItems(ctx: Ctx, options: { legalEntityId?: string 
     FROM ludy_finance.stock_item i
     JOIN sold ON sold.item_id = i.id
     LEFT JOIN stock s ON s.item_id = i.id
-    WHERE i.org_id = ${ctx.orgId}::uuid AND i.active
-      AND (${entity}::uuid IS NULL OR i.legal_entity_id = ${entity}::uuid)
-    ORDER BY i.code, i.id`.execute(ctx.trx);
+    WHERE i.org_id = ${orgId}::uuid AND i.active
+      AND (${legalEntityId}::uuid IS NULL OR i.legal_entity_id = ${legalEntityId}::uuid)
+    ORDER BY i.code, i.id`;
+}
+
+/** The items running low (see the header), the shortest cover first, then by code; `legalEntityId` limits the read to one entity (the caller's row policies keep an entity they may not
+ * see out of it either way). */
+export async function lowStockItems(ctx: Ctx, options: { legalEntityId?: string | undefined; leadDays?: number | undefined; limit: number; suppliers?: boolean }): Promise<StockLowItem[]> {
+  const leadDays = options.leadDays ?? (await readStockLeadDays(ctx));
+  const today = await databaseToday(ctx.trx);
+  const { rows } = await buildLowStockItemsQuery(ctx.orgId, today, options.legalEntityId ?? null).execute(ctx.trx);
   const low = rows
     .flatMap((row) => {
       const figures = lowFigures({ onHand: row.on_hand, sold: row.sold, days: observedDays(today, row.first_move), leadDays });

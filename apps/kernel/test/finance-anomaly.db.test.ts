@@ -15,7 +15,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { extractAndPropose, financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { ExtractClient } from '@ludy/extract-contract';
-import type { ParsedInvoice } from '@ludy/l10n-vn';
+import { Decimal, type ParsedInvoice } from '@ludy/l10n-vn';
 import { inProcessExtract } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -313,6 +313,142 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     expect((await anomalies(next)).map((c) => c.id)).toContain('anomaly_bank');
   });
 
+  it('skips vendor history queries when withHistory is false and inside duplicate guard while preserving first-pass anomalies (#2427)', async () => {
+    interface LookupResult {
+      duplicateDocumentId: string | null;
+      duplicateProposalId: string | null;
+      history?: {
+        totals: readonly string[];
+        prices: ReadonlyArray<{ description: string; unitPrice: string | null }>;
+        bankAccounts: readonly string[];
+      } | null | undefined;
+    }
+
+    const sqls: string[] = [];
+    const asWorker = new URL(adminUrl);
+    asWorker.username = 'ludy_worker';
+    asWorker.password = 'test-worker-pw';
+    const countingPool = createPool({ connectionString: asWorker.toString(), max: 1 });
+    countingPool.on('connect', (client) => {
+      const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+      client.query = ((...args: unknown[]) => {
+        const first = args[0];
+        const text =
+          typeof first === 'string'
+            ? first
+            : typeof first === 'object' && first !== null && 'text' in first && typeof (first as { text?: unknown }).text === 'string'
+              ? (first as { text: string }).text
+              : undefined;
+        if (text && !text.startsWith('CLOSE ALL;')) sqls.push(text);
+        return query(...args);
+      }) as typeof client.query;
+    });
+    const countingWorker = new Runtime(createDb(countingPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+
+    try {
+      const lookupInput = {
+        fileId: randomUUID(),
+        sellerTaxCode: PARSED.seller.taxCode,
+        sellerName: PARSED.seller.name,
+        series: PARSED.series,
+        number: '8710',
+        buyerTaxCode: PARSED.buyer.taxCode,
+        buyerName: PARSED.buyer.name,
+      };
+      const actor = { type: 'system' as const, component: 'finance.extract' };
+
+      // Warm up Runtime's one-time schema check (hasAppsOffColumn) before counting SQL statements.
+      await countingWorker.query<LookupResult>('finance.extraction.lookup', { ...lookupInput, withHistory: false }, { actor, orgId });
+
+      sqls.length = 0;
+      const withHist = await countingWorker.query<LookupResult>('finance.extraction.lookup', lookupInput, { actor, orgId });
+      const withHistSqls = [...sqls];
+
+      sqls.length = 0;
+      const withoutHist = await countingWorker.query<LookupResult>('finance.extraction.lookup', { ...lookupInput, withHistory: false }, { actor, orgId });
+      const withoutHistSqls = [...sqls];
+
+      expect(withHist.history).not.toBeNull();
+      expect(withHist.history?.totals.length).toBeGreaterThanOrEqual(5);
+      expect(withHist.history?.prices.length).toBeGreaterThan(0);
+      expect(withHist.history?.bankAccounts).toContain(BANK);
+
+      expect(withoutHist.history).toBeNull();
+      expect(withoutHist.duplicateDocumentId).toBe(withHist.duplicateDocumentId);
+      expect(withoutHist.duplicateDocumentId).not.toBeNull();
+      expect(withoutHist.duplicateProposalId).toBe(withHist.duplicateProposalId);
+      expect(withoutHist.duplicateProposalId).not.toBeNull();
+
+      expect(withHistSqls.some((s) => s.includes('purchase_line'))).toBe(true);
+      expect(withHistSqls.some((s) => s.includes('invoice_date'))).toBe(true);
+      expect(withHistSqls.some((s) => s.includes('bankAccount'))).toBe(true);
+
+      expect(withoutHistSqls.some((s) => s.includes('purchase_line'))).toBe(false);
+      expect(withoutHistSqls.some((s) => s.includes('invoice_date'))).toBe(false);
+      expect(withoutHistSqls.some((s) => s.includes('bankAccount'))).toBe(false);
+      expect(withoutHistSqls.length).toBe(withHistSqls.length - 3);
+
+      // End-to-end extraction: first-pass lookup reads history once before the lock, while withDuplicateGuard skips it after the lock.
+      const { fileId } = await ingest(users.owner, pdfOf('8745'), 'hd-8745.pdf', 'application/pdf');
+      sqls.length = 0;
+      const { proposalId } = await extractAndPropose(
+        {
+          runtime: countingWorker,
+          store,
+          extractor: reading('8745', (invoice) => {
+            times(4)(invoice);
+            withBank('999900001111')(invoice);
+          }) as never,
+          extract,
+          today: () => '2026-10-13',
+        },
+        orgId,
+        fileId,
+      );
+      const lockIdx = sqls.findIndex((s) => s.includes('pg_advisory_xact_lock'));
+      expect(lockIdx).toBeGreaterThan(-1);
+      const beforeLock = sqls.slice(0, lockIdx);
+      const afterLock = sqls.slice(lockIdx);
+      expect(beforeLock.filter((s) => s.includes('purchase_line'))).toHaveLength(1);
+      expect(afterLock.some((s) => s.includes('purchase_line'))).toBe(false);
+      expect(afterLock.some((s) => s.includes('invoice_date'))).toBe(false);
+      expect(afterLock.some((s) => s.includes('bankAccount'))).toBe(false);
+      expect((await anomalies(proposalId as string)).map((c) => c.id)).toEqual(['anomaly_bank', 'anomaly_amount', 'anomaly_price']);
+
+      // A copy of the same invoice still triggers the duplicate guard without re-reading vendor history after the lock.
+      const copy = await ingest(users.owner, pdfOf('8745-copy'), 'hd-8745-copy.pdf', 'application/pdf');
+      sqls.length = 0;
+      const dup = await extractAndPropose(
+        {
+          runtime: countingWorker,
+          store,
+          extractor: reading('8745', (invoice) => {
+            times(4)(invoice);
+            withBank('999900001111')(invoice);
+          }) as never,
+          extract,
+          today: () => '2026-10-13',
+        },
+        orgId,
+        copy.fileId,
+      );
+      const dupLockIdx = sqls.findIndex((s) => s.includes('pg_advisory_xact_lock'));
+      expect(dupLockIdx).toBeGreaterThan(-1);
+      const dupAfterLock = sqls.slice(dupLockIdx);
+      expect(dupAfterLock.some((s) => s.includes('purchase_line'))).toBe(false);
+      expect(dupAfterLock.some((s) => s.includes('invoice_date'))).toBe(false);
+      expect(dupAfterLock.some((s) => s.includes('bankAccount'))).toBe(false);
+      const copyRow = (await proposals('8745')).find((r) => r.id === dup.proposalId);
+      expect(copyRow?.duplicate_of).toBe(proposalId);
+      expect(copyRow?.payload.checks.some((c) => c.code === 'duplicate.found')).toBe(true);
+    } finally {
+      await countingPool.end();
+    }
+  });
+
   const xmlWith = (
     base: string,
     opts: { number: string; date: string; bank: string; relatedNumber?: string; relatedDate?: string; body?: string },
@@ -456,27 +592,146 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     });
   });
 
+  describe('standalone non-positive non-correction history (#2425)', () => {
+    let creditOrgId = '';
+    const { proposeXml, approveXml, anomaliesXml } = xmlOps(() => creditOrgId);
+
+    beforeAll(async () => {
+      ({ orgId: creditOrgId } = await createOrg(rt, asUser(users.owner), 'Công ty hóa đơn âm không điều chỉnh'));
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin')`, [creditOrgId, users.admin, users.approver]);
+      });
+    });
+
+    const singleLineBody = (description: string, price: string, subtotal: string, vat: string, total: string) =>
+      `<DSHHDVu><HHDVu><TChat>1</TChat><STT>1</STT><THHDVu>${description}</THHDVu><DVTinh>Gói</DVTinh><SLuong>1</SLuong><DGia>${price}</DGia><ThTien>${subtotal}</ThTien><TSuat>10%</TSuat></HHDVu></DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>${subtotal}</ThTien><TThue>${vat}</TThue></LTSuat></THTTLTSuat><TgTCThue>${subtotal}</TgTCThue><TgTThue>${vat}</TgTThue><TgTTTBSo>${total}</TgTTTBSo></TToan>`;
+    const zeroNormalBody =
+      '<DSHHDVu><HHDVu><TChat>1</TChat><STT>1</STT><THHDVu>Phí quảng cáo Facebook</THHDVu><DVTinh>Gói</DVTinh><SLuong>1</SLuong><DGia>100000</DGia><ThTien>100000</ThTien><TSuat>10%</TSuat></HHDVu><HHDVu><TChat>3</TChat><STT>2</STT><THHDVu>Chiết khấu thương mại</THHDVu><ThTien>110000</ThTien><TSuat>KCT</TSuat></HHDVu></DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>100000</ThTien><TThue>10000</TThue></LTSuat><LTSuat><TSuat>KCT</TSuat><ThTien>-110000</ThTien><TThue>0</TThue></LTSuat></THTTLTSuat><TgTCThue>-10000</TgTCThue><TgTThue>10000</TgTThue><TgTTTBSo>0</TgTTTBSo></TToan>';
+
+    it('excludes standalone non-correction invoices with total <= 0 so they neither enter totals nor displace 12 older positive invoices', async () => {
+      for (let i = 1; i <= 6; i++) {
+        const number = `960${i}`;
+        await approveXml(
+          await proposeXml(
+            xmlWith(BASIC_XML, { number, date: `2026-09-0${i}`, bank: BANK, body: singleLineBody('Phí quảng cáo Facebook', '1000000', '1000000', '100000', '1100000') }),
+            number,
+          ),
+        );
+      }
+      await approveXml(
+        await proposeXml(
+          xmlWith(BASIC_XML, { number: '9613', date: '2026-09-13', bank: BANK, body: singleLineBody('Phí quảng cáo Facebook', '-100000', '-100000', '-10000', '-110000') }),
+          '9613',
+        ),
+      );
+      await approveXml(await proposeXml(xmlWith(BASIC_XML, { number: '9614', date: '2026-09-14', bank: BANK, body: zeroNormalBody }), '9614'));
+
+      const nonPositiveDocs = await admin(async (c) =>
+        (
+          await c.query<{ invoice_number: string; total: string; correction_kind: string | null }>(
+            `SELECT invoice_number, total::text, correction_kind FROM ludy_finance.purchase_document WHERE org_id = $1 AND invoice_number IN ('9613', '9614') ORDER BY invoice_number`,
+            [creditOrgId],
+          )
+        ).rows,
+      );
+      expect(nonPositiveDocs).toEqual([
+        { invoice_number: '9613', total: '-110000.0000', correction_kind: null },
+        { invoice_number: '9614', total: '0.0000', correction_kind: null },
+      ]);
+
+      // Within the 12-row window (< 12 docs), non-positive totals are filtered out in memory.
+      const lookupActor = { type: 'system' as const, component: 'finance.extract' };
+      const lookupBase = {
+        sellerTaxCode: PARSED.seller.taxCode,
+        sellerName: PARSED.seller.name,
+        series: PARSED.series,
+        buyerTaxCode: PARSED.buyer.taxCode,
+        buyerName: PARSED.buyer.name,
+      };
+      const subWindow = await worker.query<{ history?: { totals: readonly string[] } | null }>(
+        'finance.extraction.lookup',
+        { fileId: randomUUID(), ...lookupBase, number: '9690' },
+        { actor: lookupActor, orgId: creditOrgId },
+      );
+      expect(subWindow.history?.totals).toHaveLength(6);
+      expect(subWindow.history?.totals.every((t) => new Decimal(t).greaterThan(0))).toBe(true);
+
+      // Six more positive non-correction invoices (2,750,000 each, dated 2026-09-07..12): the 12-invoice baseline has
+      // median 1,925,000, whereas displacing the two oldest 1,100,000 rows with the newer <= 0 rows would shift median to 2,750,000.
+      for (let i = 7; i <= 12; i++) {
+        const number = `96${String(i).padStart(2, '0')}`;
+        const day = String(i).padStart(2, '0');
+        await approveXml(
+          await proposeXml(
+            xmlWith(BASIC_XML, { number, date: `2026-09-${day}`, bank: BANK, body: singleLineBody('Phí quảng cáo Facebook', '2500000', '2500000', '250000', '2750000') }),
+            number,
+          ),
+        );
+      }
+
+      const fullWindow = await worker.query<{ history?: { totals: readonly string[] } | null }>(
+        'finance.extraction.lookup',
+        { fileId: randomUUID(), ...lookupBase, number: '9691' },
+        { actor: lookupActor, orgId: creditOrgId },
+      );
+      expect(fullWindow.history?.totals).toHaveLength(12);
+      expect(fullWindow.history?.totals.every((t) => new Decimal(t).greaterThan(0))).toBe(true);
+
+      // 6,600,000 >= 3 * 1,925,000 (5,775,000), so it warns with count 12; against a displaced 2,750,000 median it would not warn (< 8,250,000).
+      const checkProposal = await proposeXml(
+        xmlWith(BASIC_XML, { number: '9692', date: '2026-09-20', bank: BANK, body: singleLineBody('Dịch vụ tư vấn chiến lược', '6000000', '6000000', '600000', '6600000') }),
+        '9692',
+      );
+      expect(await anomaliesXml(checkProposal)).toMatchObject([
+        { id: 'anomaly_amount', status: 'warn', code: 'anomaly_amount.unusual', params: { direction: 'high', usual: '1925000', count: '12', total: '6600000' } },
+      ]);
+    });
+  });
+
   describe('item price key and per-invoice baseline (#2424)', () => {
     let priceOrgId = '';
     const { proposeXml, approveXml, anomaliesXml } = xmlOps(() => priceOrgId);
 
-    const xmlBody = (items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) => {
-      const rows = items
-        .map(
-          (item, i) =>
-            `<HHDVu><TChat>1</TChat><STT>${i + 1}</STT><THHDVu>${item.description}</THHDVu><DVTinh>Cái</DVTinh><SLuong>${item.qty}</SLuong><DGia>${item.unitPrice}</DGia><ThTien>${item.qty * item.unitPrice}</ThTien><TSuat>10%</TSuat></HHDVu>`,
-        )
-        .join('');
-      const subtotal = items.reduce((acc, item) => acc + item.qty * item.unitPrice, 0);
-      const vat = Math.round(subtotal * 0.1);
-      const total = subtotal + vat;
-      return `<DSHHDVu>${rows}</DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>${subtotal}</ThTien><TThue>${vat}</TThue></LTSuat></THTTLTSuat><TgTCThue>${subtotal}</TgTCThue><TgTThue>${vat}</TgTThue><TgTTTBSo>${total}</TgTTTBSo></TToan>`;
+    type XmlBodyItem = {
+      description: string;
+      tchat?: 1 | 3 | undefined;
+      qty?: number | string | null | undefined;
+      unitPrice?: number | string | null | undefined;
+      amount?: number | string | undefined;
     };
 
-    const bookXml = async (number: string, date: string, items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) =>
+    const xmlBody = (items: ReadonlyArray<XmlBodyItem>) => {
+      const built = items.map((item, i) => {
+        const tchat = item.tchat ?? 1;
+        const rawAmount =
+          item.amount !== undefined
+            ? new Decimal(item.amount)
+            : item.qty !== undefined && item.qty !== null && item.unitPrice !== undefined && item.unitPrice !== null
+              ? new Decimal(item.qty).times(item.unitPrice)
+              : null;
+        if (rawAmount === null) {
+          throw new Error(`xmlBody item ${i + 1} requires amount or both qty and unitPrice`);
+        }
+        const contribution = tchat === 3 && rawAmount.isPositive() ? rawAmount.negated() : rawAmount;
+        const unitTag = tchat === 3 ? '' : '<DVTinh>Cái</DVTinh>';
+        const qtyTag = item.qty !== undefined && item.qty !== null ? `<SLuong>${new Decimal(item.qty).toFixed()}</SLuong>` : '';
+        const unitPriceTag = item.unitPrice !== undefined && item.unitPrice !== null ? `<DGia>${new Decimal(item.unitPrice).toFixed()}</DGia>` : '';
+        return {
+          contribution,
+          row: `<HHDVu><TChat>${tchat}</TChat><STT>${i + 1}</STT><THHDVu>${item.description}</THHDVu>${unitTag}${qtyTag}${unitPriceTag}<ThTien>${rawAmount.toFixed()}</ThTien><TSuat>10%</TSuat></HHDVu>`,
+        };
+      });
+      const rows = built.map((b) => b.row).join('');
+      const subtotal = built.reduce((acc, b) => acc.plus(b.contribution), new Decimal(0));
+      const vat = subtotal.times('0.1').toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+      const total = subtotal.plus(vat);
+      return `<DSHHDVu>${rows}</DSHHDVu><TToan><THTTLTSuat><LTSuat><TSuat>10%</TSuat><ThTien>${subtotal.toFixed()}</ThTien><TThue>${vat.toFixed()}</TThue></LTSuat></THTTLTSuat><TgTCThue>${subtotal.toFixed()}</TgTCThue><TgTThue>${vat.toFixed()}</TgTThue><TgTTTBSo>${total.toFixed()}</TgTTTBSo></TToan>`;
+    };
+
+    const bookXml = async (number: string, date: string, items: ReadonlyArray<XmlBodyItem>) =>
       approveXml(await proposeXml(xmlWith(BASIC_XML, { number, date, bank: BANK, body: xmlBody(items) }), number));
 
-    const checkXml = async (number: string, date: string, items: ReadonlyArray<{ description: string; qty: number; unitPrice: number }>) =>
+    const checkXml = async (number: string, date: string, items: ReadonlyArray<XmlBodyItem>) =>
       anomaliesXml(await proposeXml(xmlWith(BASIC_XML, { number, date, bank: BANK, body: xmlBody(items) }), number));
 
     beforeAll(async () => {
@@ -518,6 +773,75 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
           { description: 'Văn phòng phẩm Bút bi', qty: 5, unitPrice: 16000 },
         ]),
       ).toEqual([]);
+    });
+
+    it('disqualifies an earlier invoice and skips the current invoice when a TChat=3 discount line omits unit_price under the same key (#2424)', async () => {
+      // Earlier booked invoice with both a priced TChat=1 line and an unpriced TChat=3 discount line (DGia omitted -> unit_price IS NULL)
+      // under the same normalized description key is disqualified from that key's historical price baseline.
+      await bookXml('9521', '2026-09-12', [
+        { description: 'Văn phòng phẩm Kẹp bướm', qty: 10, unitPrice: 10000 },
+        { description: 'Văn phòng phẩm Kẹp bướm', tchat: 3, amount: 10000 },
+      ]);
+
+      const storedLines = await admin(
+        async (c) =>
+          (
+            await c.query<{ line_no: number; description: string; unit_price: string | null; amount: string }>(
+              `SELECT l.line_no, l.description, l.unit_price::text, l.amount::text
+               FROM ludy_finance.purchase_line l
+               JOIN ludy_finance.purchase_document d ON d.org_id = l.org_id AND d.id = l.document_id
+               WHERE d.org_id = $1 AND d.invoice_number = '9521'
+               ORDER BY l.line_no`,
+              [priceOrgId],
+            )
+          ).rows,
+      );
+      expect(storedLines).toHaveLength(2);
+      const [pricedLine, discountLine] = storedLines;
+      expect(pricedLine).toMatchObject({ line_no: 1, description: 'Văn phòng phẩm Kẹp bướm' });
+      expect(pricedLine?.unit_price).not.toBeNull();
+      expect(new Decimal(pricedLine?.unit_price ?? '0').toFixed()).toBe('10000');
+      expect(new Decimal(pricedLine?.amount ?? '0').toFixed()).toBe('100000');
+      expect(discountLine).toMatchObject({ line_no: 2, description: 'Văn phòng phẩm Kẹp bướm', unit_price: null });
+      expect(new Decimal(discountLine?.amount ?? '0').toFixed()).toBe('-10000');
+
+      expect(await checkXml('9522', '2026-09-13', [{ description: 'Văn phòng phẩm Kẹp bướm', qty: 10, unitPrice: 15000 }])).toEqual([]);
+
+      // After 3 unambiguous priced earlier invoices (4000, 10000, 10000 -> median 10000), a new invoice carrying both
+      // a jump-priced TChat=1 line (15000) and an unpriced TChat=3 discount line under the same key skips priceCheck cleanly.
+      await bookXml('9523', '2026-09-14', [{ description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 4000 }]);
+      await bookXml('9524', '2026-09-15', [{ description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 10000 }]);
+      await bookXml('9525', '2026-09-16', [{ description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 10000 }]);
+
+      expect(await checkXml('9526', '2026-09-17', [{ description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 15000 }])).toMatchObject([
+        { id: 'anomaly_price', status: 'warn', code: 'anomaly_price.jump', params: { item: 'Văn phòng phẩm Bìa còng', usual: '10000', current: '15000', percent: '50' } },
+      ]);
+
+      const withDiscountId = await proposeXml(
+        xmlWith(BASIC_XML, {
+          number: '9527',
+          date: '2026-09-17',
+          bank: BANK,
+          body: xmlBody([
+            { description: 'Văn phòng phẩm Bìa còng', qty: 10, unitPrice: 15000 },
+            { description: 'Văn phòng phẩm Bìa còng', tchat: 3, amount: 15000 },
+          ]),
+        }),
+        '9527',
+      );
+      const withDiscountChecks = await admin(
+        async (c) =>
+          (
+            await c.query<{ checks: Array<{ id: string; status: string; code: string; params?: Record<string, string> }> }>(
+              `SELECT payload -> 'checks' AS checks FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+              [priceOrgId, withDiscountId],
+            )
+          ).rows[0]?.checks ?? [],
+      );
+      expect(withDiscountId).toEqual(expect.any(String));
+      expect(withDiscountChecks.some((c) => c.id === 'lines_sum' && c.status === 'pass')).toBe(true);
+      expect(withDiscountChecks.filter((c) => c.id.startsWith('anomaly'))).toEqual([]);
+      expect(withDiscountChecks.filter((c) => c.status === 'fail')).toEqual([]);
     });
   });
   describe('history stays inside the legal entity (#2423)', () => {

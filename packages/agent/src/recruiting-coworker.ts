@@ -1086,6 +1086,44 @@ function hasStandaloneIntegerToken(text: string, value: number): boolean {
   return false;
 }
 
+function isEmailCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 97 && code <= 122) ||
+    code === 46 || // .
+    code === 95 || // _
+    code === 37 || // %
+    code === 43 || // +
+    code === 45 // -
+  );
+}
+
+// An email counts as grounded only as a whole address: the characters around the match must not
+// extend it (a truncated TLD such as `.co` of `.com`, or a longer local part), mirroring the
+// standalone-token guards of `isPhoneGroundedInCv` and `hasStandaloneIntegerToken`.
+function isEmailGroundedInCv(emailLower: string, lowerFullCv: string): boolean {
+  if (emailLower.length === 0) return false;
+  let pos = lowerFullCv.indexOf(emailLower);
+  while (pos !== -1) {
+    const end = pos + emailLower.length;
+    const prevOk = pos === 0 || !isEmailCharCode(lowerFullCv.charCodeAt(pos - 1));
+    let nextOk = true;
+    if (end < lowerFullCv.length) {
+      const next = lowerFullCv.charCodeAt(end);
+      if (next === 46) {
+        // A trailing sentence period is fine; a dot followed by more address characters is not.
+        const afterDot = end + 1 < lowerFullCv.length ? lowerFullCv.charCodeAt(end + 1) : Number.NaN;
+        nextOk = afterDot === 46 || !isEmailCharCode(afterDot);
+      } else {
+        nextOk = !isEmailCharCode(next);
+      }
+    }
+    if (prevOk && nextOk) return true;
+    pos = lowerFullCv.indexOf(emailLower, pos + 1);
+  }
+  return false;
+}
+
 function validateCvAiOutput(
   out: CvExtractAiOut | null,
   fallback: ReturnType<typeof extractCvFieldsDeterministically>,
@@ -1108,7 +1146,7 @@ function validateCvAiOutput(
     if (summary === null) return null;
     if (hasAddress(summary) || draftFiguresOutside(summary, [cvText]).length > 0 || (hasUngroundedMoneyOrScaleWords(summary) && !hasUngroundedMoneyOrScaleWords(cvText))) return null;
   }
-  const lowerCv = cvText.toLowerCase();
+  const lowerFullCv = fullCvText.toLowerCase();
   const foldedCv = foldCvEvidence(cvText);
   const normalizedFoldedCv = normalizeCvEvidenceSpan(cvText);
 
@@ -1119,7 +1157,7 @@ function validateCvAiOutput(
     /^[A-Za-z0-9](?:[A-Za-z0-9._%+-]*[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/.test(
       emailCandidate,
     ) &&
-    lowerCv.includes(emailLower)
+    isEmailGroundedInCv(emailLower, lowerFullCv)
       ? emailLower
       : fallback.email;
 

@@ -1005,4 +1005,54 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     expect(exportedFileIds).not.toContain(attSharedComp.certFileId);
     expect(exportedFileIds).not.toContain(crossSrc.fileId);
   });
+
+  it('rejects completed meeting_minutes envelopes as follow-up parents in sign.envelope.create_followup and ludy_sign.envelope_guard() (#5662)', async () => {
+    const meetingId = await createSharedMeeting({ visibility: 'org', tag: 'followup-reject' });
+    const mmEnv = await createCompletedMinutesEnvelope(meetingId, 'followup-reject');
+    const childSrc = await ingestSignFile(asUser(recorderId), 'mm-followup-child');
+
+    await expect(
+      runtime.execute(
+        'sign.envelope.create_followup',
+        {
+          parentEnvelopeId: mmEnv.envelopeId,
+          relationshipKind: 'addendum',
+          title: 'Invalid Minutes Followup',
+          sourceFileId: childSrc.fileId,
+        },
+        { actor: asUser(recorderId), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_INVALID_PARENT', status: 422 });
+
+    const client = await appPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgId,
+        makeContextToken(recorderId),
+      ]);
+      await client.query('SAVEPOINT sp_mm_followup');
+      await expect(
+        client.query(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, parent_envelope_id, relationship_kind,
+             source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by
+           ) VALUES ($1::uuid, 'Guard Minutes Reject', 'draft', 'parallel', 'standalone', $2::uuid, 'addendum', $3::uuid, $4, $5, $6, 'pending', $7::uuid)`,
+          [
+            orgId,
+            mmEnv.envelopeId,
+            childSrc.fileId,
+            fileKey(orgId, childSrc.sha256),
+            contentGeneration(childSrc.sha256),
+            childSrc.sha256,
+            recorderId,
+          ],
+        ),
+      ).rejects.toThrow(/SIGN_INVALID_PARENT/);
+      await client.query('ROLLBACK TO SAVEPOINT sp_mm_followup');
+    } finally {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+    }
+  });
 });

@@ -37,7 +37,7 @@ const LINES = JSON.stringify([
 type Who = { user: string } | 'system';
 
 suite('gapless numbering on PostgreSQL (#1401)', () => {
-  const dbName = `crove_test_numbering_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_numbering_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -63,14 +63,14 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     }
   }
 
-  // One transaction in the context of `who` in `org` (a user as crove_app, the system as crove_worker, the only role
+  // One transaction in the context of `who` in `org` (a user as ludy_app, the system as ludy_worker, the only role
   // that enters it); committed unless `rollback`.
   async function tx<T>(who: Who, org: string, fn: (c: pg.PoolClient) => Promise<T>, rollback = false): Promise<T> {
     const c = await (who === 'system' ? workerPool : pool).connect();
     try {
       await c.query('BEGIN');
-      if (who === 'system') await c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [org]);
-      else await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [org, contextToken(who.user, org)]);
+      if (who === 'system') await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org]);
+      else await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org, contextToken(who.user, org)]);
       const out = await fn(c);
       await c.query(rollback ? 'ROLLBACK' : 'COMMIT');
       return out;
@@ -91,18 +91,18 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
   // A journal voucher with its entry, as finance.journal_voucher.record writes them (the voucher first).
   async function postVoucher(c: pg.ClientBase, org: string, date: string): Promise<{ id: string; number: number; period: string }> {
     const { rows } = await c.query<{ id: string; number: number; number_period: string }>(
-      `INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description) VALUES ($1, $2, 'numbering invariant')
+      `INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description) VALUES ($1, $2, 'numbering invariant')
        RETURNING id, number, number_period`,
       [org, date],
     );
     const v = rows[0]!;
-    await c.query(`SELECT crove_finance.post_journal_entry($1::date, 'numbering invariant', 'finance.journal_voucher', $2::uuid, $3::jsonb)`, [date, v.id, LINES]);
+    await c.query(`SELECT ludy_finance.post_journal_entry($1::date, 'numbering invariant', 'finance.journal_voucher', $2::uuid, $3::jsonb)`, [date, v.id, LINES]);
     return { id: v.id, number: v.number, period: v.number_period };
   }
 
   const allocate = (c: pg.ClientBase, entity: string | null, docType = 'test.invoice', targetId = randomUUID()) =>
     c.query<{ period_key: string; number: string; allocation_id: string }>(
-      `SELECT * FROM crove_kernel.allocate_number($1::uuid, $2::text, '2026-10-15'::date, 'test.invoice', $3::uuid)`,
+      `SELECT * FROM ludy_kernel.allocate_number($1::uuid, $2::text, '2026-10-15'::date, 'test.invoice', $3::uuid)`,
       [entity, docType, targetId],
     );
 
@@ -116,9 +116,9 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const app = new URL(adminUrl);
-    app.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
     appUrl = app.toString();
     runtimePool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
@@ -132,23 +132,23 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     orgA = (await createOrg(rt, { type: 'user', userId: owner, aal: 'aal1' }, 'Đánh số A')).orgId;
     orgB = (await createOrg(rt, { type: 'user', userId: ownerB, aal: 'aal1' }, 'Đánh số B')).orgId;
     await admin(async (c) => {
-      entityA = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgA])).rows[0]!.id;
+      entityA = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgA])).rows[0]!.id;
       branchA = (
-        await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [
+        await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [
           orgA,
           owner,
         ])
       ).rows[0]!.id;
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgA, member, accountant]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgA, member, accountant]);
       // The accountant keeps the branch's books only.
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [orgA, accountant, branchA, owner],
       );
     });
     pool = createRawPool({ connectionString: appUrl, max: CLIENTS + 2 }, dbIds);
     const worker = new URL(adminUrl);
-    worker.username = dbIds ? dbIds.roleName('crove_worker') : 'crove_worker';
+    worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
     workerPool = createRawPool({ connectionString: worker.toString(), max: 2 }, dbIds);
   }, 300_000);
@@ -193,9 +193,9 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
       (
         await c.query<{ id: string; number: number; number_period: string; a_number: string; target_id: string; series_next: string }>(
           `SELECT v.id, v.number, v.number_period, a.number::text AS a_number, a.target_id, s.next_number::text AS series_next
-           FROM crove_finance.journal_voucher v
-           JOIN crove_kernel.number_allocation a ON a.org_id = v.org_id AND a.id = v.number_allocation_id
-           JOIN crove_kernel.number_series s ON s.org_id = a.org_id AND s.id = a.series_id
+           FROM ludy_finance.journal_voucher v
+           JOIN ludy_kernel.number_allocation a ON a.org_id = v.org_id AND a.id = v.number_allocation_id
+           JOIN ludy_kernel.number_series s ON s.org_id = a.org_id AND s.id = a.series_id
            WHERE v.org_id = $1 ORDER BY v.number`,
           [orgA],
         )
@@ -211,8 +211,8 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
       async (c) =>
         (
           await c.query<{ n: number; max: string }>(
-            `SELECT count(*)::int AS n, max(a.number)::text AS max FROM crove_kernel.number_allocation a
-             JOIN crove_kernel.number_series s ON s.org_id = a.org_id AND s.id = a.series_id
+            `SELECT count(*)::int AS n, max(a.number)::text AS max FROM ludy_kernel.number_allocation a
+             JOIN ludy_kernel.number_series s ON s.org_id = a.org_id AND s.id = a.series_id
              WHERE a.org_id = $1 AND s.doc_type = 'finance.journal_voucher'`,
             [orgA],
           )
@@ -227,63 +227,63 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     const id = allocated.allocation_id;
 
     // A member, and a system context, are refused before anything is written.
-    expect(await refusal(tx({ user: member }, orgA, (c) => c.query(`SELECT crove_kernel.void_number($1, 'sai số')`, [id])))).toMatchObject({
+    expect(await refusal(tx({ user: member }, orgA, (c) => c.query(`SELECT ludy_kernel.void_number($1, 'sai số')`, [id])))).toMatchObject({
       ok: false,
       code: '42501',
       message: 'NUMBER_FORBIDDEN',
     });
-    expect(await refusal(tx('system', orgA, (c) => c.query(`SELECT crove_kernel.void_number($1, 'sai số')`, [id])))).toMatchObject({
+    expect(await refusal(tx('system', orgA, (c) => c.query(`SELECT ludy_kernel.void_number($1, 'sai số')`, [id])))).toMatchObject({
       ok: false,
       code: '42501',
       message: 'NUMBER_FORBIDDEN',
     });
     // The owner of another org cannot reach it.
-    expect(await refusal(tx({ user: ownerB }, orgB, (c) => c.query(`SELECT crove_kernel.void_number($1, 'sai số')`, [id])))).toMatchObject({
+    expect(await refusal(tx({ user: ownerB }, orgB, (c) => c.query(`SELECT ludy_kernel.void_number($1, 'sai số')`, [id])))).toMatchObject({
       ok: false,
       code: '23503',
       message: 'NUMBER_ALLOCATION_NOT_FOUND',
     });
     // A number never allocated.
-    expect(await refusal(tx({ user: owner }, orgA, (c) => c.query(`SELECT crove_kernel.void_number($1, 'sai số')`, [randomUUID()])))).toMatchObject({
+    expect(await refusal(tx({ user: owner }, orgA, (c) => c.query(`SELECT ludy_kernel.void_number($1, 'sai số')`, [randomUUID()])))).toMatchObject({
       ok: false,
       code: '23503',
       message: 'NUMBER_ALLOCATION_NOT_FOUND',
     });
     // A blank reason.
-    expect(await refusal(tx({ user: owner }, orgA, (c) => c.query(`SELECT crove_kernel.void_number($1, '  ')`, [id])))).toMatchObject({
+    expect(await refusal(tx({ user: owner }, orgA, (c) => c.query(`SELECT ludy_kernel.void_number($1, '  ')`, [id])))).toMatchObject({
       ok: false,
       code: '22023',
     });
     // Once, then 23505.
-    await tx({ user: owner }, orgA, (c) => c.query(`SELECT crove_kernel.void_number($1, 'hóa đơn hủy')`, [id]));
-    expect(await refusal(tx({ user: owner }, orgA, (c) => c.query(`SELECT crove_kernel.void_number($1, 'lần nữa')`, [id])))).toMatchObject({
+    await tx({ user: owner }, orgA, (c) => c.query(`SELECT ludy_kernel.void_number($1, 'hóa đơn hủy')`, [id]));
+    expect(await refusal(tx({ user: owner }, orgA, (c) => c.query(`SELECT ludy_kernel.void_number($1, 'lần nữa')`, [id])))).toMatchObject({
       ok: false,
       code: '23505',
     });
     // The voided number is never given out again.
     const next = await tx({ user: owner }, orgA, async (c) => (await allocate(c, null)).rows[0]!);
     expect(next.number).toBe('2');
-    const voids = await admin(async (c) => (await c.query('SELECT reason, voided_by FROM crove_kernel.number_void WHERE org_id = $1', [orgA])).rows);
+    const voids = await admin(async (c) => (await c.query('SELECT reason, voided_by FROM ludy_kernel.number_void WHERE org_id = $1', [orgA])).rows);
     expect(voids).toEqual([{ reason: 'hóa đơn hủy', voided_by: owner }]);
   });
 
   it('lets no tenant role write a series, an allocation, a void or a policy, and keeps allocations and voids append-only', async () => {
     const allocationId = await tx({ user: owner }, orgA, async (c) => (await allocate(c, null)).rows[0]!.allocation_id);
-    await tx({ user: owner }, orgA, (c) => c.query(`SELECT crove_kernel.void_number($1, 'append-only')`, [allocationId]));
+    await tx({ user: owner }, orgA, (c) => c.query(`SELECT ludy_kernel.void_number($1, 'append-only')`, [allocationId]));
     const writes = [
-      `INSERT INTO crove_kernel.number_series (org_id, doc_type, period_key, next_number) VALUES ('${orgA}', 'test.raw', '2026', 1)`,
-      `UPDATE crove_kernel.number_series SET next_number = next_number - 1`,
-      `DELETE FROM crove_kernel.number_series`,
-      `INSERT INTO crove_kernel.number_allocation (org_id, series_id, number, target_type, target_id)
-       SELECT org_id, series_id, number + 1000, 'test.raw', gen_random_uuid() FROM crove_kernel.number_allocation LIMIT 1`,
-      `UPDATE crove_kernel.number_allocation SET number = number + 1`,
-      `DELETE FROM crove_kernel.number_allocation`,
-      `INSERT INTO crove_kernel.number_void (org_id, allocation_id, reason) VALUES ('${orgA}', '${allocationId}', 'raw')`,
-      `UPDATE crove_kernel.number_void SET reason = 'changed'`,
-      `DELETE FROM crove_kernel.number_void`,
-      `INSERT INTO crove_kernel.number_series_policy (org_id, doc_type, reset) VALUES ('${orgA}', 'test.raw', 'never')`,
-      `UPDATE crove_kernel.number_series_policy SET reset = 'never'`,
-      `DELETE FROM crove_kernel.number_series_policy`,
+      `INSERT INTO ludy_kernel.number_series (org_id, doc_type, period_key, next_number) VALUES ('${orgA}', 'test.raw', '2026', 1)`,
+      `UPDATE ludy_kernel.number_series SET next_number = next_number - 1`,
+      `DELETE FROM ludy_kernel.number_series`,
+      `INSERT INTO ludy_kernel.number_allocation (org_id, series_id, number, target_type, target_id)
+       SELECT org_id, series_id, number + 1000, 'test.raw', gen_random_uuid() FROM ludy_kernel.number_allocation LIMIT 1`,
+      `UPDATE ludy_kernel.number_allocation SET number = number + 1`,
+      `DELETE FROM ludy_kernel.number_allocation`,
+      `INSERT INTO ludy_kernel.number_void (org_id, allocation_id, reason) VALUES ('${orgA}', '${allocationId}', 'raw')`,
+      `UPDATE ludy_kernel.number_void SET reason = 'changed'`,
+      `DELETE FROM ludy_kernel.number_void`,
+      `INSERT INTO ludy_kernel.number_series_policy (org_id, doc_type, reset) VALUES ('${orgA}', 'test.raw', 'never')`,
+      `UPDATE ludy_kernel.number_series_policy SET reset = 'never'`,
+      `DELETE FROM ludy_kernel.number_series_policy`,
     ];
     for (const who of [{ user: owner }, 'system'] as const) {
       for (const statement of writes) {
@@ -296,10 +296,10 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     }
     // Append-only for the database owner too.
     for (const statement of [
-      `UPDATE crove_kernel.number_allocation SET number = number + 1 WHERE org_id = '${orgA}'`,
-      `DELETE FROM crove_kernel.number_allocation WHERE org_id = '${orgA}'`,
-      `UPDATE crove_kernel.number_void SET reason = 'changed' WHERE org_id = '${orgA}'`,
-      `DELETE FROM crove_kernel.number_void WHERE org_id = '${orgA}'`,
+      `UPDATE ludy_kernel.number_allocation SET number = number + 1 WHERE org_id = '${orgA}'`,
+      `DELETE FROM ludy_kernel.number_allocation WHERE org_id = '${orgA}'`,
+      `UPDATE ludy_kernel.number_void SET reason = 'changed' WHERE org_id = '${orgA}'`,
+      `DELETE FROM ludy_kernel.number_void WHERE org_id = '${orgA}'`,
     ]) {
       expect(await refusal(admin((c) => c.query(statement))), statement).toMatchObject({ ok: false });
     }
@@ -309,7 +309,7 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     const series = () =>
       admin(
         async (c) =>
-          (await c.query<{ n: string }>(`SELECT coalesce(sum(next_number), 0)::text AS n FROM crove_kernel.number_series WHERE org_id = $1`, [orgA])).rows[0]!.n,
+          (await c.query<{ n: string }>(`SELECT coalesce(sum(next_number), 0)::text AS n FROM ludy_kernel.number_series WHERE org_id = $1`, [orgA])).rows[0]!.n,
       );
     const before = await series();
     // The accountant sees the branch only: the default entity is refused, named or not.
@@ -326,7 +326,7 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     expect(
       await refusal(
         tx({ user: accountant }, orgA, (c) =>
-          c.query(`INSERT INTO crove_finance.journal_voucher (org_id, legal_entity_id, voucher_date, description) VALUES ($1, $2, '2026-10-20', 'x')`, [
+          c.query(`INSERT INTO ludy_finance.journal_voucher (org_id, legal_entity_id, voucher_date, description) VALUES ($1, $2, '2026-10-20', 'x')`, [
             orgA,
             entityA,
           ]),
@@ -337,11 +337,11 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     expect(
       await refusal(
         tx({ user: owner }, orgA, (c) =>
-          c.query(`INSERT INTO crove_finance.journal_voucher (org_id, voucher_date, description) VALUES ($1, '2026-10-20', 'x')`, [orgB]),
+          c.query(`INSERT INTO ludy_finance.journal_voucher (org_id, voucher_date, description) VALUES ($1, '2026-10-20', 'x')`, [orgB]),
         ),
       ),
     ).toMatchObject({ ok: false, code: '42501' });
-    expect(await admin(async (c) => (await c.query('SELECT count(*)::int AS n FROM crove_kernel.number_series WHERE org_id = $1', [orgB])).rows[0])).toEqual({ n: 0 });
+    expect(await admin(async (c) => (await c.query('SELECT count(*)::int AS n FROM ludy_kernel.number_series WHERE org_id = $1', [orgB])).rows[0])).toEqual({ n: 0 });
     // The series the voucher triggers own.
     for (const docType of ['finance.journal_voucher', 'finance.cash_voucher.cash_receipt']) {
       expect(await refusal(tx({ user: owner }, orgA, (c) => allocate(c, null, docType)))).toMatchObject({
@@ -354,7 +354,7 @@ suite('gapless numbering on PostgreSQL (#1401)', () => {
     expect(
       await refusal(
         tx({ user: owner }, orgA, (c) =>
-          c.query(`SELECT * FROM crove_kernel.allocate_number(NULL, 'test.other', '2026-10-15', 'finance.cash_voucher', $1::uuid)`, [randomUUID()]),
+          c.query(`SELECT * FROM ludy_kernel.allocate_number(NULL, 'test.other', '2026-10-15', 'finance.cash_voucher', $1::uuid)`, [randomUUID()]),
         ),
       ),
     ).toMatchObject({ ok: false, code: '42501', message: 'NUMBER_SERIES_RESERVED' });

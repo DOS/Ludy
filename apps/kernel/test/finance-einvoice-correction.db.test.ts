@@ -405,7 +405,7 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
     const o = await org();
     const p = sandbox();
     const hash = async (id: string) => (await rows<{ h: string }>('SELECT ludy_finance.einvoice_content_hash($1, $2) AS h', [o.orgId, id]))[0]?.h;
-    // An ordinary draft with no sale date, no identity and no correction hashes as its base terms alone: the formula of 20261123050000, computed here from the stored rows.
+    // An ordinary draft with no sale date, no identity and no correction hashes as its base terms plus the seller entity's name (#2636), computed here from the stored rows.
     const ordinary = await execute<{ id: string }>(o, 'finance.einvoice_draft.save', form(o));
     const base = (
       await rows<{ h: string }>(
@@ -414,8 +414,11 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
             COALESCE(d.buyer_tax_code, ''), COALESCE(d.buyer_name, ''), COALESCE(d.buyer_address, ''), COALESCE(d.buyer_email, ''),
             d.subtotal::text, d.vat_amount::text, d.total::text,
             COALESCE((SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(l.line_no::text, l.description, COALESCE(l.unit, ''), l.quantity::text, l.unit_price::text, l.amount::text, l.vat_rate, l.vat_amount::text) ORDER BY l.line_no)
-                      FROM ludy_finance.einvoice_draft_line l WHERE l.org_id = d.org_id AND l.draft_id = d.id), '[]'::pg_catalog.jsonb)))::text, 'UTF8')), 'hex') AS h
-           FROM ludy_finance.einvoice_draft d WHERE d.org_id = $1 AND d.id = $2`,
+                      FROM ludy_finance.einvoice_draft_line l WHERE l.org_id = d.org_id AND l.draft_id = d.id), '[]'::pg_catalog.jsonb))
+            || pg_catalog.jsonb_build_array(e.name))::text, 'UTF8')), 'hex') AS h
+           FROM ludy_finance.einvoice_draft d
+           JOIN ludy_kernel.legal_entity e ON e.org_id = d.org_id AND e.id = d.legal_entity_id
+           WHERE d.org_id = $1 AND d.id = $2`,
         [o.orgId, ordinary.id],
       )
     )[0]?.h;
@@ -458,8 +461,11 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
              || CASE WHEN d.sale_date IS NULL THEN '[]'::pg_catalog.jsonb ELSE pg_catalog.jsonb_build_array(d.sale_date::text, COALESCE(d.late_reason, '')) END
              || CASE WHEN d.buyer_identity IS NULL THEN '[]'::pg_catalog.jsonb ELSE pg_catalog.jsonb_build_array(d.buyer_identity_kind, d.buyer_identity) END
              || CASE WHEN d.correction_kind IS NULL THEN '[]'::pg_catalog.jsonb
-                     ELSE pg_catalog.jsonb_build_array(d.correction_kind, d.original_draft_id::text, d.reason_code, COALESCE(d.agreement_file_id::text, '')) END)::text, 'UTF8')), 'hex') AS h
-             FROM ludy_finance.einvoice_draft d WHERE d.org_id = $1 AND d.id = $2`,
+                     ELSE pg_catalog.jsonb_build_array(d.correction_kind, d.original_draft_id::text, d.reason_code, COALESCE(d.agreement_file_id::text, '')) END
+             || pg_catalog.jsonb_build_array(e.name))::text, 'UTF8')), 'hex') AS h
+             FROM ludy_finance.einvoice_draft d
+             JOIN ludy_kernel.legal_entity e ON e.org_id = d.org_id AND e.id = d.legal_entity_id
+             WHERE d.org_id = $1 AND d.id = $2`,
           [o.orgId, corr.id],
         )
       )[0]?.h;

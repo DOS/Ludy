@@ -9,7 +9,14 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { MeetingPlatformError, type MeetingPlatformAdapter } from '@ludy/channel';
 import { captureCallKey } from '@ludy/kernel';
-import { MEETING_PLATFORM_LIST_DAYS, normalizeCaptureCall, type MeetingPlatformProvider } from '@ludy/kernel-contract';
+import {
+  MEETING_PLATFORM_LIST_DAYS,
+  MEETING_PLATFORM_LIST_PAGE_MAX,
+  normalizeCaptureCall,
+  validateMeetingPlatformListedPage,
+  type MeetingPlatformListedSkipCode,
+  type MeetingPlatformProvider,
+} from '@ludy/kernel-contract';
 import { DomainError, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { freshCredential } from './meeting-platform-credential.ts';
 import type { MeetingsImportJob } from './meetings-import.ts';
@@ -48,8 +55,31 @@ interface OpenRow {
   staging_key: string;
 }
 
-export async function runMeetingsImportSweep(deps: MeetingsImportSweepDeps): Promise<{ handedOver: number; expired: number; listed: number; failures: number }> {
-  const done = { handedOver: 0, expired: 0, listed: 0, failures: 0 };
+export interface MeetingsImportSweepResult {
+  handedOver: number;
+  expired: number;
+  listed: number;
+  failures: number;
+  skippedRows: number;
+  skippedCodes: Partial<Record<MeetingPlatformListedSkipCode, number>>;
+}
+
+function listedCandidateOf(orgId: string, item: unknown): unknown {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const { call, ...rest } = item as Record<string, unknown>;
+  let meetingKey: string | null = null;
+  if (call !== undefined && call !== null) {
+    if (typeof call !== 'object' || Array.isArray(call)) return item;
+    const { platform, id } = call as Record<string, unknown>;
+    if (typeof platform !== 'string' || typeof id !== 'string') return item;
+    const normalized = normalizeCaptureCall({ platform, id });
+    meetingKey = normalized ? captureCallKey(orgId, normalized) : null;
+  }
+  return { ...rest, meetingKey };
+}
+
+export async function runMeetingsImportSweep(deps: MeetingsImportSweepDeps): Promise<MeetingsImportSweepResult> {
+  const done: MeetingsImportSweepResult = { handedOver: 0, expired: 0, listed: 0, failures: 0, skippedRows: 0, skippedCodes: {} };
   const now = deps.now ?? (() => new Date());
 
   const open = await sql<OpenRow>`SELECT org_id, id, connection_id, provider, external_id, has_audio, has_video, size_bytes, staging_key FROM ludy_kernel.meeting_platform_import_open(${OPEN_PER_PASS}::int)`.execute(deps.workerDb);
@@ -108,14 +138,21 @@ export async function runMeetingsImportSweep(deps: MeetingsImportSweepDeps): Pro
         const credential = await freshCredential(deps, row.org_id, row.connection_id, adapter);
         const since = new Date(now().getTime() - MEETING_PLATFORM_LIST_DAYS * 86_400_000);
         const listed = await adapter.list(credential, since);
-        const rows = listed.slice(0, 100).map(({ call, ...rest }) => {
-          const normalized = call ? normalizeCaptureCall(call) : null;
-          return {
-            ...rest,
-            meetingKey: normalized ? captureCallKey(row.org_id, normalized) : null,
-          };
-        });
-        await deps.runtime.execute('kernel.meeting_platform.recording_replace', { connectionId: row.connection_id, rows }, ctx);
+        if (!Array.isArray(listed)) throw new MeetingPlatformError('platform_unavailable');
+        const candidates = listed.slice(0, MEETING_PLATFORM_LIST_PAGE_MAX).map((item) => listedCandidateOf(row.org_id, item));
+        const validated = validateMeetingPlatformListedPage(candidates);
+        if (validated.skipped > 0) {
+          done.skippedRows += validated.skipped;
+          for (const [skipCode, count] of Object.entries(validated.skippedCodes) as [MeetingPlatformListedSkipCode, number][]) {
+            done.skippedCodes[skipCode] = (done.skippedCodes[skipCode] ?? 0) + count;
+          }
+          // Code and count only: never log external titles, URLs, or personal data.
+          console.warn(`[meetings-import-sweep] connection ${row.connection_id.slice(0, 8)} skipped listed rows`, {
+            count: validated.skipped,
+            codes: validated.skippedCodes,
+          });
+        }
+        await deps.runtime.execute('kernel.meeting_platform.recording_replace', { connectionId: row.connection_id, rows: validated.rows }, ctx);
         done.listed += 1;
       } catch (error) {
         done.failures += 1;

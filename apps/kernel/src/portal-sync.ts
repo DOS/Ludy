@@ -29,7 +29,19 @@ import {
   type PortalListResult,
   type PortalXmlResult,
 } from '@ludy/kernel-contract';
-import { PORTAL_LIST_TOO_LARGE_MESSAGE, PORTAL_SYNC_CONTENT_TYPE, PortalListTooLarge, checkPortalList, normalizePortalInvoices, vatPeriod, type PortalAnswer, type PortalCallError, type PortalXmlPlan } from '@ludy/mod-finance';
+import {
+  PORTAL_LIST_TOO_LARGE_MESSAGE,
+  PORTAL_SYNC_CONTENT_TYPE,
+  PortalListTooLarge,
+  checkPortalList,
+  normalizePortalInvoices,
+  vatPeriod,
+  type PortalAnswer,
+  type PortalCallError,
+  type PortalListOwner,
+  type PortalSyncCallResult,
+  type PortalXmlPlan,
+} from '@ludy/mod-finance';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { safeFilename, sniffType } from './sniff.ts';
@@ -189,12 +201,19 @@ export function createPortalSync(deps: PortalSyncDeps): PortalSync {
   }
 
   // One call to the portal, recorded before and after it is made (external_call): the outcome class only.
-  async function call<T>(orgId: string, actor: UserActor, begin: Record<string, unknown>, fn: (taxCode: string) => Promise<T>, ref?: (result: T) => string | undefined): Promise<T> {
+  async function call<T>(
+    orgId: string,
+    actor: UserActor,
+    begin: Record<string, unknown>,
+    fn: (taxCode: string, started: PortalSyncCallResult) => Promise<T>,
+    ref?: (result: T) => string | undefined,
+  ): Promise<T> {
     const opts = { actor, orgId };
-    const { key, taxCode } = await runtime.execute<{ key: string; taxCode: string }>('finance.portal_sync.call', begin, opts);
+    const started = await runtime.execute<PortalSyncCallResult>('finance.portal_sync.call', begin, opts);
+    const { key } = started;
     let result: T;
     try {
-      result = await fn(taxCode);
+      result = await fn(started.taxCode, started);
     } catch (error) {
       const kind: PortalCallError = error instanceof TaxPortalError ? error.kind : 'BAD_ANSWER';
       // A portal that did not answer this time leaves the call open to be made again (an XML download is keyed per list
@@ -272,13 +291,13 @@ export function createPortalSync(deps: PortalSyncDeps): PortalSync {
       take(lists, orgId, actor.userId);
       return exclusive(orgId, async () => {
         const opts = { actor, orgId };
-        let orgTaxCode = '';
+        let owner: PortalListOwner = null;
         const answers = await call(
           orgId,
           actor,
           { step: 'list', period: input.period },
-          async (taxCode) => {
-            orgTaxCode = taxCode;
+          async (taxCode, started) => {
+            owner = started.legalEntityId && started.ownTaxCodes ? { entityId: started.legalEntityId, own: started.ownTaxCodes } : taxCode;
             // One deadline for the whole list, never past the session's own expiry.
             return client.purchaseInvoices(token, range.from, range.to, { deadline: Math.min(now() + stepMs, exp), ...(options.signal ? { signal: options.signal } : {}) });
           },
@@ -287,7 +306,7 @@ export function createPortalSync(deps: PortalSyncDeps): PortalSync {
         // Normalized and checked before anything is stored: a list Ludy cannot use is said at once, and nothing is
         // filed. The worker reads the stored answer again with the same rules when it records the list.
         const normalized = normalizeAnswers(answers, range);
-        const checked = checkPortalList(normalized.list, orgTaxCode);
+        const checked = checkPortalList(normalized.list, owner);
         if (!checked.ok) throw new DomainError('PORTAL_LIST_UNUSABLE', 422, checked.error);
         // The evidence: what the portal answered, without a time stamp, so the same answer is the same file.
         const evidence = Buffer.from(JSON.stringify({ source: client.origin, period: input.period, from: range.from, to: range.to, answers }), 'utf8');

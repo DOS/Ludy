@@ -27,7 +27,7 @@ const PERSON_TAX = '012345678901';
 const suite = ADMIN ? describe : describe.skip;
 
 suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
-  const dbName = `crove_test_record_le_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_record_le_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -69,10 +69,10 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
     }
   }
   const asMember = <T>(userId: string, fn: (c: pg.Client) => Promise<T>) =>
-    inContext(appUrl, (c) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]), fn);
+    inContext(appUrl, (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]), fn);
   const linksOf = (partyId: string) =>
     admin((c) =>
-      c.query<{ legal_entity_id: string }>(`SELECT legal_entity_id FROM crove_kernel.record_le WHERE org_id = $1 AND record_type = 'kernel.party' AND record_id = $2`, [orgId, partyId]),
+      c.query<{ legal_entity_id: string }>(`SELECT legal_entity_id FROM ludy_kernel.record_le WHERE org_id = $1 AND record_type = 'kernel.party' AND record_id = $2`, [orgId, partyId]),
     ).then((r) => r.rows.map((row) => row.legal_entity_id));
 
   beforeAll(async () => {
@@ -85,15 +85,15 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
@@ -108,12 +108,12 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
     accountant = await upsertIdentity(db, { issuer: 'record-le', subject: 'accountant', email: 'accountant@record-le.test', name: null });
     orgId = (await createOrg(app, asUser(owner), 'Hai pháp nhân')).orgId;
     await admin(async (c) => {
-      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
-      branch = (await c.query<{ id: string }>(`INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner]))
+      defaultEntity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
+      branch = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, owner]))
         .rows[0]?.id as string;
       // The accountant keeps the branch's books only.
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, accountant]);
-      await c.query(`INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, accountant]);
+      await c.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [
         orgId,
         accountant,
         branch,
@@ -121,10 +121,10 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
       ]);
       // A company and a person the org already knows (no link), and a company linked to the default entity.
       await c.query(
-        `INSERT INTO crove_kernel.party (org_id, id, kind, name, tax_code) VALUES ($1, $2, 'organization', 'Công ty Đã Biết', $3), ($1, $4, 'person', 'Nguyễn Văn A', $5), ($1, $6, 'organization', 'Công ty Mặc Định', NULL)`,
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code) VALUES ($1, $2, 'organization', 'Công ty Đã Biết', $3), ($1, $4, 'person', 'Nguyễn Văn A', $5), ($1, $6, 'organization', 'Công ty Mặc Định', NULL)`,
         [orgId, parties.company, COMPANY_TAX, parties.person, PERSON_TAX, parties.linkedDefault],
       );
-      await c.query(`INSERT INTO crove_kernel.record_le (org_id, record_type, record_id, legal_entity_id) VALUES ($1, 'kernel.party', $2, $3)`, [orgId, parties.linkedDefault, defaultEntity]);
+      await c.query(`INSERT INTO ludy_kernel.record_le (org_id, record_type, record_id, legal_entity_id) VALUES ($1, 'kernel.party', $2, $3)`, [orgId, parties.linkedDefault, defaultEntity]);
     });
   }, 300_000);
 
@@ -138,49 +138,49 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
   });
 
   it('reads only the links of its own entities', async () => {
-    const links = await asMember(accountant, (c) => c.query<{ record_id: string }>('SELECT record_id FROM crove_kernel.record_le'));
+    const links = await asMember(accountant, (c) => c.query<{ record_id: string }>('SELECT record_id FROM ludy_kernel.record_le'));
     expect(links.rows).toEqual([]);
-    const all = await asMember(owner, (c) => c.query<{ record_id: string }>('SELECT record_id FROM crove_kernel.record_le'));
+    const all = await asMember(owner, (c) => c.query<{ record_id: string }>('SELECT record_id FROM ludy_kernel.record_le'));
     expect(all.rows).toEqual([{ record_id: parties.linkedDefault }]);
   });
 
   it('links a party the member creates to its branch, and an owner creates no link', async () => {
     const id = randomUUID();
     const links = await asMember(accountant, async (c) => {
-      await c.query(`INSERT INTO crove_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Nhà cung cấp mới')`, [orgId, id]);
-      return (await c.query<{ legal_entity_id: string }>('SELECT legal_entity_id FROM crove_kernel.record_le WHERE record_id = $1', [id])).rows.map((r) => r.legal_entity_id);
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Nhà cung cấp mới')`, [orgId, id]);
+      return (await c.query<{ legal_entity_id: string }>('SELECT legal_entity_id FROM ludy_kernel.record_le WHERE record_id = $1', [id])).rows.map((r) => r.legal_entity_id);
     });
     expect(links).toEqual([branch]);
     const ownerLinks = await asMember(owner, async (c) => {
-      await c.query(`INSERT INTO crove_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Nhà cung cấp của chủ')`, [orgId, id]);
-      return (await c.query('SELECT 1 FROM crove_kernel.record_le WHERE record_id = $1', [id])).rowCount;
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Nhà cung cấp của chủ')`, [orgId, id]);
+      return (await c.query('SELECT 1 FROM ludy_kernel.record_le WHERE record_id = $1', [id])).rowCount;
     });
     expect(ownerLinks).toBe(0);
   });
 
   it('lets a member limited to a branch write no link, into its own entity or another', async () => {
-    const insert = `INSERT INTO crove_kernel.record_le (org_id, record_type, record_id, legal_entity_id) VALUES ($1, 'kernel.party', $2, $3)`;
+    const insert = `INSERT INTO ludy_kernel.record_le (org_id, record_type, record_id, legal_entity_id) VALUES ($1, 'kernel.party', $2, $3)`;
     await expect(asMember(accountant, (c) => c.query(insert, [orgId, parties.company, branch]))).rejects.toThrow(/row-level security/);
     await expect(asMember(accountant, (c) => c.query(insert, [orgId, parties.company, defaultEntity]))).rejects.toThrow(/row-level security/);
-    expect((await asMember(accountant, (c) => c.query('DELETE FROM crove_kernel.record_le'))).rowCount).toBe(0);
+    expect((await asMember(accountant, (c) => c.query('DELETE FROM ludy_kernel.record_le'))).rowCount).toBe(0);
   });
 
   it("finds a company by its tax code and links it into the member's own scope only", async () => {
     const result = await asMember(accountant, async (c) => {
-      const found = await c.query<{ party_id: string; linked: string[] }>('SELECT party_id, linked FROM crove_kernel.party_link_for_tax_code($1)', [COMPANY_TAX]);
-      const links = await c.query<{ legal_entity_id: string }>('SELECT legal_entity_id FROM crove_kernel.record_le WHERE record_id = $1', [parties.company]);
+      const found = await c.query<{ party_id: string; linked: string[] }>('SELECT party_id, linked FROM ludy_kernel.party_link_for_tax_code($1)', [COMPANY_TAX]);
+      const links = await c.query<{ legal_entity_id: string }>('SELECT legal_entity_id FROM ludy_kernel.record_le WHERE record_id = $1', [parties.company]);
       return { found: found.rows, links: links.rows.map((r) => r.legal_entity_id) };
     });
     expect(result).toEqual({ found: [{ party_id: parties.company, linked: [branch] }], links: [branch] });
     // Rolled back: nothing stays linked.
     expect(await linksOf(parties.company)).toEqual([]);
     // An unknown tax code finds nothing; a caller who sees every party needs no link.
-    expect((await asMember(accountant, (c) => c.query('SELECT * FROM crove_kernel.party_link_for_tax_code($1)', ['0109999999']))).rows).toEqual([]);
-    expect((await asMember(owner, (c) => c.query('SELECT * FROM crove_kernel.party_link_for_tax_code($1)', [COMPANY_TAX]))).rows).toEqual([]);
+    expect((await asMember(accountant, (c) => c.query('SELECT * FROM ludy_kernel.party_link_for_tax_code($1)', ['0109999999']))).rows).toEqual([]);
+    expect((await asMember(owner, (c) => c.query('SELECT * FROM ludy_kernel.party_link_for_tax_code($1)', [COMPANY_TAX]))).rows).toEqual([]);
   });
 
   it("never links a person's party, and the refusal names nothing of it", async () => {
-    const outcome = await asMember(accountant, (c) => c.query('SELECT * FROM crove_kernel.party_link_for_tax_code($1)', [PERSON_TAX])).catch((error: unknown) => error);
+    const outcome = await asMember(accountant, (c) => c.query('SELECT * FROM ludy_kernel.party_link_for_tax_code($1)', [PERSON_TAX])).catch((error: unknown) => error);
     expect(outcome).toMatchObject({ code: '42501', message: 'PARTY_LINK_REQUIRED' });
     expect((outcome as { detail?: string }).detail).toBeUndefined();
     expect(await linksOf(parties.person)).toEqual([]);
@@ -194,8 +194,8 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
   it('refuses the lookup to system and agent contexts', async () => {
     const system = await inContext(
       workerUrl,
-      (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
-      (c) => c.query('SELECT * FROM crove_kernel.party_link_for_tax_code($1)', [COMPANY_TAX]),
+      (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]),
+      (c) => c.query('SELECT * FROM ludy_kernel.party_link_for_tax_code($1)', [COMPANY_TAX]),
     ).catch((error: unknown) => error);
     expect(system).toMatchObject({ code: '42501' });
 
@@ -205,8 +205,8 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
     const actor: AgentActor = { type: 'agent', agentId, runId: started.runId as string };
     const agent = await inContext(
       workerUrl,
-      (c) => c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]),
-      (c) => c.query('SELECT * FROM crove_kernel.party_link_for_tax_code($1)', [COMPANY_TAX]),
+      (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, actor.agentId, actor.runId]),
+      (c) => c.query('SELECT * FROM ludy_kernel.party_link_for_tax_code($1)', [COMPANY_TAX]),
     ).catch((error: unknown) => error);
     expect(agent).toMatchObject({ code: '42501' });
     await expect(app.execute('kernel.party.link_for_tax_code', { taxCode: COMPANY_TAX }, { actor, orgId })).rejects.toMatchObject({ status: 403 });
@@ -218,7 +218,7 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
     expect(await linksOf(parties.company)).toEqual([branch]);
     const audit = await admin((c) =>
       c.query<{ actor_id: string; detail: { partyId: string; linked: string[] } }>(
-        `SELECT actor_id, detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.party.link_for_tax_code' AND outcome = 'ok'`,
+        `SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.party.link_for_tax_code' AND outcome = 'ok'`,
         [orgId],
       ),
     );
@@ -239,17 +239,17 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
     const proposal = (id: string, entity: string | null) =>
       admin((c) =>
         c.query(
-          `INSERT INTO crove_kernel.proposal (org_id, id, kind, command, title, payload, eligible_approvers, authors, source_file_id, extraction_id, legal_entity_id)
+          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, title, payload, eligible_approvers, authors, source_file_id, extraction_id, legal_entity_id)
            VALUES ($1, $2, 'finance.purchase', 'finance.purchase.record', 'Hóa đơn', '{}', ARRAY[$3::uuid], '[]', $4, $5, $6)`,
           [orgId, id, owner, file, extraction, entity],
         ),
       );
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'hd.pdf', 'application/pdf', 10, 'upload')`,
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'hd.pdf', 'application/pdf', 10, 'upload')`,
         [orgId, file, sha, `org/${orgId}/${sha}`],
       );
-      await c.query(`INSERT INTO crove_kernel.extraction (org_id, id, file_id, method, status, checks, legal_entity_id) VALUES ($1, $2, $3, 'pdf_text_ai', 'done', '[]', $4)`, [
+      await c.query(`INSERT INTO ludy_kernel.extraction (org_id, id, file_id, method, status, checks, legal_entity_id) VALUES ($1, $2, $3, 'pdf_text_ai', 'done', '[]', $4)`, [
         orgId,
         extraction,
         file,
@@ -258,7 +258,7 @@ suite('parties scoped by record_le on PostgreSQL (#1280)', () => {
     });
     const id = randomUUID();
     await proposal(id, null);
-    const stamped = await admin((c) => c.query<{ legal_entity_id: string }>('SELECT legal_entity_id FROM crove_kernel.proposal WHERE org_id = $1 AND id = $2', [orgId, id]));
+    const stamped = await admin((c) => c.query<{ legal_entity_id: string }>('SELECT legal_entity_id FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [orgId, id]));
     expect(stamped.rows).toEqual([{ legal_entity_id: branch }]);
     await expect(proposal(randomUUID(), defaultEntity)).rejects.toThrow(/LEGAL_ENTITY_MISMATCH/);
   });

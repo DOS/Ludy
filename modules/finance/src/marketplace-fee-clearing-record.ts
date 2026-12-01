@@ -305,7 +305,7 @@ export function createMarketplaceFeeClearingCommands(options: { maps?: Maps; ret
       refuseRetired();
       // The lock is taken here too: the sums are read under the platform's lock at the request as at the approval (Accounting PO, 2026-11-14).
       const built = await buildClearing(ctx, maps, input.purchaseDocumentId, true);
-      await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account));
+      await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account), { legalEntityId: built.legalEntityId, date: built.date });
       const payload = proposalPayload(built);
       return { kind: JOURNAL_VOUCHER_KIND, command: MARKETPLACE_FEE_CLEARING_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
     },

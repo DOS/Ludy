@@ -1,5 +1,5 @@
 // The request context on a hot standby (#105). Opt-in: needs LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) (superuser on the primary) and
-// CROVE_TEST_STANDBY_URL (superuser on a streaming hot standby of that primary), so CI skips it. The run creates and
+// LUDY_TEST_STANDBY_URL (or CROVE_TEST_STANDBY_URL) (superuser on a streaming hot standby of that primary), so CI skips it. The run creates and
 // drops its own database on the primary and waits for the standby to replay it.
 //
 // Pins what the plan says (§3.3, T10): advisory locks and pg_locks work during recovery, so enter_context, the
@@ -62,7 +62,7 @@ suite('request context on a hot standby (#105)', () => {
     await standby.connect();
     try {
       const { rows } = await standby.query<{ recovery: boolean }>('SELECT pg_is_in_recovery() AS recovery');
-      expect(rows[0]?.recovery, 'CROVE_TEST_STANDBY_URL must point at a hot standby').toBe(true);
+      expect(rows[0]?.recovery, 'LUDY_TEST_STANDBY_URL must point at a hot standby').toBe(true);
       const lsn = (await primary.query<{ lsn: string }>('SELECT pg_current_wal_lsn()::text AS lsn')).rows[0]?.lsn;
       const deadline = Date.now() + 30_000;
       for (;;) {

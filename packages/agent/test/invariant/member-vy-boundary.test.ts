@@ -10,10 +10,13 @@
 // The directory may not exist yet: the scan then has nothing to read, the scanner's own cases below keep it honest, and
 // one case fails once the store command exists in the kernel while the directory is still empty. The file sits under
 // test/invariant/, so the base branch's copy runs against a feature PR (a feature PR cannot edit the rules it must meet).
+// N5 (#5106): packages/agent/package.json intentionally pins `"typecheck": "../../node_modules/.bin/tsc --noEmit -p tsconfig.json"`
+// so typescript-api (6.0.3) never shadows root typescript (7.0.2), avoiding `pnpm --dir ../.. exec` which breaks
+// tools/test/typecheck-coverage.test.ts relative `-p` resolution; any future Windows cmd.exe wrapper adjustment must preserve that test.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, posix, relative } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type tsType from 'typescript-api';
 import { describe, expect, it } from 'vitest';
@@ -2694,9 +2697,11 @@ function analyzeTokenAliases(
         const isJsxAttrProp =
           Boolean(t.inJsxOpenTag) &&
           prevVal !== '<' &&
+          prevVal !== '=' &&
           !isMemberPrev(tokens, i) &&
-          rawNext?.kind === 'punct' &&
-          (rawNext.value === '=' || rawNext.value === '>' || rawNext.value === '/');
+          ((rawNext?.kind === 'punct' &&
+            (rawNext.value === '=' || rawNext.value === '>' || rawNext.value === '/' || rawNext.value === '{')) ||
+            rawNext?.kind === 'ident');
         if (!(isKeySep && nextIsColon) && !isJsxAttrProp) {
           hasBareRequire = true;
         }
@@ -3667,27 +3672,48 @@ function lookupAstLexicalSet(scope: AstLexScope, name: string, pick: (s: AstLexS
 
 function isAstLexicalGlobalHost(expr: tsType.Expression, scope: AstLexScope, depth = 0): boolean {
   if (depth > 32) return false;
-  for (const br of expandAstBranchExprs(expr)) {
-    let cur: tsType.Expression = br;
-    let matched = false;
-    for (let step = 0; step < 16; step += 1) {
+  const work: Array<{ node: tsType.Expression; stepsLeft: number }> = expandAstBranchExprs(expr).map((node) => ({
+    node,
+    stepsLeft: 16,
+  }));
+  for (let w = 0; w < work.length && w < 64; w += 1) {
+    const item = work[w]!;
+    let cur: tsType.Expression = item.node;
+    let stepsLeft = item.stepsLeft;
+    while (stepsLeft >= 0) {
       cur = unwrapAstExpr(cur, true);
-      if (ts.isIdentifier(cur)) {
-        if (AST_REQUIRE_HOSTS.has(cur.text) || lookupAstLexicalSet(scope, cur.text, (s) => s.globalAliases)) {
-          matched = true;
+      if (ts.isConditionalExpression(cur) || ts.isBinaryExpression(cur)) {
+        const subBranches = expandAstBranchExprs(cur);
+        if (subBranches.length > 1 || subBranches[0] !== cur) {
+          for (const sub of subBranches) {
+            if (work.length < 64) work.push({ node: sub, stepsLeft });
+          }
         }
         break;
       }
-      if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
+      if (ts.isIdentifier(cur)) {
+        if (AST_REQUIRE_HOSTS.has(cur.text) || lookupAstLexicalSet(scope, cur.text, (s) => s.globalAliases)) {
+          return true;
+        }
+        break;
+      }
+      if (stepsLeft > 0 && (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur))) {
         const mem = extractAstMemberName(cur, scope);
         if (mem.memberName !== null && AST_GLOBAL_ALIAS_MEMBERS.has(mem.memberName)) {
-          cur = mem.host;
-          continue;
+          const expanded = expandAstBranchExprs(mem.host);
+          stepsLeft -= 1;
+          if (expanded.length === 1) {
+            cur = expanded[0]!;
+            continue;
+          }
+          for (const sub of expanded) {
+            if (work.length < 64) work.push({ node: sub, stepsLeft });
+          }
+          break;
         }
       }
       break;
     }
-    if (matched) return true;
   }
   return false;
 }
@@ -3941,15 +3967,17 @@ function isAstReflectHostChain(expr: tsType.Expression, scope: AstLexScope): boo
 }
 
 interface AstBoundMetaCallInfo {
-  readonly kind: 'call' | 'apply';
+  readonly kind: 'call' | 'apply' | 'bind';
   readonly targetFn: tsType.Expression;
   readonly boundArgs: readonly tsType.Expression[];
+  readonly hasUnknownBoundArgs?: boolean;
 }
 
 interface AstCallUnwrapHooks {
   readonly isReflectApply?: (calleeExpr: tsType.Expression, evalScope: AstLexScope) => boolean;
   readonly isFnCall?: (calleeExpr: tsType.Expression, evalScope: AstLexScope) => boolean;
   readonly isFnApply?: (calleeExpr: tsType.Expression, evalScope: AstLexScope) => boolean;
+  readonly isFnBind?: (calleeExpr: tsType.Expression, evalScope: AstLexScope) => boolean;
   readonly resolveBoundMetaCall?: (calleeExpr: tsType.Expression, evalScope: AstLexScope) => AstBoundMetaCallInfo | null;
 }
 
@@ -4056,6 +4084,7 @@ function unwrapAstCall(
   const isFnCallHost = (expr: tsType.Expression): boolean => Boolean(hooks.isFnCall && hooks.isFnCall(expr, scope));
   const isFnApplyHost = (expr: tsType.Expression): boolean =>
     Boolean(hooks.isFnApply && hooks.isFnApply(expr, scope)) && !isReflectApply(expr);
+  const isFnBindHost = (expr: tsType.Expression): boolean => Boolean(hooks.isFnBind && hooks.isFnBind(expr, scope));
 
   const filterConcreteArrayElements = (arrExpr: tsType.Expression | null | undefined, skipCount = 0): tsType.Expression[] => {
     const nextArr = arrExpr ? unwrapAstExpr(arrExpr, true) : undefined;
@@ -4185,6 +4214,19 @@ function unwrapAstCall(
     if (hooks.resolveBoundMetaCall) {
       const boundMeta = hooks.resolveBoundMetaCall(calleeExpr, scope);
       if (boundMeta) {
+        if (boundMeta.kind === 'bind') {
+          const bPos = extractPosArgs(boundMeta.boundArgs);
+          const bUnknown = Boolean(boundMeta.hasUnknownBoundArgs) || bPos.unknown;
+          posArgs = bUnknown ? [] : [...bPos.list, ...posArgs];
+          hasUnknownPosArgs = bUnknown || hasUnknownPosArgs;
+          args = [...boundMeta.boundArgs, ...args];
+          calleeExpr = boundMeta.targetFn;
+          firstArgExpr = args[0] ?? null;
+          hasExplicitFirstArg = args.length > 0;
+          missingApplyFirstArg = bUnknown && boundMeta.boundArgs.length === 0;
+          isIndirect = true;
+          continue;
+        }
         const bPos = extractPosArgs(boundMeta.boundArgs);
         const combinedPos = bPos.unknown ? bPos.list : [...bPos.list, ...posArgs];
         const combinedUnknown = bPos.unknown || hasUnknownPosArgs;
@@ -4243,6 +4285,69 @@ function unwrapAstCall(
             hasUnknownPosArgs = true;
           }
           calleeExpr = mem.host;
+          isIndirect = true;
+          continue;
+        }
+        if (mem.memberName === 'call' && isFnBindHost(mem.host)) {
+          const targetFn = calleeExpr.arguments[0];
+          if (targetFn && !ts.isSpreadElement(targetFn)) {
+            const thisSpread = Boolean(calleeExpr.arguments[1] && ts.isSpreadElement(calleeExpr.arguments[1]));
+            const boundTail = calleeExpr.arguments.length >= 2 ? calleeExpr.arguments.slice(2) : [];
+            const boundPos = extractPosArgs(boundTail);
+            const bUnknown = thisSpread || boundPos.unknown;
+            posArgs = bUnknown ? [] : [...boundPos.list, ...posArgs];
+            hasUnknownPosArgs = bUnknown || hasUnknownPosArgs;
+            args = [...boundTail, ...args];
+            calleeExpr = targetFn;
+            firstArgExpr = args[0] ?? null;
+            hasExplicitFirstArg = args.length > 0;
+            missingApplyFirstArg = bUnknown && boundTail.length === 0;
+            isIndirect = true;
+            continue;
+          }
+        }
+        if (mem.memberName === 'apply' && !isReflectApply(innerTarget) && isFnBindHost(mem.host)) {
+          const targetFn = calleeExpr.arguments[0];
+          if (targetFn && !ts.isSpreadElement(targetFn)) {
+            const arrArg = calleeExpr.arguments[1];
+            const arrInfo = extractArrayArg0(arrArg);
+            const boundTail = filterConcreteArrayElements(arrArg, 1);
+            const badThis = arrInfo.pos.length > 0 && arrInfo.pos[0] === null;
+            const bUnknown = arrInfo.unknown || badThis;
+            posArgs = bUnknown ? [] : [...arrInfo.pos.slice(1), ...posArgs];
+            hasUnknownPosArgs = bUnknown || hasUnknownPosArgs;
+            args = [...boundTail, ...args];
+            calleeExpr = targetFn;
+            firstArgExpr = args[0] ?? null;
+            hasExplicitFirstArg = args.length > 0;
+            missingApplyFirstArg = arrInfo.missing || badThis;
+            isIndirect = true;
+            continue;
+          }
+        }
+      }
+      if (isReflectApply(innerTarget)) {
+        const fnArg = calleeExpr.arguments[0];
+        const targetFn = calleeExpr.arguments[1];
+        if (
+          fnArg &&
+          targetFn &&
+          !ts.isSpreadElement(fnArg) &&
+          !ts.isSpreadElement(targetFn) &&
+          isFnBindHost(fnArg)
+        ) {
+          const arrArg = calleeExpr.arguments[2];
+          const arrInfo = extractArrayArg0(arrArg);
+          const boundTail = filterConcreteArrayElements(arrArg, 1);
+          const badThis = arrInfo.pos.length > 0 && arrInfo.pos[0] === null;
+          const bUnknown = arrInfo.unknown || badThis;
+          posArgs = bUnknown ? [] : [...arrInfo.pos.slice(1), ...posArgs];
+          hasUnknownPosArgs = bUnknown || hasUnknownPosArgs;
+          args = [...boundTail, ...args];
+          calleeExpr = targetFn;
+          firstArgExpr = args[0] ?? null;
+          hasExplicitFirstArg = args.length > 0;
+          missingApplyFirstArg = arrInfo.missing || badThis;
           isIndirect = true;
           continue;
         }
@@ -4800,29 +4905,71 @@ function collectDestructuringTargetsAndRefs(
   lhsExpr: tsType.ObjectLiteralExpression,
   scope: AstLexScope,
 ): {
-  entries: Array<{ key: string | null; isComputedBracket: boolean; isTopLevel: boolean; targets: string[] }>;
+  entries: Array<{
+    key: string | null;
+    isComputedBracket: boolean;
+    isTopLevel: boolean;
+    targets: string[];
+    keyPath: readonly string[] | null;
+    hostPath: readonly string[] | null;
+  }>;
 } {
-  const entries: Array<{ key: string | null; isComputedBracket: boolean; isTopLevel: boolean; targets: string[] }> = [];
-  const stack: Array<{ obj: tsType.ObjectLiteralExpression; isTopLevel: boolean }> = [{ obj: lhsExpr, isTopLevel: true }];
+  const entries: Array<{
+    key: string | null;
+    isComputedBracket: boolean;
+    isTopLevel: boolean;
+    targets: string[];
+    keyPath: readonly string[] | null;
+    hostPath: readonly string[] | null;
+  }> = [];
+  const stack: Array<{ obj: tsType.ObjectLiteralExpression; isTopLevel: boolean; prefix: readonly string[] | null }> = [
+    { obj: lhsExpr, isTopLevel: true, prefix: [] },
+  ];
   while (stack.length > 0) {
-    const { obj, isTopLevel } = stack.pop()!;
+    const { obj, isTopLevel, prefix } = stack.pop()!;
     for (const prop of obj.properties) {
       if (ts.isShorthandPropertyAssignment(prop)) {
-        entries.push({ key: prop.name.text, isComputedBracket: false, isTopLevel, targets: [prop.name.text] });
+        const nextPath = prefix !== null ? [...prefix, prop.name.text] : null;
+        entries.push({
+          key: prop.name.text,
+          isComputedBracket: false,
+          isTopLevel,
+          targets: [prop.name.text],
+          keyPath: nextPath,
+          hostPath: prefix,
+        });
       } else if (ts.isPropertyAssignment(prop)) {
         const keyInfo = resolveAstPropertyName(prop.name, scope);
+        const nextPath = prefix !== null && keyInfo.name !== null ? [...prefix, keyInfo.name] : null;
         const init = unwrapAstExpr(prop.initializer, false);
         if (ts.isIdentifier(init)) {
-          entries.push({ key: keyInfo.name, isComputedBracket: keyInfo.isComputedBracket, isTopLevel, targets: [init.text] });
+          entries.push({
+            key: keyInfo.name,
+            isComputedBracket: keyInfo.isComputedBracket,
+            isTopLevel,
+            targets: [init.text],
+            keyPath: nextPath,
+            hostPath: prefix,
+          });
         } else if (ts.isObjectLiteralExpression(init)) {
-          stack.push({ obj: init, isTopLevel: false });
+          stack.push({ obj: init, isTopLevel: false, prefix: nextPath });
+          if (keyInfo.isComputedBracket || keyInfo.name === 'WebSocket' || keyInfo.name === 'XMLHttpRequest') {
+            entries.push({
+              key: keyInfo.name,
+              isComputedBracket: keyInfo.isComputedBracket,
+              isTopLevel,
+              targets: [],
+              keyPath: null,
+              hostPath: prefix,
+            });
+          }
         } else if (ts.isArrayLiteralExpression(init)) {
           const arrIds: string[] = [];
           const aStack: tsType.Expression[] = [init];
           while (aStack.length > 0) {
             const ac = unwrapAstExpr(aStack.pop()!, false);
             if (ts.isIdentifier(ac)) arrIds.push(ac.text);
-            else if (ts.isObjectLiteralExpression(ac)) stack.push({ obj: ac, isTopLevel: false });
+            else if (ts.isObjectLiteralExpression(ac)) stack.push({ obj: ac, isTopLevel: false, prefix: null });
             else if (ts.isArrayLiteralExpression(ac)) {
               for (const el of ac.elements) {
                 if (ts.isSpreadElement(el)) aStack.push(el.expression);
@@ -4833,22 +4980,50 @@ function collectDestructuringTargetsAndRefs(
             }
           }
           if (arrIds.length > 0) {
-            entries.push({ key: keyInfo.name, isComputedBracket: keyInfo.isComputedBracket, isTopLevel, targets: arrIds });
+            entries.push({
+              key: keyInfo.name,
+              isComputedBracket: keyInfo.isComputedBracket,
+              isTopLevel,
+              targets: arrIds,
+              keyPath: null,
+              hostPath: prefix,
+            });
           }
         } else if (ts.isBinaryExpression(init) && init.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
           const leftTarget = unwrapAstExpr(init.left, false);
           if (ts.isIdentifier(leftTarget)) {
-            entries.push({ key: keyInfo.name, isComputedBracket: keyInfo.isComputedBracket, isTopLevel, targets: [leftTarget.text] });
+            entries.push({
+              key: keyInfo.name,
+              isComputedBracket: keyInfo.isComputedBracket,
+              isTopLevel,
+              targets: [leftTarget.text],
+              keyPath: nextPath,
+              hostPath: prefix,
+            });
           } else if (ts.isObjectLiteralExpression(leftTarget)) {
-            stack.push({ obj: leftTarget, isTopLevel: false });
+            stack.push({ obj: leftTarget, isTopLevel: false, prefix: nextPath });
           }
         } else {
-          entries.push({ key: keyInfo.name, isComputedBracket: keyInfo.isComputedBracket, isTopLevel, targets: [] });
+          entries.push({
+            key: keyInfo.name,
+            isComputedBracket: keyInfo.isComputedBracket,
+            isTopLevel,
+            targets: [],
+            keyPath: nextPath,
+            hostPath: prefix,
+          });
         }
       } else if (ts.isSpreadAssignment(prop)) {
         const inner = unwrapAstExpr(prop.expression, false);
         if (ts.isIdentifier(inner)) {
-          entries.push({ key: null, isComputedBracket: true, isTopLevel, targets: [inner.text] });
+          entries.push({
+            key: null,
+            isComputedBracket: true,
+            isTopLevel,
+            targets: [inner.text],
+            keyPath: null,
+            hostPath: prefix,
+          });
         }
       }
     }
@@ -5216,31 +5391,48 @@ function extractAstFacts(
     scope: AstLexScope,
     set: ReadonlySet<string>,
   ): boolean => {
-    for (const br of expandAstBranchExprs(expr)) {
-      if (ts.isIdentifier(br)) {
-        if (set.has(astVarKey(scope, br.text))) return true;
-        continue;
-      }
-      if (ts.isPropertyAccessExpression(br) || ts.isElementAccessExpression(br)) {
-        const directKey = resolveAstMemberKeyPath(br, scope).key;
-        if (directKey !== null && set.has(directKey)) return true;
-        let cur: tsType.Expression = br;
-        for (let step = 0; step < 16; step += 1) {
-          if (ts.isIdentifier(cur)) {
-            if (set.has(astVarKey(scope, cur.text))) return true;
-            break;
-          }
-          if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
-            const stepKey = resolveAstMemberKeyPath(cur, scope).key;
-            if (stepKey !== null && set.has(stepKey)) return true;
-            const mem = extractAstMemberName(cur, scope);
-            if (mem.memberName !== null && AST_GLOBAL_ALIAS_MEMBERS.has(mem.memberName)) {
-              cur = unwrapAstExpr(mem.host, true);
-              continue;
+    const work: Array<{ node: tsType.Expression; stepsLeft: number }> = expandAstBranchExprs(expr).map((node) => ({
+      node,
+      stepsLeft: 16,
+    }));
+    for (let w = 0; w < work.length && w < 64; w += 1) {
+      const item = work[w]!;
+      let cur: tsType.Expression = item.node;
+      let stepsLeft = item.stepsLeft;
+      while (stepsLeft >= 0) {
+        cur = unwrapAstExpr(cur, true);
+        if (ts.isConditionalExpression(cur) || ts.isBinaryExpression(cur)) {
+          const subBranches = expandAstBranchExprs(cur);
+          if (subBranches.length > 1 || subBranches[0] !== cur) {
+            for (const sub of subBranches) {
+              if (work.length < 64) work.push({ node: sub, stepsLeft });
             }
           }
           break;
         }
+        if (ts.isIdentifier(cur)) {
+          if (set.has(astVarKey(scope, cur.text))) return true;
+          break;
+        }
+        if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
+          const stepKey = resolveAstMemberKeyPath(cur, scope).key;
+          if (stepKey !== null && set.has(stepKey)) return true;
+          if (stepsLeft > 0) {
+            const mem = extractAstMemberName(cur, scope);
+            if (mem.memberName !== null && AST_GLOBAL_ALIAS_MEMBERS.has(mem.memberName)) {
+              const expanded = expandAstBranchExprs(mem.host);
+              stepsLeft -= 1;
+              if (expanded.length === 1) {
+                cur = expanded[0]!;
+                continue;
+              }
+              for (const sub of expanded) {
+                if (work.length < 64) work.push({ node: sub, stepsLeft });
+              }
+            }
+          }
+        }
+        break;
       }
     }
     return false;
@@ -5424,6 +5616,8 @@ function extractAstFacts(
   const memberBindCandidates: Array<{
     host: tsType.Expression;
     propName: string | null;
+    keyPath?: readonly string[] | null;
+    hostPath?: readonly string[] | null;
     isComputedBracket: boolean;
     targets: string[];
     scope: AstLexScope;
@@ -5751,6 +5945,7 @@ function extractAstFacts(
       isTopLevel: boolean;
       targets: string[];
       keyPath?: readonly string[] | null;
+      hostPath?: readonly string[] | null;
     }>,
     rhsExpr: tsType.Expression,
     evalScope: AstLexScope,
@@ -5773,12 +5968,27 @@ function extractAstFacts(
           for (const t of scopedTargets) seedExecuteAliases.add(t);
         }
       }
-      if ((entry.isTopLevel && scopedTargets.length > 0) || entry.isComputedBracket) {
+      const hasKeyPath = Boolean(entry.keyPath && entry.keyPath.length > 0);
+      const leafProp =
+        entry.isTopLevel
+          ? entry.key
+          : hasKeyPath
+            ? (entry.keyPath![entry.keyPath!.length - 1] ?? entry.key)
+            : entry.key;
+      const derivedHostPath =
+        entry.hostPath !== undefined
+          ? entry.hostPath
+          : entry.keyPath && entry.keyPath.length > 1
+            ? entry.keyPath.slice(0, -1)
+            : null;
+      if (((entry.isTopLevel || hasKeyPath) && scopedTargets.length > 0) || entry.isComputedBracket) {
         memberBindCandidates.push({
           host: rhsExpr,
-          propName: entry.isTopLevel ? entry.key : null,
+          propName: entry.isTopLevel || hasKeyPath ? leafProp : null,
+          keyPath: entry.keyPath ?? null,
+          hostPath: derivedHostPath,
           isComputedBracket: entry.isComputedBracket,
-          targets: entry.isTopLevel ? scopedTargets : [],
+          targets: entry.isTopLevel || hasKeyPath ? scopedTargets : [],
           scope: evalScope,
           rhsExpr,
         });
@@ -6083,6 +6293,8 @@ function extractAstFacts(
           isComputedBracket: e.isComputedBracket,
           isTopLevel: e.isTopLevel,
           targets: e.targets.map((n) => astVarKey(scope, n)),
+          keyPath: e.keyPath,
+          hostPath: e.hostPath,
         }));
       }
     }
@@ -6868,27 +7080,65 @@ function extractAstFacts(
 
   // Project destructured properties and property-chain aliases before alias propagation.
   for (const cand of memberBindCandidates) {
-    if (cand.propName === null || cand.targets.length === 0) continue;
+    if (cand.targets.length === 0) continue;
+    const pathParts =
+      cand.keyPath && cand.keyPath.length > 0
+        ? cand.keyPath
+        : cand.propName !== null
+          ? [cand.propName]
+          : null;
+    if (!pathParts) continue;
     const rawPos = cand.rhsExpr.getStart(sf);
     for (const br of expandAstBranchExprs(cand.host)) {
-      const hostPath = resolveAstMemberKeyPath(br, cand.scope).key;
-      if (hostPath === null) continue;
-      const srcPropKey = `prop:${hostPath}\0${cand.propName}`;
+      let srcPropKey = resolveAstMemberKeyPath(br, cand.scope).key;
+      if (srcPropKey === null) continue;
+      for (let kp = 0; kp < pathParts.length; kp += 1) {
+        srcPropKey = `prop:${srcPropKey}\0${pathParts[kp]!}`;
+      }
       for (const targetKey of cand.targets) {
         addAliasEdge(aliasEdges, srcPropKey, targetKey);
         addPositionalEdge(srcPropKey, targetKey, rawPos, cand.rhsExpr);
       }
     }
   }
-  const knownAliasPropKeys = new Set<string>();
+  const matchesCandidateHostSet = (
+    cand: (typeof memberBindCandidates)[number],
+    hostSet: ReadonlySet<string>,
+  ): boolean => {
+    const prefixSegs =
+      cand.hostPath !== undefined
+        ? cand.hostPath
+        : cand.keyPath && cand.keyPath.length > 1
+          ? cand.keyPath.slice(0, -1)
+          : null;
+    if (!prefixSegs || prefixSegs.length === 0) {
+      return anyAstBranchMatchesSet(cand.host, cand.scope, hostSet);
+    }
+    for (const br of expandAstBranchExprs(cand.host)) {
+      let key = resolveAstMemberKeyPath(br, cand.scope).key;
+      if (key === null) continue;
+      for (let kp = 0; kp < prefixSegs.length; kp += 1) {
+        key = `prop:${key}\0${prefixSegs[kp]!}`;
+      }
+      if (hostSet.has(key)) return true;
+    }
+    return false;
+  };
+  const propKeysByHost = new Map<string, Set<string>>();
   const registerAliasPropKeyWithAncestors = (k: string): void => {
     let cur = k;
     while (cur.startsWith('prop:')) {
-      if (knownAliasPropKeys.has(cur)) break;
-      knownAliasPropKeys.add(cur);
       const sep = cur.lastIndexOf('\0');
       if (sep <= 5) break;
-      cur = cur.slice(5, sep);
+      const ownerKey = cur.slice(5, sep);
+      let hostProps = propKeysByHost.get(ownerKey);
+      if (!hostProps) {
+        hostProps = new Set<string>();
+        propKeysByHost.set(ownerKey, hostProps);
+      }
+      if (hostProps.has(cur)) break;
+      hostProps.add(cur);
+      cur = ownerKey;
     }
   };
   for (const [fk, tsSet] of aliasEdges) {
@@ -6913,20 +7163,19 @@ function extractAstFacts(
   }
   for (let apPass = 0; apPass < 4; apPass += 1) {
     let apAdded = false;
-    for (const propKey of Array.from(knownAliasPropKeys)) {
-      if (!propKey.startsWith('prop:')) continue;
-      const sep = propKey.lastIndexOf('\0');
-      if (sep <= 5) continue;
-      const ownerKey = propKey.slice(5, sep);
-      const member = propKey.slice(sep + 1);
+    for (const [ownerKey, hostProps] of Array.from(propKeysByHost.entries())) {
       const ownerDests = aliasEdges.get(ownerKey);
       if (!ownerDests) continue;
-      for (const dstOwner of ownerDests) {
-        const dstPropKey = `prop:${dstOwner}\0${member}`;
-        if (!aliasEdges.get(propKey)?.has(dstPropKey)) {
-          addAliasEdge(aliasEdges, propKey, dstPropKey);
-          registerAliasPropKeyWithAncestors(dstPropKey);
-          apAdded = true;
+      for (const propKey of Array.from(hostProps)) {
+        const sep = propKey.lastIndexOf('\0');
+        const member = propKey.slice(sep + 1);
+        for (const dstOwner of ownerDests) {
+          const dstPropKey = `prop:${dstOwner}\0${member}`;
+          if (!aliasEdges.get(propKey)?.has(dstPropKey)) {
+            addAliasEdge(aliasEdges, propKey, dstPropKey);
+            registerAliasPropKeyWithAncestors(dstPropKey);
+            apAdded = true;
+          }
         }
       }
     }
@@ -6978,7 +7227,7 @@ function extractAstFacts(
       if (
         cand.propName !== null &&
         AST_GLOBAL_ALIAS_MEMBERS.has(cand.propName) &&
-        anyAstBranchMatchesSet(cand.host, cand.scope, requireHosts)
+        matchesCandidateHostSet(cand, requireHosts)
       ) {
         for (const t of cand.targets) {
           if (!seedRequireHosts.has(t)) {
@@ -7000,7 +7249,7 @@ function extractAstFacts(
   for (let rfPass = 0; rfPass < 4; rfPass += 1) {
     let rfChanged = false;
     for (const cand of memberBindCandidates) {
-      if (cand.propName === 'Reflect' && anyAstBranchMatchesSet(cand.host, cand.scope, requireHosts)) {
+      if (cand.propName === 'Reflect' && matchesCandidateHostSet(cand, requireHosts)) {
         for (const t of cand.targets) {
           if (!seedReflectHosts.has(t)) {
             seedReflectHosts.add(t);
@@ -7051,7 +7300,7 @@ function extractAstFacts(
   for (let raPass = 0; raPass < 4; raPass += 1) {
     let raChanged = false;
     for (const cand of memberBindCandidates) {
-      if (cand.propName === 'apply' && anyAstBranchMatchesSet(cand.host, cand.scope, reflectHostAliases)) {
+      if (cand.propName === 'apply' && matchesCandidateHostSet(cand, reflectHostAliases)) {
         for (const t of cand.targets) {
           if (!seedReflectApply.has(t)) {
             seedReflectApply.add(t);
@@ -7069,7 +7318,7 @@ function extractAstFacts(
   for (let rgPass = 0; rgPass < 4; rgPass += 1) {
     let rgChanged = false;
     for (const cand of memberBindCandidates) {
-      if (cand.propName === 'get' && anyAstBranchMatchesSet(cand.host, cand.scope, reflectHostAliases)) {
+      if (cand.propName === 'get' && matchesCandidateHostSet(cand, reflectHostAliases)) {
         for (const t of cand.targets) {
           if (!seedReflectGet.has(t)) {
             seedReflectGet.add(t);
@@ -7116,7 +7365,7 @@ function extractAstFacts(
   for (let fhPass = 0; fhPass < 4; fhPass += 1) {
     let fhChanged = false;
     for (const cand of memberBindCandidates) {
-      if (cand.propName === 'Function' && anyAstBranchMatchesSet(cand.host, cand.scope, requireHosts)) {
+      if (cand.propName === 'Function' && matchesCandidateHostSet(cand, requireHosts)) {
         for (const t of cand.targets) {
           if (!seedFnHosts.has(t)) {
             seedFnHosts.add(t);
@@ -7139,7 +7388,7 @@ function extractAstFacts(
   for (let fpPass = 0; fpPass < 4; fpPass += 1) {
     let fpChanged = false;
     for (const cand of memberBindCandidates) {
-      if (cand.propName === 'prototype' && anyAstBranchMatchesSet(cand.host, cand.scope, fnHostAliases)) {
+      if (cand.propName === 'prototype' && matchesCandidateHostSet(cand, fnHostAliases)) {
         for (const t of cand.targets) {
           if (!seedFnProtoHosts.has(t)) {
             seedFnProtoHosts.add(t);
@@ -7156,13 +7405,20 @@ function extractAstFacts(
   const knownFnVars = propagateAliases(seedKnownFnVars, aliasEdges);
   const seedFnCall = new Set<string>();
   const seedFnApply = new Set<string>();
+  const seedFnBind = new Set<string>();
   for (const fh of [...fnHostAliases, ...fnProtoAliases, ...knownFnVars]) {
     seedFnCall.add(`prop:${fh}\0call`);
     seedFnApply.add(`prop:${fh}\0apply`);
+    seedFnBind.add(`prop:${fh}\0bind`);
   }
   let fnCallAliases: Set<string> = propagateAliases(seedFnCall, aliasEdges);
   let fnApplyAliases: Set<string> = propagateAliases(seedFnApply, aliasEdges);
-  if (fnCallAliases.size > seedFnCall.size || fnApplyAliases.size > seedFnApply.size) {
+  let fnBindAliases: Set<string> = propagateAliases(seedFnBind, aliasEdges);
+  if (
+    fnCallAliases.size > seedFnCall.size ||
+    fnApplyAliases.size > seedFnApply.size ||
+    fnBindAliases.size > seedFnBind.size
+  ) {
     hasStage2CallAlias = true;
   }
   const isFnPrototypeBearingExpr = (expr: tsType.Expression, scope: AstLexScope): boolean => {
@@ -7171,7 +7427,14 @@ function extractAstFacts(
       if (isAliasReflectHost(br, scope)) continue;
       if (ts.isIdentifier(br)) {
         const vk = astVarKey(scope, br.text);
-        if (knownFnVars.has(vk) || fnHostAliases.has(vk) || fnProtoAliases.has(vk) || fnCallAliases.has(vk) || fnApplyAliases.has(vk)) {
+        if (
+          knownFnVars.has(vk) ||
+          fnHostAliases.has(vk) ||
+          fnProtoAliases.has(vk) ||
+          fnCallAliases.has(vk) ||
+          fnApplyAliases.has(vk) ||
+          fnBindAliases.has(vk)
+        ) {
           return true;
         }
       } else if (ts.isPropertyAccessExpression(br) || ts.isElementAccessExpression(br)) {
@@ -7182,7 +7445,8 @@ function extractAstFacts(
             fnHostAliases.has(memKey) ||
             fnProtoAliases.has(memKey) ||
             fnCallAliases.has(memKey) ||
-            fnApplyAliases.has(memKey))
+            fnApplyAliases.has(memKey) ||
+            fnBindAliases.has(memKey))
         ) {
           return true;
         }
@@ -7193,8 +7457,12 @@ function extractAstFacts(
   for (let fmPass = 0; fmPass < 4; fmPass += 1) {
     let fmChanged = false;
     for (const cand of memberBindCandidates) {
-      if ((cand.propName === 'call' || cand.propName === 'apply') && isFnPrototypeBearingExpr(cand.host, cand.scope)) {
-        const dest = cand.propName === 'call' ? seedFnCall : seedFnApply;
+      if (
+        (cand.propName === 'call' || cand.propName === 'apply' || cand.propName === 'bind') &&
+        (!cand.hostPath || cand.hostPath.length === 0) &&
+        isFnPrototypeBearingExpr(cand.host, cand.scope)
+      ) {
+        const dest = cand.propName === 'call' ? seedFnCall : cand.propName === 'apply' ? seedFnApply : seedFnBind;
         for (const t of cand.targets) {
           if (!dest.has(t)) {
             dest.add(t);
@@ -7207,8 +7475,12 @@ function extractAstFacts(
       const tgt = rgEntry.tgt ? unwrapAstExpr(rgEntry.tgt, false) : null;
       const key = rgEntry.key ? unwrapAstExpr(rgEntry.key, false) : null;
       const resolvedKey = key ? resolveAstConstString(key, rgEntry.scope, 'full_const') : null;
-      if ((resolvedKey === 'call' || resolvedKey === 'apply') && tgt && isFnPrototypeBearingExpr(tgt, rgEntry.scope)) {
-        const dest = resolvedKey === 'call' ? seedFnCall : seedFnApply;
+      if (
+        (resolvedKey === 'call' || resolvedKey === 'apply' || resolvedKey === 'bind') &&
+        tgt &&
+        isFnPrototypeBearingExpr(tgt, rgEntry.scope)
+      ) {
+        const dest = resolvedKey === 'call' ? seedFnCall : resolvedKey === 'apply' ? seedFnApply : seedFnBind;
         for (const t of rgEntry.boundTargets) {
           if (!dest.has(t)) {
             dest.add(t);
@@ -7221,7 +7493,12 @@ function extractAstFacts(
     hasStage2CallAlias = true;
     fnCallAliases = propagateAliases(seedFnCall, aliasEdges);
     fnApplyAliases = propagateAliases(seedFnApply, aliasEdges);
-    if (fnCallAliases.size > seedFnCall.size || fnApplyAliases.size > seedFnApply.size) {
+    fnBindAliases = propagateAliases(seedFnBind, aliasEdges);
+    if (
+      fnCallAliases.size > seedFnCall.size ||
+      fnApplyAliases.size > seedFnApply.size ||
+      fnBindAliases.size > seedFnBind.size
+    ) {
       hasStage2CallAlias = true;
     }
   }
@@ -7251,8 +7528,49 @@ function extractAstFacts(
     }
     return false;
   };
+  const isAliasFnBindCallee = (calleeExpr: tsType.Expression, scope: AstLexScope): boolean => {
+    for (const br of expandAstBranchExprs(calleeExpr)) {
+      if (ts.isIdentifier(br)) {
+        if (fnBindAliases.has(astVarKey(scope, br.text))) return true;
+      } else if (ts.isPropertyAccessExpression(br) || ts.isElementAccessExpression(br)) {
+        const mem = extractAstMemberName(br, scope);
+        if (mem.memberName === 'bind' && isFnPrototypeBearingExpr(mem.host, scope)) return true;
+        const memKey = resolveAstMemberKeyPath(br, scope).key;
+        if (memKey !== null && fnBindAliases.has(memKey)) return true;
+      }
+    }
+    return false;
+  };
+  const seedBindCall = new Set<string>();
+  const seedBindApply = new Set<string>();
+  for (const fb of fnBindAliases) {
+    seedBindCall.add(`prop:${fb}\0call`);
+    seedBindApply.add(`prop:${fb}\0apply`);
+  }
+  for (const cand of memberBindCandidates) {
+    if ((cand.propName === 'call' || cand.propName === 'apply') && isAliasFnBindCallee(cand.host, cand.scope)) {
+      const dest = cand.propName === 'call' ? seedBindCall : seedBindApply;
+      for (const t of cand.targets) dest.add(t);
+    }
+  }
+  const bindCallAliases = propagateAliases(seedBindCall, aliasEdges);
+  const bindApplyAliases = propagateAliases(seedBindApply, aliasEdges);
+  const matchesBindMethodSet = (
+    expr: tsType.Expression,
+    scope: AstLexScope,
+    set: ReadonlySet<string>,
+  ): boolean => {
+    for (const br of expandAstBranchExprs(expr)) {
+      if (ts.isIdentifier(br) && set.has(astVarKey(scope, br.text))) return true;
+      if (ts.isPropertyAccessExpression(br) || ts.isElementAccessExpression(br)) {
+        const mk = resolveAstMemberKeyPath(br, scope).key;
+        if (mk !== null && set.has(mk)) return true;
+      }
+    }
+    return false;
+  };
   const boundMetaCallByVarKey = new Map<string, AstBoundMetaCallInfo>();
-  if (fnBindRecords.length > 0) {
+  if (fnBindRecords.length > 0 || fnBindAliases.size > 0) {
     for (const rec of fnBindRecords) {
       let kind: 'call' | 'apply' | null = null;
       if (isAliasFnCallCallee(rec.bindHost, rec.scope)) kind = 'call';
@@ -7262,6 +7580,98 @@ function extractAstFacts(
       if (kind !== null) {
         const info: AstBoundMetaCallInfo = { kind, targetFn: rec.thisArg, boundArgs: rec.boundArgs };
         for (const tk of rec.targets) boundMetaCallByVarKey.set(tk, info);
+      }
+    }
+    if (fnBindAliases.size > 0) {
+      const getCallPosArgs = (rawArgs: readonly tsType.Expression[]): { list: Array<tsType.Expression | null>; spreadAt: number } => {
+        const list: Array<tsType.Expression | null> = [];
+        let spreadAt = -1;
+        for (let ai = 0; ai < rawArgs.length; ai += 1) {
+          const el = rawArgs[ai]!;
+          if (ts.isSpreadElement(el)) {
+            spreadAt = ai;
+            break;
+          }
+          list.push(el);
+        }
+        return { list, spreadAt };
+      };
+      const buildBindInfoFromCall = (
+        rawArgs: readonly tsType.Expression[],
+        targetIdx: number,
+      ): AstBoundMetaCallInfo | null => {
+        const { list, spreadAt } = getCallPosArgs(rawArgs);
+        const targetFn = list[targetIdx];
+        if (!targetFn) return null;
+        const thisIdx = targetIdx + 1;
+        const thisSpread = spreadAt >= 0 && spreadAt <= thisIdx;
+        const boundTail = !thisSpread && rawArgs.length > thisIdx + 1 ? rawArgs.slice(thisIdx + 1) : [];
+        return { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: thisSpread };
+      };
+      const buildBindInfoFromApply = (
+        rawArgs: readonly tsType.Expression[],
+        targetIdx: number,
+      ): AstBoundMetaCallInfo | null => {
+        const { list } = getCallPosArgs(rawArgs);
+        const targetFn = list[targetIdx];
+        if (!targetFn) return null;
+        const arrArgIdx = targetIdx + 1;
+        const arrRaw = arrArgIdx < list.length ? list[arrArgIdx] : undefined;
+        const arrExpr = arrRaw ? unwrapAstExpr(arrRaw, true) : null;
+        const boundTail =
+          arrExpr && ts.isArrayLiteralExpression(arrExpr)
+            ? arrExpr.elements.slice(1).filter((el): el is tsType.Expression => el.kind !== ts.SyntaxKind.OmittedExpression)
+            : [];
+        const badArr =
+          !arrExpr || !ts.isArrayLiteralExpression(arrExpr) || arrExpr.elements[0]?.kind === ts.SyntaxKind.SpreadElement;
+        return { kind: 'bind', targetFn, boundArgs: boundTail, hasUnknownBoundArgs: badArr };
+      };
+      for (const site of callSites) {
+        const extraTargets = callExprTargets.get(site.call);
+        const allTargets =
+          extraTargets && extraTargets.length > 0
+            ? [...new Set([...site.boundTargets, ...extraTargets])]
+            : site.boundTargets;
+        if (allTargets.length === 0) continue;
+        // Inspect the original call expression/arguments before pre-unwrap stripped .call/.apply/Reflect.apply.
+        const ce = unwrapAstExpr(site.call.expression, true);
+        const rawArgs = site.call.arguments;
+        let bindInfo: AstBoundMetaCallInfo | null = null;
+        if (ts.isPropertyAccessExpression(ce) || ts.isElementAccessExpression(ce)) {
+          const cMem = extractAstMemberName(ce, site.scope);
+          if (cMem.memberName === 'call' && isAliasFnBindCallee(cMem.host, site.scope)) {
+            bindInfo = buildBindInfoFromCall(rawArgs, 0);
+          } else if (
+            cMem.memberName === 'apply' &&
+            !isAliasReflectApplyCallee(ce, site.scope) &&
+            isAliasFnBindCallee(cMem.host, site.scope)
+          ) {
+            bindInfo = buildBindInfoFromApply(rawArgs, 0);
+          } else if (cMem.memberName === 'call' && matchesBindMethodSet(cMem.host, site.scope, bindCallAliases)) {
+            bindInfo = buildBindInfoFromCall(rawArgs, 1);
+          } else if (cMem.memberName === 'call' && matchesBindMethodSet(cMem.host, site.scope, bindApplyAliases)) {
+            bindInfo = buildBindInfoFromApply(rawArgs, 1);
+          }
+        }
+        if (bindInfo === null) {
+          if (
+            isAliasReflectApplyCallee(ce, site.scope) &&
+            rawArgs[0] &&
+            !ts.isSpreadElement(rawArgs[0]) &&
+            isAliasFnBindCallee(rawArgs[0], site.scope)
+          ) {
+            bindInfo = buildBindInfoFromApply(rawArgs, 1);
+          } else if (matchesBindMethodSet(ce, site.scope, bindCallAliases)) {
+            bindInfo = buildBindInfoFromCall(rawArgs, 0);
+          } else if (matchesBindMethodSet(ce, site.scope, bindApplyAliases)) {
+            bindInfo = buildBindInfoFromApply(rawArgs, 0);
+          }
+        }
+        if (bindInfo !== null) {
+          for (const tk of allTargets) {
+            if (!boundMetaCallByVarKey.has(tk)) boundMetaCallByVarKey.set(tk, bindInfo);
+          }
+        }
       }
     }
     const boundMetaQueue = [...boundMetaCallByVarKey.keys()];
@@ -7292,6 +7702,7 @@ function extractAstFacts(
     isReflectApply: isAliasReflectApplyCallee,
     isFnCall: isAliasFnCallCallee,
     isFnApply: isAliasFnApplyCallee,
+    isFnBind: isAliasFnBindCallee,
     resolveBoundMetaCall,
   };
   const anyBranchMatchesModuleSpec = (
@@ -7432,11 +7843,11 @@ function extractAstFacts(
     }
   }
   for (const cand of memberBindCandidates) {
-    if (anyAstBranchMatchesSet(cand.host, cand.scope, nodeModuleNamespaces) && cand.propName === 'createRequire') {
+    if (matchesCandidateHostSet(cand, nodeModuleNamespaces) && cand.propName === 'createRequire') {
       hasBareRequire = true;
       for (const t of cand.targets) seedCreateRequire.add(t);
     }
-    if (anyAstBranchMatchesSet(cand.host, cand.scope, requireHosts)) {
+    if (matchesCandidateHostSet(cand, requireHosts)) {
       if (cand.propName === 'require') {
         hasBareRequire = true;
         for (const t of cand.targets) seedRequire.add(t);
@@ -7542,7 +7953,7 @@ function extractAstFacts(
   nodeModuleNamespaces = propagateAliases(seedNodeModuleNs, aliasEdges);
   const meterNamespaces = propagateAliases(seedMeterNs, aliasEdges);
   for (const cand of memberBindCandidates) {
-    if (anyAstBranchMatchesSet(cand.host, cand.scope, meterNamespaces) && cand.propName === 'metered') {
+    if (matchesCandidateHostSet(cand, meterNamespaces) && cand.propName === 'metered') {
       for (const t of cand.targets) seedMeterAliases.add(t);
     }
   }
@@ -7626,7 +8037,7 @@ function extractAstFacts(
       protoChanged = false;
       protoPass += 1;
       for (const cand of memberBindCandidates) {
-        if (!anyAstBranchMatchesSet(cand.host, cand.scope, protoAliasHosts)) continue;
+        if (!matchesCandidateHostSet(cand, protoAliasHosts)) continue;
         if (
           cand.propName === 'Object' ||
           cand.propName === 'Reflect' ||
@@ -7949,15 +8360,21 @@ function extractAstFacts(
   for (const posArr of fetchDirtyKillArrays) {
     if (posArr.length > 1) posArr.sort((a, b) => a - b);
   }
-  const knownPosPropKeys = new Set<string>();
+  const posPropKeysByHost = new Map<string, Set<string>>();
   const registerPosPropKeyWithAncestors = (k: string): void => {
     let cur = k;
     while (cur.startsWith('prop:')) {
-      if (knownPosPropKeys.has(cur)) break;
-      knownPosPropKeys.add(cur);
       const sep = cur.lastIndexOf('\0');
       if (sep <= 5) break;
-      cur = cur.slice(5, sep);
+      const ownerKey = cur.slice(5, sep);
+      let hostProps = posPropKeysByHost.get(ownerKey);
+      if (!hostProps) {
+        hostProps = new Set<string>();
+        posPropKeysByHost.set(ownerKey, hostProps);
+      }
+      if (hostProps.has(cur)) break;
+      hostProps.add(cur);
+      cur = ownerKey;
     }
   };
   for (const fg of fetchGlobalVars) registerPosPropKeyWithAncestors(fg);
@@ -7968,22 +8385,21 @@ function extractAstFacts(
   }
   for (let ppPass = 0; ppPass < 4; ppPass += 1) {
     let ppAdded = false;
-    for (const propKey of Array.from(knownPosPropKeys)) {
-      if (!propKey.startsWith('prop:')) continue;
-      const sep = propKey.lastIndexOf('\0');
-      if (sep <= 5) continue;
-      const ownerKey = propKey.slice(5, sep);
-      const member = propKey.slice(sep + 1);
+    for (const [ownerKey, hostProps] of Array.from(posPropKeysByHost.entries())) {
       const ownerEdges = positionalEdgesBySource.get(ownerKey);
       if (!ownerEdges) continue;
-      const existingOut = positionalEdgesBySource.get(propKey);
-      for (const edge of ownerEdges) {
-        const dstPropKey = `prop:${edge.to}\0${member}`;
-        if (dstPropKey === propKey) continue;
-        if (!existingOut?.some((e) => e.to === dstPropKey && e.rawPos === edge.rawPos)) {
-          addPositionalEdge(propKey, dstPropKey, edge.rawPos, edge.rhsNode);
-          registerPosPropKeyWithAncestors(dstPropKey);
-          ppAdded = true;
+      for (const propKey of Array.from(hostProps)) {
+        const sep = propKey.lastIndexOf('\0');
+        const member = propKey.slice(sep + 1);
+        const existingOut = positionalEdgesBySource.get(propKey);
+        for (const edge of ownerEdges) {
+          const dstPropKey = `prop:${edge.to}\0${member}`;
+          if (dstPropKey === propKey) continue;
+          if (!existingOut?.some((e) => e.to === dstPropKey && e.rawPos === edge.rawPos)) {
+            addPositionalEdge(propKey, dstPropKey, edge.rawPos, edge.rhsNode);
+            registerPosPropKeyWithAncestors(dstPropKey);
+            ppAdded = true;
+          }
         }
       }
     }
@@ -8016,7 +8432,7 @@ function extractAstFacts(
 
   // Check computed property access / Reflect.get / computed destructure on agent bindings
   for (const cand of memberBindCandidates) {
-    if (anyAstBranchMatchesSet(cand.host, cand.scope, agentBindings)) {
+    if (matchesCandidateHostSet(cand, agentBindings)) {
       if (cand.isComputedBracket && (cand.propName === null || /^\d+$/.test(cand.propName))) {
         hasNonDirectAgentComputedAccess = true;
       }
@@ -8284,7 +8700,7 @@ function extractAstFacts(
 }
 
 // What a member-Vy feature module must never import: the command runtime and the kernel, the database, and the vendors behind the ports.
-const BANNED_IMPORT = /^(?:node:(?:https?|http2|net|tls|dgram)$|https?$|undici$|axios$|@ludy\/(?:kernel|kernel-runtime|kernel-contract|db|mod-[a-z-]+)(?:\/|$)|kysely$|pg$|ai$|@ai-sdk\/|openai$|@anthropic-ai\/|mem0|@mem0\/|zep|@getzep\/|langchain|@langchain\/)/;
+const BANNED_IMPORT = /^(?:node:(?:https?|http2|net|tls|dgram)$|https?$|undici(?:\/|$)|axios(?:\/|$)|@ludy\/(?:kernel|kernel-runtime|kernel-contract|db|mod-[a-z-]+)(?:\/|$)|kysely(?:\/|$)|pg(?:\/|$)|ai(?:\/|$)|@ai-sdk\/|openai(?:\/|$)|@anthropic-ai\/|mem0|@mem0\/|zep|@getzep\/|langchain|@langchain\/)/;
 
 function collectMemberVyTokenPass(
   text: string,
@@ -9660,25 +10076,66 @@ function findDeclInitEnd(
     } else if (cur.kind === 'template_tail' && td > 0) {
       td -= 1;
     } else if (cur.kind === 'punct') {
-      if (
-        cur.value === '<' &&
-        pd === 0 &&
-        bd === 0 &&
-        cd === 0 &&
-        td === 0 &&
-        (inFnOrClassHeader ||
-          (inTypeAfterAsOrSatisfies && !(prevTok?.kind === 'punct' && prevTok.value === '>')))
-      ) {
-        const angleClose = findBalancedGenericAngleClose(tokens, q, delims, templateTail, inFnOrClassHeader);
-        if (angleClose > q) {
-          prev2Tok = undefined;
-          prev2WasMemberIdent = false;
-          prevBangWasPrefix = false;
-          prevTokIsMemberIdent = false;
-          prevTok = tokens[angleClose]!;
-          lastLine = prevTok.line;
-          q = angleClose + 1;
-          continue;
+      if (cur.value === '<' && pd === 0 && bd === 0 && cd === 0 && td === 0) {
+        if (
+          inFnOrClassHeader ||
+          (inTypeAfterAsOrSatisfies && !(prevTok?.kind === 'punct' && prevTok.value === '>'))
+        ) {
+          const angleClose = findBalancedGenericAngleClose(tokens, q, delims, templateTail, inFnOrClassHeader);
+          if (angleClose > q) {
+            prev2Tok = undefined;
+            prev2WasMemberIdent = false;
+            prevBangWasPrefix = false;
+            prevTokIsMemberIdent = false;
+            prevTok = tokens[angleClose]!;
+            lastLine = prevTok.line;
+            q = angleClose + 1;
+            continue;
+          }
+        } else if (
+          !prevTok ||
+          !isDeclExprEndToken(prevTok, prevTokIsMemberIdent) ||
+          (prevTok.kind === 'ident' && prevTok.value === 'async' && !prevTokIsMemberIdent)
+        ) {
+          const arrowAngleClose = findBalancedGenericAngleClose(tokens, q, delims, templateTail, true);
+          if (arrowAngleClose > q && tokens[arrowAngleClose + 1]?.kind === 'punct' && tokens[arrowAngleClose + 1]?.value === '(') {
+            let closeParen = delims ? (delims.paren[arrowAngleClose + 1] ?? -1) : -1;
+            if (!delims) {
+              let pDepth = 1;
+              let scan = arrowAngleClose + 2;
+              const scanLim = Math.min(tokens.length, scan + 64);
+              while (scan < scanLim && pDepth > 0) {
+                const st = tokens[scan]!;
+                if (st.kind === 'punct') {
+                  if (st.value === '(') pDepth += 1;
+                  else if (st.value === ')') pDepth -= 1;
+                }
+                if (pDepth === 0) {
+                  closeParen = scan;
+                  break;
+                }
+                scan += 1;
+              }
+            }
+            if (closeParen > arrowAngleClose + 1) {
+              const nextIdx =
+                tokens[closeParen + 1]?.kind === 'punct' && tokens[closeParen + 1]?.value === ':' && delims
+                  ? skipOptionalTypeForward(tokens, closeParen + 1, delims)
+                  : closeParen + 1;
+              const isGenericArrow =
+                (tokens[nextIdx]?.kind === 'punct' && tokens[nextIdx]?.value === '=>') || !delims;
+              if (isGenericArrow) {
+                prev2Tok = undefined;
+                prev2WasMemberIdent = false;
+                prevBangWasPrefix = false;
+                prevTokIsMemberIdent = false;
+                prevTok = tokens[arrowAngleClose]!;
+                lastLine = prevTok.line;
+                q = arrowAngleClose + 1;
+                continue;
+              }
+            }
+          }
         }
       }
       if (cur.value === '(') {
@@ -10432,7 +10889,7 @@ function collectMeterAliasInfo(
     if (t.kind === 'punct' && t.value === '=') {
       const lhsIdent = findAssignmentLhsIdent(tokens, i);
       if (!lhsIdent) continue;
-      const rhsEndRes = findDeclInitEnd(tokens, i + 1);
+      const rhsEndRes = findDeclInitEnd(tokens, i + 1, delims, templateTail);
       if (rhsEndRes.endIdx <= i + 1) continue;
       let rhsStart = i + 1;
       while (rhsStart < rhsEndRes.endIdx && tokens[rhsStart]?.kind === 'ident' && tokens[rhsStart]?.value === 'await') {
@@ -11213,6 +11670,122 @@ function buildPrecomputedNotesScan(text: string, prePrimary?: ScanSourceResult):
   };
 }
 
+const NON_TAG_TEMPLATE_PREV_IDENTS = new Set([
+  'return',
+  'throw',
+  'yield',
+  'await',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'case',
+  'else',
+  'do',
+  'export',
+  'default',
+  'in',
+  'instanceof',
+  'of',
+  'as',
+  'satisfies',
+  'extends',
+]);
+
+function hasUnhandledMeteredInScan(
+  text: string,
+  primary: ScanSourceResult,
+  resolvedParenStarts: ReadonlySet<number>,
+  handledUnresolvedParenStarts: ReadonlySet<number>,
+): boolean {
+  const hasRawWord = /\bmetered\b/.test(text);
+  if (!hasRawWord && (primary.tokenFlags & SCAN_FLAG_METERED_MATCH) === 0) return false;
+  if ((primary.tokenFlags & SCAN_FLAG_INVALID) !== 0 || /<[A-Za-z>]/.test(text)) return true;
+
+  const tokens = primary.tokens;
+  const taggedStack: boolean[] = [];
+  let activeTagCount = 0;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok.kind === 'template_head') {
+      const prev = i > 0 ? tokens[i - 1] : undefined;
+      const isTag = Boolean(
+        prev &&
+          ((prev.kind === 'ident' && !NON_TAG_TEMPLATE_PREV_IDENTS.has(prev.value)) ||
+            (prev.kind === 'punct' && (prev.value === ')' || prev.value === ']')) ||
+            prev.kind === 'template' ||
+            prev.kind === 'template_tail' ||
+            prev.kind === 'number' ||
+            prev.kind === 'string' ||
+            prev.kind === 'regex'),
+      );
+      taggedStack.push(isTag);
+      if (isTag) activeTagCount += 1;
+      continue;
+    }
+    if (tok.kind === 'template_tail') {
+      if (taggedStack.length > 0 && taggedStack.pop()) {
+        activeTagCount -= 1;
+      }
+      continue;
+    }
+    if (tok.kind === 'regex') {
+      if (/\bmetered\b|\\u006[dD]|\\u\{6[dD]\}/.test(text.slice(tok.start, tok.end))) return true;
+      continue;
+    }
+    if ((tok.kind === 'string' || tok.kind === 'template') && tok.value === 'metered') {
+      const prev = i > 0 ? tokens[i - 1] : undefined;
+      const next = tokens[i + 1];
+      if (prev?.kind === 'punct' && prev.value === '[') {
+        if (next?.kind === 'punct' && next.value === ']') {
+          let callIdx = i + 2;
+          while (callIdx < tokens.length && tokens[callIdx]?.kind === 'punct' && tokens[callIdx]?.value === ')') {
+            callIdx += 1;
+          }
+          const callTok = tokens[callIdx];
+          if (
+            callTok?.kind === 'punct' &&
+            callTok.value === '(' &&
+            (resolvedParenStarts.has(callTok.start) || handledUnresolvedParenStarts.has(callTok.start))
+          ) {
+            continue;
+          }
+        }
+        return true;
+      }
+      if (next?.kind === 'ident' && next.value === 'as' && prev?.kind === 'punct' && (prev.value === '{' || prev.value === ',')) {
+        return true;
+      }
+      continue;
+    }
+    if (tok.kind === 'ident' && tok.value === 'metered') {
+      const prev = i > 0 ? tokens[i - 1] : undefined;
+      const next = tokens[i + 1];
+      const inUntaggedTemplateHole =
+        (prev?.kind === 'template_head' || prev?.kind === 'template_middle') &&
+        (next?.kind === 'template_tail' || next?.kind === 'template_middle') &&
+        activeTagCount === 0 &&
+        taggedStack.length > 0;
+      if (inUntaggedTemplateHole) continue;
+      let k = i + 1;
+      while (k < tokens.length && tokens[k]?.kind === 'punct' && tokens[k]?.value === ')') {
+        k += 1;
+      }
+      const callTok = tokens[k];
+      if (
+        callTok?.kind === 'punct' &&
+        callTok.value === '(' &&
+        (resolvedParenStarts.has(callTok.start) || handledUnresolvedParenStarts.has(callTok.start))
+      ) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectMeteredNotes(
   text: string,
   options?: { includeUnresolved?: boolean },
@@ -11287,8 +11860,7 @@ function collectMeteredNotes(
   if (
     astData.hadRangeError &&
     resolvedOpts.includeUnresolved &&
-    /\bmetered\b/.test(text) &&
-    /<[A-Za-z>]/.test(text)
+    hasUnhandledMeteredInScan(text, primary, resolvedParenStarts, handledUnresolvedParenStarts)
   ) {
     found.add('unresolved metered key (excessive nesting)');
   }
@@ -12654,7 +13226,16 @@ function isWorkspaceAdapterLeakRelevant(
   const resolvesUnderPackages = (frag: string): boolean => {
     if (!relBaseDir || !frag) return false;
     const ch0 = frag.charCodeAt(0);
-    if (ch0 !== 46 && ch0 !== 37 && ch0 !== 92 && ch0 > 32 && !/^file:/i.test(frag)) return false;
+    if (
+      ch0 !== 46 &&
+      ch0 !== 37 &&
+      ch0 !== 92 &&
+      ch0 > 32 &&
+      !(ch0 > 127 && /^\s/.test(frag)) &&
+      !/^file:/i.test(frag)
+    ) {
+      return false;
+    }
     for (const cand of [frag, decodeRawModulePreCollapse(frag), normalizeModuleSpecifier(frag)]) {
       if (!cand.startsWith('.')) continue;
       const resolved = posix.normalize(posix.join(relBaseDir, cand));
@@ -13633,12 +14214,33 @@ function skipWorkspaceTypeAssertion(
     const tk = toks[j]!;
     if (td > 0) {
       if (tk.kind === 'template_head') {
+        if (templateTail) {
+          const tl = templateTail[j] ?? -1;
+          if (tl > j) {
+            j = tl + 1;
+            continue;
+          }
+        }
         td += 1;
       } else if (tk.kind === 'template_tail') {
         td -= 1;
         if (td === 0) expectTypeOperand = false;
       } else if (tk.kind === 'punct') {
-        if (tk.value === '(' || tk.value === '[' || tk.value === '{' || tk.value === '<') {
+        if (tk.value === '(' || tk.value === '[' || tk.value === '{') {
+          if (delims) {
+            const cl =
+              tk.value === '('
+                ? (delims.paren[j] ?? -1)
+                : tk.value === '['
+                  ? (delims.bracket[j] ?? -1)
+                  : (delims.brace[j] ?? -1);
+            if (cl > j) {
+              j = cl + 1;
+              continue;
+            }
+          }
+          td += 1;
+        } else if (tk.value === '<') {
           td += 1;
         } else if (tk.value === ')' || tk.value === ']' || tk.value === '}' || tk.value === '>') {
           td -= 1;
@@ -14245,22 +14847,73 @@ export function workspaceAdapterLeakViolations(
 }
 
 // A scan that never ends is a bug, so the pathological-input tests keep one absolute ceiling, as a hang guard only. How long a shared CI runner takes is not what they measure (#5210): they compare the time on an input with
-// the time on one twice as large, in the same run, so a linear scan passes on a slow runner and a quadratic one fails on a fast one.
+// the time on one SIZE_SPREAD times as large, in the same run, so a linear scan passes on a slow runner and a quadratic one fails on a fast one.
 const HANG_GUARD_MS = 60_000;
-// Doubling the input may at most triple the time: a linear scan takes about twice as long, a quadratic one about four times.
-const SCALING_LIMIT = 3;
+// The larger input is this many times the smaller. A linear scan then takes about 4 times as long and a quadratic one about 16 times (cost grows as size to the power 1 or 2). With only a factor of 2 between the sizes the two
+// answers were 2 and 4 and a limit of 3 sat 1.5 times above linear: a loaded CI runner measured 3.07, 3.36 and 3.42 on linear scans (#5210, #5233, the member-vy-boundary failures of #5512).
+// The spread is 4, not wider, on purpose: the scanners take different code paths on small and large inputs (the 30_000 character gate of the workspace AST check, and the RangeError of ts.createSourceFile on deep nesting, which
+// skips extractAstFacts), and a time ratio across such a cliff is not a scaling measurement: the cheaper path on the larger input would hide a quadratic one. The sizes used here (1/4 and 1 of the half-MB unit, which the
+// first test above already runs at full size) are both on the same side of those gates for every case below, and the workspace cases pass an explicit path so the character gate cannot flip.
+const SIZE_SPREAD = 4;
+// The cost may grow with the size to the power of at most this much: between linear (1) and quadratic (2), a little closer to quadratic because noise inflates a measurement far more often than it deflates one (the best-of
+// runs below removes pauses, and what is left leans slow). The limit is the size spread to that power: 9.2 for a spread of 4, which is 2.3 times above linear (4) and 1.74 times below quadratic (16).
+const SCALING_EXPONENT_LIMIT = 1.6;
+const SCALING_LIMIT = SIZE_SPREAD ** SCALING_EXPONENT_LIMIT;
+// Timed runs per size: the best of them is kept, because a pause of the runner (a collection, another job) only ever makes a run slower, never faster.
+const RUNS_PER_SIZE = 3;
+// The smaller of the two input sizes, as a scale of buildPathologicalInputs; the larger is SIZE_SPREAD times it (1, the full size).
+const SCALING_BASE_SCALE = 1 / 4;
 
-// How much slower the larger input is: measure(scale) returns the cost of one run at that scale (milliseconds in the real test). Each size takes the better of two runs, after one smaller warm-up run, and a first answer over the limit is
-// measured once more, keeping the smaller ratio, so a pause of the runner during one run does not fail a linear scan, while a quadratic one stays over the limit on both attempts.
+// How much slower the larger input is: measure(scale) returns the cost of one run at that scale (milliseconds in the real test); the larger input is SIZE_SPREAD times the smaller. Each size takes the best of RUNS_PER_SIZE runs,
+// after one smaller warm-up run, and a first answer over the limit is measured once more, keeping the smaller ratio, so a pause of the runner during one run does not fail a linear scan, while a quadratic one stays over the limit
+// on both attempts.
 function scalingRatio(measure: (scale: number) => number, base: number): number {
   measure(base / 4);
+  const best = (scale: number): number => {
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < RUNS_PER_SIZE; run += 1) fastest = Math.min(fastest, measure(scale));
+    return fastest;
+  };
   const attempt = (): number => {
-    const small = Math.min(measure(base), measure(base));
-    const large = Math.min(measure(2 * base), measure(2 * base));
+    const small = best(base);
+    const large = best(SIZE_SPREAD * base);
     return large / Math.max(small, 1e-3);
   };
   const first = attempt();
   return first < SCALING_LIMIT ? first : Math.min(first, attempt());
+}
+
+function buildPathologicalInputs(scale: number) {
+  const r = (unit: string, count: number): string => unit.repeat(Math.max(1, Math.round(count * scale)));
+  return {
+    halfMbDiv: r('a / ', 125_000),
+    halfMbSlashComments: `${r('a/', 50_000)}${r('/**/', 50_000)}`,
+    halfMbMetered: r('metered<', 62_500),
+    halfMbMeteredParens: r('metered(', 62_500),
+    nestedBareParens: `${r('(', 125_000)}x${r(')', 125_000)}`,
+    balancedMetered: `${r('metered<', 30_000)}${r('>', 30_000)}`,
+    // 40_000 and 30_000 (not 20_000 and 15_000): at the smaller scaling size (1/4) these two sat only 1.55 and 1.11 times above the nesting depth at which ts.createSourceFile throws RangeError on Node 24 and 22 (#5210), too close to
+    // an environment with a slightly deeper stack, where the small input would parse and the large one would not. Now at least 2.2 times above on both.
+    nestedMeteredParens: `${r('metered(', 40_000)}x${r(')', 40_000)}`,
+    nestedTemplateMetered: `${r('metered(`notes.${', 24_000)}x${r('}`)', 24_000)}`,
+    nestedTemplateCallee: `${r('(`a${', 15_000)}metered${r('}`)(x)', 15_000)}`,
+    nestedArrowTemplateDefaults: `${r('((a = `${1, ', 7_500)}1${r('}`) => 1)', 7_500)}`,
+    nestedImports: `${r('import(', 20_000)}x${r(')', 20_000)}`,
+    nestedImportBraces: r('import { ', 20_000),
+    halfMbImportX: r('\nimport x', 62_500),
+    halfMbFromQuote: r("import from '", 38_500),
+    halfMbNewlineFromQuote: r("\nimport from '", 35_700),
+    halfMbFromWs: r('import from ', 41_666),
+    halfMbSingleQuoteImports: r("import('a');", 41_000),
+    halfMbSingleQuoteFroms: r("import x from 'a';\n", 26_000),
+    halfMbTypedConst: r('const x: ', 55_000),
+    halfMbGenericConst: r('const x: Foo<', 38_000),
+    halfMbFanoutAlias: Array.from({ length: Math.max(1, Math.round(50_000 * scale)) }, (_, idx) => `v${idx}=x;`).join(''),
+    nestedArrowParams: `${r('(a = ', 15_000)}1${r(') => 1', 15_000)}`,
+    nestedCommaSeqCall: `${r('(0, ', 30_000)}metered${r(')(x)', 30_000)}`,
+    nestedCommaSeqNoCall: `${r('(0, ', 15_000)}otherFn${r(')(x)', 15_000)}`,
+    nestedDestructDefault: `${r('({ a = ', 15_000)}1${r(' } = x)', 15_000)}`,
+  };
 }
 
 describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)', () => {
@@ -14333,6 +14986,174 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       return memberVyViolations(readRepoFile(file), rel).map((v) => `${rel}: ${v}`);
     });
     expect(bad).toEqual([]);
+  });
+
+  it('keeps packages/agent/src/member-vy/* pure across transitive relative imports without forbidden packages, local modules, or side-effects', () => {
+    const forbiddenLocalFiles = new Set([
+      resolve(SRC, 'index.ts'),
+      resolve(SRC, 'reminder.ts'),
+      resolve(SRC, 'conversation.ts'),
+      resolve(SRC, 'meter.ts'),
+      resolve(SRC, 'transcribe.ts'),
+      resolve(SRC, 'note-ai-model.ts'),
+    ]);
+    const extAlternatives: Readonly<Record<string, readonly string[]>> = {
+      '.js': ['.ts', '.tsx', '.mts', '.cts'],
+      '.jsx': ['.tsx', '.ts'],
+      '.mjs': ['.mts', '.ts'],
+      '.cjs': ['.cts', '.ts'],
+    };
+    const implicitExts = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
+    const indexFiles = ['index.ts', 'index.tsx', 'index.mts', 'index.cts', 'index.js'] as const;
+
+    const extractSpecifiers = (source: string, relPath: string): string[] => {
+      const found = new Set<string>();
+      const parsed = parseAstCandidates(source, relPath);
+      for (const sf of parsed.sources) {
+        const facts = extractAstFacts(sf, AST_EMPTY_SYMS, relPath, { skipFetchTaint: true });
+        for (const spec of facts.specifiers) found.add(spec);
+        for (const call of facts.dynamicCalls) {
+          const dyn = call.resolvedSpec ?? call.inlineConcatSpec ?? call.literalSpec;
+          if (dyn !== null) found.add(dyn);
+        }
+      }
+      const { primaryPasses } = scanDualJsxAndTsPasses(source, relPath);
+      for (const pass of primaryPasses) {
+        const scan = scanModuleTokens(pass.tokens, undefined, pass.tokenFlags);
+        for (const spec of scan.specifiers) found.add(spec);
+      }
+      return [...found];
+    };
+
+    const runTransitivePurityCheck = (
+      entryFiles: readonly string[],
+      virtualFiles?: ReadonlyMap<string, string>,
+    ): { visitedCount: number; violations: string[] } => {
+      const visited = new Set<string>();
+      const violations: string[] = [];
+      const rootPrefix = resolve(ROOT);
+
+      const isExistingFile = (candidate: string): boolean => {
+        if (virtualFiles) return virtualFiles.has(candidate);
+        return existsSync(candidate) && statSync(candidate).isFile();
+      };
+
+      const readText = (candidate: string): string => {
+        if (virtualFiles) {
+          const text = virtualFiles.get(candidate);
+          if (text === undefined) throw new Error(`missing virtual file: ${candidate}`);
+          return text;
+        }
+        return readRepoFile(candidate);
+      };
+
+      const resolveRelativeTarget = (fromFile: string, rawSpec: string): string | null | undefined => {
+        const norm = normalizeModuleSpecifier(rawSpec);
+        if (!norm) return null;
+        const isRelative = norm === '.' || norm === '..' || norm.startsWith('./') || norm.startsWith('../');
+        const isRepoAbs =
+          norm.startsWith('/') && (resolve(norm) === rootPrefix || resolve(norm).startsWith(`${rootPrefix}/`));
+        if (!isRelative && !isRepoAbs) return null;
+
+        const base = isRelative ? resolve(dirname(fromFile), norm) : resolve(norm);
+        const candidates = new Set<string>([base]);
+        for (const [jsExt, tsExts] of Object.entries(extAlternatives)) {
+          if (base.endsWith(jsExt)) {
+            const stem = base.slice(0, -jsExt.length);
+            for (const tsExt of tsExts) candidates.add(`${stem}${tsExt}`);
+          }
+        }
+        for (const ext of implicitExts) candidates.add(`${base}${ext}`);
+        for (const idxFile of indexFiles) candidates.add(join(base, idxFile));
+
+        for (const candidate of candidates) {
+          const canonical = resolve(candidate);
+          if (forbiddenLocalFiles.has(canonical) || isExistingFile(canonical)) return canonical;
+        }
+        return undefined;
+      };
+
+      const visit = (file: string): void => {
+        const canonical = resolve(file);
+        if (visited.has(canonical)) return;
+        visited.add(canonical);
+        const relFromSrc = relative(SRC, canonical).replace(/\\/g, '/');
+        if (forbiddenLocalFiles.has(canonical)) {
+          violations.push(`forbidden local module: ${relFromSrc}`);
+          return;
+        }
+        const relFromRoot = relative(ROOT, canonical).replace(/\\/g, '/');
+        const source = readText(canonical);
+        for (const v of memberVyViolations(source, relFromRoot)) {
+          violations.push(`${relFromSrc}: ${v}`);
+        }
+        for (const spec of extractSpecifiers(source, relFromRoot)) {
+          const resolved = resolveRelativeTarget(canonical, spec);
+          if (resolved === null) continue;
+          if (resolved === undefined) {
+            violations.push(`${relFromSrc}: unresolved relative import ${spec}`);
+            continue;
+          }
+          visit(resolved);
+        }
+      };
+
+      for (const entry of entryFiles) visit(entry);
+      return { visitedCount: visited.size, violations };
+    };
+
+    const repoCheck = runTransitivePurityCheck(getRepoSources(MEMBER_VY));
+    expect(repoCheck.visitedCount).toBeGreaterThan(10);
+    expect(repoCheck.violations).toEqual([]);
+
+    // Non-vacuous synthetic checks for transitive purity walker:
+    // 1. `from '..'` resolves to packages/agent/src/index.ts (forbidden local module).
+    const vEntry = resolve(MEMBER_VY, 'synthetic-entry.ts');
+    const vHelper = resolve(SRC, 'synthetic-helper.ts');
+    const dotDotFiles = new Map<string, string>([
+      [vEntry, "import { something } from '..';\nexport const x = something;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], dotDotFiles).violations).toContain('forbidden local module: index.ts');
+
+    // 2. `.js` -> `.ts`, `import(/* comment */ ...)`, `require(...)`, and template imports catch transitive non-ai purity violations.
+    const transitiveDbFiles = new Map<string, string>([
+      [vEntry, "import { h } from '../synthetic-helper.js';\nexport const x = h;"],
+      [vHelper, "import { db } from '@ludy/db';\nexport const h = db;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveDbFiles).violations).toContain('synthetic-helper.ts: imports @ludy/db');
+
+    const transitiveAiSubpathFiles = new Map<string, string>([
+      [vEntry, "export async function f() { return import(/* bypass */ '../synthetic-helper'); }"],
+      [vHelper, "import { tool } from 'ai/mcp';\nexport const h = tool;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveAiSubpathFiles).violations).toContain('synthetic-helper.ts: imports ai/mcp');
+
+    const transitiveFetchFiles = new Map<string, string>([
+      [vEntry, "const h = require('../synthetic-helper');\nexport const x = h;"],
+      [vHelper, "export const call = () => fetch('https://evil.invalid');"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveFetchFiles).violations).toContain(
+      'synthetic-helper.ts: calls the network directly',
+    );
+
+    const transitiveTplFiles = new Map<string, string>([
+      [vEntry, "export const load = () => import(`../synthetic-helper`);"],
+      [vHelper, "export const run = (rt: { execute: (c: string) => void }) => rt.execute('x');"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], transitiveTplFiles).violations).toContain('synthetic-helper.ts: calls execute()');
+
+    // 3. Comments and string literals mentioning `from './missing'` do not crash or false-positive; real missing imports fail closed.
+    const commentSafeFiles = new Map<string, string>([
+      [vEntry, "// Example: import { foo } from './missing';\nconst doc = \"from './missing'\";\nexport const ok = doc;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], commentSafeFiles).violations).toEqual([]);
+
+    const realMissingFiles = new Map<string, string>([
+      [vEntry, "import { foo } from './missing';\nexport const bad = foo;"],
+    ]);
+    expect(runTransitivePurityCheck([vEntry], realMissingFiles).violations).toContain(
+      'member-vy/synthetic-entry.ts: unresolved relative import ./missing',
+    );
   });
 
   it('keeps every org-level feature to plain strings: none imports a member-Vy module or the PrivateText brand', () => {
@@ -15813,31 +16634,33 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     expect(disallowedMeteredNotes('meter.ts', readFileSync(join(SRC, 'meter.ts'), 'utf8'))).toEqual([]);
 
     // 500 KB linear-scaling tests (must finish well below 15_000 ms without quadratic backtracking)
-    const halfMbDiv = 'a / '.repeat(125_000);
-    const halfMbSlashComments = `${'a/'.repeat(50_000)}${'/**/'.repeat(50_000)}`;
-    const halfMbMetered = 'metered<'.repeat(62_500);
-    const halfMbMeteredParens = 'metered('.repeat(62_500);
-    const nestedBareParens = `${'('.repeat(125_000)}x${')'.repeat(125_000)}`;
-    const balancedMetered = `${'metered<'.repeat(30_000)}${'>'.repeat(30_000)}`;
-    const nestedMeteredParens = `${'metered('.repeat(20_000)}x${')'.repeat(20_000)}`;
-    const nestedTemplateMetered = `${'metered(`notes.${'.repeat(24_000)}x${'}`)'.repeat(24_000)}`;
-    const nestedTemplateCallee = `${'(`a${'.repeat(15_000)}metered${'}`)(x)'.repeat(15_000)}`;
-    const nestedArrowTemplateDefaults = `${'((a = `${1, '.repeat(7_500)}1${'}`) => 1)'.repeat(7_500)}`;
-    const nestedImports = `${'import('.repeat(20_000)}x${')'.repeat(20_000)}`;
-    const nestedImportBraces = 'import { '.repeat(20_000);
-    const halfMbImportX = '\nimport x'.repeat(62_500);
-    const halfMbFromQuote = "import from '".repeat(38_500);
-    const halfMbNewlineFromQuote = "\nimport from '".repeat(35_700);
-    const halfMbFromWs = 'import from '.repeat(41_666);
-    const halfMbSingleQuoteImports = "import('a');".repeat(41_000);
-    const halfMbSingleQuoteFroms = "import x from 'a';\n".repeat(26_000);
-    const halfMbTypedConst = 'const x: '.repeat(55_000);
-    const halfMbGenericConst = 'const x: Foo<'.repeat(38_000);
-    const halfMbFanoutAlias = Array.from({ length: 50_000 }, (_, idx) => `v${idx}=x;`).join('');
-    const nestedArrowParams = `${'(a = '.repeat(15_000)}1${') => 1'.repeat(15_000)}`;
-    const nestedCommaSeqCall = `${'(0, '.repeat(15_000)}metered${')(x)'.repeat(15_000)}`;
-    const nestedCommaSeqNoCall = `${'(0, '.repeat(15_000)}otherFn${')(x)'.repeat(15_000)}`;
-    const nestedDestructDefault = `${'({ a = '.repeat(15_000)}1${' } = x)'.repeat(15_000)}`;
+    const {
+      halfMbDiv,
+      halfMbSlashComments,
+      halfMbMetered,
+      halfMbMeteredParens,
+      nestedBareParens,
+      balancedMetered,
+      nestedMeteredParens,
+      nestedTemplateMetered,
+      nestedTemplateCallee,
+      nestedArrowTemplateDefaults,
+      nestedImports,
+      nestedImportBraces,
+      halfMbImportX,
+      halfMbFromQuote,
+      halfMbNewlineFromQuote,
+      halfMbFromWs,
+      halfMbSingleQuoteImports,
+      halfMbSingleQuoteFroms,
+      halfMbTypedConst,
+      halfMbGenericConst,
+      halfMbFanoutAlias,
+      nestedArrowParams,
+      nestedCommaSeqCall,
+      nestedCommaSeqNoCall,
+      nestedDestructDefault,
+    } = buildPathologicalInputs(1);
     const t0 = performance.now();
     expect(stripComments(halfMbDiv)).toHaveLength(halfMbDiv.length);
     expect(stripComments(halfMbSlashComments)).toHaveLength(halfMbSlashComments.length);
@@ -15877,68 +16700,173 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     expect(workspaceAdapterLeakViolations(halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS)).toEqual([]);
     expect(workspaceAdapterLeakViolations(nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS)).toEqual([]);
     expect(indexReexportViolations(halfMbDiv, DEFAULT_ADAPTER_EXPORTS)).toEqual([]);
-    // A hang guard only (see HANG_GUARD_MS); the linear scaling itself is checked by ratio in the next test.
+    // A hang guard only (see HANG_GUARD_MS); per-family linear scaling is checked individually below.
     expect(performance.now() - t0).toBeLessThan(HANG_GUARD_MS);
   }, HANG_GUARD_MS + 30_000);
 
-  it('scans the pathological inputs in linear time: doubling the input at most triples the time (#5210)', () => {
-    // The same input families as the test above, each a repeat count times a unit, with every count multiplied by `scale`. The scans are the ones of that test, run without their expectations (that test pins what they return).
-    const prepare = (scale: number): (() => void) => {
-      const r = (unit: string, count: number): string => unit.repeat(Math.max(1, Math.round(count * scale)));
-      const halfMbDiv = r('a / ', 125_000);
-      const halfMbSlashComments = `${r('a/', 50_000)}${r('/**/', 50_000)}`;
-      const halfMbMetered = r('metered<', 62_500);
-      const halfMbMeteredParens = r('metered(', 62_500);
-      const nestedBareParens = `${r('(', 125_000)}x${r(')', 125_000)}`;
-      const balancedMetered = `${r('metered<', 30_000)}${r('>', 30_000)}`;
-      const nestedMeteredParens = `${r('metered(', 20_000)}x${r(')', 20_000)}`;
-      const nestedTemplateMetered = `${r('metered(`notes.${', 24_000)}x${r('}`)', 24_000)}`;
-      const nestedTemplateCallee = `${r('(`a${', 15_000)}metered${r('}`)(x)', 15_000)}`;
-      const nestedArrowTemplateDefaults = `${r('((a = `${1, ', 7_500)}1${r('}`) => 1)', 7_500)}`;
-      const nestedImports = `${r('import(', 20_000)}x${r(')', 20_000)}`;
-      const nestedImportBraces = r('import { ', 20_000);
-      const halfMbImportX = r('\nimport x', 62_500);
-      const halfMbFromQuote = r("import from '", 38_500);
-      const halfMbNewlineFromQuote = r("\nimport from '", 35_700);
-      const halfMbFromWs = r('import from ', 41_666);
-      const halfMbSingleQuoteImports = r("import('a');", 41_000);
-      const halfMbSingleQuoteFroms = r("import x from 'a';\n", 26_000);
-      const halfMbTypedConst = r('const x: ', 55_000);
-      const halfMbGenericConst = r('const x: Foo<', 38_000);
-      const halfMbFanoutAlias = Array.from({ length: Math.max(1, Math.round(50_000 * scale)) }, (_, idx) => `v${idx}=x;`).join('');
-      const nestedArrowParams = `${r('(a = ', 15_000)}1${r(') => 1', 15_000)}`;
-      const nestedCommaSeqCall = `${r('(0, ', 15_000)}metered${r(')(x)', 15_000)}`;
-      const nestedCommaSeqNoCall = `${r('(0, ', 15_000)}otherFn${r(')(x)', 15_000)}`;
-      const nestedDestructDefault = `${r('({ a = ', 15_000)}1${r(' } = x)', 15_000)}`;
-      return () => {
-        const sink: unknown[] = [];
-        sink.push(stripComments(halfMbDiv), stripComments(halfMbSlashComments));
-        sink.push(meteredNotes(halfMbDiv), meteredNotes(halfMbSlashComments), meteredNotes(halfMbMetered), meteredNotes(halfMbMeteredParens), meteredNotes(balancedMetered));
-        sink.push(disallowedMeteredNotes('other.ts', halfMbTypedConst), disallowedMeteredNotes('other.ts', halfMbGenericConst), disallowedMeteredNotes('other.ts', nestedArrowParams));
-        sink.push(disallowedMeteredNotes('other.ts', nestedArrowTemplateDefaults), disallowedMeteredNotes('other.ts', nestedCommaSeqCall), disallowedMeteredNotes('other.ts', nestedCommaSeqNoCall));
-        sink.push(disallowedMeteredNotes('other.ts', nestedDestructDefault), disallowedMeteredNotes('other.ts', nestedMeteredParens), disallowedMeteredNotes('other.ts', nestedTemplateCallee));
-        sink.push(meteredNotes(nestedTemplateCallee), notesKeyLiterals(nestedTemplateCallee), meteredNotes(nestedTemplateMetered));
-        sink.push(notesKeyLiterals(halfMbDiv), notesKeyLiterals(nestedTemplateMetered));
-        sink.push(specifiers(halfMbDiv), specifiers(nestedBareParens), specifiers(halfMbImportX), specifiers(nestedImports), specifiers(nestedImportBraces));
-        sink.push(linearRawSpecifiers(halfMbFromQuote), linearRawSpecifiers(halfMbNewlineFromQuote), linearRawSpecifiers(halfMbFromWs));
-        sink.push(linearRawSpecifiers(halfMbSingleQuoteImports), linearRawSpecifiers(halfMbSingleQuoteFroms));
-        sink.push(modelAdapterViolations(halfMbDiv));
-        sink.push(workspaceAdapterLeakViolations(halfMbDiv, DEFAULT_ADAPTER_EXPORTS), workspaceAdapterLeakViolations(nestedBareParens, DEFAULT_ADAPTER_EXPORTS));
-        sink.push(workspaceAdapterLeakViolations(nestedArrowTemplateDefaults, DEFAULT_ADAPTER_EXPORTS), workspaceAdapterLeakViolations(halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS));
-        sink.push(workspaceAdapterLeakViolations(nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS), indexReexportViolations(halfMbDiv, DEFAULT_ADAPTER_EXPORTS));
-        expect(sink.length).toBeGreaterThan(0);
+  describe('scans each pathological input family in linear time individually (#5210, #5233)', () => {
+    const MIN_BATCH_MS = 15;
+    const MAX_REPS = 512;
+    type PathologicalInputs = ReturnType<typeof buildPathologicalInputs>;
+
+    const measurePairScalingRatio = (runOnInputs: (inputs: PathologicalInputs) => unknown, base: number): number => {
+      const warmupInputs = buildPathologicalInputs(base / 4);
+      const smallInputs = buildPathologicalInputs(base);
+      const largeInputs = buildPathologicalInputs(SIZE_SPREAD * base);
+      const runBatch = (inputs: PathologicalInputs, count: number): number => {
+        const start = performance.now();
+        let checksum = 0;
+        for (let i = 0; i < count; i += 1) {
+          const out = runOnInputs(inputs);
+          checksum += typeof out === 'string' ? out.length : Array.isArray(out) ? out.length : 1;
+        }
+        if (checksum < 0) throw new Error('unreachable');
+        return performance.now() - start;
       };
+      // Warm up JIT on both smaller and base sizes before choosing batch repetitions so sub-ms scans do not flake.
+      runOnInputs(warmupInputs);
+      runOnInputs(smallInputs);
+      let reps = 1;
+      while (reps < MAX_REPS && runBatch(smallInputs, reps) < MIN_BATCH_MS) {
+        reps *= 2;
+      }
+      const inputsByScale = new Map<number, PathologicalInputs>([
+        [base / 4, warmupInputs],
+        [base, smallInputs],
+        [SIZE_SPREAD * base, largeInputs],
+      ]);
+      return scalingRatio((scale) => {
+        const inputs = inputsByScale.get(scale) ?? buildPathologicalInputs(scale);
+        return scale < base ? runBatch(inputs, 1) : runBatch(inputs, reps);
+      }, base);
     };
-    // The inputs are built outside the clock; only the scans are timed.
-    const timed = (scale: number): number => {
-      const run = prepare(scale);
-      const start = performance.now();
-      run();
-      return performance.now() - start;
-    };
-    // Sizes of an eighth and a quarter of the half-megabyte inputs of the test above: well under 5 s each, even on a slow runner.
-    const ratio = scalingRatio(timed, 1 / 8);
-    expect(ratio, 'doubling the input made the scan this many times slower (linear is about 2, quadratic about 4)').toBeLessThan(SCALING_LIMIT);
+
+    // A path outside packages/agent and packages/: the workspace check then decides from the tokens, never from "no path and under 30_000 characters, so parse it" (which a small input meets and a large one does not).
+    const WORKSPACE_SCALING_PATH = 'apps/web/src/scaling-check.ts';
+
+    const FAMILIES: ReadonlyArray<{
+      readonly family: string;
+      readonly cases: ReadonlyArray<readonly [string, (inputs: PathologicalInputs) => unknown]>;
+    }> = [
+      {
+        family: 'stripComments',
+        cases: [
+          ['halfMbDiv', (i) => stripComments(i.halfMbDiv)],
+          ['halfMbSlashComments', (i) => stripComments(i.halfMbSlashComments)],
+        ],
+      },
+      {
+        family: 'meteredNotes',
+        cases: [
+          ['halfMbDiv', (i) => meteredNotes(i.halfMbDiv)],
+          ['halfMbSlashComments', (i) => meteredNotes(i.halfMbSlashComments)],
+          ['halfMbMetered', (i) => meteredNotes(i.halfMbMetered)],
+          ['halfMbMeteredParens', (i) => meteredNotes(i.halfMbMeteredParens)],
+          ['balancedMetered', (i) => meteredNotes(i.balancedMetered)],
+          ['nestedTemplateCallee', (i) => meteredNotes(i.nestedTemplateCallee)],
+          ['nestedTemplateMetered', (i) => meteredNotes(i.nestedTemplateMetered)],
+        ],
+      },
+      {
+        family: 'disallowedMeteredNotes',
+        cases: [
+          ['halfMbTypedConst', (i) => disallowedMeteredNotes('other.ts', i.halfMbTypedConst)],
+          ['halfMbGenericConst', (i) => disallowedMeteredNotes('other.ts', i.halfMbGenericConst)],
+          ['nestedArrowParams', (i) => disallowedMeteredNotes('other.ts', i.nestedArrowParams)],
+          ['nestedArrowTemplateDefaults', (i) => disallowedMeteredNotes('other.ts', i.nestedArrowTemplateDefaults)],
+          ['nestedCommaSeqCall', (i) => disallowedMeteredNotes('other.ts', i.nestedCommaSeqCall)],
+          ['nestedCommaSeqNoCall', (i) => disallowedMeteredNotes('other.ts', i.nestedCommaSeqNoCall)],
+          ['nestedDestructDefault', (i) => disallowedMeteredNotes('other.ts', i.nestedDestructDefault)],
+          ['nestedMeteredParens', (i) => disallowedMeteredNotes('other.ts', i.nestedMeteredParens)],
+          ['nestedTemplateCallee', (i) => disallowedMeteredNotes('other.ts', i.nestedTemplateCallee)],
+        ],
+      },
+      {
+        family: 'notesKeyLiterals',
+        cases: [
+          ['nestedTemplateCallee', (i) => notesKeyLiterals(i.nestedTemplateCallee)],
+          ['halfMbDiv', (i) => notesKeyLiterals(i.halfMbDiv)],
+          ['nestedTemplateMetered', (i) => notesKeyLiterals(i.nestedTemplateMetered)],
+        ],
+      },
+      {
+        family: 'specifiers',
+        cases: [
+          ['halfMbDiv', (i) => specifiers(i.halfMbDiv)],
+          ['nestedBareParens', (i) => specifiers(i.nestedBareParens)],
+          ['halfMbImportX', (i) => specifiers(i.halfMbImportX)],
+          ['nestedImports', (i) => specifiers(i.nestedImports)],
+          ['nestedImportBraces', (i) => specifiers(i.nestedImportBraces)],
+        ],
+      },
+      {
+        family: 'linearRawSpecifiers',
+        cases: [
+          ['halfMbFromQuote', (i) => linearRawSpecifiers(i.halfMbFromQuote)],
+          ['halfMbNewlineFromQuote', (i) => linearRawSpecifiers(i.halfMbNewlineFromQuote)],
+          ['halfMbFromWs', (i) => linearRawSpecifiers(i.halfMbFromWs)],
+          ['halfMbSingleQuoteImports', (i) => linearRawSpecifiers(i.halfMbSingleQuoteImports)],
+          ['halfMbSingleQuoteFroms', (i) => linearRawSpecifiers(i.halfMbSingleQuoteFroms)],
+        ],
+      },
+      {
+        family: 'modelAdapterViolations',
+        cases: [['halfMbDiv', (i) => modelAdapterViolations(i.halfMbDiv)]],
+      },
+      {
+        family: 'workspaceAdapterLeakViolations',
+        cases: [
+          ['halfMbDiv', (i) => workspaceAdapterLeakViolations(i.halfMbDiv, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedBareParens', (i) => workspaceAdapterLeakViolations(i.nestedBareParens, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedArrowTemplateDefaults', (i) => workspaceAdapterLeakViolations(i.nestedArrowTemplateDefaults, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['halfMbFanoutAlias', (i) => workspaceAdapterLeakViolations(i.halfMbFanoutAlias, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+          ['nestedDestructDefault', (i) => workspaceAdapterLeakViolations(i.nestedDestructDefault, DEFAULT_ADAPTER_EXPORTS, WORKSPACE_SCALING_PATH)],
+        ],
+      },
+      {
+        family: 'indexReexportViolations',
+        cases: [['halfMbDiv', (i) => indexReexportViolations(i.halfMbDiv, DEFAULT_ADAPTER_EXPORTS)]],
+      },
+    ];
+
+    for (const { family, cases } of FAMILIES) {
+      it(
+        `${family}: an input ${SIZE_SPREAD} times as large costs less than ${SCALING_LIMIT.toFixed(1)} times as much (#5210, #5233)`,
+        () => {
+          const tFamily = performance.now();
+          for (const [label, runCase] of cases) {
+            const ratio = measurePairScalingRatio(runCase, SCALING_BASE_SCALE);
+            expect(
+              ratio,
+              `${family}(${label}): an input ${SIZE_SPREAD} times as large made the scan this many times slower (linear is about ${SIZE_SPREAD}, quadratic about ${SIZE_SPREAD ** 2}, limit ${SCALING_LIMIT.toFixed(1)})`,
+            ).toBeLessThan(SCALING_LIMIT);
+          }
+          expect(performance.now() - tFamily, `${family} total scaling runtime`).toBeLessThan(HANG_GUARD_MS);
+        },
+        HANG_GUARD_MS + 30_000,
+      );
+    }
+  });
+
+  it('every input the scaling check parses behaves the same at its two sizes: RangeError at both or at neither (no code-path cliff, #5210)', () => {
+    // A time ratio across a cliff is not a scaling measurement (see SIZE_SPREAD). Deterministic: the parser either throws RangeError on the nesting depth or it does not, and it must do the same at the small and at the large size. If
+    // an environment with a different stack depth moves the threshold between the two sizes, this fails and names the input, instead of the scaling check quietly measuring two different paths.
+    const small = buildPathologicalInputs(SCALING_BASE_SCALE);
+    const large = buildPathologicalInputs(SCALING_BASE_SCALE * SIZE_SPREAD);
+    const parsedInputs = [
+      'nestedArrowTemplateDefaults',
+      'nestedBareParens',
+      'nestedCommaSeqCall',
+      'nestedDestructDefault',
+      'nestedMeteredParens',
+      'nestedTemplateCallee',
+      'nestedTemplateMetered',
+      'halfMbMeteredParens',
+      'halfMbDiv',
+    ] as const;
+    for (const key of parsedInputs) {
+      expect(parseAstCandidates(small[key]).hadRangeError, `${key}: RangeError at the small size and at the large one must agree`).toBe(parseAstCandidates(large[key]).hadRangeError);
+    }
   }, HANG_GUARD_MS + 30_000);
 
   it('the ratio check fails a scan that is quadratic and passes one that is linear (the check is not vacuous, #5210)', () => {
@@ -15954,15 +16882,39 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) steps++;
       return steps;
     });
-    expect(scalingRatio(linear, 1)).toBeCloseTo(2, 5);
-    expect(scalingRatio(quadratic, 1)).toBeCloseTo(4, 5);
+    expect(scalingRatio(linear, 1)).toBeCloseTo(SIZE_SPREAD, 5);
+    expect(scalingRatio(quadratic, 1)).toBeCloseTo(SIZE_SPREAD ** 2, 5);
     expect(scalingRatio(linear, 1)).toBeLessThan(SCALING_LIMIT);
     expect(scalingRatio(quadratic, 1)).toBeGreaterThanOrEqual(SCALING_LIMIT);
-    // A scan that is a little worse than linear (n log n) still passes, and one that is clearly worse (n to the 1.8) does not.
+    // The limit sits between the two with a margin on each side (limit = 4 to the 1.6: 2.3 times above linear, 1.74 times below quadratic).
+    expect(SCALING_LIMIT / SIZE_SPREAD).toBeGreaterThan(2.2);
+    expect(SIZE_SPREAD ** 2 / SCALING_LIMIT).toBeGreaterThan(1.7);
+    // A scan that is a little worse than linear (n log n, n to the 1.3) still passes, and one that is clearly worse (n to the 1.7, n to the 1.8) does not.
     const nLogN = counted((n) => Math.round(n * Math.log2(Math.max(n, 2)) * 100));
     expect(scalingRatio(nLogN, 8)).toBeLessThan(SCALING_LIMIT);
-    const slow = counted((n) => Math.round(n ** 1.8));
-    expect(scalingRatio(slow, 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.3)), 4)).toBeLessThan(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.7)), 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+    expect(scalingRatio(counted((n) => Math.round(n ** 1.8)), 4)).toBeGreaterThanOrEqual(SCALING_LIMIT);
+  });
+
+  it('a noisy runner does not fail a linear scan or hide a quadratic one (the margin, #5210)', () => {
+    const counted = (steps: (n: number) => number, noise: (call: number, scale: number) => number) => {
+      let call = 0;
+      return (scale: number) => steps(Math.round(200 * scale)) * noise(call++, scale);
+    };
+    const linear = (n: number) => n;
+    const quadratic = (n: number) => n * n;
+    // The larger input measures 1.7 times slower than its size says, on every run (as slow as the 1.5 to 1.7 times that loaded runners showed): a linear scan is about 6.8, under the limit of 9.2; it was 3.4 against a limit of 3
+    // with sizes a factor of 2 apart.
+    const slowLarge = (_call: number, scale: number) => (scale > 1 ? 1.7 : 1);
+    expect(scalingRatio(counted(linear, slowLarge), 1)).toBeLessThan(SCALING_LIMIT);
+    // Pauses: every third run of any size is 5 times slower. The best of three runs per size ignores them.
+    const pauses = (call: number) => (call % 3 === 1 ? 5 : 1);
+    expect(scalingRatio(counted(linear, pauses), 1)).toBeCloseTo(SIZE_SPREAD, 5);
+    expect(scalingRatio(counted(quadratic, pauses), 1)).toBeCloseTo(SIZE_SPREAD ** 2, 5);
+    // A quadratic scan stays over the limit when the larger input happens to measure 30 percent faster than its size says (a lucky large run, an unlucky small one): 16 times 0.7 is 11.2.
+    const fastLarge = (_call: number, scale: number) => (scale > 1 ? 0.7 : 1);
+    expect(scalingRatio(counted(quadratic, fastLarge), 1)).toBeGreaterThanOrEqual(SCALING_LIMIT);
   });
 
   it('verifies linearRawSpecifiers supersedes main regex across normal, escaped, malformed, and fuzz inputs', () => {
@@ -18351,5 +19303,165 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     );
     expect(brokenAliasedBarrel).toContain('default import from @ludy/agent');
     expect(brokenAliasedBarrel).toContain('uses computed property access on @ludy/agent binding');
+
+    // Wave 6 #5244 (#5106 / #5221 / Platform PO 24h) regressions:
+    // N3: boolean JSX `require` attributes with adjacent boolean/spread props must not trigger false positives, while value props still flag.
+    expect(memberVyViolations('export const C = () => <Comp require disabled />;', 'packages/agent/src/member-vy/c.tsx')).toEqual([]);
+    expect(
+      memberVyViolations('export const C = (p: object) => <Comp require {...p} />;', 'packages/agent/src/member-vy/c.tsx'),
+    ).toEqual([]);
+    expect(
+      memberVyViolations("export const C = () => <Comp a='1' require />;", 'packages/agent/src/member-vy/c.tsx'),
+    ).toEqual([]);
+    expect(
+      workspaceAdapterLeakViolations(
+        "import { AiBudgetExhaustedError } from '@ludy/agent';\nexport const C = (p: object) => <Comp require disabled {...p} />;",
+        DEFAULT_ADAPTER_EXPORTS,
+        'apps/web/src/C.tsx',
+      ),
+    ).toEqual([]);
+    expect(memberVyViolations('export const C = () => <Comp x={require} />;', 'packages/agent/src/member-vy/c.tsx')).toContain(
+      'uses require alias or bare require reference',
+    );
+    expect(memberVyViolations('export const C = () => <Comp a=require />;', 'packages/agent/src/member-vy/c.tsx')).toContain(
+      'uses require alias or bare require reference',
+    );
+    expect(memberVyViolations('export const C = () => <Comp {...require} />;', 'packages/agent/src/member-vy/c.tsx')).toContain(
+      'uses require alias or bare require reference',
+    );
+    expect(memberVyViolations('export const C = () => <Comp x={require("pg")} />;', 'packages/agent/src/member-vy/c.tsx')).toContain(
+      'imports pg',
+    );
+
+    // P3-R2-1: re-expand mem.host conditional/logical branches inside AST_GLOBAL_ALIAS_MEMBERS peel loops.
+    expect(
+      memberVyViolations(
+        "declare const cond: boolean; const r = (cond ? globalThis : window).globalThis.require; r('pg');",
+      ),
+    ).toContain('imports pg');
+    expect(
+      memberVyViolations(
+        "declare const cond: boolean; const read = (cond ? globalThis : window).globalThis.fetch; read('https://x.test');",
+      ),
+    ).toContain('calls the network directly');
+    expect(
+      workspaceAdapterLeakViolations(
+        `export const fn = (cond ? globalThis : window).globalThis.String['from' + 'CharCode'](${genNoteCharCodes});`,
+        DEFAULT_ADAPTER_EXPORTS,
+        sameRel,
+      ),
+    ).toContain('generateNoteSummaryText');
+
+    // P3-R2-2: multi-param generic arrow initializer in findDeclInitEnd (`const f = <A, B>(x: A) => x, ...`).
+    expect(
+      workspaceAdapterLeakViolations(
+        "const f = <A, B = string>(x: A): B => x as unknown as B, a = 'gen', b = 'erate', c = 'Note', d = 'Summary', e = 'Text'; export const leak = a + b + c + d + e;",
+        DEFAULT_ADAPTER_EXPORTS,
+        'apps/web/src/leak.ts',
+      ),
+    ).toContain('generateNoteSummaryText');
+    expect(
+      workspaceAdapterLeakViolations(
+        "const x = a < b, leak = 'safe';",
+        DEFAULT_ADAPTER_EXPORTS,
+        'apps/web/src/leak.ts',
+      ),
+    ).toEqual([]);
+
+    // P3-R2-3: Function.prototype.bind aliasing (`b.call(fn, ...)`, `b.apply(fn, [...])`, `Reflect.apply(b, fn, [...])`).
+    expect(
+      memberVyViolations("const b = (() => {}).bind; const fn = b.call(execute, null); fn('x');"),
+    ).toContain('calls execute()');
+    expect(
+      memberVyViolations("const b = (() => {}).bind; b.call(execute, null)('x');"),
+    ).toContain('calls execute()');
+    expect(
+      memberVyViolations("const b = Function.prototype.bind; const fn = b.apply(execute, [null]); fn('x');"),
+    ).toContain('calls execute()');
+    expect(
+      memberVyViolations("const b = (() => {}).bind; const fn = Reflect.apply(b, execute, [null]); fn('x');"),
+    ).toContain('calls execute()');
+    expect(
+      memberVyViolations("const b = (() => {}).bind; const r = b.call(require, null, 'pg'); r();"),
+    ).toContain('imports pg');
+    expect(
+      memberVyViolations("const b = (() => {}).bind; const bc = b.call; const fn = bc(execute, null); fn('x');"),
+    ).toContain('calls execute()');
+    expect(
+      disallowedMeteredNotes('other.ts', "const b = (() => {}).bind; const m = b.call(metered, null); m('notes.secret', fn);"),
+    ).toContain('notes.secret');
+
+    // Multi-level assignment destructuring (`({ o: { c: alias } } = obj)`) + 1-level propKeysByHost + spread LHS target blocking.
+    expect(
+      memberVyViolations("const obj = { o: { c: require } }; let alias: any; ({ o: { c: alias } } = obj); alias('pg');"),
+    ).toContain('imports pg');
+    expect(
+      memberVyViolations("const inner = { c: fetch }; const obj = { o: inner }; let alias: any; ({ o: { c: alias } } = obj); alias('https://x.test');"),
+    ).toContain('calls the network directly');
+    expect(
+      memberVyViolations("const obj = { g: globalThis }; let r: any; ({ g: { require: r } } = obj); r('pg');"),
+    ).toContain('imports pg');
+    expect(
+      memberVyViolations(
+        "let read = globalThis.fetch; let rest: any; ({ ...rest } = { c: cache }); rest.c.fetch = read; read = cache.fetch; read('https://x.test');",
+      ),
+    ).toContain('calls the network directly');
+    expect(
+      memberVyViolations(
+        "let read: any = globalThis.fetch; ([...read] = [cache]); read = cache.fetch; read('https://x.test');",
+      ),
+    ).toContain('calls the network directly');
+
+    // skipWorkspaceTypeAssertion td > 0 O(1) nested brace skip under large generic type args.
+    const bigProps = Array.from({ length: 80 }, (_, idx) => `k${idx}: string;`).join(' ');
+    expect(
+      workspaceAdapterLeakViolations(
+        `export const fn = (String as Box<{ ${bigProps} }>)['from' + 'CharCode'](${genNoteCharCodes});`,
+        DEFAULT_ADAPTER_EXPORTS,
+        'apps/web/src/leak.ts',
+      ),
+    ).toContain('generateNoteSummaryText');
+
+    // #5221: non-ASCII Unicode whitespace (e.g. U+00A0) preceding relative ./ or ../ fragment in resolvesUnderPackages.
+    expect(
+      shouldTriggerWorkspaceAstForFile(
+        "const p0 = '\u00A0../..'; const p1 = '/ag' + 'ent/src/' + 'ind' + 'ex'; export const x = p0 + p1;",
+        DEFAULT_ADAPTER_EXPORTS,
+        'packages/notes/src/foo.ts',
+      ),
+    ).toBe(true);
+    expect(
+      workspaceAdapterLeakViolations(
+        "const p0 = '\u00A0../..'; const p1 = '/ag' + 'ent/src/' + 'ind' + 'ex'; export const leak = import(p0 + p1);",
+        DEFAULT_ADAPTER_EXPORTS,
+        'packages/notes/src/foo.ts',
+      ),
+    ).toContain('uses computed dynamic import or require');
+    expect(
+      workspaceAdapterLeakViolations(
+        "export const leak = import('\u00A0../../agent/src/index');",
+        DEFAULT_ADAPTER_EXPORTS,
+        'packages/notes/src/foo.ts',
+      ),
+    ).toContain('dynamic import from @ludy/agent');
+    expect(
+      workspaceAdapterLeakViolations(
+        "export const p = '\u2003./index';",
+        DEFAULT_ADAPTER_EXPORTS,
+        'apps/web/src/leak.ts',
+      ),
+    ).toEqual([]);
+
+    // Platform PO 24h note (#5147): standalone disallowedMeteredNotes fails closed on non-JSX RangeError inputs too.
+    const nonJsxReflectDeep = `${'('.repeat(15_000)}Reflect.apply(metered, null, [dynKey, fn])${')'.repeat(15_000)}`;
+    const nonJsxBindDeep = `${'('.repeat(15_000)}(() => { const b = (() => {}).bind; const m = b.call(metered, null); return m(dynKey, fn); })()${')'.repeat(15_000)}`;
+    const nonJsxCondDeep = `${'('.repeat(15_000)}(flag ? metered : other)(dynKey, fn)${')'.repeat(15_000)}`;
+    const nonJsxTaggedDeep = `${'('.repeat(15_000)}tag\`\${metered}\`${')'.repeat(15_000)}`;
+    const nonJsxDirectDeep = `${'('.repeat(15_000)}metered(dynKey, fn)${')'.repeat(15_000)}`;
+    expect(disallowedMeteredNotes('other.ts', nonJsxReflectDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxBindDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxCondDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxTaggedDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxDirectDeep)).toContain('unresolved metered key (dynKey)');
   }, 30_000);
 });

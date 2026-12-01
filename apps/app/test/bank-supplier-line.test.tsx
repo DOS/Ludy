@@ -6,6 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BankLine, BankSupplierMatch } from '@ludy/kernel-contract';
+import { Alert } from '@ludy/ui/components/alert';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient, calls: [] as string[] }));
 
@@ -31,6 +32,16 @@ const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const line: BankLine = { id: '00000000-0000-4000-8000-0000000000a1', date: '2026-11-05', description: 'Chuyen khoan NCC', amount: '-110000', balance: null, reference: null, ambiguous: false, importId: '00000000-0000-4000-8000-0000000000b1', state: { status: 'open' } };
 const candidate = { paymentId: '00000000-0000-4000-8000-0000000000d1', partyId: '00000000-0000-4000-8000-0000000000e1', partyName: 'Cong ty Anh Duong', invoiceNumber: 'HD-0042', amount: '110000', exportedAt: '2026-11-04T03:00:00.000Z', reason: 'amount_note' as const };
 const secondCandidate = { paymentId: '00000000-0000-4000-8000-0000000000d2', partyId: '00000000-0000-4000-8000-0000000000e2', partyName: 'Cong ty Binh Minh', invoiceNumber: 'HD-0088', amount: '110000', exportedAt: '2026-11-04T04:00:00.000Z', reason: 'amount' as const };
+
+const decodeAttr = (value: string) => value.replaceAll('&#x27;', "'").replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&quot;', '"').replaceAll('&amp;', '&');
+
+function alertClasses(html: string, testId?: string): string[] {
+  const marker = testId ? `data-testid="${testId}"` : 'data-slot="alert"';
+  const tag = html.match(new RegExp(`<div\\b[^>]*${marker}[^>]*>`))?.[0] ?? '';
+  expect(tag).not.toBe('');
+  const classAttr = tag.match(/\bclass="([^"]*)"/)?.[1] ?? '';
+  return decodeAttr(classAttr).split(/\s+/).filter(Boolean);
+}
 
 function render(match: BankSupplierMatch, locale: 'vi' | 'en' = 'en'): string {
   setActiveLocale(locale);
@@ -77,6 +88,11 @@ describe('the supplier payment an open money-out line may be (#3700 S3c)', () =>
     expect(enHtml.match(/data-testid="bank-supplier-candidate-ambiguous"/g)).toHaveLength(2);
     expect(enHtml).toContain('Cong ty Anh Duong');
     expect(enHtml).toContain('Cong ty Binh Minh');
+    const alertTokens = alertClasses(enHtml, 'bank-supplier-ambiguous');
+    expect(alertTokens).toContain("*:[svg:not([class*='text-'])]:text-current");
+    expect(alertTokens).not.toContain('*:[svg]:text-current');
+    const warningSvg = enHtml.match(/data-testid="bank-supplier-ambiguous"[^>]*>(<svg\b[^>]*>)/)?.[1] ?? '';
+    expect(warningSvg).toMatch(/\bclass="[^"]*\btext-warning\b/);
 
     cache.current.clear();
     const viHtml = render({ bankLineId: line.id, date: line.date, candidates: [candidate, secondCandidate], ambiguous: true, matchCount: 2 }, 'vi');
@@ -93,6 +109,26 @@ describe('the supplier payment an open money-out line may be (#3700 S3c)', () =>
     expect(html).toContain('Cong ty Binh Minh');
     expect(html).not.toContain('bank-supplier-ambiguous');
     expect(html).not.toContain('bank-supplier-candidate-ambiguous');
+  });
+
+  it('preserves explicit icon text-* classes while keeping text-current fallback for uncolored SVGs across Alert variants (#5349)', () => {
+    for (const variant of [undefined, 'destructive'] as const) {
+      const html = renderToStaticMarkup(
+        <Alert variant={variant}>
+          <svg aria-hidden="true" data-testid="uncolored-icon" />
+          <svg aria-hidden="true" data-testid="colored-icon" className="text-warning" />
+        </Alert>,
+      );
+      const tokens = alertClasses(html);
+      expect(tokens).toContain("*:[svg:not([class*='text-'])]:text-current");
+      expect(tokens).not.toContain('*:[svg]:text-current');
+      if (variant === 'destructive') expect(tokens).toContain('text-destructive');
+      const uncoloredSvg = html.match(/<svg\b[^>]*data-testid="uncolored-icon"[^>]*>/)?.[0] ?? '';
+      const coloredSvg = html.match(/<svg\b[^>]*data-testid="colored-icon"[^>]*>/)?.[0] ?? '';
+      expect(uncoloredSvg).not.toBe('');
+      expect(uncoloredSvg).not.toMatch(/\bclass="/);
+      expect(coloredSvg).toMatch(/\bclass="[^"]*\btext-warning\b/);
+    }
   });
 
   it('shows nothing for a line that equals no supplier payment', () => {

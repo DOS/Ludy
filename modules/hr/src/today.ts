@@ -16,6 +16,7 @@ import {
 import { sql } from 'kysely';
 import { workPermitAlertsFor } from './employees.ts';
 import { isoDate } from './payroll-dates.ts';
+import { loadUpcomingCelebrations } from './team-directory.ts';
 
 /**
  * HR Today read (`hr.today`) for Vy's Home feed (Stage 5A, #4444).
@@ -30,6 +31,7 @@ export const HR_PROBATION_NOTICE_DAYS = 7;
 export const HR_CONTRACT_NOTICE_DAYS = 30;
 export const HR_WORK_PERMIT_NOTICE_DAYS = 60;
 export const HR_01PLI_WINDOW_DAYS = 30;
+export const HR_CELEBRATION_NOTICE_DAYS = 7;
 
 const HR_DUE_TIME = 'T23:59:59+07:00';
 const ALL = ['owner', 'admin', 'member', 'viewer'] as const;
@@ -399,7 +401,52 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
     });
   }
 
+  items.push(...(await hrTodayCelebrationItems(ctx, todayVn, '/hr/employees')));
+
   return items;
+}
+
+async function hrTodayCelebrationItems(
+  ctx: QueryContext,
+  todayVn: string,
+  href: '/hr/employees' | '/hr/my',
+): Promise<TodayItem[]> {
+  const celebrations = await loadUpcomingCelebrations(ctx.trx, ctx.orgId, todayVn, HR_CELEBRATION_NOTICE_DAYS);
+  if (celebrations.length === 0) return [];
+
+  const birthdays = celebrations.filter((c) => c.kind === 'birthday');
+  const anniversaries = celebrations.filter((c) => c.kind === 'anniversary');
+  const out: TodayItem[] = [];
+
+  if (birthdays.length > 0) {
+    const earliest = birthdays[0]!;
+    out.push({
+      app: 'hr',
+      kind: 'deadline',
+      id: 'team-birthdays',
+      title: hrTitle('teamBirthdays', { count: birthdays.length, date: earliest.dayMonth }),
+      count: birthdays.length,
+      dueAt: `${earliest.occurrenceDate}${HR_DUE_TIME}`,
+      severity: 'info',
+      href,
+    });
+  }
+
+  if (anniversaries.length > 0) {
+    const earliest = anniversaries[0]!;
+    out.push({
+      app: 'hr',
+      kind: 'deadline',
+      id: 'team-anniversaries',
+      title: hrTitle('teamAnniversaries', { count: anniversaries.length, date: earliest.dayMonth }),
+      count: anniversaries.length,
+      dueAt: `${earliest.occurrenceDate}${HR_DUE_TIME}`,
+      severity: 'info',
+      href,
+    });
+  }
+
+  return out;
 }
 
 /**
@@ -518,7 +565,13 @@ export const hrToday = defineQuery({
     }
 
     if (ctx.role === 'member') {
-      return zTodayItems.parse(sortTodayItems(await hrTodayItemsForL1Manager(ctx)));
+      const now = input.now ? new Date(input.now) : new Date();
+      const todayVn = vietnamToday(now);
+      const [l1Items, celebrationItems] = await Promise.all([
+        hrTodayItemsForL1Manager(ctx),
+        hrTodayCelebrationItems(ctx, todayVn, '/hr/my'),
+      ]);
+      return zTodayItems.parse(sortTodayItems([...l1Items, ...celebrationItems]));
     }
 
     return [];

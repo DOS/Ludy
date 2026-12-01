@@ -345,3 +345,26 @@ export function restoreNotificationRowFocus(
   target.focus();
   return true;
 }
+
+/**
+ * Return focus to the active filter radio (`[role="radio"][aria-checked="true"]`) or the empty-state Show All button
+ * when no notification feed rows remain after closing the mobile detail Sheet.
+ */
+export function restoreNotificationFallbackFocus(
+  filterRoot: { querySelector: (selector: string) => { focus: () => void; isConnected?: boolean; tabIndex?: number } | null } | null | undefined,
+  emptyAction?: { focus: () => void; isConnected?: boolean; tabIndex?: number } | null | undefined,
+  blocked = false,
+): boolean {
+  if (blocked) return false;
+  const candidates = [
+    filterRoot?.querySelector('[role="radio"][aria-checked="true"]') ?? null,
+    emptyAction ?? null,
+    filterRoot?.querySelector('button, [role="radio"]') ?? null,
+  ];
+  for (const target of candidates) {
+    if (!target || target.isConnected === false || (target.tabIndex !== undefined && target.tabIndex < 0)) continue;
+    target.focus();
+    return true;
+  }
+  return false;
+}

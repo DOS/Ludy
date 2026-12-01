@@ -20,6 +20,11 @@ export interface ConnectRequest {
   method: string;
 }
 
+export interface ConnectBehavior {
+  wrongState?: boolean;
+  overrideCode?: string;
+}
+
 export interface FakeLudy {
   // http://127.0.0.1:<port>
   url: string;
@@ -30,12 +35,15 @@ export interface FakeLudy {
   refusedExchanges: number;
   // One entry per /api/extension/me call: whether the bearer token was one this server issued and still accepts.
   meCalls: Array<{ accepted: boolean }>;
+  revokeCalls: number;
   feedRequests: Array<{ method: string; file: string; status: number }>;
   requestLog: string[];
   // Every token this server issued (the harness checks they never reach a log or a plain file; never print them).
   issuedTokens(): string[];
   // After this the issued tokens get a 401 from /api/extension/me.
   revokeAll(): void;
+  // Overrides the next GET /-/extension/connect redirect once (for negative smoke tests).
+  setNextConnectBehavior(behavior: ConnectBehavior | null): void;
   close(): Promise<void>;
 }
 
@@ -73,6 +81,7 @@ export async function startFakeLudy(options: FakeLudyOptions = {}): Promise<Fake
   const codes = new Map<string, string>();
   const tokens = new Set<string>();
   const revoked = new Set<string>();
+  let nextConnectBehavior: ConnectBehavior | null = null;
   let port = 0;
   const fake: FakeLudy = {
     url: '',
@@ -80,10 +89,14 @@ export async function startFakeLudy(options: FakeLudyOptions = {}): Promise<Fake
     exchanges: 0,
     refusedExchanges: 0,
     meCalls: [],
+    revokeCalls: 0,
     feedRequests: [],
     requestLog: [],
     issuedTokens: () => [...tokens],
     revokeAll: () => tokens.forEach((t) => revoked.add(t)),
+    setNextConnectBehavior: (behavior) => {
+      nextConnectBehavior = behavior;
+    },
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve());
@@ -97,7 +110,7 @@ export async function startFakeLudy(options: FakeLudyOptions = {}): Promise<Fake
     if (req.headers.host !== `127.0.0.1:${port}`) return json(res, 400, { code: 'BAD_HOST' });
 
     if (method === 'GET' && url.pathname === '/api/config') {
-      return json(res, 200, { meetingsDesktopCapture: false, uploads: 'direct', modules: [] });
+      return json(res, 200, { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] });
     }
 
     if (method === 'GET' && url.pathname === '/-/extension/connect') {
@@ -114,12 +127,14 @@ export async function startFakeLudy(options: FakeLudyOptions = {}): Promise<Fake
       if (url.searchParams.get('client') !== 'desktop' || !loopback || !/^[A-Za-z0-9_-]{43}$/.test(challenge) || state === '') {
         return json(res, 400, { code: 'BAD_CONNECT_REQUEST' });
       }
-      const code = `crc_${randomBytes(32).toString('base64url')}`;
-      codes.set(code, challenge);
+      const behavior = nextConnectBehavior;
+      nextConnectBehavior = null;
+      const code = behavior?.overrideCode ?? `crc_${randomBytes(32).toString('base64url')}`;
+      if (!behavior?.overrideCode && !behavior?.wrongState) codes.set(code, challenge);
       fake.connects.push({ device: url.searchParams.get('device') ?? '', redirectUri: redirect, method: url.searchParams.get('code_challenge_method') ?? '' });
       // The member would sign in and press "Cho phép" here; the fake approves at once and sends the browser back.
       target.searchParams.set('code', code);
-      target.searchParams.set('state', state);
+      target.searchParams.set('state', behavior?.wrongState ? `${state}-wrong` : state);
       target.searchParams.set('org', 'smoke-org');
       res.writeHead(302, { location: target.toString(), 'cache-control': 'no-store' });
       res.end();
@@ -153,6 +168,15 @@ export async function startFakeLudy(options: FakeLudyOptions = {}): Promise<Fake
       fake.meCalls.push({ accepted });
       if (!accepted) return json(res, 401, { code: 'UNAUTHORIZED' });
       return json(res, 200, { tokenId: 'smoke-token-1', orgId: 'smoke-org-id', client: 'desktop', scopes: [], expiresAt: new Date(Date.now() + 29 * 24 * 3600 * 1000).toISOString(), features: { meetings: false, agenda: false, notes: false } });
+    }
+
+    if (method === 'POST' && url.pathname === '/api/extension/revoke') {
+      const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+      const accepted = tokens.has(bearer) && !revoked.has(bearer);
+      if (!accepted) return json(res, 401, { code: 'EXTENSION_TOKEN_INVALID' });
+      revoked.add(bearer);
+      fake.revokeCalls += 1;
+      return json(res, 200, { tokenId: 'smoke-token-1', revoked: true });
     }
 
     if ((method === 'GET' || method === 'HEAD') && url.pathname.startsWith('/feed/')) {

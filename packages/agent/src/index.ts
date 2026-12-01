@@ -2,7 +2,7 @@
 // The model only structures what is printed on the document; every number is re-checked
 // deterministically by @ludy/l10n-vn before anything reaches the Inbox. Output is always tainted.
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { generateText, Output } from 'ai';
+import { generateText, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import { bankAccountRuns, normalizeNumber, normalizeSeries, type ParsedInvoice } from '@ludy/l10n-vn';
 import { stripStealthControls } from './injection-guards.ts';
@@ -15,11 +15,14 @@ export * from './ads-campaign.ts';
 export * from './conversation.ts';
 export * from './errors.ts';
 export * from './eval.ts';
+export * from './external-agent-http.ts';
+export * from './external-agent-port.ts';
 export * from './inbox.ts';
 export * from './reminder.ts';
 export * from './followup.ts';
 export * from './month-close.ts';
 export * from './year-end.ts';
+export * from './household-qtt.ts';
 export * from './cash-forecast.ts';
 export * from './overview.ts';
 // The text checks expense-variance.ts exports for unusual-entries.ts are internal to the package: only the feature's own surface is public.
@@ -45,14 +48,17 @@ export * from './quarter-summary-coworker.ts';
 export * from './ask-books.ts';
 export * from './ask-books-coworker.ts';
 export * from './vat-late.ts';
+export * from './vat-working.ts';
 export * from './marketplace-line.ts';
 export * from './marketplace-columns.ts';
 export * from './marketplace-fee-note.ts';
 export * from './marketplace-proposal-note.ts';
+export * from './original-difference-note.ts';
 export * from './misa-check-line.ts';
 export * from './misa-amis-blocker-notes.ts';
 export * from './supplier-payable-line.ts';
 export * from './bank-candidates-line.ts';
+export * from './bank-line-account.ts';
 export * from './payroll-match.ts';
 export * from './sign-deposit-match.ts';
 export * from './payroll-coworker.ts';
@@ -60,10 +66,13 @@ export * from './labor-coworker.ts';
 export * from './recruiting-coworker.ts';
 export * from './attendance-coworker.ts';
 export * from './shift-coworker.ts';
+export * from './executive-digest.ts';
+export * from './absence-coworker.ts';
 export * from './hr-probation.ts';
 export * from './hr-self.ts';
 export * from './hr-addendum.ts';
 export * from './hr-okr.ts';
+export * from './hr-id-ocr.ts';
 export * from './meter.ts';
 export * from './proofread.ts';
 export * from './scheduling.ts';
@@ -169,7 +178,7 @@ export class AiNotConfiguredError extends Error {}
 
 // The chat model for a deployment's endpoint. The extractor and the conformance suite both use it, so the suite
 // checks the exact client configuration production runs.
-export function chatModel(config: AiConfig) {
+export function chatModel(config: AiConfig): LanguageModel {
   const provider = createOpenAICompatible({
     name: 'ludy-ai',
     baseURL: config.baseURL,

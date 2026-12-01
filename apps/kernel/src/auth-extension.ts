@@ -102,8 +102,9 @@ export async function verifyExtensionBearer(db: Db, token: string): Promise<Exte
   const row = rows[0];
   if (!row) throw invalidToken();
   const scopes = row.scopes.filter((s): s is ExtensionScope => (EXTENSION_SCOPES as readonly string[]).includes(s));
-  // A token holding a scope this build does not know is not trusted with the ones it does: it is refused outright. Only a desktop
-  // token may hold none (#4515), or meetings/agenda when desktop capture is on (#4516); desktop never holds notes. Any other marker is refused.
+  // A token holding a scope this build does not know is not trusted with the ones it does: it is refused outright.
+  // The browser extension must hold at least one scope from meetings/agenda/notes (never notifications); Ludy Desktop may
+  // hold none (#4515) or any subset of meetings/agenda/notes/notifications (#4516, #4886). Any other marker is refused.
   if (row.client !== 'extension' && row.client !== 'desktop') throw invalidToken();
   if (!extensionClientAllowsScopes(row.client, scopes) || scopes.length !== row.scopes.length) throw invalidToken();
   return { tokenId: row.token_id, orgId: row.org_id, userId: row.user_id, scopes, expiresAt: new Date(row.expires_at).toISOString(), client: row.client };
@@ -188,6 +189,7 @@ export interface ExtensionRoute {
 // the same token created and reads its status. The agenda scope reads the member's next few calendar events, title, times and join host.
 export const EXTENSION_ROUTES: readonly ExtensionRoute[] = Object.freeze([
   { method: 'GET', path: '/api/extension/me', scope: null, write: false, why: 'who the token is for: org, scopes, end date and the features this deployment runs; no tenant data' },
+  { method: 'POST', path: '/api/extension/revoke', scope: null, write: true, why: 'revoke the calling extension or desktop token on sign-out (kernel.extension.token.revoke_self)' },
   { method: 'POST', path: '/api/rpc/meetings/create', scope: 'meetings', write: true, why: 'create a meeting with its consent record (meetings.meeting.create)' },
   { method: 'POST', path: '/api/rpc/meetings/extensionStatus', scope: 'meetings', write: false, why: "a meeting this token created: its status and whether its audio and video arrived, never its content (meetings.meeting.extension_status)" },
   { method: 'POST', path: '/api/rpc/meetings/recordingStopped', scope: 'meetings', write: true, why: 'a recording of this token ended with no media reaching the server: its end time and a stop code on a meeting this token created, once, so the recording chip lets go (meetings.meeting.recording_stopped)' },
@@ -198,6 +200,7 @@ export const EXTENSION_ROUTES: readonly ExtensionRoute[] = Object.freeze([
   { method: 'POST', path: '/api/meetings/:id/live-chunk', scope: 'meetings', write: true, why: 'a piece of the recording of a live-notes meeting this token created, sealed and stored by the route (meetings.live.chunk, ADR-0052 L4a)' },
   { method: 'POST', path: '/api/rpc/notes/clip', scope: 'notes', write: true, why: 'save a quick note or clipped web page, always private and tainted (notes.note.clip, E4)' },
   { method: 'POST', path: '/api/rpc/notes/todos/quickCapture', scope: 'notes', write: true, why: 'save a quick-captured personal to-do, always private and tainted (notes.todo.quick_capture, E4)' },
+  { method: 'POST', path: '/api/rpc/notifications/desktopFeed', scope: 'notifications', write: false, why: 'read content-free unread notification metadata (id, kind and subject id only, no titles or text) for desktop tray alerts (kernel.notification.desktop_feed)' },
 ]);
 
 const ROUTE_PATTERNS = EXTENSION_ROUTES.map((route) => ({
@@ -217,7 +220,7 @@ export function matchExtensionRoute(method: string, rawPath: string): ExtensionR
 
 const EXTENSION_SCOPE_ERROR = () => new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
 
-// Checks the request against EXTENSION_ROUTES and the token's scopes (failing closed unless client is 'extension' or 'desktop', and desktop tokens never reach notes routes, #4516, #4690), returning the matched route when allowed.
+// Checks the request against EXTENSION_ROUTES and the token's scopes (failing closed unless client is 'extension' or 'desktop'), returning the matched route when allowed.
 export function authorizeExtensionRoute(
   scopes: readonly string[],
   method: string,
@@ -226,14 +229,15 @@ export function authorizeExtensionRoute(
 ): { ok: true; route: ExtensionRoute } | { ok: false; error: DomainError } {
   if (client !== 'extension' && client !== 'desktop') return { ok: false, error: EXTENSION_SCOPE_ERROR() };
   const route = matchExtensionRoute(method, rawPath);
-  if (route && (route.scope === null || (scopes.includes(route.scope) && (client !== 'desktop' || route.scope !== 'notes')))) {
+  if (route && (route.scope === null || scopes.includes(route.scope))) {
     return { ok: true, route };
   }
   return { ok: false, error: EXTENSION_SCOPE_ERROR() };
 }
 
-// The edge's check for a request made with an extension token: refused unless it names a listed route whose scope the
-// token holds (and desktop tokens never reach notes routes, #4516). 403 EXTENSION_SCOPE, said before any handler, body read or database call.
+// The edge's check for a request made with an extension or desktop token: refused unless `client` is valid and the request
+// names a listed route whose scope the token holds (token issuance and verifyExtensionBearer enforce client-specific scope rules
+// via extensionClientAllowsScopes). 403 EXTENSION_SCOPE, said before any handler, body read or database call.
 export function refuseOutsideScopes(
   scopes: readonly string[],
   method: string,

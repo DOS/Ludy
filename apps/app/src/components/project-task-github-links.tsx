@@ -321,6 +321,11 @@ export function ProjectTaskGithubLinks({
               data-testid="github-issue-match-panel"
             >
               <p className="font-medium text-foreground">{t('aiIssueMatchTitle')}</p>
+              {aiIssueMatch.data.cachedOnly && (
+                <p className="text-[11px] text-muted-foreground" data-testid="github-issue-match-cached-hint">
+                  {t('aiIssueMatchCachedOnlyHint')}
+                </p>
+              )}
               {aiIssueMatch.data.ai !== 'used' && aiIssueMatch.data.candidates.length > 0 && (
                 <p className="text-[11px] text-muted-foreground">
                   {aiIssueMatch.data.ai === 'busy' ? t('aiBusyNotice') : t('aiMatchFallbackNotice')}

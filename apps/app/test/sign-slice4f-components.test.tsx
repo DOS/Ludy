@@ -27,8 +27,27 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
     ...(await importOriginal<object>()),
-    Link: ({ children, to, params }: { children?: ReactNode; to: string; params?: Record<string, string> }) =>
-      createElement('a', { href: to.replace(/\$(\w+)/g, (_m, k: string) => params?.[k] ?? '') }, children),
+    Link: ({
+      children,
+      to,
+      params,
+      className,
+      ...rest
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+      className?: string;
+    } & Record<string, unknown>) =>
+      createElement(
+        'a',
+        {
+          href: to.replace(/\$(\w+)/g, (_m, k: string) => params?.[k] ?? ''),
+          ...(className ? { className } : {}),
+          ...(typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : {}),
+        },
+        children,
+      ),
     useParams: () => ({ slug: routerState.slug, id: routerState.id }),
     useNavigate: () => vi.fn(),
   };
@@ -347,6 +366,11 @@ describe('Slice 4f public counterparty summary & sender editor UI (#3822)', () =
     qc.setQueryData(['sign', 'templates', 'list', 'all', ''], { items: [] });
 
     const envelopesHtml = renderLocale(<SignEnvelopesPage />, 'vi', qc);
+    expect(envelopesHtml).toContain('Xác minh tệp');
+    expect(envelopesHtml).toContain('href="/o/acme/sign/verify"');
+    const verifyTag = /<a[^>]*data-testid="sign-verify-link"[^>]*>/.exec(envelopesHtml)?.[0] ?? '';
+    expect(verifyTag).toContain('max-md:min-h-11');
+    expect(verifyTag).not.toMatch(/(?:^|[\s"])min-h-11/);
     expect(envelopesHtml).toContain('So sánh bản sửa đổi');
     expect(envelopesHtml).toContain('Soạn hợp đồng mẫu');
     expect(envelopesHtml).toContain('sign-open-version-diff-btn');
@@ -356,6 +380,18 @@ describe('Slice 4f public counterparty summary & sender editor UI (#3822)', () =
       expect(btnTag).toContain('max-md:min-h-11');
       expect(btnTag).not.toMatch(/(?:^|[\s"])min-h-11/);
     }
+
+    const viewerQc = new QueryClient();
+    viewerQc.setQueryData(['me', 'get'], {
+      userId: 'u-viewer',
+      orgs: [{ orgId: 'o1', slug: 'acme', name: 'Acme', role: 'viewer' }],
+    });
+    viewerQc.setQueryData(['sign', 'envelopes', 'acme', 'all'], { items: [] });
+    const viewerHtml = renderLocale(<SignEnvelopesPage />, 'vi', viewerQc);
+    expect(viewerHtml).toContain('data-testid="sign-verify-link"');
+    expect(viewerHtml).not.toContain('sign-open-version-diff-btn');
+    expect(viewerHtml).not.toContain('sign-open-drafter-btn');
+    expect(viewerHtml).not.toContain('sign-new-envelope-btn');
 
     const templatesHtml = renderLocale(<SignTemplatesPage />, 'vi', qc);
     expect(templatesHtml).toContain('Soạn hợp đồng mẫu');

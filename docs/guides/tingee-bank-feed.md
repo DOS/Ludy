@@ -63,10 +63,10 @@ Mục Webhook ghi: địa chỉ tạo lúc nào, thông báo gần nhất từ T
 
 ### Khi có điều bất thường
 
-- **Kết nối báo lỗi hoặc hết hạn:** kiểm tra Client ID và Secret Token còn dùng được ở Tingee, nếu cần tạo mới rồi ngắt kết nối và kết nối lại.
+- **Kết nối báo lỗi hoặc hết hạn:** kiểm tra Client ID và Secret Token còn dùng được ở Tingee, nếu cần tạo mới rồi bấm **Ngắt kết nối** ở kết nối đó và kết nối lại.
 - **Giao dịch không về dù đã gắn tài khoản:** xem "Đồng bộ lần cuối" ở thẻ; Ludy đọc ít nhất mỗi ngày một lần. Webhook chậm hoặc ngừng không làm mất giao dịch.
 - **Thấy một giao dịch hai lần (một từ Tingee, một từ sao kê):** đặt ngày bắt đầu ở Bước 3, rồi báo quản trị viên Ludy.
-- **Muốn thôi hẳn:** ở Tingee, vô hiệu (xóa) thông tin xác thực đã tạo cho Ludy; từ lúc đó Ludy không đọc được nữa và thẻ sẽ báo kết nối có sự cố. Việc gỡ kết nối khỏi Ludy hiện chưa có nút ở thẻ này; hãy báo quản trị viên Ludy.
+- **Muốn thôi hẳn:** bấm **Ngắt kết nối** trên kết nối đó trong Ludy và xác nhận: Ludy sẽ xóa Secret Token đã lưu và làm địa chỉ webhook ngừng hoạt động ngay, trong khi các tài khoản đã gắn và giao dịch đã lưu vẫn giữ (có thể bấm **Gỡ liên kết** ở từng tài khoản nếu không cần nữa). Sau đó nhớ vô hiệu (xóa) thông tin xác thực đã tạo cho Ludy trong cổng Tingee.
 
 ---
 
@@ -100,4 +100,4 @@ Choose the bank account of the books that takes the transactions (and the legal 
 
 ### If something looks wrong
 
-A connection that errors or expires: check the credential at Tingee, create a new one, disconnect and connect again. No transactions after mapping: look at "last synced" on the card; Ludy reads at least once a day, and a slow or stopped webhook never loses a transaction. A transaction twice: set the start date in Step 3 and tell your Ludy administrator. To stop for good: disable (delete) the credential you made for Ludy in Tingee; from then on Ludy cannot read, and the card reports a problem with the connection. There is no button on this card yet to remove the connection from Ludy; tell your Ludy administrator.
+A connection that errors or expires: check the credential at Tingee, create a new one, click **Disconnect** on that connection in Ludy, and connect again. No transactions after mapping: look at "last synced" on the card; Ludy reads at least once a day, and a slow or stopped webhook never loses a transaction. A transaction twice: set the start date in Step 3 and tell your Ludy administrator. To stop for good: click **Disconnect** on the connection in Ludy and confirm. Ludy deletes the saved Secret Token and stops any webhook address at once, while mapped accounts and stored transactions stay (click **Unmap** on any account you no longer use). Then disable or delete the credential you made for Ludy in the Tingee portal.

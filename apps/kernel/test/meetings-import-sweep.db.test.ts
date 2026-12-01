@@ -15,7 +15,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import type { MeetingPlatformRecordingView } from '@ludy/kernel-contract';
 import { MeetingPlatformError, SandboxMeetingPlatform, type MeetingPlatformAdapter } from '@ludy/channel';
-import { meetingPlatformBinding } from '@ludy/kernel-contract';
+import { MEETING_PLATFORM_LIST_SIZE_MAX_BYTES, meetingPlatformBinding } from '@ludy/kernel-contract';
 import { CredentialVault, DomainError, Runtime, defineCommand, defineQuery, parseVaultKey } from '@ludy/kernel-runtime';
 import { runMeetingsImport, type MeetingsImportJob } from '../src/meetings-import.ts';
 import { runMeetingsImportSweep } from '../src/meetings-import-sweep.ts';
@@ -409,5 +409,55 @@ suite('the meetings import sweep and job on PostgreSQL (meetings integrations C1
     const views = await mine(o, o.lan);
     const matchedView = views.find((r) => r.id === dbRec?.id);
     expect(matchedView?.matchedMeeting).toEqual({ meetingId: created.meetingId });
+  });
+
+  it('validates listed rows row-by-row on a page so one oversize or malformed row does not block valid suggestions (#3290)', async () => {
+    const o = await org();
+    const connectionId = await connectSealed(o, o.lan);
+    const now = new Date(Date.now() - 120_000).toISOString();
+    const mixedAdapter: MeetingPlatformAdapter = {
+      provider: 'sandbox',
+      hosts: [],
+      prepareDownload: async () => Promise.reject(new Error('unused')),
+      list: async () => [
+        listed('valid-1', { title: 'Cuộc họp hợp lệ 1', startedAt: now }),
+        listed('bad-title', { title: 'Quá dài '.repeat(40), startedAt: now }),
+        listed('bad-high-surrogate', { title: 'Tiêu đề\uD800lỗi', startedAt: now }),
+        listed('bad-low-surrogate\uDC00', { title: 'Id lỗi', startedAt: now }),
+        listed('bad-size', { sizeBytes: MEETING_PLATFORM_LIST_SIZE_MAX_BYTES + 1, startedAt: now }),
+        listed('bad-date', { startedAt: 'not-an-iso-instant' }),
+        listed('bad-year-zero', { startedAt: '0000-01-01T00:00:00Z' }),
+        listed('valid-2', { title: 'Cuộc họp hợp lệ 2', startedAt: now }),
+      ],
+    };
+
+    const done = await runMeetingsImportSweep(sweepDeps(o, { adapters: { sandbox: mixedAdapter } }).deps);
+    expect(done.failures).toBe(0);
+    expect(done.listed).toBeGreaterThanOrEqual(1);
+    expect(done.skippedRows).toBe(6);
+    expect(done.skippedCodes).toEqual({
+      invalid_id: 1,
+      invalid_title: 2,
+      invalid_size: 1,
+      invalid_started_at: 2,
+    });
+
+    // The connection remains active with no sync_failed status_reason and last_synced_at updated.
+    const conn = await sqlAdmin<{ status: string; status_reason: string | null; last_synced_at: Date | null }>(
+      'SELECT status, status_reason, last_synced_at FROM ludy_kernel.meeting_platform_connection WHERE id = $1',
+      [connectionId],
+    );
+    expect(conn.rows[0]?.status).toBe('active');
+    expect(conn.rows[0]?.status_reason).toBeNull();
+    expect(conn.rows[0]?.last_synced_at).not.toBeNull();
+
+    // Valid rows landed in member suggestions; invalid rows were skipped.
+    const views = await mine(o, o.lan);
+    expect(views.map((v) => v.title).sort()).toEqual(['Cuộc họp hợp lệ 1', 'Cuộc họp hợp lệ 2']);
+    expect(await rowOf('bad-title', connectionId)).toBeUndefined();
+    expect(await rowOf('bad-high-surrogate', connectionId)).toBeUndefined();
+    expect(await rowOf('bad-size', connectionId)).toBeUndefined();
+    expect(await rowOf('bad-date', connectionId)).toBeUndefined();
+    expect(await rowOf('bad-year-zero', connectionId)).toBeUndefined();
   });
 });

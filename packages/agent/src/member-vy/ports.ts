@@ -76,7 +76,7 @@ export interface ModelAnswer {
   usage: { inputTokens: number; outputTokens: number };
 }
 export interface ModelPort {
-  generate(who: MemberRef, prompt: ModelPrompt): Promise<ModelAnswer>;
+  generate(who: MemberRef, prompt: ModelPrompt, options?: { signal?: AbortSignal | undefined }): Promise<ModelAnswer>;
 }
 
 // Memory: read, write and forget a member's long-term entries. write is only ever reached from the member's own click (decision 3).
@@ -100,7 +100,7 @@ export interface Ports {
 // The ports a feature sees: the member is fixed, so there is no argument through which a feature could ask about someone else.
 export interface BoundPorts {
   readonly who: MemberRef;
-  generate(prompt: ModelPrompt): Promise<ModelAnswer>;
+  generate(prompt: ModelPrompt, options?: { signal?: AbortSignal | undefined }): Promise<ModelAnswer>;
   readMemory(): Promise<MemoryEntry[]>;
   retrieve(question: string): Promise<KnowledgePassage[]>;
 }
@@ -111,7 +111,8 @@ export function bindPorts(who: MemberRef, ports: Ports): BoundPorts {
   const shown: MemberRef = Object.freeze({ orgId: who.orgId, memberUserId: who.memberUserId });
   return Object.freeze({
     who: shown,
-    generate: (prompt: ModelPrompt) => ports.model.generate(fixed, prompt),
+    generate: (prompt: ModelPrompt, options?: { signal?: AbortSignal | undefined }) =>
+      options === undefined ? ports.model.generate(fixed, prompt) : ports.model.generate(fixed, prompt, options),
     readMemory: () => ports.memory.read(fixed),
     retrieve: (question: string) => ports.knowledge.retrieve(fixed, question),
   });

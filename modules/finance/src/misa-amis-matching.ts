@@ -2,7 +2,7 @@
 // The matching of a connection's vouchers against the firm's own MISA catalogue (#4112, S3a of #4103), pure: no database, no network. A party is looked up by its tax code ONLY (never by name), an item by its
 // exact code; one active catalogue entry is `matched`, none is `unknown`, several are `ambiguous` and nothing picks one. The catalogue's names, addresses and tax codes are read here and go no further: what a
 // caller keeps is the matched entry's code and id. The check itself (request, record, results) is misa-amis-match.ts.
-import { MISA_AMIS_CANDIDATE_NAME_MAX, type MisaAmisMatchResult } from '@ludy/kernel-contract';
+import { MISA_AMIS_CANDIDATE_NAME_MAX, MISA_AMIS_ITEM_CODE_MAX, MISA_AMIS_ITEM_LOOKUP_MAX, MISA_AMIS_ITEM_NAME_MAX, type MisaAmisItemEntry, type MisaAmisItemLookupList, type MisaAmisMatchResult } from '@ludy/kernel-contract';
 
 /** A party's tax code as the catalogue and the vouchers compare it: digits only, 10 (a business) or 13 (a branch) of them; anything else cannot be matched. */
 export function normalizeTaxCode(raw: string | null | undefined): string | null {
@@ -50,6 +50,55 @@ export function catalogueItems(rows: ReadonlyArray<Readonly<Record<string, unkno
     const code = codeOf(row.inventory_item_code);
     return code === null ? [] : [{ code, id: idOf(row.inventory_item_id), active: activeOf(row.inactive) }];
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Browsing the items (#4153). The worker reads the item catalogue in its memory and keeps, for a person to pick from, the ACTIVE entries, narrowed by a typed term, in code order, at most MISA_AMIS_ITEM_LOOKUP_MAX of them.
+// The name is the one place a catalogue name is held, and only until the list is closed; the field that carries it (`inventory_item_name`) is unconfirmed until the sandbox check, so an entry with no name is listed by its code.
+
+/** A text as a search reads it: composed, lower case, with the Vietnamese tone and shape marks (and đ) taken off, so "ca phe" finds "Cà phê". It is for a search only: a code is never matched this loosely. */
+function foldForSearch(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/gu, 'd')
+    .replace(/Đ/gu, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * The entries of the item catalogue (get_dictionary data_type 2) a person may pick from: active ones with a code of at most 50 characters (what the preview's field takes), a code two active entries share is left out
+ * (the check says `ambiguous` for it), narrowed to those whose code or name holds the typed term, sorted by code, at most MISA_AMIS_ITEM_LOOKUP_MAX of them with `truncated` saying there were more.
+ */
+export function lookupItems(rows: ReadonlyArray<Readonly<Record<string, unknown>>>, term: string | null): MisaAmisItemLookupList {
+  const wanted = term === null ? null : foldForSearch(term);
+  // A code held by two active entries is left out: the check says `ambiguous` for it, so it is no code to pick.
+  const first = new Map<string, Readonly<Record<string, unknown>>>();
+  const repeated = new Set<string>();
+  for (const row of rows) {
+    const code = codeOf(row.inventory_item_code);
+    if (code === null || code.length > MISA_AMIS_ITEM_CODE_MAX || !activeOf(row.inactive)) continue;
+    if (first.has(code)) repeated.add(code);
+    else first.set(code, row);
+  }
+  const entries: MisaAmisItemEntry[] = [];
+  for (const [code, row] of first) {
+    if (repeated.has(code)) continue;
+    const name = nameOf(row.inventory_item_name);
+    if (wanted !== null && wanted.length > 0 && !foldForSearch(code).includes(wanted) && !(name !== null && foldForSearch(name).includes(wanted))) continue;
+    entries.push({ code, name: name === null ? null : cutName(name) });
+  }
+  entries.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  return { items: entries.slice(0, MISA_AMIS_ITEM_LOOKUP_MAX), truncated: entries.length > MISA_AMIS_ITEM_LOOKUP_MAX };
+}
+
+// The name as far as it is shown, never cut in the middle of a surrogate pair.
+function cutName(name: string): string {
+  if (name.length <= MISA_AMIS_ITEM_NAME_MAX) return name;
+  const last = name.charCodeAt(MISA_AMIS_ITEM_NAME_MAX - 1);
+  return name.slice(0, last >= 0xd800 && last <= 0xdbff ? MISA_AMIS_ITEM_NAME_MAX - 1 : MISA_AMIS_ITEM_NAME_MAX);
 }
 
 const result = (kind: 'party' | 'item' | 'stock', ref: string, found: ReadonlyArray<{ code: string; id: string | null }>): MisaAmisMatchResult => {

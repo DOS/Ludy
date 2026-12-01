@@ -44,6 +44,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { learnAccountFromVoucher } from './bank-account-rules.ts';
 import { checkBankLineVoucher, lineMatchFor, lockBankLine, readParties, type StoredBankLine } from './bank-match.ts';
 import {
   VOUCHER_LABELS,
@@ -306,6 +307,8 @@ export async function recordVoucherPayload(
   let legalEntityId: string;
   // The text of the bank line a person's own choice of party was made from (#2402), kept to teach a rule below.
   let taughtBy: { description: string; counterpartyAccount: string | null } | null = null;
+  // Original bank statement description when settling an open bank line (#5427), used to learn no-party account rules.
+  let bankLineDescription: string | null = null;
   if (payload.bankLineId) {
     // Under the line's lock, like the payout's record (#2516): a payout that holds the line commits first, and the check below then sees it; the database's own check sees only bank vouchers.
     await lockBankLine(ctx, payload.bankLineId);
@@ -318,6 +321,7 @@ export async function recordVoucherPayload(
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
+    bankLineDescription = line.description;
     if (payload.matchedBy?.kind === 'manual') taughtBy = { description: line.description, counterpartyAccount: line.counterpartyAccount };
   } else {
     legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
@@ -386,7 +390,30 @@ export async function recordVoucherPayload(
   });
   // The person chose the party themselves for a bank line: the line's words now point at it (#2402).
   const learned = taughtBy !== null && party ? await learnFromVoucher(ctx, { voucherId: voucher.id, partyId: party.id, legalEntityId, ...taughtBy }) : null;
-  ctx.audit({ voucher_type: payload.type, number: voucher.number, amount: total, lines: payload.lines.length, legal_entity_id: legalEntityId, ...(learned?.text ? { learned_bank_rule: learned.text } : {}), ...(learned?.account ? { learned_bank_account_rule: learned.account } : {}) });
+  // A user approved a single-line bank voucher with no party: teach bank_account_rule for that chart account (#5427).
+  const onlyLine = payload.lines.length === 1 ? payload.lines[0] : undefined;
+  const learnedAccount =
+    bankLineDescription !== null && !party && !payroll && !supplierPaymentId && onlyLine
+      ? await learnAccountFromVoucher(ctx, {
+          voucherId: voucher.id,
+          voucherType: payload.type,
+          date: payload.date,
+          legalEntityId,
+          lineDescription: bankLineDescription,
+          amount: onlyLine.amount,
+          accountCode: onlyLine.account,
+        })
+      : null;
+  ctx.audit({
+    voucher_type: payload.type,
+    number: voucher.number,
+    amount: total,
+    lines: payload.lines.length,
+    legal_entity_id: legalEntityId,
+    ...(learned?.text ? { learned_bank_rule: learned.text } : {}),
+    ...(learned?.account ? { learned_bank_account_rule: learned.account } : {}),
+    ...(learnedAccount ? { learned_bank_line_account_rule: learnedAccount.id } : {}),
+  });
   await ctx.activity('finance.cash_voucher', voucher.id, 'voucher.recorded', `Ghi sổ ${VOUCHER_LABELS[payload.type].toLowerCase()} ${code}`);
   await ctx.emit('finance.voucher.recorded', { voucherId: voucher.id, journalEntryId, type: payload.type, number: voucher.number });
   return { voucherId: voucher.id, journalEntryId, code };
