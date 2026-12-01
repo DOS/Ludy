@@ -710,21 +710,21 @@ suite('channel token refresh on PostgreSQL (S6.4)', () => {
 
   it('logs UNEXPECTED_ERROR instead of raw Error.name or message when kernel.channel.refresh_fail rejects (#4251, #5094)', async () => {
     const o = await org();
-    const id = await connect(o, HOUR, JSON.stringify({ accessToken: 'u-1', refreshToken: 'ur-1' }), 'unexpected_err_test');
+    const id = await connect(o, HOUR, JSON.stringify({ accessToken: 'u-1', refreshToken: 'ur-1' }), 'pinterest');
     const refresher: Refresher = {
-      provider: 'unexpected_err_test',
+      provider: 'pinterest',
       refresh: async () => ({ failed: '503' }),
     };
     const failingRuntime = {
-      query: <O = unknown>(...args: Parameters<Runtime['query']>) => worker.query<O>(...args),
-      execute: async <O = unknown>(...args: Parameters<Runtime['execute']>): Promise<O> => {
-        if (args[0] === 'kernel.channel.refresh_fail') {
+      query: worker.query.bind(worker),
+      execute: (async (name, input, options) => {
+        if (name === 'kernel.channel.refresh_fail') {
           const secretError = new Error('Bearer secret-value-123');
           secretError.name = 'ProviderSecretTokenError';
           throw secretError;
         }
-        return worker.execute<O>(...args);
-      },
+        return worker.execute(name, input, options);
+      }) as Runtime['execute'],
     } as unknown as Runtime;
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
@@ -732,14 +732,14 @@ suite('channel token refresh on PostgreSQL (S6.4)', () => {
         runtime: failingRuntime,
         broker: vault,
         workerDb,
-        refreshers: { unexpected_err_test: refresher },
+        refreshers: { pinterest: refresher },
       });
       expect(outcome).toEqual({ failed: 1, refreshed: 0, expired: 0, skipped: 0 });
       expect(errorSpy).toHaveBeenCalledTimes(1);
       const logged = errorSpy.mock.calls.flat().map(String).join(' ');
       expect(logged).toContain(`connection=${id}`);
       expect(logged).toContain(`org=${o.orgId}`);
-      expect(logged).toContain('provider=unexpected_err_test');
+      expect(logged).toContain('provider=pinterest');
       expect(logged).toContain('err=UNEXPECTED_ERROR');
       expect(logged).not.toContain('ProviderSecretTokenError');
       expect(logged).not.toContain('secret-value-123');
