@@ -556,7 +556,7 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
       {
         reader: {
           hrRaiseImpactSummary: async () => {
-            throw new AiBudgetExhaustedError('org');
+            throw new AiBudgetExhaustedError('org', '2026-12-01T00:00:00Z');
           },
         },
         budget: new DraftBudget(),
