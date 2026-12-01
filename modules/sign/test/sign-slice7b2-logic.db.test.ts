@@ -626,7 +626,6 @@ suite('eSign Slice 7b-2 conditional fields and decimal.js formulas (#5695)', () 
       { actor: asUser(ownerA), orgId: orgA },
     );
     const token1Raw = sent.links.find((l) => l.signerId === s1.signerId)!.token;
-    const token2Raw = sent.links.find((l) => l.signerId === s2.signerId)!.token;
 
     // Signer 1 fills tam_tinh = 10000000 and pii_noi_bo = 'SECRET-A'
     const fTamTinh = setRes.fields.find((f) => f.fieldKey === 'tam_tinh')!.id;
@@ -659,6 +658,13 @@ suite('eSign Slice 7b-2 conditional fields and decimal.js formulas (#5695)', () 
         )
       `.execute(db);
     });
+
+    const link2 = await runtime.execute<{ token: string }>(
+      'sign.signer.create_link',
+      { envelopeId: created.envelopeId, signerId: s2.signerId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const token2Raw = link2.token;
 
     // Signer 2 opens public_record_view -> sees ONLY referenced dependencyValue ('tam_tinh'), NEVER 'pii_noi_bo'!
     const view2 = await runtime.orgless(async (db) => {
