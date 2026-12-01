@@ -9,6 +9,7 @@ import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
+import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
@@ -779,6 +780,12 @@ export function createRpcHandler(
   const okrAi = hrOkrAi(
     conversationReader?.hrOkrCheckinDraft
       ? { hrOkrCheckinDraft: conversationReader.hrOkrCheckinDraft.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const receiptOcrCoworker = hrReceiptOcrAi(
+    conversationReader?.receiptOcr
+      ? { receiptOcr: conversationReader.receiptOcr.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -1582,6 +1589,28 @@ export function createRpcHandler(
           submit: os.hr.self.businessTrips.submit.handler(hrCommand('hr.self.business_trip.submit')),
           cancel: os.hr.self.businessTrips.cancel.handler(hrCommand('hr.self.business_trip.cancel')),
         },
+        businessTripExpenses: {
+          list: os.hr.self.businessTripExpenses.list.handler(hrQuery('hr.self.business_trip_expense.list')),
+          submit: os.hr.self.businessTripExpenses.submit.handler(hrCommand('hr.self.business_trip_expense.submit')),
+          submitDraft: os.hr.self.businessTripExpenses.submitDraft.handler(hrCommand('hr.self.business_trip_expense.submit_draft')),
+          cancel: os.hr.self.businessTripExpenses.cancel.handler(hrCommand('hr.self.business_trip_expense.cancel')),
+          ocrAutofill: os.hr.self.businessTripExpenses.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR chứng từ công tác');
+            return inHr(context, (orgId, actor) =>
+              runHrReceiptOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'self',
+                input,
+                ai: receiptOcrCoworker,
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
+        },
         requestDraft: os.hr.self.requestDraft.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
             draftSelfHrRequest(
@@ -1704,6 +1733,27 @@ export function createRpcHandler(
         approveL1: os.hr.businessTrips.approveL1.handler(hrCommand('hr.business_trip.approve_l1')),
         approveFinal: os.hr.businessTrips.approveFinal.handler(hrCommand('hr.business_trip.approve_final')),
         reject: os.hr.businessTrips.reject.handler(hrCommand('hr.business_trip.reject')),
+        expenses: {
+          list: os.hr.businessTrips.expenses.list.handler(hrQuery('hr.business_trip_expense.list')),
+          approve: os.hr.businessTrips.expenses.approve.handler(hrCommand('hr.business_trip_expense.approve')),
+          reject: os.hr.businessTrips.expenses.reject.handler(hrCommand('hr.business_trip_expense.reject')),
+          ocrAutofill: os.hr.businessTrips.expenses.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) throw new DomainError('FORBIDDEN', 403, 'Extension không có quyền sử dụng OCR chứng từ công tác');
+            return inHr(context, (orgId, actor) =>
+              runHrReceiptOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                mode: 'admin',
+                input,
+                ai: receiptOcrCoworker,
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
+        },
       },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),

@@ -55,6 +55,31 @@ describe('the launch writers\' view', () => {
     expect(both.metawrite_ads?.capabilities.objectives).toEqual(['traffic']);
     expect(both.sandboxwrite_ads?.capabilities.objectives).toEqual(['traffic', 'engagement', 'messenger']);
   });
+
+  it('refuses verify with a missing or blank currency before reaching the writer, so the currency check is never skipped', async () => {
+    let called = 0;
+    const base = new SandboxAdWriter();
+    const view = launchWriterOf({
+      capabilities: base.capabilities,
+      verify: async (...args) => {
+        called += 1;
+        return base.verify(...args);
+      },
+      resolveTargeting: (s, q) => base.resolveTargeting(s, q),
+      createCampaign: (s, a, i) => base.createCampaign(s, a, i),
+      createAdSet: (s, a, i) => base.createAdSet(s, a, i),
+      createCreative: (s, a, i) => base.createCreative(s, a, i),
+      createAd: (s, a, i) => base.createAd(s, a, i),
+      findByTag: (s, a, l, t) => base.findByTag(s, a, l, t),
+    });
+    for (const currency of [undefined, '', '   ']) {
+      const error = await rejection(view.verify(SECRET, { externalAccountId: ACCOUNT.externalAccountId, currency } as unknown as typeof ACCOUNT));
+      expect([error.kind, error.code], String(currency)).toEqual(['bad_request', 'CURRENCY_UNKNOWN']);
+    }
+    expect(called).toBe(0);
+    expect(await view.verify(SECRET, ACCOUNT)).toMatchObject({ canRunAds: true });
+    expect(called).toBe(1);
+  });
 });
 
 describe('Meta\'s minor units', () => {

@@ -2407,6 +2407,167 @@ suite('ads on PostgreSQL (#2217)', () => {
             expect([...w.objects.values()].filter((o) => o.level === 'ad_set')).toHaveLength(1);
           });
 
+          it('refuses a missing currency at the job before any create: both from verify and when the account carries none (#2560)', async () => {
+            const w = new SandboxAdWriter();
+            const refusing = (verify: LaunchWriter['verify']) => ({ sandboxwrite_ads: launchWriterOf({ ...launchWriterOf(w), verify }) });
+            const fromPlatform = await queued('Meta thiếu tiền tệ');
+            expect(
+              await run(
+                refusing(async () => {
+                  throw new AdPlatformError('bad_request', 'CURRENCY_UNKNOWN');
+                }),
+                fromPlatform.launch.id,
+              ),
+            ).toEqual({ steps: 1, ended: 'blocked' });
+            expect(await launchNow(fromPlatform.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'currency_unknown' });
+            expect(w.received).toEqual([]);
+            // Even if begin ever handed back a blank currency, the job refuses before calling verify or create.
+            const blankCurrency = await queued('Thiếu tiền tệ từ begin');
+            let verifyCalls = 0;
+            const counting = refusing(async (secret, account) => {
+              verifyCalls += 1;
+              return w.verify(secret, account);
+            });
+            const stripped = new Proxy(worker, {
+              get: (target, prop) => {
+                if (prop === 'execute') {
+                  return async (name: string, input: never, options: never) => {
+                    const out = (await target.execute(name, input, options)) as Record<string, unknown>;
+                    if (name === 'ads.launch.begin' && out && out.action !== 'none') return { ...out, account: { ...(out.account as Record<string, unknown>), currency: '' } };
+                    return out;
+                  };
+                }
+                const member = Reflect.get(target, prop, target) as unknown;
+                return typeof member === 'function' ? (member as (...args: unknown[]) => unknown).bind(target) : member;
+              },
+            });
+            expect(await run(counting, blankCurrency.launch.id, stripped)).toEqual({ steps: 1, ended: 'CURRENCY_UNKNOWN' });
+            expect(verifyCalls).toBe(0);
+            expect(w.received).toEqual([]);
+            expect(await launchNow(blankCurrency.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'currency_unknown' });
+          });
+
+          it('refuses to send a create after the send deadline from begin or after reconcile re-arms it, recording LATE_START so the next run reconciles (#2560)', async () => {
+            const w = new SandboxAdWriter();
+            const { launch } = await queued('Trễ hạn gửi');
+            // Worker stalled 5 minutes past begin: must not send the create, marks ambiguous with LATE_START.
+            const lateClock = () => Date.now() + 300_000;
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: w }), now: lateClock }, { orgId, launchId: launch.id })).toEqual({ steps: 1, ended: 'LATE_START' });
+            expect(w.received).toEqual([]);
+            expect(await launchNow(launch.id)).toMatchObject({ state: 'launching', step: null });
+            expect(await calls(launch.id)).toMatchObject([{ step: 'campaign', state: 'ambiguous', calls: 1, error_code: 'LATE_START' }]);
+            // After reconcile wait, a run that finds missing and then stalls past the re-armed deadline also skips the create with LATE_START.
+            await age(launch.id, 61);
+            let nowMs = Date.now();
+            const base = launchWriterOf(w);
+            const stallingAfterFind = {
+              sandboxwrite_ads: launchWriterOf({
+                ...base,
+                findByTag: async (...args) => {
+                  const found = await base.findByTag(...args);
+                  nowMs += 300_000;
+                  return found;
+                },
+              }),
+            };
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: stallingAfterFind, now: () => nowMs }, { orgId, launchId: launch.id })).toEqual({ steps: 1, ended: 'LATE_START' });
+            expect(w.received).toEqual([]);
+            expect(await calls(launch.id)).toMatchObject([{ step: 'campaign', state: 'ambiguous', calls: 2, error_code: 'LATE_START' }]);
+            // On time: reconciles, finds missing, creates once, and finishes paused.
+            await age(launch.id, 61);
+            expect(await run(w, launch.id)).toEqual({ steps: 4, ended: 'paused' });
+            expect([...w.objects.values()].filter((o) => o.level === 'campaign')).toHaveLength(1);
+          });
+
+          it('verifies the token before a reconcile call and before a create following missing, keeping the call ambiguous so a retry still reconciles without duplicates (#2560)', async () => {
+            const w = new SandboxAdWriter();
+            const { launch } = await queued('Kiểm tra token trước đối soát');
+            // Campaign succeeds; ad set is created at the platform and its answer is lost.
+            w.inject({ level: 'ad_set', when: 'after' });
+            expect(await run(w, launch.id)).toEqual({ steps: 2, ended: 'unknown' });
+            expect([...w.objects.values()].filter((o) => o.level === 'ad_set')).toHaveLength(1);
+            await age(launch.id, 61);
+            // Token was refused in between: verify runs BEFORE findByTag and catches it up front without creating or calling findByTag.
+            const base = launchWriterOf(w);
+            let verifyCalls = 0;
+            let findCalls = 0;
+            const refusedAtReconcile = {
+              sandboxwrite_ads: launchWriterOf({
+                ...base,
+                verify: async () => {
+                  verifyCalls += 1;
+                  throw new AdPlatformError('token_expired', '190');
+                },
+                findByTag: async (...args) => {
+                  findCalls += 1;
+                  return base.findByTag(...args);
+                },
+              }),
+            };
+            expect(await run(refusedAtReconcile, launch.id)).toEqual({ steps: 1, ended: 'token' });
+            expect(verifyCalls).toBe(1);
+            expect(findCalls).toBe(0);
+            expect(await launchNow(launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'token_expired' });
+            // The attempt-1 ad_set call stays ambiguous (never failed), so a retry still reconciles by tag first.
+            expect((await calls(launch.id))[1]).toMatchObject({ key: `ads.launch:${launch.id}:1:ad_set`, state: 'ambiguous', error_kind: 'token_expired', error_code: '190' });
+            // After fixing the token, an owner retries: attempt 2 verifies, reconciles attempt 1's ambiguous row, finds the existing ad set (no duplicate), and completes.
+            expect((await callAs(owner, 'ads/retryLaunch', { launchId: launch.id, idempotencyKey: key() })).status).toBe(200);
+            let retryVerifyCalls = 0;
+            const countingRetry = {
+              sandboxwrite_ads: launchWriterOf({
+                ...base,
+                verify: async (secret, account) => {
+                  retryVerifyCalls += 1;
+                  return base.verify(secret, account);
+                },
+              }),
+            };
+            expect(await run(countingRetry, launch.id)).toEqual({ steps: 3, ended: 'paused' });
+            expect(retryVerifyCalls).toBe(1);
+            expect([...w.objects.values()].filter((o) => o.level === 'ad_set')).toHaveLength(1);
+            // A reconcile that finds missing also ran verify before the follow-up create.
+            const w2 = new SandboxAdWriter();
+            const missingLaunch = await queued('Đối soát thiếu rồi tạo');
+            w2.inject({ level: 'campaign', when: 'before' });
+            expect(await run(w2, missingLaunch.launch.id)).toEqual({ steps: 1, ended: 'unknown' });
+            await age(missingLaunch.launch.id, 61);
+            const base2 = launchWriterOf(w2);
+            let missingVerifyCalls = 0;
+            const countingMissing = {
+              sandboxwrite_ads: launchWriterOf({
+                ...base2,
+                verify: async (secret, account) => {
+                  missingVerifyCalls += 1;
+                  return base2.verify(secret, account);
+                },
+              }),
+            };
+            expect(await run(countingMissing, missingLaunch.launch.id)).toEqual({ steps: 4, ended: 'paused' });
+            expect(missingVerifyCalls).toBe(1);
+            expect([...w2.objects.values()].filter((o) => o.level === 'campaign')).toHaveLength(1);
+          });
+
+          it('fails a mid-launch whose flight ended while the worker was down in begin with its commitment released, without calling the platform (#2560)', async () => {
+            const w = new SandboxAdWriter();
+            const { launch } = await queued('Hết hạn giữa chừng');
+            w.inject({ level: 'ad_set', when: 'before' });
+            expect(await run(w, launch.id)).toEqual({ steps: 2, ended: 'unknown' });
+            expect(await launchNow(launch.id)).toMatchObject({ state: 'launching', step: 'campaign' });
+            // The flight ends before the next begin runs.
+            await admin(async (c) => {
+              await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+              try {
+                await c.query(`UPDATE ludy_ads.ad_launch SET start_on = start_on - 30, end_on = end_on - 30, commit_until = commit_until - 30 WHERE org_id = $1 AND id = $2`, [orgId, launch.id]);
+              } finally {
+                await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+              }
+            });
+            await age(launch.id, 61);
+            expect(await run(w, launch.id)).toEqual({ steps: 0, ended: 'flight_over' });
+            expect(await launchNow(launch.id)).toMatchObject({ state: 'failed', stop_reason: 'flight_over', commit_until: null });
+            expect(w.received).toEqual(['campaign', 'ad_set']);
+          });
+
           describe('stopping a launch and pausing what it made (W2-4a)', () => {
             const startedNow = async (name: string, w: SandboxAdWriter, over: Record<string, unknown> = {}) => {
               const made = await queued(name, over);
@@ -2465,6 +2626,26 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect(audited).toHaveLength(1);
               expect(audited[0]?.detail).toMatchObject({ outcome: 'done', via: 'connection', tries: 1, paused: w.statusCalls.map((c) => ({ level: c.level, id: c.id })), failed: [], notTried: [], listed: { campaign: true, ad_set: true, ad: true } });              const leaks = await row<{ n: string }>(`SELECT ((SELECT count(*) FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE '%sbxw_%') + (SELECT count(*) FROM ludy_kernel.external_call WHERE org_id = $1 AND (key || coalesce(error_code, '')) LIKE '%sbxw_%'))::text AS n`, [orgId]);
               expect(leaks[0]?.n).toBe('0');
+            });
+
+            it('does not release spend that ran or is in flight when stopped through ads/stopLaunch: today stays committed against caps even after wind-down while future days are freed (#2560)', async () => {
+              const w = new SandboxAdWriter();
+              const { account, launch } = await startedNow('Dừng chiến dịch đang chạy', w, { dailyBudget: '150000' });
+              // Move the launch's flight so it began two days ago and still has four days ahead (7 days total, matching amount; spend ran and is in flight today).
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, launch.id, inDays(-2), inDays(4)]);
+              const stopped = await stopAs(owner, launch.id);
+              expect(stopped).toMatchObject({ status: 200, body: { launchId: launch.id, state: 'stopped', commitUntil: inDays(0) } });
+              expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'stopped', commit_until: inDays(0) });
+              // While wind-down has not yet paused the objects at the platform, the full remaining flight stays held against caps.
+              const heldBeforeWindDown = await saved(owner, account, plan({ name: 'Chưa tạm dừng xong', dailyBudget: '150000', startOn: inDays(1), endOn: inDays(2) }));
+              expect(await submit(owner, heldBeforeWindDown.id)).toMatchObject({ status: 409, body: { code: 'ADS_SPEND_CAP' } });
+              // Once wind-down pauses the objects at the platform, today's 150 000 STILL stays committed against the 200 000 daily cap (ran / in-flight spend is never released).
+              expect(await pauseRun(w, launch.id)).toEqual({ ran: true, ended: 'done' });
+              const blockedToday = await saved(owner, account, plan({ name: 'Trùng hôm nay', dailyBudget: '60000', startOn: inDays(0), endOn: inDays(0) }));
+              expect(await submit(owner, blockedToday.id)).toMatchObject({ status: 409, body: { code: 'ADS_SPEND_CAP' } });
+              // Days after today were freed once wound down: a 150 000 plan starting tomorrow fits within the 200 000 daily cap.
+              const freeTomorrow = await saved(owner, account, plan({ name: 'Từ ngày mai', dailyBudget: '150000', startOn: inDays(1), endOn: inDays(2) }));
+              expect((await submit(owner, freeTomorrow.id)).status).toBe(200);
             });
 
             it('is the system\'s alone: no owner, admin, member or agent runs begin or record of the pause', async () => {

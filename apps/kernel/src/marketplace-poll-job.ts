@@ -299,7 +299,8 @@ export async function runMarketplacePoll(deps: MarketplacePollDeps, job: Marketp
       minStartDay: firstIncomeDay({ nowMs: now().getTime(), createdAt: target.createdAt, lastSettlementEnd }),
       cache: new Map<string, unknown>(),
     };
-    for (let pages = 0; pages < MARKETPLACE_MAX_PAGES_PER_RUN; pages++) {
+    // Bound the income leg by the same `maxPages` cap (at least 1) as the orders leg (#4306).
+    for (let pages = 0; pages < Math.max(1, maxPages); pages++) {
       const current = await openSecret(deps, provider, job.orgId, target.channelConnectionId, options);
       if (current === null) {
         await recordIncome({ state: 'credentials' });
