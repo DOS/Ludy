@@ -793,12 +793,14 @@ export function ProjectWorkloadView({
   );
 
   const clearTransientOverlays = () => {
+    applyProposalMutation.reset();
     setAssistState(null);
     setAssistNotice(null);
     setExportStatus(null);
   };
 
   const handleRequestAssist = () => {
+    applyProposalMutation.reset();
     if (!summary.canWriteTasks) {
       setAssistState({ ai: 'forbidden', proposals: [] });
       return;
@@ -823,6 +825,7 @@ export function ProjectWorkloadView({
   };
 
   const handleDismissProposal = (proposalId: string) => {
+    applyProposalMutation.reset();
     setAssistState((prev) => {
       if (!prev) return prev;
       const remaining = removeWorkloadProposal(prev.proposals, proposalId);
@@ -989,7 +992,10 @@ export function ProjectWorkloadView({
           applyError={applyProposalMutation.error}
           onApply={handleApplyProposal}
           onDismiss={handleDismissProposal}
-          onClose={() => setAssistState(null)}
+          onClose={() => {
+            applyProposalMutation.reset();
+            setAssistState(null);
+          }}
         />
       ) : null}
 

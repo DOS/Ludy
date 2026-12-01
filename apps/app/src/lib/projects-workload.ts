@@ -63,14 +63,6 @@ export function parseMaxActiveTasks(rawTasks: string): number | null | undefined
   return parsed;
 }
 
-/** Removes one transient Vy rebalance proposal by proposalId after Apply or Dismiss. */
-export function removeWorkloadProposal(
-  proposals: readonly ProjectWorkloadRebalanceProposal[],
-  proposalId: string,
-): ProjectWorkloadRebalanceProposal[] {
-  return proposals.filter((p) => p.proposalId !== proposalId);
-}
-
 /** Parses optional task estimate text (`"" -> null`, integer `15..60000`, or `undefined` when invalid). */
 export function parseTaskEstimateMinutes(rawMinutes: string): number | null | undefined {
   const trimmed = rawMinutes.trim();

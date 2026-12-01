@@ -348,6 +348,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectWorkloadRebalanceAssist: async () => ({
+      output: {
+        moves: [
+          {
+            taskId: 'task-1',
+            moveKind: 'both',
+            targetAssigneePositionId: 'seat-2',
+            targetUserId: 'user-2',
+            proposedDue: '2026-09-29',
+            reason: 'Chuyen cho Tran Lan trong tuan 40 vi Nguyen Minh dang qua tai.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     recruitingBrief: async () => ({
       output: {
         summary: 'Ung vien C1 co 3 nam kinh nghiem ke toan va khop 1 trong 2 ky nang yeu cau.',
