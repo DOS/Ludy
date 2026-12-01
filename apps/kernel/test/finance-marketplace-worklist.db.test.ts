@@ -191,6 +191,7 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
       settlements: { id: string; platform: string; platformName: string; periodFrom: string; periodTo: string; months: string[]; net: string; waitingLines: number; proposalId: string | null }[];
       payouts: { settlementId: string; received: string; proposalId: string | null; candidates: { id: string; date: string; amount: string; reference: string | null }[]; adjustable: { lineId: string; source: string; amount: string; suggestedCostAmount?: string }[] }[];
       invoices: { documentId: string; clearable: string; invoice: string; proposalId: string | null }[];
+      halfReversed: { settlementId: string; standingMonths: number; reversedMonths: number }[];
     }>('finance.marketplace.worklist', legalEntityId === undefined ? {} : { legalEntityId }, { actor: asUser(o.owner), orgId: o.orgId });
   const facts = (o: Org) => rt.query<{ settlementsToPost: number; payoutsToMatch: number }>('finance.marketplace.facts', {}, { actor: asUser(o.owner), orgId: o.orgId });
 
@@ -621,5 +622,189 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
       expect((await rt.query<{ postingConfirmed: boolean }>('finance.marketplace.worklist', {}, { actor: asUser(who), orgId: o.orgId })).postingConfirmed).toBe(true);
     }
     expect((await worklist(o, rt, randomUUID())).settlements).toEqual([]);
+  });
+
+  it('excludes half-reversed settlements before the 200-row cap so older eligible payouts and whole-settlement replacements stay visible (#5658)', async () => {
+    const o = await org();
+    const older = await seed(o, 'shopee', '2024-01-01', '2024-01-05', [{ sales: '100000', commission: '10000' }]);
+    await post(o, older);
+    const olderLine = await bankLine(o, '2024-01-10', '90000');
+
+    // Settlement whose reversed monthly voucher ('2024-02-01') is replaced by a live whole-settlement voucher (NULL).
+    const wholeReplaced = await seed(o, 'lazada', '2024-02-01', '2024-02-05', [{ sales: '120000', commission: '10000' }]);
+    const wholeLine = await bankLine(o, '2024-02-15', '110000');
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const revVoucherId = randomUUID();
+        const revOrigEntryId = randomUUID();
+        const revEntryId = randomUUID();
+        const wholeVoucherId = randomUUID();
+        const wholeEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+           VALUES ($1, $2, '2024-02-10', 'Post settlement month', $3, $4, '2024-02-01', $5)`,
+          [o.orgId, revVoucherId, randomUUID(), wholeReplaced, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2024-02-10', 'Marketplace entry', 'finance.journal_voucher', $3, $4)`,
+          [o.orgId, revOrigEntryId, revVoucherId, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '131', 120000, 0), ($1, $2, 2, '511', 0, 120000)`,
+          [o.orgId, revOrigEntryId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+           VALUES ($1, $2, '2024-02-11', 'Reversal', 'kernel.proposal', $3, $4, $5)`,
+          [o.orgId, revEntryId, randomUUID(), revOrigEntryId, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '131', 0, 120000), ($1, $2, 2, '511', 120000, 0)`,
+          [o.orgId, revEntryId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+           VALUES ($1, $2, '2024-02-12', 'Post whole settlement', $3, $4, NULL, $5)`,
+          [o.orgId, wholeVoucherId, randomUUID(), wholeReplaced, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2024-02-12', 'Marketplace whole entry', 'finance.journal_voucher', $3, $4)`,
+          [o.orgId, wholeEntryId, wholeVoucherId, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '131', 120000, 0), ($1, $2, 2, '511', 0, 120000)`,
+          [o.orgId, wholeEntryId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    // Bulk-insert 205 newer half-reversed settlements (> MAX_SETTLEMENTS * 4 = 200) in one transaction.
+    const count = 205;
+    const sids = Array.from({ length: count }, () => randomUUID());
+    const oids = Array.from({ length: count }, () => randomUUID());
+    const pids = Array.from({ length: count }, () => randomUUID());
+    const liveVids = Array.from({ length: count }, () => randomUUID());
+    const revVids = Array.from({ length: count }, () => randomUUID());
+    const liveEids = Array.from({ length: count }, () => randomUUID());
+    const revOrigEids = Array.from({ length: count }, () => randomUUID());
+    const revEids = Array.from({ length: count }, () => randomUUID());
+    const revPids = Array.from({ length: count }, () => randomUUID());
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net)
+           SELECT $1::uuid, u.sid, $2::uuid, 'shopee', ('2025-01-01'::date + u.idx::int), ('2025-01-01'::date + u.idx::int), 10000
+           FROM pg_catalog.unnest($3::uuid[]) WITH ORDINALITY AS u(sid, idx)`,
+          [o.orgId, o.entity, sids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.channel_order (org_id, id, legal_entity_id, platform, order_no)
+           SELECT $1::uuid, u.oid, $2::uuid, 'shopee', 'HR-' || u.idx::text
+           FROM pg_catalog.unnest($3::uuid[]) WITH ORDINALITY AS u(oid, idx)`,
+          [o.orgId, o.entity, oids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.channel_settlement_line (org_id, legal_entity_id, settlement_id, order_id, line_key, sales, net)
+           SELECT $1::uuid, $2::uuid, u.sid, u.oid, 'L1', 10000, 10000
+           FROM pg_catalog.unnest($3::uuid[], $4::uuid[]) AS u(sid, oid)`,
+          [o.orgId, o.entity, sids, oids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
+           SELECT $1::uuid, u.vid, '2025-02-10'::date, 'Post settlement month', u.pid, u.sid, u.smonth, $2::uuid
+           FROM (
+             SELECT vid, pid, sid, '2025-02-01'::date AS smonth FROM pg_catalog.unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS t(vid, pid, sid)
+             UNION ALL
+             SELECT vid, pid, sid, '2025-01-01'::date AS smonth FROM pg_catalog.unnest($6::uuid[], $4::uuid[], $5::uuid[]) AS t(vid, pid, sid)
+           ) u`,
+          [o.orgId, o.entity, liveVids, pids, sids, revVids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           SELECT $1::uuid, u.eid, '2025-02-10'::date, 'Marketplace entry', 'finance.journal_voucher', u.vid, $2::uuid
+           FROM (
+             SELECT eid, vid FROM pg_catalog.unnest($3::uuid[], $4::uuid[]) AS t(eid, vid)
+             UNION ALL
+             SELECT eid, vid FROM pg_catalog.unnest($5::uuid[], $6::uuid[]) AS t(eid, vid)
+           ) u`,
+          [o.orgId, o.entity, liveEids, liveVids, revOrigEids, revVids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+           SELECT $1::uuid, u.reid, '2025-02-11'::date, 'Reversal', 'kernel.proposal', u.pid, u.oeid, $2::uuid
+           FROM pg_catalog.unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS u(reid, pid, oeid)`,
+          [o.orgId, o.entity, revEids, revPids, revOrigEids],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           SELECT $1::uuid, e.eid, l.line_no, l.account_code, l.debit, l.credit
+           FROM pg_catalog.unnest($2::uuid[]) AS e(eid)
+           CROSS JOIN (VALUES (1, '131', 10000::numeric, 0::numeric), (2, '511', 0::numeric, 10000::numeric)) AS l(line_no, account_code, debit, credit)`,
+          [o.orgId, [...liveEids, ...revOrigEids]],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           SELECT $1::uuid, e.eid, l.line_no, l.account_code, l.debit, l.credit
+           FROM pg_catalog.unnest($2::uuid[]) AS e(eid)
+           CROSS JOIN (VALUES (1, '131', 0::numeric, 10000::numeric), (2, '511', 10000::numeric, 0::numeric)) AS l(line_no, account_code, debit, credit)`,
+          [o.orgId, revEids],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const list = await worklist(o);
+    expect(list.payouts.map((p) => p.settlementId)).toEqual([wholeReplaced, older]);
+    expect(list.payouts.find((p) => p.settlementId === wholeReplaced)?.candidates.map((c) => c.id)).toEqual([wholeLine]);
+    expect(list.payouts.find((p) => p.settlementId === older)?.candidates.map((c) => c.id)).toEqual([olderLine]);
+    expect(list.settlements).toEqual([]);
+    expect(list.halfReversed).toHaveLength(200);
+  });
+
+  it('reuses cached books rows across multiple unposted settlements on one entity (including scheduled TT133 to TT99 switch) and fee clearing (#5658)', async () => {
+    const o = await org();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')`,
+        [o.orgId, o.entity],
+      ),
+    );
+    // Zero-net settlement before the TT99 switch is empty under TT133 (5111 === 5111) and excluded, while the same zero-net refund after the switch is kept under TT99 (521 !== 511).
+    await seed(o, 'shopee', '2026-12-01', '2026-12-10', [{ sales: '10000', refund: '10000' }]);
+    const decSale = await seed(o, 'tiktok_shop', '2026-12-11', '2026-12-20', [{ sales: '100000', discount: '5000' }]);
+    const janZero = await seed(o, 'shopee', '2027-01-01', '2027-01-10', [{ sales: '10000', refund: '10000' }]);
+    const janSale = await seed(o, 'lazada', '2027-01-11', '2027-01-20', [{ sales: '200000', refund: '20000' }]);
+
+    const switched = await worklist(o, rtShipped);
+    expect(switched.settlements.map((s) => [s.id, s.months, s.net])).toEqual([
+      [janSale, ['2027-01'], '180000'],
+      [janZero, ['2027-01'], '0'],
+      [decSale, ['2026-12'], '95000'],
+    ]);
+
+    // Shared readRegime cache across standingRows and feeClearing on the same entity.
+    const { o: oFee, party } = await paid();
+    const doc = await invoice(oFee, party);
+    await seed(oFee, 'tiktok_shop', '2026-10-16', '2026-10-20', [{ sales: '5000', refund: '5000' }]);
+    const sPost = await seed(oFee, 'lazada', '2026-10-21', '2026-10-25', [{ sales: '50000' }]);
+
+    const feeList = await worklist(oFee, rt);
+    expect(feeList.settlements.map((s) => [s.id, s.net])).toEqual([[sPost, '50000']]);
+    expect(feeList.invoices.map((i) => [i.documentId, i.clearable])).toEqual([[doc, '28000']]);
   });
 });
