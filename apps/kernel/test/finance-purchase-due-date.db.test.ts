@@ -3,15 +3,18 @@
 // sales), editing and clearing dueDate on pending proposals with P10 four-eyes and RBAC/tenancy guards, persisting
 // onto append-only ludy_finance.purchase_document, returning dueDate in finance.documents.list/get, and enforcing DB
 // check constraints and append-only immutability.
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { InvoiceExtractor } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import type { ParsedInvoice } from '@ludy/l10n-vn';
 import { extractAndPropose, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { inProcessExtract } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -19,6 +22,7 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const FIXTURE = readFileSync(new URL('../../extract/test/fixtures/einvoice-basic.xml', import.meta.url), 'utf8');
+const PARSED = JSON.parse(readFileSync(new URL('../../../packages/l10n-vn/test/fixtures/einvoice-basic.parsed.json', import.meta.url), 'utf8')) as ParsedInvoice;
 const suite = ADMIN ? describe : describe.skip;
 
 class MemoryStore implements BlobStore {
@@ -74,6 +78,16 @@ suite('purchase payment due_date (#4395)', () => {
     }
   }
 
+  type ProposalDetail = {
+    revision: number;
+    payload: {
+      direction?: string;
+      extractionMethod: string;
+      checks: Array<{ id: string; code: string; status: string }>;
+      invoice: { issueDate: string; dueDate?: string | null; dueDateSource?: 'invoice' | 'entered' };
+    };
+  };
+
   async function ingestAndPropose(orgId: string, userId: string, number: string, extraXml = '', sellerTaxCode = '0101234564') {
     const xml = FIXTURE.replace('<SHDon>1234</SHDon>', `<SHDon>${number}</SHDon>`)
       .replace('<MST>0101234564</MST>', `<MST>${sellerTaxCode}</MST>`)
@@ -89,12 +103,40 @@ suite('purchase payment due_date (#4395)', () => {
     );
     const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-13' }, orgId, fileId);
     if (!proposalId) throw new Error('expected proposal');
-    const detail = await runtime.query<{ revision: number; payload: { direction?: string; invoice: { issueDate: string; dueDate?: string | null } } }>(
+    const detail = await runtime.query<ProposalDetail>(
       'kernel.inbox.get',
       { id: proposalId },
       { actor: asUser(userId), orgId },
     );
     return { id: proposalId, detail };
+  }
+
+  async function ingestPdfAndPropose(orgId: string, userId: string, number: string, pdfDueDate: string | null = null) {
+    const bytes = new TextEncoder().encode(`%PDF-1.4 hoa don ${number} ${randomUUID()}`);
+    const sha256 = sha256Hex(bytes);
+    const storageKey = fileKey(orgId, sha256);
+    const generation = await store.put(storageKey, bytes);
+    const { fileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { filename: `hd-${number}.pdf`, contentType: 'application/pdf', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+      { actor: asUser(userId), orgId },
+    );
+    const pdfExtract: ExtractClient = {
+      extract: async (kind, inputBytes) =>
+        kind === 'pdf_text' ? ({ ok: true, kind: 'pdf_text', text: 'x'.repeat(100), pages: 1 } as never) : extract.extract(kind, inputBytes),
+    };
+    const extractor = {
+      fromText: async () => ({ ...structuredClone(PARSED), source: 'ai' as const, number, dueDate: pdfDueDate }),
+      fromImage: async () => null,
+    } as unknown as InvoiceExtractor;
+    const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor, extract: pdfExtract, today: () => '2026-10-13' }, orgId, fileId);
+    if (!proposalId) throw new Error('expected proposal');
+    const detail = await runtime.query<ProposalDetail>(
+      'kernel.inbox.get',
+      { id: proposalId },
+      { actor: asUser(userId), orgId },
+    );
+    return { id: proposalId, fileId, detail };
   }
 
   beforeAll(async () => {
@@ -262,5 +304,76 @@ suite('purchase payment due_date (#4395)', () => {
     );
     const doc = await runtime.query<{ dueDate?: string | null }>('finance.documents.get', { id: recorded.documentId }, { actor: asUser(owner), orgId: orgA });
     expect(doc.dueDate ?? null).toBeNull();
+  });
+
+  it('stamps dueDateSource entered when setting or clearing dueDate on a PDF proposal and blocks XML upgrade (#5257)', async () => {
+    // 1. Setting dueDate on a pending PDF proposal locks it against later XML upgrades.
+    const pdfSet = await ingestPdfAndPropose(orgA, owner, '9003', null);
+    expect(pdfSet.detail.payload.extractionMethod).toBe('pdf_text_ai');
+    expect(pdfSet.detail.payload.invoice.dueDate ?? null).toBeNull();
+    expect(pdfSet.detail.payload.invoice.dueDateSource).toBeUndefined();
+
+    const editedSet = await runtime.execute<{ revision: number; changed: boolean }>(
+      'kernel.proposal.edit',
+      { id: pdfSet.id, revision: 1, dueDate: '2026-11-15' },
+      { actor: asUser(owner), orgId: orgA },
+    );
+    expect(editedSet).toEqual({ revision: 2, changed: true });
+
+    const afterSetEdit = await runtime.query<ProposalDetail>('kernel.inbox.get', { id: pdfSet.id }, { actor: asUser(owner), orgId: orgA });
+    expect(afterSetEdit.payload.invoice.dueDate).toBe('2026-11-15');
+    expect(afterSetEdit.payload.invoice.dueDateSource).toBe('entered');
+
+    const xmlSet = await ingestAndPropose(orgA, adminUser, '9003', '<HanThanhToan>2026-12-31</HanThanhToan>');
+    expect(xmlSet.id).not.toBe(pdfSet.id);
+    expect(xmlSet.detail.payload.checks.map((c) => c.code)).toContain('duplicate.found');
+
+    const pdfSetAfterXml = await runtime.query<ProposalDetail>('kernel.inbox.get', { id: pdfSet.id }, { actor: asUser(owner), orgId: orgA });
+    expect(pdfSetAfterXml.revision).toBe(2);
+    expect(pdfSetAfterXml.payload.extractionMethod).toBe('pdf_text_ai');
+    expect(pdfSetAfterXml.payload.invoice.dueDate).toBe('2026-11-15');
+    expect(pdfSetAfterXml.payload.invoice.dueDateSource).toBe('entered');
+
+    // 2. Clearing an extracted dueDate to null also stamps dueDateSource entered and prevents XML from restoring it.
+    const pdfClear = await ingestPdfAndPropose(orgA, owner, '9004', '2026-10-25');
+    expect(pdfClear.detail.payload.extractionMethod).toBe('pdf_text_ai');
+    expect(pdfClear.detail.payload.invoice.dueDate).toBe('2026-10-25');
+    expect(pdfClear.detail.payload.invoice.dueDateSource).toBeUndefined();
+
+    const editedClear = await runtime.execute<{ revision: number; changed: boolean }>(
+      'kernel.proposal.edit',
+      { id: pdfClear.id, revision: 1, dueDate: null },
+      { actor: asUser(owner), orgId: orgA },
+    );
+    expect(editedClear).toEqual({ revision: 2, changed: true });
+
+    const afterClearEdit = await runtime.query<ProposalDetail>('kernel.inbox.get', { id: pdfClear.id }, { actor: asUser(owner), orgId: orgA });
+    expect(afterClearEdit.payload.invoice.dueDate ?? null).toBeNull();
+    expect(afterClearEdit.payload.invoice.dueDateSource).toBe('entered');
+
+    const xmlClear = await ingestAndPropose(orgA, adminUser, '9004', '<HanThanhToan>2026-12-31</HanThanhToan>');
+    expect(xmlClear.id).not.toBe(pdfClear.id);
+    expect(xmlClear.detail.payload.checks.map((c) => c.code)).toContain('duplicate.found');
+
+    const pdfClearAfterXml = await runtime.query<ProposalDetail>('kernel.inbox.get', { id: pdfClear.id }, { actor: asUser(owner), orgId: orgA });
+    expect(pdfClearAfterXml.revision).toBe(2);
+    expect(pdfClearAfterXml.payload.extractionMethod).toBe('pdf_text_ai');
+    expect(pdfClearAfterXml.payload.invoice.dueDate ?? null).toBeNull();
+    expect(pdfClearAfterXml.payload.invoice.dueDateSource).toBe('entered');
+  });
+
+  it('upgrades a pending PDF purchase proposal from XML when dueDate was not manually edited (#5257)', async () => {
+    const pdf = await ingestPdfAndPropose(orgA, owner, '9005', null);
+    expect(pdf.detail.revision).toBe(1);
+    expect(pdf.detail.payload.extractionMethod).toBe('pdf_text_ai');
+    expect(pdf.detail.payload.invoice.dueDate ?? null).toBeNull();
+
+    const xml = await ingestAndPropose(orgA, adminUser, '9005', '<HanThanhToan>2026-12-31</HanThanhToan>');
+    expect(xml.id).toBe(pdf.id);
+    expect(xml.detail.revision).toBe(2);
+    expect(xml.detail.payload.extractionMethod).toBe('einvoice_xml');
+    expect(xml.detail.payload.invoice.dueDate).toBe('2026-12-31');
+    expect(xml.detail.payload.invoice.dueDateSource).toBeUndefined();
+    expect(xml.detail.payload.checks.map((c) => c.code)).not.toContain('duplicate.found');
   });
 });
