@@ -53,7 +53,6 @@ import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { Empty, ErrorText, FieldError, ListSkeleton, fieldControl } from './ui.tsx';
 import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { addLocalDateDays } from '../lib/project-timeline.ts';
 import { saveTimeCsvFile } from '../lib/projects-time.ts';
@@ -601,7 +600,6 @@ function WorkloadAssistSection({
   onClose: () => void;
 }) {
   const t = useTranslations('projects');
-  const coworkerNames = useCoworkerNames();
   const hasProposals = assistState.ai === 'used' && assistState.proposals.length > 0;
   const unavailableKey = assistState.ai === 'used' ? 'empty' : assistState.ai;
 
@@ -609,14 +607,14 @@ function WorkloadAssistSection({
     <ProposalSurface
       as="section"
       proposed={hasProposals}
-      aria-label={t('workload.assistTitle', { gm: coworkerNames.gm })}
+      aria-label={t('workload.assistTitle')}
       className="space-y-3"
       data-testid="workload-assist-panel"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <CoworkerAttribution
           coworker="gm"
-          title={t('workload.assistTitle', { gm: coworkerNames.gm })}
+          title={t('workload.assistTitle')}
           titleAs="h3"
           badgeLabel={hasProposals ? t('workload.assistProposalBadge') : undefined}
           badgeVariant="proposal"
@@ -642,7 +640,7 @@ function WorkloadAssistSection({
       {!hasProposals ? (
         <Alert>
           <AlertDescription data-testid={`workload-assist-unavailable-${unavailableKey}`}>
-            {t(`workload.assistUnavailable.${unavailableKey}` as never, { gm: coworkerNames.gm })}
+            {t(`workload.assistUnavailable.${unavailableKey}` as never)}
           </AlertDescription>
         </Alert>
       ) : (

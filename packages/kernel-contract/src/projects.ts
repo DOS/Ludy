@@ -1892,7 +1892,13 @@ export const zProjectWorkloadRebalanceAssistResult = z.object({
 });
 export type ProjectWorkloadRebalanceAssistResult = z.infer<typeof zProjectWorkloadRebalanceAssistResult>;
 
-export const zProjectWorkloadExportCsvInput = zProjectWorkloadSummaryInput;
+export const zProjectWorkloadExportCsvInput = z.strictObject({
+  horizon: zProjectWorkloadHorizon.default('2w'),
+  weekStart: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  projectId: zId.optional(),
+  projectStatus: z.array(zProjectStatus).max(4).optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
 export type ProjectWorkloadExportCsvInput = z.input<typeof zProjectWorkloadExportCsvInput>;
 
 export const zProjectWorkloadExportCsvResult = z.object({
