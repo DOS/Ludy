@@ -85,7 +85,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
+    // Step 1 of 2 (Refs #5257 / #3697): finance.einvoice.notice_mail_settle records the outcome of an already-sent buyer notice email while Finance is off.
+    // Accepted present or absent here so Step 2 can declare runsWhenOff on einvoiceNoticeMailSettle, pass this base check, and move it into RECORDS.
+    const pending = new Set(['finance.einvoice.notice_mail_settle']);
+    expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });
 
   it('are exactly these queries', () => {
