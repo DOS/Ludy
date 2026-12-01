@@ -4,7 +4,15 @@ import { parseExternalAgentEnv, type ExternalAgentHttpConfig } from '@ludy/agent
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
-import { MODULE_IDS, TRANSLATION_FLAGGED_TARGETS, zExtensionId, type ModuleId, type TranslationFlaggedTarget } from '@ludy/kernel-contract';
+import {
+  MODULE_IDS,
+  TRANSLATION_FLAGGED_TARGETS,
+  YOUTUBE_ORG_DAILY_BUDGET_MAX,
+  YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+  zExtensionId,
+  type ModuleId,
+  type TranslationFlaggedTarget,
+} from '@ludy/kernel-contract';
 import type { UsageLimits } from '@ludy/kernel';
 import { parseAllowedEmails } from './auth-access.ts';
 import { checkHostedLoginUrl, hostedLoginName } from './auth-hosted-login.ts';
@@ -528,6 +536,9 @@ const schema = z.object({
   // Poll the comments of connected YouTube channels whose owner opted in (#3134). Each connection has its own daily unit budget; the default is on,
   // since nothing is read for a channel without the opt-in.
   CHANNEL_YOUTUBE_HISTORY: z.enum(['true', 'false']).default('true'),
+  // Fair-share daily Google/YouTube Data API quota cap per org across all its YouTube channels (polls, replies, and hides, #3149).
+  // Default 1,000 units/day works out of the box for OPC/SMEs while preventing any single org from exhausting a shared 10,000-unit Google project.
+  CHANNEL_YOUTUBE_ORG_DAILY_BUDGET: z.coerce.number().int().min(1).max(YOUTUBE_ORG_DAILY_BUDGET_MAX).default(YOUTUBE_ORG_DAILY_BUDGET_UNITS),
   CHANNEL_META_GRAPH_VERSION: z.string().regex(/^v\d{1,3}\.\d{1,2}$/).default('v24.0'),
   // WhatsApp Business, Cloud API (conversation core, #3131): the secret of the Meta app the WhatsApp product belongs to, which may be the Pages app's (set the same
   // value) or another app. Set, a business may connect its number by hand on the Channels screen (a system user token, the phone number id and the WABA id,
