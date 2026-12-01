@@ -665,6 +665,19 @@ export const zBankPartyRule = z.object({
 });
 export type BankPartyRule = z.infer<typeof zBankPartyRule>;
 
+// A learned bank-line account rule as Settings lists it (#5427): the chart account its key points at, who confirmed it
+// (their name while they are a member), when, and the voucher whose approval taught it. Only the keyed hash is stored,
+// so no statement text is kept or returned.
+export const zBankAccountRule = z.object({
+  id: zId,
+  accountCode: zAccountCode,
+  accountName: z.string().nullable(),
+  confirmedBy: z.string().nullable(),
+  confirmedAt: z.string(),
+  voucher: z.object({ voucherId: zId, code: z.string() }),
+});
+export type BankAccountRule = z.infer<typeof zBankAccountRule>;
+
 // The payload of a finance.cash_voucher proposal, built by the server from the request (the party as found, the total
 // computed). finance.voucher.record checks it all again when the proposal is approved.
 export const zCashVoucherProposal = z.object({
@@ -793,6 +806,23 @@ export const zEngageProposalAbout = z.object({
 export const zEngageProposalView = z.object({ command: z.string(), fields: z.array(zEngageProposalField).max(40), about: z.array(zEngageProposalAbout).max(10) });
 export type EngageProposalView = z.infer<typeof zEngageProposalView>;
 
+export const zInboxFile = z.object({ id: zId, filename: z.string(), contentType: z.string(), sizeBytes: z.string() });
+export type InboxFile = z.infer<typeof zInboxFile>;
+
+// Safe bank preview for a supplier payment proposal (kind finance.supplier_payment, #3113 S2, #5121):
+// only the bank name, last 4 digits, account added date, and invoice reference, never the full account number or holder.
+export const zInboxSupplierPaymentPreview = z.object({
+  purchaseDocumentId: zId,
+  partyId: zId,
+  partyName: z.string().nullable(),
+  bankName: z.string().min(1).max(100),
+  last4: z.string().regex(/^[0-9]{4}$/),
+  accountAddedOn: zLocalDate,
+  amount: zMoney,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+});
+export type InboxSupplierPaymentPreview = z.infer<typeof zInboxSupplierPaymentPreview>;
+
 export const zInboxDetail = zInboxItem.extend({
   revision: z.number().int(),
   // Parsed by kind: a purchase (kind finance.purchase), a reversal (kind finance.journal_reversal) or a cash or bank
@@ -802,10 +832,15 @@ export const zInboxDetail = zInboxItem.extend({
   voucher: zCashVoucherProposal.nullable(),
   // A general journal voucher (kind finance.journal_voucher, #888).
   journalVoucher: zInboxJournalVoucherProposal.nullable(),
+  // A supplier payment approval (kind finance.supplier_payment, #3113 S2, #5121); null for any other kind.
+  supplierPayment: zInboxSupplierPaymentPreview.nullable().optional(),
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.
   engage: zEngageProposalView.nullable(),
   error: z.string().nullable(),
-  file: z.object({ id: zId, filename: z.string(), contentType: z.string(), sizeBytes: z.string() }).nullable(),
+  file: zInboxFile.nullable(),
+  // When an original XML revised a proposal first read from a PDF or photo (#2269, #2326), `file` stays the initial
+  // source file and `readFromFile` is the file the current revision was read from; null when both are the same file.
+  readFromFile: zInboxFile.nullable(),
   decidedAt: z.string().nullable(),
   decisionNote: z.string().nullable(),
   // A purchase returns its document, and the posting date when its invoice month was locked and the approver posted
@@ -836,8 +871,10 @@ export const zInboxDetail = zInboxItem.extend({
   canResubmit: z.boolean(),
   resubmittedAs: zId.nullable(),
   resubmittedFrom: zId.nullable(),
-  // The source file's newest extraction run (issue #40). inFlight: a re-extraction is running, so approve, edit and
-  // reject wait for it. proposalVersion: the run this revision was read from; a newer failed run left it unchanged.
+  // The newest extraction run of the file the current revision was read from (the original XML after a PDF->XML
+  // upgrade #2269/#2326, otherwise `file`; issue #40). inFlight: a re-extraction of either file is running, so approve,
+  // edit and reject wait for it. proposalVersion: the run on that same file this revision was read from; a newer failed
+  // run left it unchanged.
   extraction: z
     .object({
       version: z.number().int(),
@@ -935,6 +972,39 @@ export const zFileStatus = z.object({
   createdAt: z.string(),
 });
 export type FileStatus = z.infer<typeof zFileStatus>;
+
+// Maximum number of staged bank statements returned in one page (#2142, #2187).
+export const STAGED_STATEMENTS_LIMIT = 100;
+
+// PostgreSQL timestamptz rejects year 0000 and UTC offsets beyond +/-15:59, while Zod's iso.datetime accepts them.
+const PG_STAGED_TIMESTAMPTZ_RANGE = /^(?!0000-)\d{4}-.+(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/i;
+
+export const zStagedStatementCursor = z.strictObject({
+  createdAt: z.iso
+    .datetime({ offset: true })
+    .max(64)
+    .refine((v) => PG_STAGED_TIMESTAMPTZ_RANGE.test(v), 'Timestamp must be within PostgreSQL timestamptz range (year >= 0001, offset within +/-15:59)'),
+  id: zId,
+});
+export type StagedStatementCursor = z.infer<typeof zStagedStatementCursor>;
+
+export const zFilesStagedInput = z
+  .strictObject({
+    cursor: zStagedStatementCursor.optional(),
+    limit: z.number().int().min(1).max(STAGED_STATEMENTS_LIMIT).optional(),
+    countOnly: z.boolean().optional(),
+  })
+  .refine((v) => !(v.countOnly === true && (v.cursor !== undefined || v.limit !== undefined)), {
+    message: 'countOnly cannot be combined with cursor or limit',
+  });
+export type FilesStagedInput = z.infer<typeof zFilesStagedInput>;
+
+export const zStagedStatementsPage = z.strictObject({
+  items: z.array(zFileStatus),
+  nextCursor: zStagedStatementCursor.nullable(),
+  totalCount: z.number().int().nonnegative(),
+});
+export type StagedStatementsPage = z.infer<typeof zStagedStatementsPage>;
 
 // Why an entry of a ZIP archive was not filed (#314): what the sandbox refused (encrypted, a compression other than
 // stored or deflate, an archive inside the archive, larger than a document may be, bytes that do not match the
@@ -1117,6 +1187,32 @@ export const zNotifications = z.object({
   muted: z.array(zNotificationKind),
 });
 export type Notifications = z.infer<typeof zNotifications>;
+
+// Content-free desktop notification feed (#4886, ADR-0059): only opaque metadata matching web-push privacy parity
+// (never titles, filenames, customer names, message text, amounts, or free-text details).
+export const DESKTOP_FEED_KINDS = [
+  'kernel.conversation_new',
+  'kernel.approval_waiting',
+  'meetings.summary_ready',
+  'meetings.tracker_alert',
+  'meetings.morning',
+  'meetings.weekly',
+] as const;
+export type DesktopFeedKind = (typeof DESKTOP_FEED_KINDS)[number];
+export const zDesktopNotificationKind = z.enum(DESKTOP_FEED_KINDS);
+export const zDesktopNotificationItem = z.strictObject({
+  id: zId,
+  kind: zDesktopNotificationKind,
+  subjectType: z.string().nullable(),
+  subjectId: zId.nullable(),
+  createdAt: z.string(),
+  read: z.literal(false),
+});
+export type DesktopNotificationItem = z.infer<typeof zDesktopNotificationItem>;
+export const zDesktopNotifications = z.strictObject({
+  items: z.array(zDesktopNotificationItem),
+});
+export type DesktopNotifications = z.infer<typeof zDesktopNotifications>;
 
 // Inbox items the system raised (#1720), open ones only: work of the org that failed its last retry, named by the
 // queue it ran on, one item per queue and day (#1747). failures counts that day's failed jobs since the item was
@@ -2505,6 +2601,15 @@ export const zSocialReviewPlanLink = z.object({
   answered: z.number().int().min(0),
   gone: z.number().int().min(0),
 });
+// Keeping read (ADR-0053, #3361): live review links (ids and state only, owner/admin) for revocation while Social is off.
+export const zSocialReviewLinkLive = z.object({
+  id: zId,
+  kind: z.enum(['post', 'plan']),
+  postId: zId.nullable(),
+  state: z.literal('live'),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+});
 
 // A suggested edit (#1236): the words [start, end) of the post's own text ('post') or of the comment's channel's own
 // text ('channel'), as the member selected them (offsets in UTF-16 code units, as the browser counts them), and the
@@ -2723,6 +2828,14 @@ export const zSocialReportLink = z.object({
   // The sections it shows (#1259), or null for every section; how many best posts, null for 10.
   sections: z.array(z.enum(SOCIAL_REPORT_SECTIONS)).nullable(),
   topCount: z.number().int().nullable(),
+});
+// Keeping read (ADR-0053, #3361): live report links (ids and state only, owner/admin) for revocation while Social is off.
+export const zSocialReportLinkLive = z.object({
+  id: zId,
+  scheduled: z.boolean(),
+  state: z.literal('live'),
+  createdAt: z.string(),
+  expiresAt: z.string(),
 });
 export const zSocialReportLinkCreate = z.strictObject({
   periodStart: z.iso.datetime({ offset: true }),

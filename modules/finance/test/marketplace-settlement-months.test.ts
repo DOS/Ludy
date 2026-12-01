@@ -2,7 +2,9 @@
 // The months a settlement is posted in (#2516 rework, slice C1): the sale of a line belongs to the month of its order's delivery, a refund to the month of the settlement's last day, a line refunded at
 // least as much as it sold needs no delivery day, a line with no usable day makes the settlement wait, and the two questions asked of the vouchers that exist (what still waits, whether it is posted).
 import { describe, expect, it } from 'vitest';
-import { monthEntryDate, settlementMonthsOf, settlementPosted, type SettlementMonthLine } from '../src/marketplace-settlement-months.ts';
+import { DomainError } from '@ludy/kernel-runtime';
+import { booksFromRows, type BooksRow } from '../src/books.ts';
+import { assertSettlementMonthsSameBooks, monthEntryDate, settlementMonthsOf, settlementPosted, type SettlementMonthLine } from '../src/marketplace-settlement-months.ts';
 
 const line = (sales: string, deliveredOn: string | null, over: Partial<SettlementMonthLine> = {}): SettlementMonthLine => ({ sales, sellerDiscount: '0', refund: '0', taxWithheld: '0', deliveredOn, ...over });
 
@@ -64,6 +66,17 @@ describe('whether the posting stands', () => {
     expect(settlementPosted([{ month: '2026-09', reversed: false }, { month: '2026-10', reversed: true }])).toBe(false);
     expect(settlementPosted([{ month: null, reversed: false }])).toBe(true);
     expect(settlementPosted([{ month: null, reversed: true }])).toBe(false);
+    // Re-posted after full reversal (#3106): old reversed vouchers alongside live replacements still count as posted, unless a month was reversed again without replacement.
+    expect(settlementPosted([{ month: null, reversed: true }, { month: null, reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: '2026-10', reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: '2026-10', reversed: true }, { month: '2026-09', reversed: false }, { month: '2026-10', reversed: true }])).toBe(false);
+    // Live whole-settlement voucher symmetry (#5454, #3106): an unreversed whole-settlement voucher stands posted even alongside reversed monthly vouchers, while reversed whole + half-reversed monthly stays false.
+    expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: '2026-10', reversed: true }, { month: null, reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: '2026-09', reversed: true }, { month: null, reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: true }, { month: null, reversed: false }])).toBe(true);
+    expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: true }])).toBe(false);
+    expect(settlementPosted([{ month: null, reversed: true }, { month: '2026-09', reversed: true }, { month: '2026-10', reversed: false }])).toBe(false);
   });
 
   it('keeps a month whose net is zero whether or not tax was withheld on its lines: the entry built with the rates says what it posts', () => {
@@ -71,5 +84,109 @@ describe('whether the posting stands', () => {
     expect(settlementMonthsOf(lines, '2026-11-15').months.map((m) => [m.month, m.net])).toEqual([['2026-10', '100000'], ['2026-11', '0']]);
     const none = settlementMonthsOf([line('40000', '2026-11-03'), line('100000', '2026-10-05', { refund: '40000' })], '2026-11-15');
     expect(none.months.map((m) => m.month)).toEqual(['2026-10', '2026-11']);
+  });
+});
+
+describe('refusal when a settlement spans a books switch (#5337)', () => {
+  const switched: BooksRow[] = [{ regime: 'tt99', version: '2026.1', effectiveFrom: '2027-01-01' }];
+  const booksAt = (rows: readonly BooksRow[]) => (date: string) => booksFromRows(rows, date);
+
+  it('passes single-regime settlements on either side of the switch, including when a future switch is scheduled', () => {
+    const before = settlementMonthsOf([line('100000', '2026-11-28'), line('200000', '2026-12-20')], '2026-12-31');
+    expect(() => assertSettlementMonthsSameBooks(before.months, '2026-12-31', booksAt(switched))).not.toThrow();
+
+    const after = settlementMonthsOf([line('100000', '2027-01-05'), line('200000', '2027-02-03')], '2027-02-15');
+    expect(() => assertSettlementMonthsSameBooks(after.months, '2027-02-15', booksAt(switched))).not.toThrow();
+
+    // A line delivered before the switch and refunded at least as much as sold belongs only to the settlement month (after the switch).
+    const fullRefund = settlementMonthsOf([line('100000', '2026-12-28', { refund: '120000' })], '2027-01-10');
+    expect(() => assertSettlementMonthsSameBooks(fullRefund.months, '2027-01-10', booksAt(switched))).not.toThrow();
+  });
+
+  it('refuses a settlement whose delivery months span the TT133 to TT99 switch and names the mismatched months', () => {
+    const cross = settlementMonthsOf([line('100000', '2026-11-28'), line('200000', '2026-12-28'), line('300000', '2027-01-05')], '2027-01-15');
+    let caught: unknown;
+    try {
+      assertSettlementMonthsSameBooks(cross.months, '2027-01-15', booksAt(switched));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(DomainError);
+    expect(caught).toMatchObject({
+      code: 'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH',
+      status: 422,
+      details: { periodTo: '2027-01-15', periodRegime: 'tt99', periodChartVersion: '2026.1', months: ['2026-11', '2026-12'], otherRegimes: ['tt133'] },
+    });
+    const msg = (caught as DomainError).message;
+    expect(msg).toContain('2026-11, 2026-12 thuộc Thông tư 133');
+    expect(msg).toContain('Thông tư 99');
+    expect(msg).not.toContain('phiên bản hệ thống tài khoản');
+  });
+
+  it('refuses when the period ends under TT99 while every delivery month was under TT133', () => {
+    const decOnly = settlementMonthsOf([line('100000', '2026-12-28')], '2027-01-10');
+    expect(() => assertSettlementMonthsSameBooks(decOnly.months, '2027-01-10', booksAt(switched))).toThrowError(DomainError);
+    try {
+      assertSettlementMonthsSameBooks(decOnly.months, '2027-01-10', booksAt(switched));
+    } catch (e) {
+      expect(e).toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH', status: 422, details: { months: ['2026-12'] } });
+      expect((e as DomainError).message).toContain('2026-12');
+    }
+  });
+
+  it('refuses when delivery months span a chart version switch within the same regime', () => {
+    const rows: BooksRow[] = [
+      { regime: 'tt99', version: '2026.1', effectiveFrom: '2026-01-01' },
+      { regime: 'tt99', version: '2026.9', effectiveFrom: '2027-01-01' },
+    ];
+    const cross = settlementMonthsOf([line('100000', '2026-12-28'), line('200000', '2027-01-05')], '2027-01-15');
+    try {
+      assertSettlementMonthsSameBooks(cross.months, '2027-01-15', booksAt(rows));
+      expect.unreachable('should have refused chart version switch');
+    } catch (e) {
+      expect(e).toMatchObject({
+        code: 'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH',
+        status: 422,
+        details: { periodRegime: 'tt99', periodChartVersion: '2026.9', months: ['2026-12'], otherRegimes: [] },
+      });
+      const msg = (e as DomainError).message;
+      expect(msg).toContain('phiên bản hệ thống tài khoản khác với cuối kỳ (Thông tư 99): 2026-12');
+      expect(msg).not.toContain('chế độ kế toán khác');
+    }
+  });
+
+  it('separates regime-mismatched and chart-version-mismatched months when a settlement spans three charts (#5443)', () => {
+    const rows: BooksRow[] = [
+      { regime: 'tt133', version: '2026.1', effectiveFrom: '2026-01-01' },
+      { regime: 'tt99', version: '2026.1', effectiveFrom: '2027-01-01' },
+      { regime: 'tt99', version: '2026.9', effectiveFrom: '2027-02-01' },
+    ];
+    const cross = settlementMonthsOf(
+      [line('100000', '2026-11-20'), line('150000', '2026-12-28'), line('200000', '2027-01-10'), line('300000', '2027-02-05')],
+      '2027-02-15',
+    );
+    try {
+      assertSettlementMonthsSameBooks(cross.months, '2027-02-15', booksAt(rows));
+      expect.unreachable('should have refused 3-chart span');
+    } catch (e) {
+      expect(e).toBeInstanceOf(DomainError);
+      expect(e).toMatchObject({
+        code: 'MARKETPLACE_SETTLEMENT_SPANS_BOOKS_SWITCH',
+        status: 422,
+        details: {
+          periodTo: '2027-02-15',
+          periodRegime: 'tt99',
+          periodChartVersion: '2026.9',
+          months: ['2026-11', '2026-12', '2027-01'],
+          otherRegimes: ['tt133'],
+        },
+      });
+      const msg = (e as DomainError).message;
+      expect(msg).toContain('2026-11, 2026-12 thuộc Thông tư 133');
+      expect(msg).toContain('phiên bản hệ thống tài khoản khác: 2027-01');
+      expect(msg).toContain('Thông tư 99');
+      expect(msg).not.toContain('2027-01 thuộc Thông tư 133');
+      expect(msg).not.toContain('2026-12, 2027-01 thuộc');
+    }
   });
 });

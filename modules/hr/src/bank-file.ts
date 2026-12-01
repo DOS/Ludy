@@ -43,6 +43,7 @@ export const bankFileGet = defineQuery({
   input: zHrBankFileQuery,
   access: MANAGERS,
   sensitive: true,
+  stepUp: true,
   // The kind of read is the fixed name the audit row says before a value is opened (an id is not a name, so the run is not in it).
   auditDetail: () => ({ kind: 'bank_file' }),
   handler: async (ctx, input): Promise<HrBankFile> => {

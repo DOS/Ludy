@@ -92,8 +92,8 @@ describe('what may read the platform\'s object states (#3301)', () => {
     expect(commands).not.toMatch(/\bsql\b/);
     expect(commands).not.toMatch(/from 'kysely'/);
     // The only table it updates is the object's, and only these columns; the launch, the caps and the ledger of commitments are never named for a write.
-    const updates = [...commands.matchAll(/updateTable\('([^']+)'\)/g)].map((m) => m[1]?.replace(/^ludy_/, 'crove_'));
-    expect(updates).toEqual(['crove_ads.ad_object', 'crove_kernel.external_call']);
+    const updates = [...commands.matchAll(/updateTable\('([^']+)'\)/g)].map((m) => m[1]);
+    expect(updates).toEqual(['ludy_ads.ad_object', 'ludy_kernel.external_call']);
     expect(commands).toMatch(/updateTable\('(?:crove|ludy)_ads\.ad_object'\)\s*\.set\(\{ effective_status: status, review_reason: reason, last_seen_at: ctx\.now, updated_at: ctx\.now \}\)/);
     expect(commands).not.toMatch(/insertInto\('(?:crove|ludy)_ads\.|deleteFrom\(|ctx\.emit\(|stopRunningLaunch|setLaunch|needAttention|launchCapsProblems/);
     // An answer is matched to a recorded object by the platform's id and level; nothing is created from it.

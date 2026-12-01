@@ -17,6 +17,8 @@ const NOT_SHOWN: Record<string, string> = {
   ADS_DRAFT_AI_NEW_ONLY: 'mcp ads draft',
   // The check against the firm's MISA catalogue (#4112): the worker's record of a check, which no screen sends.
   MISA_AMIS_MATCH_INVALID: 'misa amis match record',
+  // Browsing the items of a MISA catalogue (#4153): the worker's record of a list, which no screen sends.
+  MISA_AMIS_ITEM_LOOKUP_INVALID: 'misa amis item lookup record',
   // Live notes pieces (#3109, ADR-0052 L4a): sent by the recorder's sender in the background, which stops quietly on any of them; the recording and its upload go on and no screen shows them.
   CONSENT_MISSING: 'meetings live notes',
   LIVE_CLOSED: 'meetings live notes',

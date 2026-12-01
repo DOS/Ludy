@@ -37,9 +37,9 @@ const HANDLE_ALLOWED: Record<string, string> = {
   'apps/kernel/src/worker.ts': 'outbox, inbound and mail-event relays: claim through definer functions, no tenant DML',
   'apps/kernel/src/credential-reseal.ts': 'lists due credentials through a definer; resealing runs as a command',
   'apps/kernel/src/channel-refresh.ts': 'lists due channel tokens through a definer; refreshing runs as a command',
-  'apps/kernel/src/usage-report.ts': 'reads crove_kernel.usage_weekly() as crove_reporter',
-  'apps/kernel/src/prober.ts': 'reads crove_kernel.health() as crove_prober',
-  'apps/kernel/src/alert-gate.ts': 'records alert decisions through crove_kernel.prober_alert_gate() as crove_prober',
+  'apps/kernel/src/usage-report.ts': 'reads ludy_kernel.usage_weekly() as ludy_reporter',
+  'apps/kernel/src/prober.ts': 'reads ludy_kernel.health() as ludy_prober',
+  'apps/kernel/src/alert-gate.ts': 'records alert decisions through ludy_kernel.prober_alert_gate() as ludy_prober',
   'apps/kernel/src/stream.ts': 'issues and redeems stream tickets through their definers on its own listener',
 };
 
@@ -47,7 +47,7 @@ const HANDLE_ALLOWED: Record<string, string> = {
 const KYSELY_WRITE = /\.\s*(insertInto|updateTable|deleteFrom|mergeInto|replaceInto)\s*\(/g;
 // A data-changing SQL statement, in any case and across line breaks. GRANT and REVOKE lists ("REVOKE INSERT, UPDATE")
 // and SELECT ... FOR UPDATE do not match, nor does a CSS class like "truncate text-sm": a TRUNCATE names TABLE or a
-// schema-qualified table, as every Crove statement does. The runtime's own writes (audit rows, activity, idempotency keys) run on the
+// schema-qualified table, as every Ludy statement does. The runtime's own writes (audit rows, activity, idempotency keys) run on the
 // command's transaction as trx and need no exception.
 const SQL_DML = /\b(INSERT\s+INTO|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE\s+TABLE\s+[\w".]+|TRUNCATE\s+(ONLY\s+)?[\w"]+\s*\.\s*[\w"]+|UPDATE\s+(ONLY\s+)?[\w".]+(\s+(AS\s+)?\w+)?\s+SET)\b/gi;
 // Opening a handle, a connection or a transaction.
@@ -400,15 +400,15 @@ describe('the write-path scanner', () => {
     expect(
       writeOffenders(`
         await ctx.trx
-          .insertInto('crove_finance.purchase_line').values(rows).execute();
-        await trx.updateTable('crove_kernel.task').set({ x: 1 }).execute();
+          .insertInto('ludy_finance.purchase_line').values(rows).execute();
+        await trx.updateTable('ludy_kernel.task').set({ x: 1 }).execute();
         const { rows } = await sql<{ id: string }>\`
-          UPDATE crove_kernel.file SET image_width = \${w}
+          UPDATE ludy_kernel.file SET image_width = \${w}
           WHERE org_id = \${ctx.orgId} RETURNING id\`.execute(ctx.trx);
-        await sql\`DELETE FROM crove_social.notification WHERE org_id = \${o}\`.execute(trx);
+        await sql\`DELETE FROM ludy_social.notification WHERE org_id = \${o}\`.execute(trx);
         // a comment may say INSERT INTO anything, and db.insertInto('x')
         /* or DELETE FROM x */
-        const locked = await ctx.trx.selectFrom('crove_finance.period_lock').forUpdate().executeTakeFirst();
+        const locked = await ctx.trx.selectFrom('ludy_finance.period_lock').forUpdate().executeTakeFirst();
       `),
     ).toEqual([]);
   });
@@ -416,14 +416,14 @@ describe('the write-path scanner', () => {
   it('reports writes on any other receiver or outside a command transaction', () => {
     expect(
       writeOffenders(`
-        await db.insertInto('crove_kernel.party').values(row).execute();
+        await db.insertInto('ludy_kernel.party').values(row).execute();
         await this.db
-          .deleteFrom('crove_kernel.party').execute();
-        await ctx.trx.with('x', (q) => q).updateTable('crove_kernel.party').set({}).execute();
-        await sql\`INSERT INTO crove_kernel.party (org_id) VALUES (\${o})\`.execute(pool);
-        await client.query('DELETE FROM crove_kernel.party WHERE org_id = $1', [o]);
-        await sql\`TRUNCATE crove_kernel.party\`.execute(db);
-        await ctx.trx.executeQuery(CompiledQuery.raw('update crove_kernel.party p set name = 1'));
+          .deleteFrom('ludy_kernel.party').execute();
+        await ctx.trx.with('x', (q) => q).updateTable('ludy_kernel.party').set({}).execute();
+        await sql\`INSERT INTO ludy_kernel.party (org_id) VALUES (\${o})\`.execute(pool);
+        await client.query('DELETE FROM ludy_kernel.party WHERE org_id = $1', [o]);
+        await sql\`TRUNCATE ludy_kernel.party\`.execute(db);
+        await ctx.trx.executeQuery(CompiledQuery.raw('update ludy_kernel.party p set name = 1'));
       `),
     ).toEqual([
       '2: insertInto on db',
@@ -431,8 +431,8 @@ describe('the write-path scanner', () => {
       '5: updateTable on an expression',
       '6: INSERT INTO executed on pool',
       '7: DELETE FROM outside a sql template',
-      '8: TRUNCATE crove_kernel.party executed on db',
-      '9: update crove_kernel.party p set outside a sql template',
+      '8: TRUNCATE ludy_kernel.party executed on db',
+      '9: update ludy_kernel.party p set outside a sql template',
     ]);
   });
 
@@ -443,7 +443,7 @@ describe('the write-path scanner', () => {
         const glob = 'src/**/*.ts';
         const re = /a\\/*b/g;
         const t = \`\${'/*'} and \${x}\`;
-        await db.insertInto('crove_kernel.party').values(row).execute();
+        await db.insertInto('ludy_kernel.party').values(row).execute();
         // closing */ here must not end anything
       `),
     ).toEqual(['6: insertInto on db']);
@@ -452,7 +452,7 @@ describe('the write-path scanner', () => {
   it('does not mistake grants, locks or words in strings for writes', () => {
     expect(
       writeOffenders(`
-        await sql\`REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON t FROM crove_worker\`.execute(admin);
+        await sql\`REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON t FROM ludy_worker\`.execute(admin);
         await ctx.trx.selectFrom('t').forUpdate().execute();
         const message = 'Không cập nhật được';
         const className = 'truncate text-sm font-medium';
@@ -467,8 +467,8 @@ describe('the write-path scanner', () => {
           name: 'x.list',
           handler: async (ctx) => {
             const label = 'a ) in a string';
-            await ctx.trx.updateTable('crove_kernel.party').set({ seen: true }).execute();
-            return sql\`DELETE FROM crove_kernel.party\`.execute(ctx.trx);
+            await ctx.trx.updateTable('ludy_kernel.party').set({ seen: true }).execute();
+            return sql\`DELETE FROM ludy_kernel.party\`.execute(ctx.trx);
           },
         });
         export const doThing = defineCommand({ sideEffect: 'none', handler: async (ctx) => ctx.trx.insertInto('t').values({}).execute() });

@@ -2,7 +2,7 @@
 // Marketplace order reports (#2515): the platform is told by its headers, the lines are read from an allow-list of columns, a status becomes a stage, and what cannot be read is named
 // by its row. The grids are made in code (no real seller's file exists yet, #2521), with made-up buyers whose values must never come out.
 import { describe, expect, it } from 'vitest';
-import { findOrderColumns, orderLines, readDay, readDecimal, stageOf, MARKETPLACE_PROFILES, type StatementGrid } from '../src/index.ts';
+import { findOrderColumns, isBuyerHeader, orderLines, readDay, readDecimal, stageOf, MARKETPLACE_PROFILES, type StatementGrid } from '../src/index.ts';
 
 type Cell = string | { number: string };
 function grid(rows: Cell[][], firstRow = 1): StatementGrid {
@@ -46,6 +46,86 @@ describe('telling a platform by its headers', () => {
     expect(findOrderColumns(grid([['Ngày', 'Nội dung', 'Số tiền ghi nợ', 'Số tiền ghi có']]))).toBeNull();
     // Order id, status, SKU and quantity alone are common to every platform: not a marker.
     expect(findOrderColumns(grid([['Order ID', 'Order Status', 'SKU', 'Quantity']]))).toBeNull();
+  });
+
+  it('denies buyer columns in claim even when their header contains a profile word as a substring (#2635 L3)', () => {
+    // Buyer-prefixed headers placed ahead of real columns must never be claimed, so the real column wins (or null when absent).
+    const withReal = grid([
+      [
+        'Mã đơn hàng',
+        'Buyer SKU',
+        'Customer Order Status',
+        'Recipient Quantity',
+        'Tên người nhận',
+        'SĐT nhận hàng',
+        'Địa chỉ giao hàng',
+        'Email khách hàng',
+        'Ghi chú đơn hàng',
+        'SKU phân loại hàng',
+        'Trạng Thái Đơn Hàng',
+        'Số lượng',
+        'Tên sản phẩm',
+        'Thời gian giao hàng cho đơn vị vận chuyển',
+      ],
+      ['2611A1', BUYER[0] ?? '', BUYER[0] ?? '', BUYER[0] ?? '', BUYER[0] ?? '', BUYER[1] ?? '', BUYER[3] ?? '', BUYER[2] ?? '', BUYER[0] ?? '', 'SKU-1', 'Hoàn thành', '2', 'Áo thun', '2026-11-01'],
+    ]);
+    const mapped = findOrderColumns(withReal);
+    expect(mapped?.profile.platform).toBe('shopee');
+    expect(mapped?.columns.sku).toBe(9);
+    expect(mapped?.columns.status).toBe(10);
+    expect(mapped?.columns.quantity).toBe(11);
+    expect(mapped?.columns.itemName).toBe(12);
+    expect(mapped?.columns.shippedAt).toBe(13);
+
+    // When no genuine SKU/variation column exists, buyer headers containing "sku" or "variation" stay unclaimed (null).
+    const withoutRealSku = grid([
+      ['Mã đơn hàng', 'Trạng Thái Đơn Hàng', 'Số lượng', 'Buyer SKU', 'Buyer Variation', 'Customer Name', 'customerEmail', 'SĐTNhanHang', 'Shipping Name', 'Buyer Note', 'Buyer Message', 'Mã khách hàng'],
+      ['2611A2', 'Hoàn thành', '1', 'secret-buyer-sku', 'secret-var', BUYER[0] ?? '', BUYER[2] ?? '', BUYER[1] ?? '', BUYER[0] ?? '', 'giao gap', 'goi truoc', 'KH001'],
+    ]);
+    const stripped = findOrderColumns(withoutRealSku);
+    expect(stripped?.profile.platform).toBe('shopee');
+    expect(stripped?.columns.sku).toBeNull();
+    expect(stripped?.columns.variation).toBeNull();
+    expect(stripped?.columns.itemName).toBeNull();
+    const read = stripped && orderLines(withoutRealSku, stripped, 100);
+    expect(read?.lines).toHaveLength(1);
+    expect(read?.lines[0]?.sku).toBeNull();
+    expect(JSON.stringify(read)).not.toContain('secret-buyer-sku');
+    expect(JSON.stringify(read)).not.toContain('secret-var');
+    expect(JSON.stringify(read)).not.toContain('giao gap');
+    expect(JSON.stringify(read)).not.toContain('goi truoc');
+    expect(JSON.stringify(read)).not.toContain('KH001');
+    for (const buyer of BUYER) expect(JSON.stringify(read)).not.toContain(buyer);
+
+    // Seller-side and shipping headers containing substrings like "van chuyen" ("huyen") or "nguoi ban" remain claimed on TikTok Shop too.
+    const tiktok = grid([
+      ['Order ID', 'Order Status', 'Order Substatus', 'Buyer SKU', 'Seller SKU', 'Product Name', 'Quantity', 'Buyer Variation', 'Thời gian giao cho vận chuyển'],
+      ['TT-1', 'Completed', 'Completed', 'BUYER-VAL', 'SELLER-1', 'Mũ', '1', 'RED-BUYER', '2026-11-02'],
+    ]);
+    const tiktokMap = findOrderColumns(tiktok);
+    expect(tiktokMap?.profile.platform).toBe('tiktok_shop');
+    expect(tiktokMap?.columns.sku).toBe(4);
+    expect(tiktokMap?.columns.variation).toBeNull();
+    expect(tiktokMap?.columns.shippedAt).toBe(8);
+  });
+
+  it('handles long uppercase headers in linear time without ReDoS', () => {
+    expect(isBuyerHeader('HTMLParser')).toBe(false);
+    expect(isBuyerHeader('SDTNhanHang')).toBe(true);
+    expect(isBuyerHeader('SĐTNhanHang')).toBe(true);
+    const longUpper = 'A'.repeat(250_000);
+    const startHeader = performance.now();
+    expect(isBuyerHeader(longUpper)).toBe(false);
+    expect(performance.now() - startHeader).toBeLessThan(50);
+
+    const rows = grid([['Mã đơn hàng', 'Số lượng', longUpper]]);
+    const startFind = performance.now();
+    const mapping = findOrderColumns(rows);
+    expect(performance.now() - startFind).toBeLessThan(50);
+    expect(mapping?.profile.platform).toBe('shopee');
+    expect(mapping?.columns.orderNo).toBe(0);
+    expect(mapping?.columns.quantity).toBe(1);
+    expect(mapping?.columns.sku).toBeNull();
   });
 
   it('keeps every profile unconfirmed and versioned until a real file confirms it (#2521)', () => {
@@ -125,6 +205,65 @@ describe('the lines of a Shopee file', () => {
     expect(result.lines.map((l) => l.lineKey)).toEqual(['QC-1', 'QC-1#2']);
     expect(result.lines.map((l) => l.stage)).toEqual(['unknown', 'unknown']);
     expect(result.unknownStatuses).toEqual(['Trạng thái lạ']);
+  });
+
+  it('avoids lineKey collisions between generated "#N" suffixes and literal "X#N" rows in either order (#4288)', () => {
+    const forward = read([
+      SHOPEE_HEAD,
+      shopeeRow('2610C2', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C2', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C2', 'Hoàn thành', 'QC-1#2', '1', '1', '1'),
+    ]);
+    expect(forward.lines.map((l) => l.lineKey)).toEqual(['QC-1', 'QC-1#2', 'QC-1#2#2']);
+    expect(new Set(forward.lines.map((l) => l.lineKey)).size).toBe(3);
+
+    const reverse = read([
+      SHOPEE_HEAD,
+      shopeeRow('2610C3', 'Hoàn thành', 'QC-1#2', '1', '1', '1'),
+      shopeeRow('2610C3', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C3', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+    ]);
+    expect(reverse.lines.map((l) => l.lineKey)).toEqual(['QC-1#2', 'QC-1', 'QC-1#3']);
+    expect(new Set(reverse.lines.map((l) => l.lineKey)).size).toBe(3);
+
+    const repeated = read([
+      SHOPEE_HEAD,
+      shopeeRow('2610C4', 'Hoàn thành', 'QC-1#2', '1', '1', '1'),
+      shopeeRow('2610C4', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C4', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C4', 'Hoàn thành', 'QC-1#2', '1', '1', '1'),
+      shopeeRow('2610C5', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+      shopeeRow('2610C5', 'Hoàn thành', 'QC-1', '1', '1', '1'),
+    ]);
+    expect(repeated.lines.map((l) => [l.orderNo, l.lineKey])).toEqual([
+      ['2610C4', 'QC-1#2'],
+      ['2610C4', 'QC-1'],
+      ['2610C4', 'QC-1#3'],
+      ['2610C4', 'QC-1#2#2'],
+      ['2610C5', 'QC-1'],
+      ['2610C5', 'QC-1#2'],
+    ]);
+
+    // Collision guard also respects MAX_KEY (120) when advancing past an existing explicit lineKey.
+    const explicitHead = ['Mã đơn hàng', 'Mã dòng đơn hàng', 'Ngày đặt hàng', 'Trạng Thái Đơn Hàng', 'SKU phân loại hàng', 'Tên sản phẩm', 'Giá ưu đãi', 'Số lượng', 'Tổng giá bán (sản phẩm)'];
+    const explicitRow = (order: string, lineKey: string): Cell[] => [order, lineKey, '2026-11-20', 'Hoàn thành', 'QC-1', 'Áo', '50000', '1', '50000'];
+    const k118 = 'K'.repeat(118);
+    const k119 = 'M'.repeat(119);
+    const maxKeyRes = read([
+      explicitHead,
+      explicitRow('2610C6', `${k118}#2`),
+      explicitRow('2610C6', k118),
+      explicitRow('2610C6', k118),
+      explicitRow('2610C7', k119),
+      explicitRow('2610C7', k119),
+    ]);
+    expect(maxKeyRes.lines.map((l) => [l.orderNo, l.lineKey])).toEqual([
+      ['2610C6', `${k118}#2`],
+      ['2610C6', k118],
+      ['2610C6', `${k118}#3`],
+      ['2610C7', k119],
+    ]);
+    expect(maxKeyRes.skipped).toEqual([{ rowNo: 6, reason: 'too_long' }]);
   });
 
   it('reads a number cell as Excel stored it: a point is a decimal mark, never a thousands mark', () => {
@@ -222,6 +361,75 @@ describe('the lines of a Shopee file', () => {
     const g = grid([SHOPEE_HEAD, shopeeRow('1', 'Hoàn thành', 'A', '1', '1', '1'), shopeeRow('2', 'Hoàn thành', 'A', '1', '1', '1')]);
     const mapping = findOrderColumns(g);
     expect(mapping && orderLines(g, mapping, 1)).toBeNull();
+  });
+
+  it('reads an explicit Shopee line key column directly regardless of duplicate SKUs, mirrors or row order, and never mistakes package id for it', () => {
+    const head = ['Mã đơn hàng', 'Mã dòng đơn hàng', 'Ngày đặt hàng', 'Trạng Thái Đơn Hàng', 'Mã đóng gói', 'SKU phân loại hàng', 'Tên sản phẩm', 'Giá ưu đãi', 'Số lượng', 'Tổng giá bán (sản phẩm)'];
+    const row = (order: string, lineKey: string, pkg: string, sku: string, itemName: string, status: string, qty: string): Cell[] => [
+      order,
+      lineKey,
+      '2026-11-20',
+      status,
+      pkg,
+      sku,
+      itemName,
+      '50000',
+      qty,
+      String(Number(qty) * 50000),
+    ];
+    // Package id ("Mã đóng gói") is shared across siblings and must not be claimed as lineKey; "Mã dòng đơn hàng" is claimed instead.
+    const forward = read([
+      head,
+      row('S1', '100-1', 'PKG-1', 'SAME', 'Áo', 'Hoàn thành', '1'),
+      row('S1', '100-2', 'PKG-1', 'SAME', 'Áo', 'Hoàn trả', '2'),
+      row('S2', '200-1', 'PKG-2', 'A|', 'Khác', 'Hoàn thành', '1'),
+      row('S2', '200-2', 'PKG-2', '', 'A', 'Hoàn trả', '2'),
+      row('S3', '300-1', 'PKG-3', "'=A|", 'Khác', 'Hoàn thành', '1'),
+      row('S3', '300-2', 'PKG-3', '', "'=A", 'Hoàn trả', '2'),
+    ]);
+    expect(forward.mapping.headers).toContainEqual({ field: 'lineKey', header: 'Mã dòng đơn hàng' });
+    expect(forward.lines.map((l) => [l.orderNo, l.lineKey, l.quantity, l.stage])).toEqual([
+      ['S1', '100-1', '1', 'completed'],
+      ['S1', '100-2', '2', 'returned'],
+      ['S2', '200-1', '1', 'completed'],
+      ['S2', '200-2', '2', 'returned'],
+      ['S3', '300-1', '1', 'completed'],
+      ['S3', '300-2', '2', 'returned'],
+    ]);
+    // Reordering rows (returned first, as the Shopee adapter writes) keeps the exact same lineKey per line.
+    const reversed = read([
+      head,
+      row('S1', '100-2', 'PKG-1', 'SAME', 'Áo', 'Hoàn trả', '2'),
+      row('S1', '100-1', 'PKG-1', 'SAME', 'Áo', 'Hoàn thành', '1'),
+    ]);
+    expect(reversed.lines.map((l) => [l.lineKey, l.quantity, l.stage])).toEqual([
+      ['100-2', '2', 'returned'],
+      ['100-1', '1', 'completed'],
+    ]);
+    // A file that only has "Mã đóng gói" (no "Mã dòng đơn hàng") leaves lineKey unmapped and falls back to SKU.
+    const noLineKey = read([
+      ['Mã đơn hàng', 'Ngày đặt hàng', 'Trạng Thái Đơn Hàng', 'Mã đóng gói', 'SKU phân loại hàng', 'Tên sản phẩm', 'Giá ưu đãi', 'Số lượng', 'Tổng giá bán (sản phẩm)'],
+      ['S4', '2026-11-20', 'Hoàn thành', 'PKG-4', 'QC-1', 'Áo', '50000', '1', '50000'],
+      ['S4', '2026-11-20', 'Hoàn thành', 'PKG-4', 'QC-1', 'Áo', '50000', '2', '100000'],
+    ]);
+    expect(noLineKey.mapping.columns.lineKey).toBeNull();
+    expect(noLineKey.lines.map((l) => [l.lineKey, l.quantity])).toEqual([
+      ['QC-1', '1'],
+      ['QC-1#2', '2'],
+    ]);
+    // Explicit lineKey up to 120 chars is kept verbatim; over 120 chars or an Excel-broken numeric id is refused.
+    const exact120 = 'K'.repeat(120);
+    const bounds = read([
+      head,
+      row('B1', exact120, 'PKG', 'QC-1', 'Áo', 'Hoàn thành', '1'),
+      row('B2', 'K'.repeat(121), 'PKG', 'QC-1', 'Áo', 'Hoàn thành', '1'),
+      ['B3', { number: '2610123456789012345' }, '2026-11-20', 'Hoàn thành', 'PKG', 'QC-1', 'Áo', '50000', '1', '50000'],
+    ]);
+    expect(bounds.lines.map((l) => [l.orderNo, l.lineKey])).toEqual([['B1', exact120]]);
+    expect(bounds.skipped).toEqual([
+      { rowNo: 3, reason: 'too_long' },
+      { rowNo: 4, reason: 'bad_id' },
+    ]);
   });
 });
 

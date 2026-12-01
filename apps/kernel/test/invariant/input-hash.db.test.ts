@@ -79,7 +79,7 @@ async function freePort(): Promise<number> {
 }
 
 suite('keyed input hash on PostgreSQL (#1732)', () => {
-  const dbName = `crove_test_input_hash_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_input_hash_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -109,9 +109,9 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
   }
 
   // HMAC-SHA256 under the deployment's key as it stands, recomputed with the key the admin reads: what
-  // crove_kernel.command_input_hash answers, without its 'k1:' prefix.
+  // ludy_kernel.command_input_hash answers, without its 'k1:' prefix.
   async function hmacOf(orgId: string, actorKey: string, command: string, input: string): Promise<string> {
-    const key = await admin(async (c) => (await c.query<{ k_ipad: Buffer; k_opad: Buffer }>('SELECT k_ipad, k_opad FROM crove_kernel.mail_hash_key WHERE id = 1')).rows[0]);
+    const key = await admin(async (c) => (await c.query<{ k_ipad: Buffer; k_opad: Buffer }>('SELECT k_ipad, k_opad FROM ludy_kernel.mail_hash_key WHERE id = 1')).rows[0]);
     if (!key) throw new Error('no key');
     const message = ['crove.input.v1', orgId, actorKey, command, input].join(String.fromCharCode(31));
     const inner = createHash('sha256').update(key.k_ipad).update(message, 'utf8').digest();
@@ -123,7 +123,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     admin(async (c) =>
       (
         await c.query<{ h: string }>(
-          `SELECT input_sha256 AS h FROM crove_kernel.audit_event WHERE org_id = $1 AND actor_id = $2 AND command = $3 AND outcome = $4 ORDER BY id DESC LIMIT 1`,
+          `SELECT input_sha256 AS h FROM ludy_kernel.audit_event WHERE org_id = $1 AND actor_id = $2 AND command = $3 AND outcome = $4 ORDER BY id DESC LIMIT 1`,
           [orgId, userId, command, outcome],
         )
       ).rows[0]?.h,
@@ -141,15 +141,15 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     pools.push(appPool, workerPool);
@@ -248,15 +248,15 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     expect(new Set([first, sameActorOtherOrg, otherActor, otherOrg]).size).toBe(4);
 
     // Another deployment: the same org, actor and input under a different key. The key is put back afterwards.
-    const saved = await admin(async (c) => (await c.query<{ k_ipad: Buffer; k_opad: Buffer }>('SELECT k_ipad, k_opad FROM crove_kernel.mail_hash_key')).rows[0]);
+    const saved = await admin(async (c) => (await c.query<{ k_ipad: Buffer; k_opad: Buffer }>('SELECT k_ipad, k_opad FROM ludy_kernel.mail_hash_key')).rows[0]);
     const key = Buffer.concat([randomBytes(32), Buffer.alloc(32)]);
     const pad = (byte: number) => Buffer.from(key.map((b) => b ^ byte));
-    await admin((c) => c.query('UPDATE crove_kernel.mail_hash_key SET k_ipad = $1, k_opad = $2 WHERE id = 1', [pad(0x36), pad(0x5c)]));
+    await admin((c) => c.query('UPDATE ludy_kernel.mail_hash_key SET k_ipad = $1, k_opad = $2 WHERE id = 1', [pad(0x36), pad(0x5c)]));
     let otherDeployment: string | undefined;
     try {
       otherDeployment = await run(users.ownerA, orgs.a);
     } finally {
-      await admin((c) => c.query('UPDATE crove_kernel.mail_hash_key SET k_ipad = $1, k_opad = $2 WHERE id = 1', [saved?.k_ipad, saved?.k_opad]));
+      await admin((c) => c.query('UPDATE ludy_kernel.mail_hash_key SET k_ipad = $1, k_opad = $2 WHERE id = 1', [saved?.k_ipad, saved?.k_opad]));
     }
     expect(otherDeployment).toMatch(/^k1:[0-9a-f]{64}$/);
     expect(otherDeployment).not.toBe(first);
@@ -284,8 +284,8 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     expect(await keyed.execute(CREATE, { title }, { actor, orgId: orgs.a, idempotencyKey: key })).toEqual(first);
     expect(await refusalCode(keyed.execute(CREATE, { title: `${title} khác` }, { actor, orgId: orgs.a, idempotencyKey: key }))).toBe('IDEMPOTENCY_MISMATCH');
     const stored = await admin(async (c) => {
-      const notes = (await c.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_notes.note WHERE org_id = $1 AND title = $2', [orgs.a, title])).rows[0]?.n;
-      const request = (await c.query<{ h: string }>('SELECT request_sha256 AS h FROM crove_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, key])).rows[0]?.h;
+      const notes = (await c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_notes.note WHERE org_id = $1 AND title = $2', [orgs.a, title])).rows[0]?.n;
+      const request = (await c.query<{ h: string }>('SELECT request_sha256 AS h FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, key])).rows[0]?.h;
       return { notes, request };
     });
     expect(stored.notes).toBe(1);
@@ -299,7 +299,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     const legacyTitle = `cũ ${randomUUID().slice(0, 8)}`;
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+        `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
         [orgs.a, `user:${users.ownerA}`, legacy, CREATE, sha256(canonical(parsedNote(legacyTitle))), JSON.stringify({ value: { noteId: 'legacy', revision: 1 } })],
       ),
     );
@@ -309,13 +309,13 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     );
     expect([{ value: { noteId: 'legacy', revision: 1 } }, { code: 'IDEMPOTENCY_MISMATCH' }]).toContainEqual(retried);
     expect(await refusalCode(keyed.execute(CREATE, { title: 'mới' }, { actor, orgId: orgs.a, idempotencyKey: legacy }))).toBe('IDEMPOTENCY_MISMATCH');
-    const reran = await admin(async (c) => (await c.query<{ n: number }>('SELECT count(*)::int AS n FROM crove_notes.note WHERE org_id = $1 AND title = $2', [orgs.a, legacyTitle])).rows[0]?.n);
+    const reran = await admin(async (c) => (await c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_notes.note WHERE org_id = $1 AND title = $2', [orgs.a, legacyTitle])).rows[0]?.n);
     expect(reran).toBe(0);
     // A keyed row never matches the plain hash: a stored 'k1:' value is compared with the keyed hash only.
     const forged = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO crove_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+        `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
         [orgs.a, `user:${users.ownerA}`, forged, CREATE, `k1:${sha256(canonical(parsedNote('cũ')))}`, JSON.stringify({ value: { noteId: 'forged', revision: 1 } })],
       ),
     );
@@ -328,7 +328,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     const first = await createOrg(keyed, asUser(users.ownerB), name, key);
     expect(await createOrg(keyed, asUser(users.ownerB), name, key)).toEqual(first);
     const request = await admin(
-      async (c) => (await c.query<{ h: string }>('SELECT request_sha256 AS h FROM crove_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [first.orgId, key])).rows[0]?.h,
+      async (c) => (await c.query<{ h: string }>('SELECT request_sha256 AS h FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [first.orgId, key])).rows[0]?.h,
     );
     expect(request).toBe(`k1:${await hmacOf(first.orgId, `user:${users.ownerB}`, ORG_CREATE, canonical({ name }))}`);
     expect(await lastHash(first.orgId, users.ownerB, ORG_CREATE)).toBe(request);
@@ -338,16 +338,16 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
-      await expect(app.query(`SELECT crove_kernel.command_input_hash('user:x', 'c', '{}')`)).rejects.toThrow(/NO_CONTEXT/);
-      await expect(app.query('SELECT * FROM crove_kernel.mail_hash_key')).rejects.toThrow(/permission denied/);
+      await expect(app.query(`SELECT ludy_kernel.command_input_hash('user:x', 'c', '{}')`)).rejects.toThrow(/NO_CONTEXT/);
+      await expect(app.query('SELECT * FROM ludy_kernel.mail_hash_key')).rejects.toThrow(/permission denied/);
       await app.query('BEGIN');
-      await app.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgs.a, contextToken(users.ownerA, orgs.a)]);
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.a, contextToken(users.ownerA, orgs.a)]);
       const own = `user:${users.ownerA}`;
-      const { rows } = await app.query<{ h: string }>('SELECT crove_kernel.command_input_hash($1, $2, $3) AS h', [own, 'c', '{}']);
+      const { rows } = await app.query<{ h: string }>('SELECT ludy_kernel.command_input_hash($1, $2, $3) AS h', [own, 'c', '{}']);
       expect(rows[0]?.h).toBe(`k1:${await hmacOf(orgs.a, own, 'c', '{}')}`);
       const refusal = async (actorKey: string, command = 'c') => {
         await app.query('SAVEPOINT s');
-        const outcome = await app.query('SELECT crove_kernel.command_input_hash($1, $2, $3)', [actorKey, command, '{}']).then(
+        const outcome = await app.query('SELECT ludy_kernel.command_input_hash($1, $2, $3)', [actorKey, command, '{}']).then(
           () => 'hashed',
           (e: { message: string }) => e.message,
         );
@@ -370,10 +370,10 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     await worker.connect();
     try {
       await worker.query('BEGIN');
-      await worker.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgs.a]);
-      const { rows } = await worker.query<{ h: string }>(`SELECT crove_kernel.command_input_hash('system:kernel.agent', 'c', '{}') AS h`);
+      await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgs.a]);
+      const { rows } = await worker.query<{ h: string }>(`SELECT ludy_kernel.command_input_hash('system:kernel.agent', 'c', '{}') AS h`);
       expect(rows[0]?.h).toBe(`k1:${await hmacOf(orgs.a, 'system:kernel.agent', 'c', '{}')}`);
-      await expect(worker.query('SELECT crove_kernel.command_input_hash($1, $2, $3)', [`user:${users.ownerA}`, 'c', '{}'])).rejects.toThrow(/INPUT_HASH_ACTOR/);
+      await expect(worker.query('SELECT ludy_kernel.command_input_hash($1, $2, $3)', [`user:${users.ownerA}`, 'c', '{}'])).rejects.toThrow(/INPUT_HASH_ACTOR/);
       await worker.query('ROLLBACK');
     } finally {
       await worker.end();
@@ -383,8 +383,8 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
         await c.query<{ args: string; definer: boolean; config: string[]; public_grant: boolean; tenant: boolean }>(
           `SELECT pg_get_function_identity_arguments(p.oid) AS args, p.prosecdef AS definer, p.proconfig AS config,
                   EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0) AS public_grant,
-                  has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant
-           FROM pg_proc p WHERE p.oid = 'crove_kernel.command_input_hash(text,text,text)'::regprocedure`,
+                  has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant
+           FROM pg_proc p WHERE p.oid = 'ludy_kernel.command_input_hash(text,text,text)'::regprocedure`,
         )
       ).rows[0],
     );
@@ -400,7 +400,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     const expected = `k1:${await hmacOf(orgs.a, `user:${users.ownerA}`, CREATE, canonical(parsedNote(title)))}`;
     expect(await lastHash(orgs.a, users.ownerA, CREATE)).toBe(expected);
     const request = await admin(
-      async (c) => (await c.query<{ h: string }>('SELECT request_sha256 AS h FROM crove_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, key])).rows[0]?.h,
+      async (c) => (await c.query<{ h: string }>('SELECT request_sha256 AS h FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, key])).rows[0]?.h,
     );
     expect(request).toBe(expected);
   });
@@ -455,7 +455,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
       async (c) =>
         (
           await c.query<{ h: string }>(
-            `SELECT input_sha256 AS h FROM crove_kernel.audit_event WHERE org_id = $1 AND actor_type = 'system' AND command = 'kernel.agent.run.start' AND outcome = 'ok' AND target_id = $2 ORDER BY id DESC LIMIT 1`,
+            `SELECT input_sha256 AS h FROM ludy_kernel.audit_event WHERE org_id = $1 AND actor_type = 'system' AND command = 'kernel.agent.run.start' AND outcome = 'ok' AND target_id = $2 ORDER BY id DESC LIMIT 1`,
             [orgs.a, agentId],
           )
         ).rows[0]?.h,
@@ -476,7 +476,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     expect(await lastHash(orgs.a, agentId, COMMENT)).toBe(expected);
     const request = await admin(
       async (c) =>
-        (await c.query<{ h: string }>('SELECT request_sha256 AS h FROM crove_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2 AND key = $3', [orgs.a, agentKey, key])).rows[0]?.h,
+        (await c.query<{ h: string }>('SELECT request_sha256 AS h FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2 AND key = $3', [orgs.a, agentKey, key])).rows[0]?.h,
     );
     expect(request).toBe(expected);
     const selfAssigned = { title: 'Tự giao việc', assigneePositionId: null };
@@ -488,21 +488,156 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     // One row of each scheme, whatever ran before.
     await plain.execute(CREATE, { title: 'Hàng cũ' }, { actor: asUser(users.ownerA), orgId: orgs.a });
     await keyed.execute(CREATE, { title: 'Hàng mới' }, { actor: asUser(users.ownerA), orgId: orgs.a });
-    const hashes = await admin(async (c) => (await c.query<{ keyed: boolean; n: number }>(`SELECT starts_with(input_sha256, 'k1:') AS keyed, count(*)::int AS n FROM crove_kernel.audit_event GROUP BY 1`)).rows);
+    const hashes = await admin(async (c) => (await c.query<{ keyed: boolean; n: number }>(`SELECT starts_with(input_sha256, 'k1:') AS keyed, count(*)::int AS n FROM ludy_kernel.audit_event GROUP BY 1`)).rows);
     expect(hashes.find((h) => h.keyed)?.n).toBeGreaterThan(0);
     expect(hashes.find((h) => !h.keyed)?.n).toBeGreaterThan(0);
     // Everything written so far moves an hour back, past the archiver's lag (setup only, with triggers off).
     await admin(async (c) => {
       await c.query('SET session_replication_role = replica');
-      await c.query(`UPDATE crove_kernel.audit_event SET occurred_at = occurred_at - interval '1 hour'`);
-      await c.query(`UPDATE crove_finance.journal_entry SET created_at = created_at - interval '1 hour'`);
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - interval '1 hour'`);
+      await c.query(`UPDATE ludy_finance.journal_entry SET created_at = created_at - interval '1 hour'`);
     });
     const store = new LocalArchiveStore(dir);
     expect(await writeArchive(worker, store, { lagSeconds: 600 })).toBeGreaterThan(0);
-    const total = await admin(async (c) => Number((await c.query('SELECT count(*) AS n FROM crove_kernel.audit_event')).rows[0].n));
+    const total = await admin(async (c) => Number((await c.query('SELECT count(*) AS n FROM ludy_kernel.audit_event')).rows[0].n));
     const result = await verifyArchive(worker, store);
     expect(result.ok).toBe(true);
     expect(result.problems).toEqual([]);
     expect(result.rows).toBeGreaterThanOrEqual(total);
+  });
+
+  it('scopes idempotency_key.response to the caller actor while preserving same-actor replay and narrow cross-actor scrubs (#5245)', async () => {
+    const ownerKey = randomUUID();
+    const memberKey = randomUUID();
+    const ownerTitle = `Owner secret ${randomUUID().slice(0, 8)}`;
+    const memberTitle = `Member secret ${randomUUID().slice(0, 8)}`;
+
+    const ownerFirst = await keyed.execute<{ noteId: string }>(CREATE, { title: ownerTitle }, { actor: asUser(users.ownerA), orgId: orgs.a, idempotencyKey: ownerKey });
+    expect(await keyed.execute(CREATE, { title: ownerTitle }, { actor: asUser(users.ownerA), orgId: orgs.a, idempotencyKey: ownerKey })).toEqual(ownerFirst);
+
+    const memberFirst = await keyed.execute<{ noteId: string }>(CREATE, { title: memberTitle }, { actor: asUser(users.member), orgId: orgs.a, idempotencyKey: memberKey });
+    expect(await keyed.execute(CREATE, { title: memberTitle }, { actor: asUser(users.member), orgId: orgs.a, idempotencyKey: memberKey })).toEqual(memberFirst);
+
+    const sysKey = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response)
+         VALUES ($1, 'system:kernel.agent', $2, 'notes.note.create', 'x', '{"value": {"noteId": "sys-secret"}}'::jsonb)`,
+        [orgs.a, sysKey],
+      ),
+    );
+
+    const deletedSignalId = randomUUID();
+    const personalSignalId = randomUUID();
+    const triageId = randomUUID();
+    const supplierPartyId = randomUUID();
+    const ownerSignalKey = randomUUID();
+    const memberSignalKey = randomUUID();
+    const memberTriageKey = randomUUID();
+    const memberPaymentKey = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES
+         ($1, $2, $3, 'projects.roadmap.signal.create', 'x', $4::jsonb),
+         ($1, $5, $6, 'projects.roadmap.signal.create', 'x', $7::jsonb),
+         ($1, $5, $8, 'projects.triage.create', 'x', $9::jsonb),
+         ($1, $5, $10, 'finance.supplier_payment.prepare', 'x', $11::jsonb)`,
+        [
+          orgs.a,
+          `user:${users.ownerA}`,
+          ownerSignalKey,
+          JSON.stringify({ value: { signal: { id: deletedSignalId, sourceType: 'crm.deal', accountLabel: 'Secret Acct', quoteExcerpt: 'Secret Quote' } } }),
+          `user:${users.member}`,
+          memberSignalKey,
+          JSON.stringify({ value: { signal: { id: personalSignalId, sourceType: 'crm.deal', accountLabel: 'PII Acct', quoteExcerpt: 'PII Quote' } } }),
+          memberTriageKey,
+          JSON.stringify({ value: { item: { id: triageId, title: 'PII Title', description: 'PII Desc', declineReason: 'PII Decline' } } }),
+          memberPaymentKey,
+          JSON.stringify({ value: { payload: { partyId: supplierPartyId, last4: '9876' } } }),
+        ],
+      ),
+    );
+
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
+    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
+    await app.connect();
+    await workerClient.connect();
+    try {
+      // Member cannot SELECT, UPDATE, DELETE, or INSERT ownerA's or system's idempotency_key rows, while seeing its own.
+      await app.query('BEGIN');
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.a, contextToken(users.member, orgs.a)]);
+      expect((await app.query('SELECT key, response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2', [orgs.a, `user:${users.ownerA}`])).rows).toEqual([]);
+      expect((await app.query('SELECT key, response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, sysKey])).rows).toEqual([]);
+      expect((await app.query(`UPDATE ludy_kernel.idempotency_key SET response = '{"tampered":true}'::jsonb WHERE org_id = $1 AND actor_key = $2`, [orgs.a, `user:${users.ownerA}`])).rowCount).toBe(0);
+      expect((await app.query('DELETE FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2', [orgs.a, `user:${users.ownerA}`])).rowCount).toBe(0);
+      await app.query('SAVEPOINT insert_other');
+      await expect(
+        app.query(`INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256) VALUES ($1, $2, $3, 'notes.note.create', 'x')`, [
+          orgs.a,
+          `user:${users.ownerA}`,
+          randomUUID(),
+        ]),
+      ).rejects.toMatchObject({ code: '42501' });
+      await app.query('ROLLBACK TO SAVEPOINT insert_other');
+      expect((await app.query('SELECT key FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, memberKey])).rows).toEqual([{ key: memberKey }]);
+
+      // Member is refused on owner-only scrub helpers, and permitted on WRITERS deleted-signal scrub.
+      for (const run of [
+        () => app.query('SELECT ludy_kernel.idempotency_scrub_personal_data_roadmap_signals($1::text[], $2::text[], $3::text[], true)', [[personalSignalId], ['[REDACTED]'], ['[REDACTED]']]),
+        () => app.query('SELECT ludy_kernel.idempotency_scrub_personal_data_triage($1::text[], $2::text[], $3::text[], $4::text[])', [[triageId], ['[REDACTED]'], [null], [null]]),
+        () => app.query('SELECT ludy_kernel.idempotency_scrub_supplier_bank_last4($1::uuid)', [supplierPartyId]),
+      ]) {
+        await app.query('SAVEPOINT scrub_denied');
+        await expect(run()).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/IDEMPOTENCY_SCRUB_FORBIDDEN/) });
+        await app.query('ROLLBACK TO SAVEPOINT scrub_denied');
+      }
+      const deletedScrub = await app.query<{ n: number }>('SELECT ludy_kernel.idempotency_scrub_deleted_roadmap_signals($1::text[]) AS n', [[deletedSignalId]]);
+      expect(deletedScrub.rows[0]?.n).toBe(1);
+      await app.query('COMMIT');
+
+      // Owner cannot read member's or system's rows directly, but can run owner-only cross-actor scrub helpers.
+      await app.query('BEGIN');
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.a, contextToken(users.ownerA, orgs.a)]);
+      expect((await app.query('SELECT key FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2', [orgs.a, `user:${users.member}`])).rows).toEqual([]);
+      expect((await app.query('SELECT key FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, sysKey])).rows).toEqual([]);
+      expect(
+        (await app.query<{ n: number }>('SELECT ludy_kernel.idempotency_scrub_personal_data_roadmap_signals($1::text[], $2::text[], $3::text[], true) AS n', [[personalSignalId], ['[REDACTED]'], ['[REDACTED]']])).rows[0]?.n,
+      ).toBe(1);
+      expect(
+        (await app.query<{ n: number }>('SELECT ludy_kernel.idempotency_scrub_personal_data_triage($1::text[], $2::text[], $3::text[], $4::text[]) AS n', [[triageId], ['[REDACTED]'], [null], [null]])).rows[0]?.n,
+      ).toBe(1);
+      expect(
+        (await app.query<{ n: number }>('SELECT ludy_kernel.idempotency_scrub_supplier_bank_last4($1::uuid) AS n', [supplierPartyId])).rows[0]?.n,
+      ).toBe(1);
+      await app.query('COMMIT');
+
+      // Worker role in system context cannot read user rows and has no EXECUTE privilege on the scrub helpers.
+      await workerClient.query('BEGIN');
+      await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgs.a]);
+      expect((await workerClient.query('SELECT key FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND actor_key = $2', [orgs.a, `user:${users.ownerA}`])).rows).toEqual([]);
+      expect((await workerClient.query('SELECT key FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2', [orgs.a, sysKey])).rows).toEqual([{ key: sysKey }]);
+      await workerClient.query('SAVEPOINT worker_scrub');
+      await expect(workerClient.query('SELECT ludy_kernel.idempotency_scrub_deleted_roadmap_signals($1::text[])', [[deletedSignalId]])).rejects.toMatchObject({ code: '42501' });
+      await workerClient.query('ROLLBACK TO SAVEPOINT worker_scrub');
+      await workerClient.query('COMMIT');
+    } finally {
+      await app.query('ROLLBACK').catch(() => {});
+      await workerClient.query('ROLLBACK').catch(() => {});
+      await app.end();
+      await workerClient.end();
+    }
+
+    // Verify all four cross-actor scrubs redacted the cached payloads and left ownerA's original note row intact.
+    const checked = await admin(async (c) => {
+      const r = await c.query<{ key: string; response: Record<string, unknown> }>(
+        'SELECT key, response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = ANY($2::text[])',
+        [orgs.a, [ownerSignalKey, memberSignalKey, memberTriageKey, memberPaymentKey]],
+      );
+      return new Map(r.rows.map((row) => [row.key, row.response]));
+    });
+    expect(checked.get(ownerSignalKey)).toEqual({ value: { signal: { id: deletedSignalId, sourceType: 'crm.deal', accountLabel: null, quoteExcerpt: null } } });
+    expect(checked.get(memberSignalKey)).toEqual({ value: { signal: { id: personalSignalId, sourceType: 'crm.deal', accountLabel: '[REDACTED]', quoteExcerpt: '[REDACTED]' } } });
+    expect(checked.get(memberTriageKey)).toEqual({ value: { item: { id: triageId, title: '[REDACTED]', description: null, declineReason: null } } });
+    expect(checked.get(memberPaymentKey)).toEqual({ value: { payload: { partyId: supplierPartyId, last4: '****' } } });
   });
 });

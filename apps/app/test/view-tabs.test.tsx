@@ -440,4 +440,93 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
     );
     expect(appliedStates.at(-1)).toEqual({ filters: { v: 1, all: [] }, sort: null });
   });
+
+  it('drops the picked view when the screen replaces the filter itself (clearKey, #3489), and a view can still be picked after', async () => {
+    hookDriver.active = false;
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    prevClient = client.current;
+    hasPrevClient = true;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } });
+    client.current = qc;
+    qc.setQueryData(['org', 'get', null], { role: 'member' });
+    qc.setQueryData(['savedViews', 'list', { scope: 'crm.party' }], views);
+
+    const appliedStates: ViewState[] = [];
+    // What the deals screen's "Xem tất cả" does: set the filter and sort itself, then move the key.
+    let showAll: () => void = () => undefined;
+    function MountedHost() {
+      const [filters, setFilters] = useState<FilterAst>(none);
+      const [sort, setSort] = useState<SavedViewSort | null>(null);
+      const [clearKey, setClearKey] = useState(0);
+      showAll = () => {
+        setFilters({ v: 1, all: [{ field: 'kind', op: 'is', value: 'person' }] });
+        setSort(null);
+        setClearKey((n) => n + 1);
+      };
+      return (
+        <ViewTabs
+          scope="crm.party"
+          filters={filters}
+          sort={sort}
+          clearKey={clearKey}
+          onApply={(next) => {
+            appliedStates.push(next);
+            setFilters(next.filters);
+            setSort(next.sort);
+          }}
+        />
+      );
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <MountedHost />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const tSavedViews = createTranslator({ locale: 'vi', messages: catalog('vi'), namespace: 'savedViews' });
+    const updateLabel = tSavedViews('update', { name: views[0]!.name });
+    const tabsOf = () => container.querySelectorAll('[role="tab"]');
+    const selected = (label: string) => tabsOf().find((t) => t.textContent.includes(label))?.getAttribute('aria-selected');
+    const buttons = () => container.querySelectorAll('button').map((b) => b.textContent);
+    const pickView = async () => {
+      const tab = tabsOf().find((t) => t.textContent.includes(views[0]!.name))!;
+      await act(async () => {
+        tab.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+    };
+
+    await pickView();
+    expect(selected(views[0]!.name)).toBe('true');
+    expect(buttons()).toContain(viMessages.savedViews.rename);
+
+    // The screen sets its own filter: "Tất cả" is selected again, and nothing offers to overwrite the view with that filter.
+    const appliedBefore = appliedStates.length;
+    await act(async () => {
+      showAll();
+    });
+    expect(selected(viMessages.savedViews.all)).toBe('true');
+    expect(selected(views[0]!.name)).not.toBe('true');
+    expect(buttons()).not.toContain(updateLabel);
+    expect(buttons()).not.toContain(viMessages.savedViews.rename);
+    // Clearing the tab leaves the screen's filter alone: no onApply call resets it.
+    expect(appliedStates).toHaveLength(appliedBefore);
+    // The new filter may still be saved as a view of its own.
+    expect(buttons()).toContain(viMessages.savedViews.save);
+
+    // Picking the view again still works and applies its filter.
+    await pickView();
+    expect(selected(views[0]!.name)).toBe('true');
+    expect(appliedStates.at(-1)).toEqual({ filters: views[0]!.filters, sort: views[0]!.sort });
+    expect(buttons()).not.toContain(updateLabel);
+  });
 });

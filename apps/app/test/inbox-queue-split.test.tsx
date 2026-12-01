@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FileStatus } from '@ludy/kernel-contract';
+import { STAGED_STATEMENTS_LIMIT, type FileStatus } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 type ViewportMode = 'mobile' | 'md' | 'xl' | 'wide-detail';
@@ -182,6 +182,7 @@ const pendingDetail = (id: string, sellerName: string) => ({
   engage: null,
   extraction: null,
   file: null,
+  readFromFile: null,
   originals: [],
   result: null,
   payload: {
@@ -246,7 +247,7 @@ function seedInboxBase() {
   qc.setQueryData(['marketplace', 'staged', {}], []);
   qc.setQueryData(['marketplace', 'columnsFiles', {}], []);
   qc.setQueryData(['marketplace', 'incomeStaged', {}], []);
-  qc.setQueryData(['files', 'staged'], []);
+  qc.setQueryData(['files', 'staged', { limit: STAGED_STATEMENTS_LIMIT }], { items: [], nextCursor: null, totalCount: 0 });
   qc.setQueryData(['inbox', 'raised', {}], { total: 0, items: [] });
   qc.setQueryData(['inbox', 'originals', {}], { total: 0, items: [] });
   qc.setQueryData(['bank', 'openLines', { legalEntityId: null }], { accounts: [] });
@@ -408,6 +409,77 @@ describe('InboxActionStrip', () => {
     expect(collapsed).toContain('AI parse failed (+1)');
     expect(collapsed).not.toContain('Second parse failure');
   });
+
+  it('uses staged statement totalCount beyond the 100-item first page in InboxActionStrip badges (#2187)', () => {
+    seedInboxBase();
+    const stagedFile: FileStatus = {
+      id: '0190a000-0000-7000-8000-000000000001',
+      filename: 'sao-ke-001.xlsx',
+      contentType: 'application/zip',
+      status: 'staged',
+      error: null,
+      proposalId: null,
+      proposalStatus: null,
+      voided: false,
+      version: 1,
+      canReextract: false,
+      createdAt: '2026-11-23T01:00:00Z',
+      statement: {
+        state: 'staged',
+        bankAccount: '1121.VCB',
+        accountMask: '******1234',
+        filename: 'sao-ke-001.xlsx',
+        lines: 2,
+        newLines: 2,
+        duplicateLines: 0,
+        conflictLines: 0,
+        feed: null,
+        skippedRows: [],
+        skippedRowCount: 0,
+        from: '2026-11-01',
+        to: '2026-11-20',
+        totalIn: '500000',
+        totalOut: '0',
+        decidedBy: null,
+        origin: { channel: 'upload', by: 'An', from: null },
+        entity: null,
+      },
+    };
+    state.qc.setQueryData(['files', 'staged', { limit: STAGED_STATEMENTS_LIMIT }], {
+      items: [stagedFile],
+      nextCursor: { createdAt: '2026-11-23T01:00:00.000000Z', id: stagedFile.id },
+      totalCount: 135,
+    });
+    const enHtml = renderNode(
+      <InboxActionStrip
+        slug="demo"
+        tab="pending"
+        role="owner"
+        failedFiles={[]}
+        onReextract={() => undefined}
+        reextractPending={false}
+        reextractError={null}
+      />,
+      'en',
+    );
+    expect(enHtml).toContain('135 items need attention');
+    expect(enHtml).toContain('135 staged imports');
+
+    const viHtml = renderNode(
+      <InboxActionStrip
+        slug="demo"
+        tab="pending"
+        role="owner"
+        failedFiles={[]}
+        onReextract={() => undefined}
+        reextractPending={false}
+        reextractError={null}
+      />,
+      'vi',
+    );
+    expect(viHtml).toContain('135 mục cần xử lý');
+    expect(viHtml).toContain('135 bảng kê chờ nhập');
+  });
 });
 
 describe('InboxPage queue-first layout and xl split preview', () => {
@@ -530,5 +602,131 @@ describe('ProposalDetail and InboxDetailPage', () => {
     state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], saleDetail);
     const saleHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
     expect(saleHtml).not.toContain(catalog('en').inboxDetail.saveDueDate);
+  });
+
+  it('offers both the original XML and initial PDF/photo on an upgraded proposal with accessible 44px controls and consistent version state (#2326)', () => {
+    seedInboxBase();
+    const upgraded = {
+      ...pendingDetail('p1', 'NCC Alpha'),
+      revision: 2,
+      file: { id: 'f-pdf', filename: 'hd-5001.pdf', contentType: 'application/pdf', sizeBytes: '12345' },
+      readFromFile: { id: 'f-xml', filename: 'hd-5001.xml', contentType: 'application/xml', sizeBytes: '6789' },
+      extraction: { version: 1, status: 'done', error: null, inFlight: false, proposalVersion: 1 },
+    };
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], upgraded);
+
+    const enHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(enHtml).toContain('data-testid="proposal-files-card"');
+    expect(enHtml).toContain('data-testid="proposal-read-from-file"');
+    expect(enHtml).toContain('data-testid="proposal-source-file"');
+    expect(enHtml).toContain(catalog('en').inboxDetail.revisedFromFileRole);
+    expect(enHtml).toContain(catalog('en').inboxDetail.firstReadingFileRole);
+    expect(enHtml).toContain('hd-5001.xml');
+    expect(enHtml).toContain('hd-5001.pdf');
+    expect(enHtml).toContain('aria-label="Download: hd-5001.xml"');
+    expect(enHtml).toContain('aria-label="Download: hd-5001.pdf"');
+    expect(enHtml).toContain(catalog('en').inboxDetail.xmlHint);
+    expect(enHtml).toContain('min-h-11');
+    expect(enHtml).not.toContain('data-testid="last-run-failed"');
+
+    const viHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect(viHtml).toContain(catalog('vi').inboxDetail.revisedFromFileRole);
+    expect(viHtml).toContain(catalog('vi').inboxDetail.firstReadingFileRole);
+    expect(viHtml).toContain('aria-label="Tải xuống: hd-5001.xml"');
+    expect(viHtml).toContain('aria-label="Tải xuống: hd-5001.pdf"');
+
+    // A photo proposal revised by XML also shows both files.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...upgraded,
+      file: { id: 'f-img', filename: 'hd-5001.png', contentType: 'image/png', sizeBytes: '23456' },
+    });
+    const photoHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(photoHtml).toContain('hd-5001.png');
+    expect(photoHtml).toContain('hd-5001.xml');
+    expect(photoHtml).toContain('aria-label="Download: hd-5001.png"');
+
+    // A failed XML re-read (version 2 vs proposalVersion 1) surfaces the failure banner on the same file's versions.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...upgraded,
+      extraction: { version: 2, status: 'failed', error: 'XML malformed', inFlight: false, proposalVersion: 1 },
+    });
+    const failedHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(failedHtml).toContain('data-testid="last-run-failed"');
+    expect(failedHtml).toContain('The last reading (reading 2) failed: XML malformed.');
+    expect(failedHtml).toContain(catalog('en').inboxDetail.lastRunKept);
+
+    // Without an upgrade (readFromFile: null), only the single source file box renders.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...pendingDetail('p1', 'NCC Alpha'),
+      file: { id: 'f-pdf', filename: 'hd-single.pdf', contentType: 'application/pdf', sizeBytes: '12345' },
+      readFromFile: null,
+    });
+    const singleHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(singleHtml).toContain('data-testid="proposal-source-file"');
+    expect(singleHtml).not.toContain('data-testid="proposal-read-from-file"');
+    expect(singleHtml).not.toContain(catalog('en').inboxDetail.revisedFromFileRole);
+  });
+
+  it('surfaces stale pending extraction runs as failures while hiding in-flight or same-version runs (#5658)', () => {
+    const staleRunError = 'Đọc lại quá lâu nên đã dừng; hãy bấm Đọc lại để thử lại';
+    seedInboxBase();
+    const basePending = {
+      ...pendingDetail('p1', 'NCC Alpha'),
+      canReextract: true,
+      file: { id: 'f-pdf', filename: 'hd-5001.pdf', contentType: 'application/pdf', sizeBytes: '12345' },
+    };
+
+    // 1. Stale pending re-read on a pending proposal renders the failure banner and keeps-previous note without a spinner.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...basePending,
+      extraction: { version: 2, status: 'pending', error: staleRunError, inFlight: false, proposalVersion: 1 },
+    });
+    const stalePendingEn = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(stalePendingEn).toContain('data-testid="last-run-failed"');
+    expect(stalePendingEn).toContain(`The last reading (reading 2) failed: ${staleRunError}.`);
+    expect(stalePendingEn).toContain(catalog('en').inboxDetail.lastRunKept);
+    expect(stalePendingEn).not.toContain('data-slot="spinner"');
+    expect(stalePendingEn).not.toContain('Reading the document again');
+
+    const stalePendingVi = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect(stalePendingVi).toContain('data-testid="last-run-failed"');
+    expect(stalePendingVi).toContain(`Lần đọc lại gần nhất (lần 2) không thành công: ${staleRunError}.`);
+    expect(stalePendingVi).toContain(catalog('vi').inboxDetail.lastRunKept);
+
+    // 2. Post-decision stale PDF re-read on a rejected upgraded proposal renders the failure banner without lastRunKept.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...basePending,
+      status: 'rejected',
+      canEdit: false,
+      canApprove: false,
+      canReject: false,
+      canReextract: true,
+      readFromFile: { id: 'f-xml', filename: 'hd-5001.xml', contentType: 'application/xml', sizeBytes: '6789' },
+      extraction: { version: 3, status: 'pending', error: staleRunError, inFlight: false, proposalVersion: null },
+    });
+    const staleRejectedEn = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(staleRejectedEn).toContain('data-testid="last-run-failed"');
+    expect(staleRejectedEn).toContain(`The last reading (reading 3) failed: ${staleRunError}.`);
+    expect(staleRejectedEn).not.toContain(catalog('en').inboxDetail.lastRunKept);
+    expect(staleRejectedEn).not.toContain('data-slot="spinner"');
+
+    // 3. Active in-flight run renders the reading spinner text and hides the failure banner.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...basePending,
+      extraction: { version: 2, status: 'pending', error: null, inFlight: true, proposalVersion: 1 },
+    });
+    const inFlightEn = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(inFlightEn).toContain('data-slot="spinner"');
+    expect(inFlightEn).toContain(catalog('en').inboxDetail.reading.replace('{version}', '2'));
+    expect(inFlightEn).not.toContain('data-testid="last-run-failed"');
+
+    // 4. Defensive guard: matching version and proposalVersion suppresses the failure banner even on a stale error.
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...basePending,
+      extraction: { version: 1, status: 'pending', error: staleRunError, inFlight: false, proposalVersion: 1 },
+    });
+    const sameVersionEn = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(sameVersionEn).not.toContain('data-testid="last-run-failed"');
+    expect(sameVersionEn).not.toContain('data-slot="spinner"');
   });
 });

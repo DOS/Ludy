@@ -67,12 +67,12 @@ suite('meetings.meeting.list access invariants (#5052)', () => {
     const recorder = users[opts.recorder ?? 'rec'] as string;
     const startedAt = opts.startedAt ?? '2026-11-25T03:00:00.000Z';
     await sqlAdmin(
-      `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at, updated_at)
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at, updated_at)
        VALUES ($1, $2, $4, 'vi', $6::timestamptz, $6::timestamptz + interval '1 hour', 3600, $3, $5, 'ready', 'told_at_start', $3, $6::timestamptz, '1.0', current_date + 30, ${opts.expired ? 'current_date - 1' : 'current_date + 365'}, $6::timestamptz, $6::timestamptz)`,
       [targetOrg, id, recorder, title, opts.visibility ?? 'attendees', startedAt],
     );
     for (const reader of opts.readers ?? ['solo']) {
-      await sqlAdmin('INSERT INTO crove_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [targetOrg, randomUUID(), id, users[reader]]);
+      await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [targetOrg, randomUUID(), id, users[reader]]);
     }
     return id;
   }
@@ -87,15 +87,15 @@ suite('meetings.meeting.list access invariants (#5052)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (role: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(role) : role;
       url.password = password;
       return url.toString();
     };
-    const appPool = createDbPool({ connectionString: login('crove_app', 'test-app-pw'), max: 4 }, dbIds);
-    const workerPool = createDbPool({ connectionString: login('crove_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     const db = createDb(appPool);
     const registry = {
@@ -110,11 +110,11 @@ suite('meetings.meeting.list access invariants (#5052)', () => {
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Bất Biến')).orgId;
     otherOrgId = (await createOrg(runtime, asUser('otherOwner'), 'Công ty Khác Bất Biến')).orgId;
     await sqlAdmin(
-      `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
       [orgId, users.rec, users.solo, users.nam, users.viewer],
     );
     // `solo` belongs to BOTH orgId and otherOrgId so cross-org isolation is proved independently of reader membership.
-    await sqlAdmin(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [otherOrgId, users.solo]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [otherOrgId, users.solo]);
   }, 300_000);
 
   afterAll(async () => {

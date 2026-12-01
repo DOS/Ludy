@@ -44,4 +44,25 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
   workerChunk: (chunk) => ipcRenderer.send('desktop-capture:worker-chunk', chunk),
   workerLevels: (levels) => ipcRenderer.send('desktop-capture:worker-levels', levels),
   workerUnexpectedEnd: (reason) => ipcRenderer.send('desktop-capture:worker-ended', reason),
+
+  quickAddInit: () => ipcRenderer.invoke('desktop:quick-add-init'),
+  quickAddSubmit: (draft) => ipcRenderer.invoke('desktop:quick-add-submit', draft),
+  quickAddClose: () => ipcRenderer.invoke('desktop:quick-add-close'),
+  quickAddOpenSettings: () => ipcRenderer.invoke('desktop:quick-add-open-settings'),
+  onQuickAddState: (cb) => {
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on('desktop:quick-add-state', listener);
+    return () => ipcRenderer.removeListener('desktop:quick-add-state', listener);
+  },
+
+  settingsInit: () => ipcRenderer.invoke('desktop:settings-init'),
+  settingsSave: (patch) => ipcRenderer.invoke('desktop:settings-save', patch),
+  settingsOpenWebNotifications: () => ipcRenderer.invoke('desktop:settings-open-web-notifications'),
+  settingsReconnect: () => ipcRenderer.invoke('desktop:settings-reconnect'),
+  settingsClose: () => ipcRenderer.invoke('desktop:settings-close'),
+  onSettingsState: (cb) => {
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on('desktop:settings-state', listener);
+    return () => ipcRenderer.removeListener('desktop:settings-state', listener);
+  },
 });

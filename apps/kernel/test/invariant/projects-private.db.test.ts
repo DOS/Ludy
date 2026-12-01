@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Private projects security invariants on PostgreSQL 17 (issue #2604, ADR-0056 §1, plan docs/plan/projects-v2.md §4.4):
-// - Structural catalog invariant: every crove_projects.* table carrying project_id (plus crove_projects.project) enforces
-//   RESTRICTIVE project_visibility RLS; crove_kernel.task enforces RESTRICTIVE private_project_scope; crove_notes.link enforces
+// - Structural catalog invariant: every ludy_projects.* table carrying project_id (plus ludy_projects.project) enforces
+//   RESTRICTIVE project_visibility RLS; ludy_kernel.task enforces RESTRICTIVE private_project_scope; ludy_notes.link enforces
 //   RESTRICTIVE link_private_project_scope; SECURITY DEFINER helpers pin search_path = pg_catalog, pg_temp and grant
-//   EXECUTE to crove_tenant alone (never PUBLIC or crove_definer_tenant).
-// - Complete ADR-0056 actor matrix over real login roles (crove_app, crove_worker): non-member member/viewer, other org,
+//   EXECUTE to ludy_tenant alone (never PUBLIC or ludy_definer_tenant).
+// - Complete ADR-0056 actor matrix over real login roles (ludy_app, ludy_worker): non-member member/viewer, other org,
 //   no context, org owner/admin, project owner, invited member/viewer, assigned vs unassigned org-chart agent, matching vs
 //   non-member member_vy and mcp_member, and system context across project, project_member, project_task, task, task_comment,
-//   and crove_notes.link (including attaching an existing org task or linking an org note to a private project/task).
+//   and ludy_notes.link (including attaching an existing org task or linking an org note to a private project/task).
 // - Zero cross-module RPC existence/content leaks across projects.*, kernel.task.*, and notes.*.
 // Part of the invariant suite: keep self-contained (import only workspace packages under test and ./fixtures/*).
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; each run creates and drops its own throwaway database.
@@ -50,7 +50,7 @@ interface ActorHandle {
 }
 
 suite('invariant (#2604, ADR-0056): private projects visibility and cross-module isolation', () => {
-  const dbName = `crove_test_proj_priv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_proj_priv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -124,7 +124,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     try {
       await c.query('BEGIN');
       await actor.enter(c);
-      await c.query('SET LOCAL ROLE crove_tenant');
+      await c.query('SET LOCAL ROLE ludy_tenant');
       const res = await fn(c);
       await c.query(commit ? 'COMMIT' : 'ROLLBACK');
       return res;
@@ -154,7 +154,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     name,
     url: () => appUrl,
     enter: (c) =>
-      c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+      c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
         targetOrg(),
         contextToken(userId(), targetOrg()),
       ]),
@@ -162,13 +162,13 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
   const mcpActor = (name: string, grantId: () => string): ActorHandle => ({
     name,
     url: () => appUrl,
-    enter: (c) => c.query('SELECT crove_kernel.enter_mcp_member_context($1::uuid, $2::uuid)', [orgId, grantId()]),
+    enter: (c) => c.query('SELECT ludy_kernel.enter_mcp_member_context($1::uuid, $2::uuid)', [orgId, grantId()]),
   });
   const orgAgentActor = (name: string, info: () => { agentId: string; runId: string }): ActorHandle => ({
     name,
     url: () => workerUrl,
     enter: (c) =>
-      c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
+      c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
         orgId,
         info().agentId,
         info().runId,
@@ -178,7 +178,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     name,
     url: () => workerUrl,
     enter: (c) =>
-      c.query('SELECT crove_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [
+      c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [
         orgId,
         info().agentId,
         info().runId,
@@ -187,7 +187,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
   const systemActor: ActorHandle = {
     name: 'system',
     url: () => workerUrl,
-    enter: (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]),
+    enter: (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]),
   };
   const noContextActor: ActorHandle = {
     name: 'no_ctx',
@@ -206,7 +206,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const login = (username: string, password: string) => {
       const u = new URL(adminUrl);
@@ -214,8 +214,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       u.password = password;
       return u.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
 
     const runtimeFor = (url: string) => {
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
@@ -249,7 +249,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
 
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES
            ($1, $2, 'admin'),
            ($1, $3, 'member'),
            ($1, $4, 'member'),
@@ -266,7 +266,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           users.nonMemberViewer,
         ],
       );
-      await c.query(`UPDATE crove_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgId]);
     });
 
     // Install two org-chart agents on different positions: one assigned a private task, one unassigned.
@@ -445,15 +445,15 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
 
     await admin(async (c) => {
       orgCommentId = (
-        await c.query<{ id: string }>(`SELECT id FROM crove_kernel.task_comment WHERE org_id = $1 AND task_id = $2`, [orgId, orgTaskId])
+        await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.task_comment WHERE org_id = $1 AND task_id = $2`, [orgId, orgTaskId])
       ).rows[0]!.id;
       privateCommentId = (
-        await c.query<{ id: string }>(`SELECT id FROM crove_kernel.task_comment WHERE org_id = $1 AND task_id = $2`, [orgId, privateTaskId])
+        await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.task_comment WHERE org_id = $1 AND task_id = $2`, [orgId, privateTaskId])
       ).rows[0]!.id;
 
       const linkRows = (
         await c.query<{ id: string; target_type: string; target_id: string }>(
-          `SELECT id, target_type, target_id FROM crove_notes.link WHERE org_id = $1 AND note_id = $2`,
+          `SELECT id, target_type, target_id FROM ludy_notes.link WHERE org_id = $1 AND note_id = $2`,
           [orgId, creatorOrgNoteId],
         )
       ).rows;
@@ -474,12 +474,12 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           userActor(label, () => orgId, () => uid),
           async (uc) => {
             await uc.query(
-              `INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+              `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
                VALUES ($1, $2, 'kernel.member_vy', $3, 'member_vy', $4, $4)`,
               [orgId, aid, label, uid],
             );
             await uc.query(
-              `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
+              `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
                VALUES ($1, $2, $3, 'notes', 'running', now(), now() + interval '1 hour'${feat.vals})`,
               [orgId, rid, aid],
             );
@@ -493,7 +493,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       mcpInvitedGrantId = randomUUID();
       mcpNonMemberGrantId = randomUUID();
       await c.query(
-        `INSERT INTO crove_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id) VALUES
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id) VALUES
            ($1, $2, $3, $4, 'MCP Inv', 'inv.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'member', $3),
            ($1, $6, $7, $8, 'MCP Non', 'non.example.com', ARRAY['ludy.read'], $9, now(), now() + interval '30 days', $7, 'member', $7)`,
         [
@@ -520,9 +520,9 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     await root.end();
   });
 
-  it('enforces structural catalog invariants on every crove_projects table, crove_kernel.task, crove_notes.link, and helper routines', async () => {
+  it('enforces structural catalog invariants on every ludy_projects table, ludy_kernel.task, ludy_notes.link, and helper routines', async () => {
     await admin(async (c) => {
-      // Every table in crove_projects carrying project_id (plus crove_projects.project itself) must have RLS enabled
+      // Every table in ludy_projects carrying project_id (plus ludy_projects.project itself) must have RLS enabled
       // and a RESTRICTIVE FOR ALL policy named project_visibility.
       const { rows: projTables } = await c.query<{ table_name: string; relrowsecurity: boolean; has_policy: boolean }>(
         `SELECT t.relname AS table_name,
@@ -536,7 +536,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
                 ) AS has_policy
            FROM pg_catalog.pg_class t
            JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
-          WHERE n.nspname = 'crove_projects'
+          WHERE n.nspname = 'ludy_projects'
             AND t.relkind IN ('r', 'p')
             AND (
               t.relname = 'project'
@@ -574,7 +574,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
            FROM pg_catalog.pg_trigger tg
            JOIN pg_catalog.pg_class c ON c.oid = tg.tgrelid
            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-          WHERE n.nspname = 'crove_projects'
+          WHERE n.nspname = 'ludy_projects'
             AND NOT tg.tgisinternal
             AND tg.tgenabled = 'O'
             AND ((c.relname = 'roadmap_board' AND tg.tgname = 'roadmap_board_guard_tr')
@@ -595,9 +595,9 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
            FROM pg_catalog.pg_policy p
            JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-          WHERE ((n.nspname = 'crove_kernel' AND c.relname = 'task' AND p.polname = 'private_project_scope')
-             OR  (n.nspname = 'crove_notes' AND c.relname = 'link' AND p.polname = 'link_private_project_scope')
-             OR  (n.nspname = 'crove_sign' AND c.relname = 'envelope' AND p.polname = 'project_acceptance_org_only'))
+          WHERE ((n.nspname = 'ludy_kernel' AND c.relname = 'task' AND p.polname = 'private_project_scope')
+             OR  (n.nspname = 'ludy_notes' AND c.relname = 'link' AND p.polname = 'link_private_project_scope')
+             OR  (n.nspname = 'ludy_sign' AND c.relname = 'envelope' AND p.polname = 'project_acceptance_org_only'))
             AND NOT p.polpermissive
             AND p.polcmd = '*'`,
       );
@@ -607,8 +607,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         'task.private_project_scope',
       ]);
 
-      // Verify SECURITY DEFINER helpers pin search_path and limit direct EXECUTE ACL grants strictly to crove_tenant
-      // (NOTE: crove_definer_tenant has GRANT crove_tenant WITH INHERIT, so check direct ACL grantees via aclexplode).
+      // Verify SECURITY DEFINER helpers pin search_path and limit direct EXECUTE ACL grants strictly to ludy_tenant
+      // (NOTE: ludy_definer_tenant has GRANT ludy_tenant WITH INHERIT, so check direct ACL grantees via aclexplode).
       const { rows: fns } = await c.query<{
         sig: string;
         prosecdef: boolean;
@@ -626,8 +626,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
                 p.proconfig,
                 pg_catalog.pg_get_functiondef(p.oid) AS def,
                 pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
-                pg_catalog.has_function_privilege('crove_auth_reader', p.oid, 'EXECUTE') AS auth_exec,
-                pg_catalog.has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant_exec,
+                pg_catalog.has_function_privilege('ludy_auth_reader', p.oid, 'EXECUTE') AS auth_exec,
+                pg_catalog.has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant_exec,
                 COALESCE(
                   (SELECT pg_catalog.array_agg(DISTINCT (
                      CASE WHEN x.grantee = 0 THEN 'PUBLIC'
@@ -640,7 +640,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
                 ) AS grantees
            FROM pg_catalog.pg_proc p
            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-          WHERE (n.nspname = 'crove_projects' AND p.proname IN (
+          WHERE (n.nspname = 'ludy_projects' AND p.proname IN (
                    'actor_bypasses_private_projects',
                    'project_row_visible',
                    'project_visible',
@@ -648,7 +648,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
                    'project_acceptance_org_only',
                    'has_project_acceptance_envelope'
                  ))
-             OR (n.nspname = 'crove_sign' AND p.proname = 'check_project_acceptance_source')
+             OR (n.nspname = 'ludy_sign' AND p.proname = 'check_project_acceptance_source')
           ORDER BY 1`,
       );
       expect(fns).toHaveLength(7);
@@ -659,7 +659,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         }
         if (fn.sig.includes('actor_bypasses_private_projects')) {
           expect(fn.def, `${fn.sig} never queries project table as an org-wide existence oracle`).not.toMatch(
-            /visibility|from\s+(?:crove_projects|ludy_projects)\.project\b/i,
+            /visibility|from\s+(?:ludy_projects|ludy_projects)\.project\b/i,
           );
         }
         expect(fn.proconfig, `${fn.sig} pinned search_path`).toContain('search_path=pg_catalog, pg_temp');
@@ -667,9 +667,9 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           /ctx_acting_user_id|ctx_mcp_member_id/i,
         );
         expect(fn.pub_exec, `${fn.sig} revoked from PUBLIC`).toBe(false);
-        expect(fn.auth_exec, `${fn.sig} revoked from crove_auth_reader`).toBe(false);
-        expect(fn.tenant_exec, `${fn.sig} granted to crove_tenant`).toBe(true);
-        expect(fn.grantees, `${fn.sig} direct grantees strictly limited to crove_tenant`).toEqual(['crove_tenant']);
+        expect(fn.auth_exec, `${fn.sig} revoked from ludy_auth_reader`).toBe(false);
+        expect(fn.tenant_exec, `${fn.sig} granted to ludy_tenant`).toBe(true);
+        expect(fn.grantees, `${fn.sig} direct grantees strictly limited to ludy_tenant`).toEqual(['ludy_tenant']);
       }
 
       const { rows: trigFns } = await c.query<{
@@ -686,11 +686,11 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
                 p.proconfig,
                 pg_catalog.pg_get_functiondef(p.oid) AS def,
                 pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
-                pg_catalog.has_function_privilege('crove_definer_tenant', p.oid, 'EXECUTE') AS def_exec,
-                pg_catalog.has_function_privilege('crove_tenant', p.oid, 'EXECUTE') AS tenant_exec
+                pg_catalog.has_function_privilege('ludy_definer_tenant', p.oid, 'EXECUTE') AS def_exec,
+                pg_catalog.has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant_exec
            FROM pg_catalog.pg_proc p
            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-          WHERE n.nspname = 'crove_projects'
+          WHERE n.nspname = 'ludy_projects'
             AND p.proname IN (
               'project_no_private_with_acceptance',
               'envelope_require_org_project',
@@ -710,8 +710,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         }
         expect(tfn.proconfig, `${tfn.sig} pinned search_path`).toContain('search_path=pg_catalog, pg_temp');
         expect(tfn.pub_exec, `${tfn.sig} revoked from PUBLIC`).toBe(false);
-        expect(tfn.def_exec, `${tfn.sig} revoked from crove_definer_tenant`).toBe(false);
-        expect(tfn.tenant_exec, `${tfn.sig} revoked from crove_tenant`).toBe(false);
+        expect(tfn.def_exec, `${tfn.sig} revoked from ludy_definer_tenant`).toBe(false);
+        expect(tfn.tenant_exec, `${tfn.sig} revoked from ludy_tenant`).toBe(false);
       }
     });
   });
@@ -729,7 +729,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       { actor: userActor('org admin', () => orgId, () => users.admin), readsPrivateProject: true, readsPrivateHumanTask: true, readsPrivateAgentTask: true, readsOrgProject: true, readsOrgNoteLink: true },
       { actor: userActor('creator/owner', () => orgId, () => users.creator), readsPrivateProject: true, readsPrivateHumanTask: true, readsPrivateAgentTask: true, readsOrgProject: true, readsOrgNoteLink: true },
       { actor: userActor('invited member', () => orgId, () => users.invitedMember), readsPrivateProject: true, readsPrivateHumanTask: true, readsPrivateAgentTask: true, readsOrgProject: true, readsOrgNoteLink: true },
-      // Viewers cannot read org-visible notes under crove_notes.note note_read RLS.
+      // Viewers cannot read org-visible notes under ludy_notes.note note_read RLS.
       { actor: userActor('invited viewer', () => orgId, () => users.invitedViewer), readsPrivateProject: true, readsPrivateHumanTask: true, readsPrivateAgentTask: true, readsOrgProject: true, readsOrgNoteLink: false },
       { actor: userActor('non-member member', () => orgId, () => users.nonMemberMember), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgNoteLink: true },
       { actor: userActor('non-member viewer', () => orgId, () => users.nonMemberViewer), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgNoteLink: false },
@@ -746,16 +746,16 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
 
     for (const c of cases) {
       const seen = await inContext(c.actor, async (dbClient) => {
-        const projects = (await dbClient.query<{ id: string }>('SELECT id FROM crove_projects.project WHERE NOT is_template')).rows.map((r) => r.id);
-        const members = (await dbClient.query<{ project_id: string }>('SELECT project_id FROM crove_projects.project_member')).rows.map((r) => r.project_id);
-        const projectTasks = (await dbClient.query<{ task_id: string }>('SELECT task_id FROM crove_projects.project_task')).rows.map((r) => r.task_id);
-        const columns = (await dbClient.query<{ id: string }>('SELECT id FROM crove_projects.project_column')).rows.map((r) => r.id);
-        const cycles = (await dbClient.query<{ id: string }>('SELECT id FROM crove_projects.project_cycle')).rows.map((r) => r.id);
-        const dependencies = (await dbClient.query<{ project_id: string }>('SELECT project_id FROM crove_projects.task_dependency')).rows.map((r) => r.project_id);
-        const triageItems = (await dbClient.query<{ id: string }>('SELECT id FROM crove_projects.project_triage_item')).rows.map((r) => r.id);
-        const tasks = (await dbClient.query<{ id: string }>('SELECT id FROM crove_kernel.task')).rows.map((r) => r.id);
-        const comments = (await dbClient.query<{ id: string }>('SELECT id FROM crove_kernel.task_comment')).rows.map((r) => r.id);
-        const links = (await dbClient.query<{ id: string }>('SELECT id FROM crove_notes.link')).rows.map((r) => r.id);
+        const projects = (await dbClient.query<{ id: string }>('SELECT id FROM ludy_projects.project WHERE NOT is_template')).rows.map((r) => r.id);
+        const members = (await dbClient.query<{ project_id: string }>('SELECT project_id FROM ludy_projects.project_member')).rows.map((r) => r.project_id);
+        const projectTasks = (await dbClient.query<{ task_id: string }>('SELECT task_id FROM ludy_projects.project_task')).rows.map((r) => r.task_id);
+        const columns = (await dbClient.query<{ id: string }>('SELECT id FROM ludy_projects.project_column')).rows.map((r) => r.id);
+        const cycles = (await dbClient.query<{ id: string }>('SELECT id FROM ludy_projects.project_cycle')).rows.map((r) => r.id);
+        const dependencies = (await dbClient.query<{ project_id: string }>('SELECT project_id FROM ludy_projects.task_dependency')).rows.map((r) => r.project_id);
+        const triageItems = (await dbClient.query<{ id: string }>('SELECT id FROM ludy_projects.project_triage_item')).rows.map((r) => r.id);
+        const tasks = (await dbClient.query<{ id: string }>('SELECT id FROM ludy_kernel.task')).rows.map((r) => r.id);
+        const comments = (await dbClient.query<{ id: string }>('SELECT id FROM ludy_kernel.task_comment')).rows.map((r) => r.id);
+        const links = (await dbClient.query<{ id: string }>('SELECT id FROM ludy_notes.link')).rows.map((r) => r.id);
         return { projects, members, projectTasks, columns, cycles, dependencies, triageItems, tasks, comments, links };
       });
 
@@ -789,7 +789,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     }
   });
 
-  it('denies non-member SQL INSERT, UPDATE, and DELETE across project, project_member, project_task, task, task_comment, and crove_notes.link', async () => {
+  it('denies non-member SQL INSERT, UPDATE, and DELETE across project, project_member, project_task, task, task_comment, and ludy_notes.link', async () => {
     const nonMembers = [
       userActor('non-member member', () => orgId, () => users.nonMemberMember),
       userActor('non-member viewer', () => orgId, () => users.nonMemberViewer),
@@ -801,75 +801,75 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       // Cannot insert a private project owned by someone else.
       const insProjOther = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Hack', 'private', $2, $3)`,
+        `INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Hack', 'private', $2, $3)`,
         [orgId, users.creator, targetUid],
       );
       expect(insProjOther).toMatchObject({ ok: false, code: '42501' });
 
       // Cannot update or delete the private project row.
-      expect(await attemptSql(actor, `UPDATE crove_projects.project SET name = 'Pwned' WHERE org_id = $1 AND id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
-      expect(await attemptSql(actor, `DELETE FROM crove_projects.project WHERE org_id = $1 AND id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `UPDATE ludy_projects.project SET name = 'Pwned' WHERE org_id = $1 AND id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `DELETE FROM ludy_projects.project WHERE org_id = $1 AND id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
 
       // Cannot self-add to project_member or mutate members.
       const insMem = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.project_member (org_id, project_id, user_id) VALUES ($1, $2, $3)`,
+        `INSERT INTO ludy_projects.project_member (org_id, project_id, user_id) VALUES ($1, $2, $3)`,
         [orgId, privateProjectId, targetUid],
       );
       expect(insMem).toMatchObject({ ok: false, code: '42501' });
-      expect(await attemptSql(actor, `DELETE FROM crove_projects.project_member WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `DELETE FROM ludy_projects.project_member WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
 
       // Cannot attach an existing unlinked org task to a private project!
       const insPt = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`,
+        `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`,
         [orgId, privateProjectId, unlinkedOrgTaskId, targetUid],
       );
       expect(insPt).toMatchObject({ ok: false, code: '42501' });
-      expect(await attemptSql(actor, `DELETE FROM crove_projects.project_task WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `DELETE FROM ludy_projects.project_task WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
 
       // Cannot insert or delete dependency edges, columns, or cycles on a private project.
       const insDep = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.task_dependency (org_id, project_id, blocker_task_id, blocked_task_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
+        `INSERT INTO ludy_projects.task_dependency (org_id, project_id, blocker_task_id, blocked_task_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
         [orgId, privateProjectId, agentPrivateTaskId, privateTaskId, targetUid],
       );
       expect(insDep).toMatchObject({ ok: false, code: '42501' });
-      expect(await attemptSql(actor, `DELETE FROM crove_projects.task_dependency WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `DELETE FROM ludy_projects.task_dependency WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
 
       const insCol = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.project_column (org_id, project_id, name, task_status, sort_key) VALUES ($1, $2, $3, 'todo', 'zzzz')`,
+        `INSERT INTO ludy_projects.project_column (org_id, project_id, name, task_status, sort_key) VALUES ($1, $2, $3, 'todo', 'zzzz')`,
         [orgId, privateProjectId, 'Hijack col'],
       );
       expect(insCol).toMatchObject({ ok: false, code: '42501' });
-      expect(await attemptSql(actor, `DELETE FROM crove_projects.project_column WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `DELETE FROM ludy_projects.project_column WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
 
       const insCycle = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.project_cycle (org_id, project_id, number, name, starts_on, ends_on, created_by) VALUES ($1, $2, 99, $3, '2026-11-01', '2026-11-14', $4)`,
+        `INSERT INTO ludy_projects.project_cycle (org_id, project_id, number, name, starts_on, ends_on, created_by) VALUES ($1, $2, 99, $3, '2026-11-01', '2026-11-14', $4)`,
         [orgId, privateProjectId, 'Hijack cycle', targetUid],
       );
       expect(insCycle).toMatchObject({ ok: false, code: '42501' });
-      expect(await attemptSql(actor, `DELETE FROM crove_projects.project_cycle WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `DELETE FROM ludy_projects.project_cycle WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
 
       const insTriage = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.project_triage_item (org_id, project_id, source_type, title, tainted, created_by) VALUES ($1, $2, 'manual', 'Hijack triage', false, $3)`,
+        `INSERT INTO ludy_projects.project_triage_item (org_id, project_id, source_type, title, tainted, created_by) VALUES ($1, $2, 'manual', 'Hijack triage', false, $3)`,
         [orgId, privateProjectId, targetUid],
       );
       expect(insTriage).toMatchObject({ ok: false, code: '42501' });
       expect(
         await attemptSql(
           actor,
-          `UPDATE crove_projects.project_triage_item SET title = 'Hijacked' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ludy_projects.project_triage_item SET title = 'Hijacked' WHERE org_id = $1 AND id = $2`,
           [orgId, privateTriageItemId],
         ),
       ).toEqual({ ok: true, rowCount: 0 });
       expect(
         await attemptSql(
           actor,
-          `DELETE FROM crove_projects.project_triage_item WHERE org_id = $1 AND id = $2`,
+          `DELETE FROM ludy_projects.project_triage_item WHERE org_id = $1 AND id = $2`,
           [orgId, privateTriageItemId],
         ),
       ).toEqual({ ok: true, rowCount: 0 });
@@ -877,18 +877,18 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       // Cannot link a private project to roadmap_board directly via SQL either (blocked by trigger/RLS).
       const insBoard = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.roadmap_board (org_id, slug, title, project_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
+        `INSERT INTO ludy_projects.roadmap_board (org_id, slug, title, project_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
         [orgId, `hijack-board-${targetUid.slice(0, 6)}`, 'Hijack board', privateProjectId, targetUid],
       );
       expect(insBoard.ok).toBe(false);
       expect(['42501', '23514']).toContain((insBoard as { ok: false; code?: string }).code);
-      expect(await attemptSql(actor, `DELETE FROM crove_projects.roadmap_board WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `DELETE FROM ludy_projects.roadmap_board WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId])).toEqual({ ok: true, rowCount: 0 });
 
       // Cannot update private task or insert comment on private task.
-      expect(await attemptSql(actor, `UPDATE crove_kernel.task SET title = 'Tamper' WHERE org_id = $1 AND id = $2`, [orgId, privateTaskId])).toEqual({ ok: true, rowCount: 0 });
+      expect(await attemptSql(actor, `UPDATE ludy_kernel.task SET title = 'Tamper' WHERE org_id = $1 AND id = $2`, [orgId, privateTaskId])).toEqual({ ok: true, rowCount: 0 });
       const insComment = await attemptSql(
         actor,
-        `INSERT INTO crove_kernel.task_comment (org_id, task_id, author_type, author_id, body) VALUES ($1, $2, 'user', $3, 'Sneak')`,
+        `INSERT INTO ludy_kernel.task_comment (org_id, task_id, author_type, author_id, body) VALUES ($1, $2, 'user', $3, 'Sneak')`,
         [orgId, privateTaskId, targetUid],
       );
       expect(insComment).toMatchObject({ ok: false, code: '42501' });
@@ -897,18 +897,18 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       if (targetUid === users.nonMemberMember) {
         const insLinkProj = await attemptSql(
           actor,
-          `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, created_by) VALUES ($1, $2, 'projects.project', $3, $4)`,
+          `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, created_by) VALUES ($1, $2, 'projects.project', $3, $4)`,
           [orgId, nonMemberNoteId, privateProjectId, targetUid],
         );
         expect(insLinkProj).toMatchObject({ ok: false, code: '42501' });
         const insLinkTask = await attemptSql(
           actor,
-          `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by) VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
+          `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by) VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
           [orgId, nonMemberNoteId, privateTaskId, targetUid],
         );
         expect(insLinkTask).toMatchObject({ ok: false, code: '42501' });
 
-        // Cannot attach a crove_sign.envelope to a private project directly in SQL.
+        // Cannot attach a ludy_sign.envelope to a private project directly in SQL.
         const pdfBytes = Uint8Array.from(Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8'));
         const sha = sha256Hex(pdfBytes);
         const { fileId: signFileId } = await appRt.execute<{ fileId: string }>(
@@ -926,7 +926,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         );
         const insEnv = await attemptSql(
           actor,
-          `INSERT INTO crove_sign.envelope (org_id, title, status, routing_mode, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by)
+          `INSERT INTO ludy_sign.envelope (org_id, title, status, routing_mode, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by)
            VALUES ($1, 'Hack', 'draft', 'parallel', 'project_acceptance', $2, $3, $4, $5, $6, 'pending', $7)`,
           [orgId, privateProjectId, signFileId, fileKey(orgId, sha), contentGeneration(sha), sha, targetUid],
         );
@@ -1245,7 +1245,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     ).rejects.toMatchObject({ code: 'ROADMAP_PRIVATE_PROJECT_FORBIDDEN', status: 422 });
     const visibleBoardIds = await inContext(
       userActor('nonMemberMember', () => orgId, () => users.nonMemberMember),
-      async (c) => (await c.query<{ id: string }>('SELECT id FROM crove_projects.roadmap_board ORDER BY created_at')).rows.map((r) => r.id),
+      async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_projects.roadmap_board ORDER BY created_at')).rows.map((r) => r.id),
     );
     expect(visibleBoardIds).toEqual(expect.arrayContaining([standaloneBoard.id, orgRoadmapBoard.id]));
   });
@@ -1261,7 +1261,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
 
     await inContext(systemActor, async (c) => {
       const { rows } = await c.query<{ id: string }>(
-        `DELETE FROM crove_projects.project WHERE org_id = $1 AND id = $2 RETURNING id`,
+        `DELETE FROM ludy_projects.project WHERE org_id = $1 AND id = $2 RETURNING id`,
         [orgId, deletableProjectId],
       );
       expect(rows.map((r) => r.id)).toEqual([deletableProjectId]);
@@ -1272,7 +1272,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     const cleanOrgId = (await createOrg(appRt, asUser(users.owner), 'Tổ chức Không Có Dự Án Mật')).orgId;
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES
            ($1, $2, 'admin'),
            ($1, $3, 'member'),
            ($1, $4, 'viewer')`,
@@ -1289,7 +1289,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       inContext(
         actor,
         async (c) =>
-          (await c.query<{ bypassed: boolean }>('SELECT crove_projects.actor_bypasses_private_projects() AS bypassed')).rows[0]!
+          (await c.query<{ bypassed: boolean }>('SELECT ludy_projects.actor_bypasses_private_projects() AS bypassed')).rows[0]!
             .bypassed,
       );
 
@@ -1302,7 +1302,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       await checkBypass({
         name: 'clean system',
         url: () => workerUrl,
-        enter: (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [cleanOrgId]),
+        enter: (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [cleanOrgId]),
       }),
     ).toBe(true);
     expect(await checkBypass(noContextActor)).toBe(false);
@@ -1336,16 +1336,16 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     let agentTaskNoteLinkId = '';
 
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
         orgId,
         scopedUserId,
       ]);
       defaultEntityId = (
-        await c.query<{ id: string }>(`SELECT id FROM crove_kernel.legal_entity WHERE org_id = $1 AND is_default`, [orgId])
+        await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [orgId])
       ).rows[0]!.id;
       branchEntityId = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Note Link', 'branch', $2) RETURNING id`,
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Note Link', 'branch', $2) RETURNING id`,
           [orgId, users.owner],
         )
       ).rows[0]!.id;
@@ -1353,32 +1353,32 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       // Seed tasks in defaultEntityId (one inside orgProjectId, one unlinked), and a task in otherOrgId.
       defaultOrgTaskId = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, legal_entity_id)
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id)
            VALUES ($1, 'Việc dự án công khai ở Trụ sở chính', 'human', 'user', $2) RETURNING id`,
           [orgId, defaultEntityId],
         )
       ).rows[0]!.id;
       await c.query(
-        `INSERT INTO crove_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`,
+        `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`,
         [orgId, orgProjectId, defaultOrgTaskId, users.creator],
       );
       defaultUnlinkedTaskId = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, legal_entity_id)
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id)
            VALUES ($1, 'Việc lẻ ở Trụ sở chính', 'human', 'user', $2) RETURNING id`,
           [orgId, defaultEntityId],
         )
       ).rows[0]!.id;
       branchVisibleTaskId = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type, legal_entity_id)
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id)
            VALUES ($1, 'Việc công khai tại Chi nhánh Note Link', 'human', 'user', $2) RETURNING id`,
           [orgId, branchEntityId],
         )
       ).rows[0]!.id;
       otherOrgTaskId = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_kernel.task (org_id, title, source, created_by_type)
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type)
            VALUES ($1, 'Việc tổ chức khác', 'human', 'user') RETURNING id`,
           [otherOrgId],
         )
@@ -1417,7 +1417,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     await admin(async (c) => {
       const nLinks = (
         await c.query<{ id: string; target_id: string }>(
-          `SELECT id, target_id FROM crove_notes.link WHERE org_id = $1 AND note_id = $2`,
+          `SELECT id, target_id FROM ludy_notes.link WHERE org_id = $1 AND note_id = $2`,
           [orgId, scopedNoteId],
         )
       ).rows;
@@ -1425,7 +1425,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       unlinkedTaskNoteLinkId = nLinks.find((r) => r.target_id === defaultUnlinkedTaskId)!.id;
       orgTaskTodoLinkId = (
         await c.query<{ id: string }>(
-          `SELECT id FROM crove_notes.link WHERE org_id = $1 AND todo_id = $2`,
+          `SELECT id FROM ludy_notes.link WHERE org_id = $1 AND todo_id = $2`,
           [orgId, scopedTodoId],
         )
       ).rows[0]!.id;
@@ -1433,7 +1433,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       // Also link creator's org note to agentPrivateTaskId to verify assignedAgent / Vy / MCP still see zero link rows to private-project tasks.
       agentTaskNoteLinkId = (
         await c.query<{ id: string }>(
-          `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+          `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
            VALUES ($1, $2, 'kernel.task', $3, $3, $4) RETURNING id`,
           [orgId, creatorOrgNoteId, agentPrivateTaskId, users.creator],
         )
@@ -1441,7 +1441,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
 
       // Restrict scopedUserId strictly to branchEntityId (defaultEntityId tasks are now hidden by le_scope!).
       await c.query(
-        `INSERT INTO crove_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [orgId, scopedUserId, branchEntityId, users.owner],
       );
@@ -1450,8 +1450,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     const scopedActor = userActor('branch-scoped member', () => orgId, () => scopedUserId);
     // Confirm defaultEntity tasks are indeed hidden from scopedUserId under le_scope, while non-private note/todo links stay visible!
     const scopedSql = await inContext(scopedActor, async (c) => ({
-      tasks: (await c.query<{ id: string }>('SELECT id FROM crove_kernel.task')).rows.map((r) => r.id),
-      links: (await c.query<{ id: string }>('SELECT id FROM crove_notes.link')).rows.map((r) => r.id),
+      tasks: (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.task')).rows.map((r) => r.id),
+      links: (await c.query<{ id: string }>('SELECT id FROM ludy_notes.link')).rows.map((r) => r.id),
     }));
     expect(scopedSql.tasks).not.toContain(defaultOrgTaskId);
     expect(scopedSql.tasks).not.toContain(defaultUnlinkedTaskId);
@@ -1473,12 +1473,12 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     );
 
     // Invisible private-project tasks (both human and agent-assigned), out-of-LE non-private tasks, nonexistent tasks,
-    // and cross-org tasks all fail identically with 42501 in direct SQL as crove_tenant (zero 42501 vs 23503 oracle, #4631),
+    // and cross-org tasks all fail identically with 42501 in direct SQL as ludy_tenant (zero 42501 vs 23503 oracle, #4631),
     // while a visible task inside the caller's legal entity can still be inserted directly.
     expect(
       await attemptSql(
         scopedActor,
-        `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+        `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
          VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
         [orgId, scopedNoteId, privateTaskId, scopedUserId],
       ),
@@ -1486,7 +1486,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     expect(
       await attemptSql(
         scopedActor,
-        `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+        `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
          VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
         [orgId, scopedNoteId, agentPrivateTaskId, scopedUserId],
       ),
@@ -1494,7 +1494,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     expect(
       await attemptSql(
         scopedActor,
-        `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+        `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
          VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
         [orgId, scopedNoteId, defaultOrgTaskId, scopedUserId],
       ),
@@ -1502,7 +1502,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     expect(
       await attemptSql(
         scopedActor,
-        `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+        `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
          VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
         [orgId, scopedNoteId, defaultUnlinkedTaskId, scopedUserId],
       ),
@@ -1510,7 +1510,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     expect(
       await attemptSql(
         scopedActor,
-        `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+        `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
          VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
         [orgId, scopedNoteId, randomUUID(), scopedUserId],
       ),
@@ -1518,7 +1518,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     expect(
       await attemptSql(
         scopedActor,
-        `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+        `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
          VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
         [orgId, scopedNoteId, otherOrgTaskId, scopedUserId],
       ),
@@ -1526,7 +1526,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     expect(
       await attemptSql(
         scopedActor,
-        `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+        `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
          VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
         [otherOrgId, scopedNoteId, otherOrgTaskId, scopedUserId],
       ),
@@ -1534,7 +1534,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     expect(
       await attemptSql(
         scopedActor,
-        `INSERT INTO crove_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
+        `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, task_id, created_by)
          VALUES ($1, $2, 'kernel.task', $3, $3, $4)`,
         [orgId, scopedNoteId, branchVisibleTaskId, scopedUserId],
       ),
@@ -1547,13 +1547,13 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       mcpActor('mcp_member (invited)', () => mcpInvitedGrantId),
     ]) {
       const seenLinks = await inContext(actor, async (c) =>
-        (await c.query<{ id: string }>('SELECT id FROM crove_notes.link')).rows.map((r) => r.id),
+        (await c.query<{ id: string }>('SELECT id FROM ludy_notes.link')).rows.map((r) => r.id),
       );
       expect(seenLinks, actor.name).not.toContain(agentTaskNoteLinkId);
       expect(seenLinks, actor.name).not.toContain(privateTaskLinkId);
     }
 
-    await admin((c) => c.query(`DELETE FROM crove_notes.link WHERE org_id = $1 AND id = $2`, [orgId, agentTaskNoteLinkId]));
+    await admin((c) => c.query(`DELETE FROM ludy_notes.link WHERE org_id = $1 AND id = $2`, [orgId, agentTaskNoteLinkId]));
   });
 
   it('blocks org -> private flip when a project task is linked from a public roadmap_item and blocks linking private tasks to roadmap_item (#4449)', async () => {
@@ -1590,7 +1590,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
 
     await expect(
       admin((c) =>
-        c.query(`UPDATE crove_projects.project SET visibility = 'private' WHERE org_id = $1 AND id = $2`, [
+        c.query(`UPDATE ludy_projects.project SET visibility = 'private' WHERE org_id = $1 AND id = $2`, [
           orgId,
           standaloneOrgProjId,
         ]),
@@ -1604,7 +1604,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     );
     await expect(
       admin((c) =>
-        c.query(`UPDATE crove_projects.roadmap_item SET linked_task_id = $3 WHERE org_id = $1 AND id = $2`, [
+        c.query(`UPDATE ludy_projects.roadmap_item SET linked_task_id = $3 WHERE org_id = $1 AND id = $2`, [
           orgId,
           unlinkedItem.id,
           privateTaskId,
@@ -1614,7 +1614,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
 
     const standaloneLinkedTaskId = await admin(async (c) => {
       const { rows } = await c.query<{ linked_task_id: string | null }>(
-        `SELECT linked_task_id FROM crove_projects.roadmap_item WHERE org_id = $1 AND id = $2`,
+        `SELECT linked_task_id FROM ludy_projects.roadmap_item WHERE org_id = $1 AND id = $2`,
         [orgId, item.id],
       );
       return rows[0]!.linked_task_id!;
@@ -1628,7 +1628,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     ).projectId;
     await expect(
       admin((c) =>
-        c.query(`UPDATE crove_projects.project_task SET project_id = $3 WHERE org_id = $1 AND task_id = $2`, [
+        c.query(`UPDATE ludy_projects.project_task SET project_id = $3 WHERE org_id = $1 AND task_id = $2`, [
           orgId,
           standaloneLinkedTaskId,
           privTargetProjId,
@@ -1640,9 +1640,9 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query(`ALTER TABLE crove_projects.roadmap_item DROP CONSTRAINT roadmap_item_task_fk`);
+        await c.query(`ALTER TABLE ludy_projects.roadmap_item DROP CONSTRAINT roadmap_item_task_fk`);
         await expect(
-          c.query(`UPDATE crove_projects.roadmap_item SET linked_task_id = $3 WHERE org_id = $1 AND id = $2`, [
+          c.query(`UPDATE ludy_projects.roadmap_item SET linked_task_id = $3 WHERE org_id = $1 AND id = $2`, [
             orgId,
             unlinkedItem.id,
             unlinkedOrgTaskId,
@@ -1670,13 +1670,13 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query(`ALTER TABLE crove_projects.project DROP CONSTRAINT project_visibility_check`);
-        await c.query(`UPDATE crove_projects.project SET visibility = 'restricted' WHERE org_id = $1 AND id = $2`, [
+        await c.query(`ALTER TABLE ludy_projects.project DROP CONSTRAINT project_visibility_check`);
+        await c.query(`UPDATE ludy_projects.project SET visibility = 'restricted' WHERE org_id = $1 AND id = $2`, [
           orgId,
           restrictedProjId,
         ]);
         await expect(
-          c.query(`UPDATE crove_projects.roadmap_item SET linked_task_id = $3 WHERE org_id = $1 AND id = $2`, [
+          c.query(`UPDATE ludy_projects.roadmap_item SET linked_task_id = $3 WHERE org_id = $1 AND id = $2`, [
             orgId,
             unlinkedItem.id,
             restrictedTaskId,
@@ -1746,13 +1746,13 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       await workerDeliveryClient.query('BEGIN');
       await systemActor.enter(workerDeliveryClient);
       const begin = await workerDeliveryClient.query<{ id: string }>(
-        `SELECT crove_projects.github_sync_delivery_begin($1::uuid, $2::uuid, 'inbound', $3, 'pull_request', 'acme/private-repo', 42) AS id`,
+        `SELECT ludy_projects.github_sync_delivery_begin($1::uuid, $2::uuid, 'inbound', $3, 'pull_request', 'acme/private-repo', 42) AS id`,
         [orgId, privateProjectId, `del-${randomUUID()}`],
       );
       const deliveryId = begin.rows[0]?.id;
       expect(deliveryId).toBeTruthy();
       await workerDeliveryClient.query(
-        `SELECT crove_projects.github_sync_delivery_finish($1::uuid, $2::uuid, 'applied', $3::uuid, NULL::text, 'Private delivery')`,
+        `SELECT ludy_projects.github_sync_delivery_finish($1::uuid, $2::uuid, 'applied', $3::uuid, NULL::text, 'Private delivery')`,
         [orgId, deliveryId, privateTaskId],
       );
       await workerDeliveryClient.query('COMMIT');
@@ -1783,13 +1783,13 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     // Org admin bypasses private-project visibility (project_visible + actor_bypasses_private_projects) for audit/admin oversight.
     const adminActor = userActor('non-member admin', () => orgId, () => users.admin);
     expect(
-      await attemptSql(adminActor, `SELECT id FROM crove_projects.github_project_binding WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
+      await attemptSql(adminActor, `SELECT id FROM ludy_projects.github_project_binding WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
     ).toEqual({ ok: true, rowCount: 1 });
     expect(
-      await attemptSql(adminActor, `SELECT * FROM crove_projects.github_sync_delivery_list($1::uuid, 10)`, [privateProjectId]),
+      await attemptSql(adminActor, `SELECT * FROM ludy_projects.github_sync_delivery_list($1::uuid, 10)`, [privateProjectId]),
     ).toEqual({ ok: true, rowCount: 1 });
     expect(
-      await attemptSql(adminActor, `SELECT * FROM crove_projects.github_webhook_hook_status($1::uuid)`, [conn.connectionId]),
+      await attemptSql(adminActor, `SELECT * FROM ludy_projects.github_webhook_hook_status($1::uuid)`, [conn.connectionId]),
     ).toEqual({ ok: true, rowCount: 1 });
 
     // Non-project actors (member + viewer + non-member Vy + non-member MCP + unassigned agent) cannot see or mutate any github_* rows.
@@ -1802,30 +1802,30 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     ];
     for (const actor of nonProjectActors) {
       expect(
-        await attemptSql(actor, `SELECT id FROM crove_projects.github_project_binding WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
+        await attemptSql(actor, `SELECT id FROM ludy_projects.github_project_binding WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
       ).toEqual({ ok: true, rowCount: 0 });
       expect(
-        await attemptSql(actor, `SELECT id FROM crove_projects.github_project_repo WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
+        await attemptSql(actor, `SELECT id FROM ludy_projects.github_project_repo WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
       ).toEqual({ ok: true, rowCount: 0 });
       expect(
-        await attemptSql(actor, `SELECT id FROM crove_projects.github_task_link WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
+        await attemptSql(actor, `SELECT id FROM ludy_projects.github_task_link WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
       ).toEqual({ ok: true, rowCount: 0 });
       expect(
-        await attemptSql(actor, `SELECT * FROM crove_projects.github_sync_delivery_list($1::uuid, 10)`, [privateProjectId]),
+        await attemptSql(actor, `SELECT * FROM ludy_projects.github_sync_delivery_list($1::uuid, 10)`, [privateProjectId]),
       ).toEqual({ ok: true, rowCount: 0 });
       expect(
-        await attemptSql(actor, `SELECT * FROM crove_projects.github_webhook_hook_status($1::uuid)`, [conn.connectionId]),
+        await attemptSql(actor, `SELECT * FROM ludy_projects.github_webhook_hook_status($1::uuid)`, [conn.connectionId]),
       ).toMatchObject({ ok: false, code: '42501' });
 
       const insLink = await attemptSql(
         actor,
-        `INSERT INTO crove_projects.github_task_link (org_id, project_id, task_id, repo_full_name, kind, external_number, external_url, external_title, external_state, link_source)
+        `INSERT INTO ludy_projects.github_task_link (org_id, project_id, task_id, repo_full_name, kind, external_number, external_url, external_title, external_state, link_source)
          VALUES ($1, $2, $3, 'acme/private-repo', 'issue', 99, 'https://github.com/acme/private-repo/issues/99', 'Injected', 'open', 'manual')`,
         [orgId, privateProjectId, privateTaskId],
       );
       expect(insLink).toMatchObject({ ok: false, code: '42501' });
       expect(
-        await attemptSql(actor, `DELETE FROM crove_projects.github_task_link WHERE org_id = $1 AND id = $2`, [orgId, added.link.id]),
+        await attemptSql(actor, `DELETE FROM ludy_projects.github_task_link WHERE org_id = $1 AND id = $2`, [orgId, added.link.id]),
       ).toEqual({ ok: true, rowCount: 0 });
     }
 
@@ -1842,10 +1842,10 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     for (const uid of [users.invitedMember, users.invitedViewer]) {
       const invitedActor = userActor(`invited-${uid.slice(0, 6)}`, () => orgId, () => uid);
       expect(
-        await attemptSql(invitedActor, `SELECT * FROM crove_projects.github_webhook_hook_status($1::uuid)`, [conn.connectionId]),
+        await attemptSql(invitedActor, `SELECT * FROM ludy_projects.github_webhook_hook_status($1::uuid)`, [conn.connectionId]),
       ).toEqual({ ok: true, rowCount: 1 });
       expect(
-        await attemptSql(invitedActor, `SELECT * FROM crove_projects.github_webhook_hook_set($1::uuid, $2)`, [conn.connectionId, 'a'.repeat(64)]),
+        await attemptSql(invitedActor, `SELECT * FROM ludy_projects.github_webhook_hook_set($1::uuid, $2)`, [conn.connectionId, 'a'.repeat(64)]),
       ).toMatchObject({ ok: false, code: '42501' });
     }
   });

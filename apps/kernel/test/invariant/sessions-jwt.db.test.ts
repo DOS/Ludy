@@ -42,7 +42,7 @@ interface Account {
 type Answer = 'live' | 'other-user' | 'drop' | number;
 
 suite('sessions on PostgreSQL with the jwt session check (ADR-0028, Crove Cloud)', () => {
-  const dbName = `crove_test_jwt_sessions_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_jwt_sessions_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
@@ -98,7 +98,7 @@ suite('sessions on PostgreSQL with the jwt session check (ADR-0028, Crove Cloud)
   }
 
   const pendingInvites = (email: string) =>
-    sql(`SELECT 1 FROM crove_kernel.member_invite WHERE email = $1 AND status = 'pending'`, [email]).then((r) => r.rowCount);
+    sql(`SELECT 1 FROM ludy_kernel.member_invite WHERE email = $1 AND status = 'pending'`, [email]).then((r) => r.rowCount);
 
   beforeAll(async () => {
     auth = createServer((req, res) => {
@@ -129,9 +129,9 @@ suite('sessions on PostgreSQL with the jwt session check (ADR-0028, Crove Cloud)
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     db = createDb(pool);
@@ -183,7 +183,7 @@ suite('sessions on PostgreSQL with the jwt session check (ADR-0028, Crove Cloud)
     expect((await rpc('org/get', token, {})).status).toBe(200);
     expect(calls).toEqual([]);
     // The session it vouched for is recorded, so it can be revoked in Crove.
-    const recorded = await sql('SELECT status FROM crove_kernel.auth_session WHERE user_id = $1 AND session_id = $2', [member.userId, user.session]);
+    const recorded = await sql('SELECT status FROM ludy_kernel.auth_session WHERE user_id = $1 AND session_id = $2', [member.userId, user.session]);
     expect(recorded.rows).toEqual([{ status: 'active' }]);
     const ready = await app.request('/readyz');
     expect(await ready.json()).toEqual({ ready: true });
@@ -226,7 +226,7 @@ suite('sessions on PostgreSQL with the jwt session check (ADR-0028, Crove Cloud)
   it('refuses a user disabled in Crove with 403', async () => {
     const user = account('disabled');
     expect((await rpc('me/get', await tokenFor(user), undefined, null)).status).toBe(200);
-    await sql('UPDATE crove_kernel.user_account SET disabled_at = now() WHERE subject = $1', [user.subject]);
+    await sql('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE subject = $1', [user.subject]);
     expect(await rpc('me/get', await tokenFor(user), undefined, null)).toMatchObject({ status: 403, body: { code: 'USER_DISABLED' } });
   });
 
@@ -316,7 +316,7 @@ suite('sessions on PostgreSQL with the jwt session check (ADR-0028, Crove Cloud)
   });
 
   it('fails closed with 503 when an R3 actor carries no live check (an actor not built by the authenticator)', async () => {
-    const { rows } = await sql('SELECT org_id FROM crove_kernel.tenant WHERE slug = $1', [orgSlug]);
+    const { rows } = await sql('SELECT org_id FROM ludy_kernel.tenant WHERE slug = $1', [orgSlug]);
     const orgId = String(rows[0]?.org_id);
     const actor = { type: 'user' as const, userId: owner.userId, aal: 'aal2' as const, sessionId: owner.session, mfaAt: Math.floor(Date.now() / 1000) };
     await expect(

@@ -16,11 +16,15 @@ import {
 import { isMfaRequired } from '@ludy/client';
 import type { MessageKey } from '../i18n.ts';
 import { SERVER_POLICY, clientFor, conversationsCache, locale, session, t } from '../runtime.ts';
+import { AccountPrivacyScreen } from '../screens/account/AccountPrivacyScreen.tsx';
+import { roleLabelKey } from '../screens/account/model.ts';
 import { ApprovalsQueueScreen } from '../screens/approvals/ApprovalsQueueScreen.tsx';
 import { isLikelyNetworkError } from '../screens/approvals/model.ts';
+import { CaptureReceiptScreen } from '../screens/capture/CaptureReceiptScreen.tsx';
+import { ContactsLookupScreen } from '../screens/contacts/ContactsLookupScreen.tsx';
 import { ConversationsInboxScreen } from '../screens/conversations/ConversationsInboxScreen.tsx';
 import { isAccessRefusalError, isAuthBlockingError } from '../screens/conversations/model.ts';
-import { Body, LinkButton, PrimaryButton, Screen, Title } from './parts.tsx';
+import { Banner, Body, LinkButton, PrimaryButton, Screen, SecondaryButton, Title } from './parts.tsx';
 import { styles, usePalette } from './theme.ts';
 import type { SessionState } from '../auth/session.ts';
 
@@ -82,6 +86,7 @@ export function SignInScreen(props: { notice: 'revoked' | 'expired' | null }) {
 export function LockScreen() {
   const [busy, setBusy] = useState(false);
   const [offline, setOffline] = useState(false);
+  const canUnlockOffline = session.canUnlockOffline();
 
   const unlock = async () => {
     setBusy(true);
@@ -89,6 +94,12 @@ export function LockScreen() {
     const result = await session.unlock();
     setBusy(false);
     if (!result.ok && result.reason === 'offline') setOffline(true);
+  };
+
+  const unlockOffline = async () => {
+    setBusy(true);
+    await session.unlockOfflineReadOnly();
+    setBusy(false);
   };
 
   // The prompt opens by itself when the screen appears; the button asks again after a cancel.
@@ -102,6 +113,13 @@ export function LockScreen() {
       <Body>{t('lock.lead')}</Body>
       {offline ? <Body tone="danger">{t('lock.offline')}</Body> : null}
       <PrimaryButton label={busy ? t('lock.working') : t('lock.button')} busy={busy} onPress={() => void unlock()} />
+      {offline && canUnlockOffline ? (
+        <SecondaryButton
+          label={t('lock.offlineReadOnlyButton')}
+          disabled={busy}
+          onPress={() => void unlockOffline()}
+        />
+      ) : null}
       <LinkButton label={t('lock.signOut')} onPress={() => void session.signOut()} />
     </Screen>
   );
@@ -111,20 +129,29 @@ export function LockScreen() {
 // that says so: the phone is signed out within this time, or at once on the next tap.
 export const SESSION_CHECK_MS = 5 * 60_000;
 
+type HomeTab = 'approvals' | 'conversations' | 'capture' | 'contacts';
+
 export function HomeScreen(props: {
   state: Extract<SessionState, { status: 'active' }>;
-  initialTab?: 'approvals' | 'conversations';
+  initialTab?: HomeTab;
   initialConversationId?: string | null;
 }) {
   const { serverUrl, orgSlug } = props.state;
+  const isReadOnly = Boolean(props.state.readOnly);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const [pickingOrg, setPickingOrg] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectOffline, setReconnectOffline] = useState(false);
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
+  const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
-  const [activeTab, setActiveTab] = useState<'approvals' | 'conversations'>(() =>
+  const [activeTab, setActiveTab] = useState<HomeTab>(() =>
     props.initialConversationId ? 'conversations' : (props.initialTab ?? 'approvals'),
   );
+  const [capturePendingCount, setCapturePendingCount] = useState(0);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(
     props.initialConversationId ?? null,
   );
@@ -138,6 +165,7 @@ export function HomeScreen(props: {
 
   useEffect(() => {
     if (props.initialConversationId) {
+      setAccountOpen(false);
       setActiveTab('conversations');
       setPendingConversationId(props.initialConversationId);
     }
@@ -146,12 +174,19 @@ export function HomeScreen(props: {
   const me = useQuery({
     queryKey: ['me', serverUrl],
     queryFn: () => client.me.get(),
-    refetchInterval: SESSION_CHECK_MS,
+    enabled: !isReadOnly,
+    refetchInterval: isReadOnly ? false : SESSION_CHECK_MS,
   });
   const orgs = me.data?.orgs ?? [];
   const org = orgs.find((o) => o.slug === orgSlug) ?? null;
   const currentOrgSlug = org?.slug ?? '';
   const currentUserId = me.data?.userId ?? '';
+
+  useEffect(() => {
+    if (currentUserId && !isReadOnly) {
+      void session.bindUser(currentUserId);
+    }
+  }, [currentUserId, isReadOnly]);
 
   const countsQueryKey = useMemo(
     () => ['conversations', 'counts', serverUrl, currentOrgSlug, currentUserId] as const,
@@ -166,6 +201,7 @@ export function HomeScreen(props: {
       const cur = session.state();
       if (
         cur.status !== 'active' ||
+        cur.readOnly ||
         cur.serverUrl !== serverUrl ||
         cur.orgSlug !== currentOrgSlug ||
         conversationsCache.epoch() !== startEpoch
@@ -174,11 +210,11 @@ export function HomeScreen(props: {
       }
       return counts;
     },
-    enabled: Boolean(org && !pickingOrg),
+    enabled: Boolean(org && !pickingOrg && !isReadOnly),
     retry: false,
     staleTime: 30_000,
     refetchInterval: (query) => {
-      if (!isAppActive || !org || pickingOrg) return false;
+      if (isReadOnly || !isAppActive || !org || pickingOrg) return false;
       if (query.state.error && isAccessRefusalError(query.state.error)) return false;
       return 30_000;
     },
@@ -188,12 +224,12 @@ export function HomeScreen(props: {
   useEffect(() => {
     const wasActive = wasAppActiveRef.current;
     wasAppActiveRef.current = isAppActive;
-    if (!wasActive && isAppActive && org && !pickingOrg) {
+    if (!isReadOnly && !wasActive && isAppActive && org && !pickingOrg) {
       if (!countsQuery.isError || !isAccessRefusalError(countsQuery.error)) {
         void qc.invalidateQueries({ queryKey: countsQueryKey, exact: true });
       }
     }
-  }, [isAppActive, org, pickingOrg, countsQuery.isError, countsQuery.error, qc, countsQueryKey]);
+  }, [isReadOnly, isAppActive, org, pickingOrg, countsQuery.isError, countsQuery.error, qc, countsQueryKey]);
 
   useEffect(() => {
     if (!countsQuery.isError || isLikelyNetworkError(countsQuery.error) || !isAccessRefusalError(countsQuery.error)) {
@@ -215,16 +251,69 @@ export function HomeScreen(props: {
 
   // One org: used without asking. Several: the person picks once, and the choice is kept.
   useEffect(() => {
-    if (!orgSlug && orgs.length === 1 && orgs[0]) void session.setOrg(orgs[0].slug);
-  }, [orgSlug, orgs]);
+    if (!isReadOnly && !orgSlug && orgs.length === 1 && orgs[0]) void session.setOrg(orgs[0].slug);
+  }, [isReadOnly, orgSlug, orgs]);
+
+  async function handleReconnect() {
+    if (reconnecting) return;
+    setReconnecting(true);
+    setReconnectOffline(false);
+    try {
+      const res = await session.reconnect();
+      if (!res.ok) {
+        if (res.reason === 'offline') setReconnectOffline(true);
+        return;
+      }
+      await qc.invalidateQueries();
+    } finally {
+      setReconnecting(false);
+    }
+  }
+
+  async function handleVerifyMfa() {
+    if (verifyingMfa) return;
+    setVerifyingMfa(true);
+    setMfaFeedback(null);
+    try {
+      const res = await session.stepUpMfa();
+      if (!res.ok) {
+        setMfaFeedback(
+          res.reason === 'cancelled'
+            ? t('stepUp.mfaCancelled')
+            : res.reason === 'account-mismatch'
+              ? t('stepUp.accountMismatch')
+              : t('stepUp.mfaFailed'),
+        );
+        return;
+      }
+      await me.refetch();
+    } finally {
+      setVerifyingMfa(false);
+    }
+  }
 
   // Network failure fetching user identity before me.get() resolves: show offline error/retry view (user-bound local cache stays locked until userId is confirmed).
   const offlineFallback =
     !org && !pickingOrg && me.isError && !isMfaRequired(me.error) && isLikelyNetworkError(me.error) && orgSlug;
 
-  const activeWorkspace =
-    org && !pickingOrg
+  const readOnlyWorkspace =
+    isReadOnly && orgSlug && session.boundUserId()
       ? {
+          orgId: null as string | null,
+          orgName: orgSlug,
+          orgSlug,
+          role: 'member' as const,
+          canSwitchOrg: false,
+          onSwitchOrg: () => undefined,
+          userId: session.boundUserId(),
+        }
+      : null;
+
+  const activeWorkspace =
+    readOnlyWorkspace ??
+    (org && !pickingOrg
+      ? {
+          orgId: org.orgId,
           orgName: org.name,
           orgSlug: org.slug,
           role: org.role,
@@ -234,6 +323,7 @@ export function HomeScreen(props: {
         }
       : offlineFallback
         ? {
+            orgId: null as string | null,
             orgName: orgSlug,
             orgSlug,
             role: 'member' as const,
@@ -241,7 +331,9 @@ export function HomeScreen(props: {
             onSwitchOrg: () => setPickingOrg(false),
             userId: null,
           }
-        : null;
+        : null);
+
+  const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0;
 
   if (activeWorkspace) {
     const badgeCount = countsQuery.isError ? 0 : (countsQuery.data?.unread ?? 0);
@@ -249,14 +341,69 @@ export function HomeScreen(props: {
       badgeCount > 0
         ? t('tabs.conversationsUnreadA11y', { count: String(badgeCount) })
         : t('tabs.conversations');
-
-    const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0;
+    const captureA11y =
+      capturePendingCount > 0
+        ? t('tabs.capturePendingA11y', { count: String(capturePendingCount) })
+        : t('capture.title');
 
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: palette.background, paddingTop: androidTopInset }}>
+        {isReadOnly && !accountOpen ? (
+          <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
+            <Banner tone="warn">
+              <Body tone="warning">{t('lock.offlineReadOnlyHint')}</Body>
+              {reconnectOffline ? <Body tone="danger">{t('lock.reconnectOffline')}</Body> : null}
+              <PrimaryButton
+                label={reconnecting ? t('lock.reconnecting') : t('lock.reconnect')}
+                busy={reconnecting}
+                onPress={() => void handleReconnect()}
+              />
+            </Banner>
+          </View>
+        ) : null}
+        {!accountOpen ? (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              paddingHorizontal: 16,
+              paddingTop: 8,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '600', color: palette.muted }}>
+                {`${activeWorkspace.orgName} (${t(roleLabelKey(activeWorkspace.role))})`}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('account.openButtonA11y')}
+              accessibilityState={{ expanded: accountOpen }}
+              onPress={() => setAccountOpen(true)}
+              style={{
+                minHeight: 48,
+                minWidth: 48,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.surface,
+                paddingHorizontal: 12,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '600', color: palette.text }}>
+                {t('account.openButton')}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         <View
           accessibilityRole="tablist"
           style={{
+            display: accountOpen ? 'none' : 'flex',
             flexDirection: 'row',
             gap: 8,
             paddingTop: 8,
@@ -278,10 +425,11 @@ export function HomeScreen(props: {
               backgroundColor: activeTab === 'approvals' ? palette.primary : palette.surface,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 12,
+              paddingHorizontal: 6,
             }}
           >
             <Text
+              numberOfLines={1}
               style={{
                 fontSize: 15,
                 fontWeight: '700',
@@ -308,10 +456,11 @@ export function HomeScreen(props: {
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
-              paddingHorizontal: 12,
+              paddingHorizontal: 6,
             }}
           >
             <Text
+              numberOfLines={1}
               style={{
                 fontSize: 15,
                 fontWeight: '700',
@@ -346,12 +495,116 @@ export function HomeScreen(props: {
               </View>
             ) : null}
           </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={captureA11y}
+            accessibilityState={{ selected: activeTab === 'capture' }}
+            onPress={() => setActiveTab('capture')}
+            style={{
+              flex: 1,
+              minHeight: 48,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'capture' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'capture' ? palette.primary : palette.surface,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              paddingHorizontal: 6,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 15,
+                fontWeight: '700',
+                color: activeTab === 'capture' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.capture')}
+            </Text>
+            {capturePendingCount > 0 ? (
+              <View
+                style={{
+                  minWidth: 22,
+                  height: 22,
+                  borderRadius: 11,
+                  paddingHorizontal: 6,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor:
+                    activeTab === 'capture' ? palette.primaryText : palette.warning,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color:
+                      activeTab === 'capture' ? palette.primary : palette.primaryText,
+                  }}
+                >
+                  {capturePendingCount > 99 ? '99+' : String(capturePendingCount)}
+                </Text>
+              </View>
+            ) : null}
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={t('tabs.contacts')}
+            accessibilityState={{ selected: activeTab === 'contacts' }}
+            onPress={() => setActiveTab('contacts')}
+            style={{
+              flex: 1,
+              minHeight: 48,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'contacts' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'contacts' ? palette.primary : palette.surface,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 6,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 15,
+                fontWeight: '700',
+                color: activeTab === 'contacts' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.contacts')}
+            </Text>
+          </Pressable>
         </View>
 
-        <View style={{ flex: 1, display: activeTab === 'approvals' ? 'flex' : 'none' }}>
+        {accountOpen ? (
+          <View style={{ flex: 1 }}>
+            <AccountPrivacyScreen
+              canSwitchOrg={activeWorkspace.canSwitchOrg}
+              isReadOnly={isReadOnly}
+              onBack={() => setAccountOpen(false)}
+              onSwitchOrg={activeWorkspace.onSwitchOrg}
+              orgName={activeWorkspace.orgName}
+              orgSlug={activeWorkspace.orgSlug}
+              pendingCaptureCount={capturePendingCount}
+              role={activeWorkspace.role}
+              serverUrl={serverUrl}
+              userDisplayName={me.data?.displayName ?? null}
+              userEmail={me.data?.email ?? null}
+              userId={activeWorkspace.userId}
+            />
+          </View>
+        ) : null}
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'approvals' ? 'flex' : 'none' }}>
           <ApprovalsQueueScreen
             key={`approvals:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isReadOnly={isReadOnly}
             locale={locale}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgName={activeWorkspace.orgName}
@@ -361,12 +614,13 @@ export function HomeScreen(props: {
             userId={activeWorkspace.userId}
           />
         </View>
-        <View style={{ flex: 1, display: activeTab === 'conversations' ? 'flex' : 'none' }}>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'conversations' ? 'flex' : 'none' }}>
           <ConversationsInboxScreen
             key={`conversations:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
             initialConversationId={pendingConversationId}
-            isActiveTab={activeTab === 'conversations'}
+            isActiveTab={!accountOpen && activeTab === 'conversations'}
+            isReadOnly={isReadOnly}
             locale={locale}
             onInitialConversationConsumed={() => setPendingConversationId(null)}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
@@ -377,6 +631,62 @@ export function HomeScreen(props: {
             userId={activeWorkspace.userId}
           />
         </View>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'capture' ? 'flex' : 'none' }}>
+          <CaptureReceiptScreen
+            key={`capture:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isActiveTab={!accountOpen && activeTab === 'capture'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onOpenApprovals={() => setActiveTab('approvals')}
+            onPendingCountChange={setCapturePendingCount}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgId={activeWorkspace.orgId}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'contacts' ? 'flex' : 'none' }}>
+          <ContactsLookupScreen
+            key={`contacts:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isActiveTab={!accountOpen && activeTab === 'contacts'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onOpenConversation={(conversationId) => {
+              setPendingConversationId(conversationId);
+              setActiveTab('conversations');
+            }}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (accountOpen) {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: palette.background, paddingTop: androidTopInset }}>
+        <AccountPrivacyScreen
+          isReadOnly={isReadOnly}
+          onBack={() => setAccountOpen(false)}
+          orgName={org?.name ?? null}
+          orgSlug={org?.slug ?? orgSlug}
+          pendingCaptureCount={capturePendingCount}
+          role={org?.role ?? null}
+          serverUrl={serverUrl}
+          userDisplayName={me.data?.displayName ?? null}
+          userEmail={me.data?.email ?? null}
+          userId={me.data?.userId ?? session.boundUserId()}
+        />
       </SafeAreaView>
     );
   }
@@ -391,7 +701,16 @@ export function HomeScreen(props: {
       ) : me.isError ? (
         <>
           <Body tone="danger">{isMfaRequired(me.error) ? t('home.error.mfa') : t('home.error.generic')}</Body>
-          <PrimaryButton label={t('home.retry')} onPress={() => void me.refetch()} />
+          {mfaFeedback ? <Body tone="warning">{mfaFeedback}</Body> : null}
+          {isMfaRequired(me.error) ? (
+            <PrimaryButton
+              label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+              busy={verifyingMfa}
+              onPress={() => void handleVerifyMfa()}
+            />
+          ) : (
+            <PrimaryButton label={t('home.retry')} onPress={() => void me.refetch()} />
+          )}
         </>
       ) : (
         <>
@@ -417,6 +736,11 @@ export function HomeScreen(props: {
           ) : null}
         </>
       )}
+      <LinkButton
+        label={t('account.openButton')}
+        accessibilityLabel={t('account.openButtonA11y')}
+        onPress={() => setAccountOpen(true)}
+      />
       <LinkButton label={t('home.signOut')} onPress={() => void session.signOut()} />
       <Body tone="muted">{t('home.signOutHint')}</Body>
     </Screen>

@@ -25,6 +25,8 @@ vi.mock('../src/lib/api.ts', async () => {
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => <a>{children as never}</a> }));
 
 const { EInvoiceIssueCard } = await import('../src/components/einvoice-issue-card.tsx');
+const { en } = await import('../src/i18n/messages/en.ts');
+const { vi: viMessages } = await import('../src/i18n/messages/vi.ts');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -39,6 +41,7 @@ const view = (sourceOrderIds: string[]): EInvoiceIssueView => ({
   currency: 'VND',
   total: '110000',
   lineCount: 1,
+  sellerName: 'Công ty Phát Hành Thử',
   buyerKind: 'business',
   buyerName: 'Công ty Mua Thử',
   buyerTaxCode: null,
@@ -105,5 +108,31 @@ describe('the issue card and a late sale (#3535)', () => {
 
   it('shows nothing about a sale date when the invoice has none', () => {
     expect(render(view([]))).not.toContain('einvoice-issue-late-sale');
+  });
+});
+
+describe('the issue card and the seller legal entity name (#2636)', () => {
+  beforeEach(() => cache.current.clear());
+
+  it('shows the seller name next to the buyer in English and Vietnamese', () => {
+    const enHtml = render(view([]), { locale: 'en' });
+    expect(enHtml).toContain('data-testid="einvoice-issue-seller"');
+    expect(enHtml).toContain('Seller: Công ty Phát Hành Thử');
+    expect(enHtml).toContain('Buyer: Công ty Mua Thử');
+
+    const viHtml = render(view([]), { locale: 'vi' });
+    expect(viHtml).toContain('Người bán: Công ty Phát Hành Thử');
+    expect(viHtml).toContain('Người mua: Công ty Mua Thử');
+  });
+
+  it('omits the seller label when sellerName is null', () => {
+    const html = render({ ...view([]), sellerName: null }, { locale: 'en' });
+    expect(html).not.toContain('data-testid="einvoice-issue-seller"');
+    expect(html).toContain('Buyer: Công ty Mua Thử');
+  });
+
+  it('defines SELLER_NAME_CHANGED in both English and Vietnamese draft error catalogs', () => {
+    expect(en.salesInvoices.draftErrors.SELLER_NAME_CHANGED).toBeTruthy();
+    expect(viMessages.salesInvoices.draftErrors.SELLER_NAME_CHANGED).toBeTruthy();
   });
 });

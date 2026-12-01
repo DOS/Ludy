@@ -1,0 +1,1115 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { oc } from '@orpc/contract';
+import { z } from 'zod';
+import {
+  zAccount,
+  zBankAccountRule,
+  zBankPartyRule,
+  zCategorizationRule,
+  zDocumentDirection,
+  zAccountCode,
+  zId,
+  zJournalEntry,
+  zLocalDate,
+  zVatPeriod,
+  zVatReport,
+  zSalesNumberGaps,
+  zInputVatCheckOutcome,
+  zVatReturnMark,
+  zAccountLedger,
+  zFinancialStatements,
+  zLedgerPeriod,
+  zLedgerReport,
+  zLegalEntityChoice,
+  zPeriodLockInput,
+  zPeriodLockState,
+  zArchiveYear,
+  zYearArchive,
+  zYearArchives,
+  zPeriodUnlockInput,
+  zBooksRegimeCancelInput,
+  zBooksRegimeResult,
+  zBooksRegimeSetInput,
+  zBooksRegimeState,
+  zVoucherType,
+} from './schemas.ts';
+import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
+import {
+  zMarketplaceAuthorizeReturn,
+  zMarketplaceAuthorizeStarted,
+  zMarketplaceConnect,
+  zMarketplaceConnection,
+  zMarketplaceConnectionTestAnswer,
+  zMarketplaceProviders,
+  zMarketplacePushHookCreated,
+  zMarketplacePushHookSet,
+  zMarketplacePushHookStatus,
+} from './marketplace-connections.ts';
+import {
+  zMisaAmisConnect,
+  zMisaAmisConnection,
+  zMisaAmisDefaultItem,
+  zMisaAmisStatus,
+  zMisaAmisUnitAlias,
+  zMisaAmisUnitRow,
+  zMisaAmisUnitsAsk,
+} from './misa-amis-connections.ts';
+import {
+  zMisaAmisItemLookup,
+  zMisaAmisItemLookupAsk,
+  zMisaAmisItemLookupQueued,
+  zMisaAmisItemLookupRequest,
+} from './misa-amis-item-lookup.ts';
+import {
+  zMisaAmisMatchCheckQueued,
+  zMisaAmisNameDecided,
+  zMisaAmisNameDecision,
+  zMisaAmisNameProposal,
+  zMisaAmisNameProposalsAsk,
+} from './misa-amis-match.ts';
+import {
+  zMisaAmisPushConfirm,
+  zMisaAmisPushConfirmed,
+  zMisaAmisPushListAsk,
+  zMisaAmisPushResolveAsk,
+  zMisaAmisPushRow,
+} from './misa-amis-push.ts';
+import {
+  zMisaCheck,
+  zMisaCheckAsk,
+  zMisaCheckLine,
+  zMisaCheckLineAsk,
+} from './misa-check.ts';
+import {
+  zMisaAmisPreview,
+  zMisaAmisBlockerNotes,
+  zMisaAmisBlockerNotesAsk,
+  zMisaAmisPreviewAsk,
+} from './misa-amis-preview.ts';
+import {
+  zMarketplaceColumnsCheckAsk,
+  zMarketplaceColumnsCheckQueued,
+  zMarketplaceColumnsFile,
+  zMarketplaceColumnsProposal,
+  zMarketplaceColumnsProposalAsk,
+  zMarketplaceColumnsStatus,
+} from './marketplace-columns.ts';
+import {
+  zMarketplaceColumnProfile,
+  zMarketplaceColumnProfileQuery,
+  zMarketplaceColumnsConfirm,
+  zMarketplaceColumnsConfirmed,
+} from './marketplace-column-profile.ts';
+import { zOriginalExplain, zOriginalExplainAsk, zOriginalRemedy } from './original-difference.ts';
+import {
+  zMarketplaceBalance,
+  zMarketplaceBalanceInput,
+  zMarketplaceFacts,
+  zMarketplaceFeeNotes,
+  zMarketplaceFeeNotesAsk,
+  zMarketplaceProposalNoteAsk,
+  zMarketplaceProposalNote,
+  zMarketplaceLine,
+  zMarketplaceLineAsk,
+  zMarketplaceWorklist,
+} from './marketplace-balance.ts';
+import {
+  zMarketplaceAssign,
+  zMarketplaceConfirmResult,
+  zMarketplaceReturnDecide,
+  zMarketplaceReturnDecided,
+  zMarketplaceIncomeConfirmResult,
+  zMarketplaceIncomePreview,
+  zMarketplaceIncomeStaged,
+  zMarketplaceOrder,
+  zMarketplaceOrdersInput,
+  zMarketplacePreview,
+  zMarketplaceStaged,
+  zMarketplaceSuggested,
+  zMarketplaceSuggestInput,
+  zMarketplaceUnassign,
+  zMarketplaceUnassignedInput,
+  zMarketplaceUnassignedLine,
+} from './marketplace.ts';
+import {
+  zStockAliasTeach,
+  zStockAssign,
+  zStockCard,
+  zStockCardInput,
+  zStockCloseCheck,
+  zStockCloseEmptyResult,
+  zStockCloseRequest,
+  zStockCount,
+  zStockCountCreate,
+  zStockCountIdInput,
+  zStockCountListInput,
+  zStockCountPreviewInput,
+  zStockCountPreviewRow,
+  zStockItem,
+  zStockItemInput,
+  zStockLowInput,
+  zStockLowItem,
+  zStockMove,
+  zStockMoveReturn,
+  zStockPeriod,
+  zStockPeriodsInput,
+  zStockReorderAsk,
+  zStockReorderDraft,
+  zStockReportInput,
+  zStockReportRow,
+  zStockSetting,
+  zStockSuggested,
+  zStockSuggestInput,
+  zStockSurplusNote,
+  zStockSurplusNoteInput,
+  zStockUnassignedInput,
+  zStockUnassignedLine,
+} from './stock.ts';
+import {
+  zSupplierBankAccount,
+  zSupplierBankAccountAdd,
+  zSupplierBankAccountErase,
+  zSupplierBankAccountErased,
+  zSupplierBankAccountList,
+  zSupplierBankAccountListInput,
+  zSupplierBankAccountReplace,
+  zSupplierBankAccountRetire,
+} from './supplier-bank.ts';
+import {
+  zBankSupplierMatch,
+  zSupplierPayableLine,
+  zSupplierPayableLineAsk,
+  zSupplierPayableList,
+  zSupplierPayment,
+  zSupplierPaymentCancel,
+  zSupplierPaymentConfirm,
+  zSupplierPaymentList,
+  zSupplierPaymentListInput,
+} from './supplier-payment.ts';
+import {
+  zEInvoiceNotice,
+  zEInvoiceNoticeList,
+  zEInvoiceNoticeListInput,
+  zEInvoiceNoticeOpen,
+  zEInvoiceNoticeSend,
+  zEInvoiceNoticeSendResult,
+  zEInvoiceNoticeStep,
+} from './einvoice-notice.ts';
+import {
+  zEInvoiceConnect,
+  zEInvoiceConnection,
+  zEInvoiceConnectionTested,
+  zEInvoiceCorrectionOptions,
+  zEInvoiceCorrectionRateExplained,
+  zEInvoiceCorrectionRateInput,
+  zEInvoiceReasonInput,
+  zEInvoiceReasonSuggested,
+  zEInvoiceDraft,
+  zEInvoiceDraftCheck,
+  zEInvoiceDraftCheckInput,
+  zEInvoiceDraftSave,
+  zEInvoiceDraftSummary,
+  zEInvoiceIssueView,
+  zEInvoicePrevious,
+  zEInvoicePreviousInput,
+  zEInvoiceProviderInfo,
+  zEInvoiceSeries,
+  zEInvoiceSeriesSetDefault,
+  zEInvoiceSeriesSync,
+  zEInvoiceSeriesSynced,
+  zEInvoiceStartCorrection,
+  zEInvoiceStatus,
+  zEInvoiceSuggested,
+  zEInvoiceSuggestInput,
+} from './einvoice.ts';
+import {
+  zCollectionSetting,
+  zCustomerCollection,
+  zCustomerCollectionList,
+  zCustomerCollectionSet,
+  zPaymentReminderDraft,
+  zPaymentReminderList,
+  zPaymentReminderSend,
+  zPaymentReminderSent,
+  zPaymentReminderWording,
+  zPaymentReminderWordingAsk,
+} from './payment-reminder.ts';
+import { zVatLateExplainAsk, zVatLateExplanation } from './vat-late.ts';
+import { zVatWorkingExplainAsk, zVatWorkingExplanation } from './vat-working.ts';
+import {
+  zCashForecast,
+  zCashForecastExplanation,
+  zCashForecastItemRemove,
+  zCashForecastItems,
+  zCashForecastItemSaved,
+  zCashForecastItemSet,
+  zFinanceCashForecastExplainAsk,
+  zFinanceCashForecastInput,
+} from './finance-cash-forecast.ts';
+import { zAskBooksAnswer, zFinanceAskBooksInput } from './finance-ask-books.ts';
+import {
+  zFinanceOverview,
+  zFinanceOverviewExplainAsk,
+  zFinanceOverviewInput,
+  zOverviewExplanation,
+} from './finance-overview.ts';
+import { zFinanceHomeMoney, zFinanceHomeMoneyInput } from './finance-home-money.ts';
+import {
+  zFinanceMonthCloseExplainAsk,
+  zFinanceMonthCloseInput,
+  zMonthClose,
+  zMonthCloseNote,
+} from './finance-month-close.ts';
+import {
+  zFinanceYearEndExplainAsk,
+  zFinanceYearEndInput,
+  zYearEnd,
+  zYearEndNote,
+} from './finance-year-end.ts';
+import {
+  zExpenseVarianceExplanation,
+  zFinanceExpenseVariance,
+  zFinanceExpenseVarianceExplainAsk,
+  zFinanceExpenseVarianceInput,
+} from './finance-expense-variance.ts';
+import {
+  zFinanceUnusualEntries,
+  zFinanceUnusualEntriesExplainAsk,
+  zFinanceUnusualEntriesInput,
+  zFinanceUnusualEntryReviewInput,
+  zFinanceUnusualEntryReviewOutput,
+  zUnusualEntriesExplanation,
+} from './finance-unusual-entries.ts';
+import {
+  zFinanceQuarterSummary,
+  zFinanceQuarterSummaryExplainAsk,
+  zFinanceQuarterSummaryInput,
+  zQuarterSummaryExplanation,
+} from './finance-quarter-summary.ts';
+import { zCashVoucherPage, zVoucherCursor } from './cash-voucher.ts';
+import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd } from './fixed-asset.ts';
+import { zStatementsHtkkCheck, zStatementsHtkkYear } from './statements-htkk.ts';
+import { zBookEntity } from './legal-entity.ts';
+import {
+  zEInvoiceDraftFromOrder,
+  zOrderLineInvoiceStates,
+  zOrderLineInvoiceStatesInput,
+  zStockMoveFromOrderLine,
+  zStockMoveFromOrderLineResult,
+} from './finance-orders.ts';
+import { zOpeningBalanceImport, zOpeningBalancePreview } from './opening-balance.ts';
+import {
+  MISSING_INVOICE_REMINDER_DAY_MAX,
+  PORTAL_LIST_DIRECTIONS,
+  zMissingInvoiceStatus,
+  zPortalReconciliation,
+} from './portal-list.ts';
+import {
+  zPortalCaptcha,
+  zPortalListResult,
+  zPortalLoginInput,
+  zPortalSession,
+  zPortalXmlResult,
+} from './portal-sync.ts';
+import {
+  zHouseholdCnkd,
+  zHouseholdCnkdGet,
+  zHouseholdQtt,
+  zHouseholdQttExplainAsk,
+  zHouseholdQttExplanation,
+  zHouseholdQttGet,
+  zHouseholdProfileGet,
+  zHouseholdS1a,
+  zHouseholdS1aGet,
+  zHouseholdS2a,
+  zHouseholdS2aGet,
+  zHouseholdS2b,
+  zHouseholdS2bGet,
+  zHouseholdS2c,
+  zHouseholdS2cGet,
+  zHouseholdS2d,
+  zHouseholdS2dGet,
+  zHouseholdS2e,
+  zHouseholdS2eGet,
+  zHouseholdProfileSet,
+  zHouseholdProfileView,
+  zHouseholdRules,
+  zHouseholdRulesGet,
+} from './household.ts';
+import {
+  zBankAccountSuggestion,
+  zBankAccountSuggestionAsk,
+  zBankCandidatesLine,
+  zBankCandidatesLineAsk,
+  zBankAccountNumberSet,
+  zBankAccountNumberView,
+  zBankFeedAccountView,
+  zBankFeedConnectTingee,
+  zBankFeedConnectSepay,
+  zBankFeedConnectionView,
+  zBankFeedDisconnect,
+  zBankFeedHookCreated,
+  zBankFeedHookSet,
+  zBankFeedHookStatus,
+  zBankFeedMap,
+  zBankImportPreview,
+  zBankImportResult,
+  zBankLineVoucher,
+  zBankLines,
+  zBankMatchGroups,
+  zBankMatched,
+  zBankOpenLines,
+  zBankPayrollExplainAsk,
+  zBankPayrollExplanation,
+  zBankPayrollMatch,
+  zBankPlatformLines,
+  zBankSignDepositExplainAsk,
+  zBankSignDepositExplanation,
+  zBankSignDepositMatch,
+  zBankSignDepositMatches,
+  zBankSignDepositMatchesInput,
+  zBankStatementImport,
+  zStatementLines,
+} from './bank-statement.ts';
+import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
+
+export const financeContractParts = {
+  journal: {
+    list: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.array(zJournalEntry)),
+    // One entry, for example the one a reversal proposal names.
+    get: oc.input(z.object({ id: zId })).output(zJournalEntry),
+  },
+  // Cash and bank vouchers (#327): the posted vouchers of a date range, newest first, VOUCHER_PAGE_SIZE at a time
+  // (before: the last voucher of the page shown; more: older ones follow). A voucher is entered with inbox.request
+  // (command finance.voucher.record) and posted when its proposal is approved.
+  vouchers: {
+    list: oc
+      .input(
+        z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), type: zVoucherType.optional(), before: zVoucherCursor.optional(), legalEntityId: zId.optional() }),
+      )
+      .output(zCashVoucherPage),
+    // What MISA's import will refuse or cut in one of the seven MISA SME voucher exports (#3848), found by code over the rows the file is built from, before the download. A read; the export is unchanged and never blocked.
+    misaCheck: oc.input(zMisaCheckAsk).output(zMisaCheck),
+    // The finance coworker's one line above that list (#3848 slice B): the check run again on the server and one metered sentence about its counts when there is a model. A read; it changes no voucher.
+    misaCheckLine: oc.input(zMisaCheckLineAsk).output(zMisaCheckLine),
+    // What would be sent to MISA AMIS Kế toán for a period and a voucher kind (#3901): the vouchers as the push would write them, with the blockers that keep one from being sent. A read; nothing is sent.
+    misaAmisPreview: oc.input(zMisaAmisPreviewAsk).output(zMisaAmisPreview),
+    // The accounting coworker's note on each kind of blocker on the AMIS preview (#3904): a read that runs the preview again on the server; the list decides, the notes only explain it.
+    misaAmisBlockerNotes: oc.input(zMisaAmisBlockerNotesAsk).output(zMisaAmisBlockerNotes),
+    // A person confirms a previewed batch for MISA AMIS (#3902, S3b): the requests are queued and the worker sends them. Owner or admin, never an agent. MISA_AMIS_PUSH_DISABLED (404) while the deployment has not
+    // switched the push on, MISA_AMIS_NOT_TESTED, CHANNEL_NOT_ACTIVE, MISA_AMIS_CONNECTION_NOT_FOUND (404), MISA_AMIS_ENTITY_MISMATCH, MISA_AMIS_PUSH_TOO_MANY, MISA_AMIS_PUSH_EMPTY (422), MISA_AMIS_PUSH_BLOCKED and
+    // MISA_AMIS_PUSH_STALE (409: the data changed since the preview; nothing is queued), MISA_AMIS_CHECK_REQUIRED (409: no check of this batch against the catalogue in the last 15 minutes, #4124), FORBIDDEN (403).
+    misaAmisPush: oc.input(zMisaAmisPushConfirm).output(zMisaAmisPushConfirmed),
+  },
+  // Opening balances from Excel (#320), owners and admins. preview checks a trial balance read from the template and
+  // writes nothing; post checks it again and posts it as the org's one opening entry (R3: fresh MFA). A retry with the
+  // same idempotencyKey returns the first result. To replace an opening entry, reverse it first.
+  openingBalance: {
+    preview: oc.input(zOpeningBalanceImport).output(zOpeningBalancePreview),
+    post: oc
+      .input(zOpeningBalanceImport.extend({ idempotencyKey: zId }))
+      .output(z.object({ journalEntryId: zId, lines: z.number().int().positive() })),
+  },
+  // The org's chart: the TT133 accounts and its own sub-accounts (#319), inactive ones included (pickers hide them).
+  accounts: {
+    list: oc.output(z.array(zAccount)),
+    // Owners and admins (R1): a sub-account under a TT133 account or a digit sub-account (11211, 1121.VCB).
+    create: oc
+      .input(z.object({ parentCode: zAccountCode, code: zAccountCode, name: z.string().trim().min(1).max(200) }))
+      .output(z.object({ id: zId, code: zAccountCode })),
+    // Owners and admins (R1): renames, deactivates or reactivates a sub-account. TT133 accounts are read-only; an
+    // account stays active while it is a vendor's default or has active sub-accounts.
+    update: oc
+      .input(z.object({ code: zAccountCode, name: z.string().trim().min(1).max(200).optional(), active: z.boolean().optional() }))
+      .output(z.object({ code: zAccountCode, name: z.string(), active: z.boolean() })),
+  },
+  // The org's MISA SME item and warehouse codes per stock account (#1398), for the goods purchase export
+  // (GET /api/export/misa/goods-purchases.xlsx). Every member lists them; owners and admins (R1, audited) set one
+  // account's codes (NOT_STOCK_ACCOUNT, UNKNOWN_ACCOUNT: 422) and remove them, so the account falls back to its
+  // parent's codes or the defaults.
+  misaGoodsCodes: {
+    list: oc.output(z.array(zMisaGoodsCode)),
+    set: oc.input(z.object({ accountCode: zAccountCode, itemCode: zMisaCode, warehouseCode: zMisaCode.nullable() })).output(zMisaGoodsCode),
+    remove: oc.input(z.object({ accountCode: zAccountCode })).output(z.object({ removed: z.boolean() })),
+  },
+  // Learned account rules (#1399, #1452), shown in Settings. list: every role, newest first (at most 500). create:
+  // owners and admins (R1), a keyword rule for purchases or sales, for every counterparty or for one; RULE_TEXT_TOO_SHORT
+  // (422) when fewer than two letters or digits are left once normalized, RULE_EXISTS (409) for the same direction,
+  // keyword and counterparty, REVENUE_ACCOUNT_ON_PURCHASE / NOT_REVENUE_ACCOUNT (422) when the account mismatches direction.
+  // remove: owners and admins (R1), any rule, learned or added; RULE_NOT_FOUND (404). Approving a purchase or sales
+  // invoice writes the rules learned from it.
+  // The learned rules that point a bank line's text at a party (#2402): list (every role) and remove (owners and admins,
+  // R1, audited; RULE_NOT_FOUND 404). Approving the voucher of a bank line whose party a person chose writes the rule.
+  bankPartyRules: {
+    list: oc.input(zLegalEntityChoice.optional()).output(z.array(zBankPartyRule)),
+    remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+  },
+  // The learned rules that point a bank line's words with no party at a chart account (#5427): list (every role) and
+  // remove (owners and admins, R1, audited; RULE_NOT_FOUND 404). Approving a voucher from a bank line with no party
+  // writes the rule.
+  bankAccountRules: {
+    list: oc.input(zLegalEntityChoice.optional()).output(z.array(zBankAccountRule)),
+    remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+  },
+  // Customer payment reminders (#2488, "nhắc thu nợ"). list (every role): the customers with a sales invoice past its due date and an amount
+  // left, in the entity the caller names or sees, longest overdue first. draft (every role): one customer's overdue invoices as the books
+  // stand, the fixed words for its notice level and the bank accounts it may ask to be paid into; NOTHING_OVERDUE (409). send (owners,
+  // admins, members; R2, a mail): queues the reminder the person approved, its facts rebuilt from the books; STALE_REMINDER (409) when the
+  // level or total moved since the draft, CUSTOMER_EMAIL_REQUIRED (409), ALREADY_REMINDED (409) for a second one of the level within three days
+  // unless confirm is true, PAY_TO_NOT_FOUND (422).
+  // The household business kind (#2517, plan stock-and-marketplaces.md 8.5): the profile of a legal entity of kind household and the law as dated data. Every role reads;
+  // owners and admins set a new row from a date (R1, audited). A row of the law that is still `commentary` is marked so in the answer.
+  household: {
+    profile: oc.input(zHouseholdProfileGet).output(zHouseholdProfileView),
+    profileSet: oc.input(zHouseholdProfileSet).output(zHouseholdProfileView),
+    rules: oc.input(zHouseholdRulesGet.optional()).output(zHouseholdRules),
+    // S1a-HKD, the sales listing of a household of group 1, from the ledger's account 511; refused for an entity whose profile does not require it.
+    s1a: oc.input(zHouseholdS1aGet).output(zHouseholdS1a),
+    // The 01/CNKD return worksheet of a household that pays by a percentage of revenue, one quarter (#2518); a worksheet, never filed by Ludy.
+    cnkd: oc.input(zHouseholdCnkdGet).output(zHouseholdCnkd),
+    qtt: oc.input(zHouseholdQttGet).output(zHouseholdQtt),
+    qttExplain: oc.input(zHouseholdQttExplainAsk).output(zHouseholdQttExplanation),
+    // S2a-HKD, the revenue book of a household that pays a percentage of revenue: S1a split by business line, with VAT and PIT per line (#2517 slice 2a); labelled provisional while its rows are unconfirmed.
+    s2a: oc.input(zHouseholdS2aGet).output(zHouseholdS2a),
+    // S2b-HKD, the revenue book of a household that pays PIT on income: the S2a split by business line with the VAT per line and no PIT column, labelled provisional while its rows are `commentary` (#2517 slice 2c).
+    s2b: oc.input(zHouseholdS2bGet).output(zHouseholdS2b),
+    // S2c-HKD, the revenue and expense detail of a household that pays PIT on income: expenses by the dated account-to-group map, unmapped ones apart (#2517 slice 2b); labelled provisional while its rows are unconfirmed.
+    s2c: oc.input(zHouseholdS2cGet).output(zHouseholdS2c),
+    // S2d-HKD, the goods book of a household that pays PIT on income: per item the quantity and value in, out and on hand for one month, from the stock data of #2513 (#2517 slice 2d); the cost is provisional until the month is closed.
+    s2d: oc.input(zHouseholdS2dGet).output(zHouseholdS2d),
+    // S2e-HKD, the cash and bank book of a household that pays PIT on income: per account of 111 and 112 the opening balance, the lines and the closing balance (#2517 slice 2e); labelled provisional while its layout row is unconfirmed.
+    s2e: oc.input(zHouseholdS2eGet).output(zHouseholdS2e),
+  },
+  // A supplier's bank accounts and the history of their changes (#3113 S1). Owners and admins only; a change needs a fresh second factor (STEP_UP_REQUIRED otherwise). The full number is sealed
+  // and never returned: an account is its bank and its last four digits. SUPPLIER_NOT_FOUND, SUPPLIER_BANK_ACCOUNT_NOT_FOUND (404), SUPPLIER_BANK_NUMBER_INVALID (422),
+  // SUPPLIER_BANK_ACCOUNT_EXISTS, SUPPLIER_BANK_ACCOUNT_NOT_ACTIVE, SUPPLIER_BANK_ACCOUNT_SAME (409).
+  supplierBank: {
+    list: oc.input(zSupplierBankAccountListInput).output(zSupplierBankAccountList),
+    add: oc.input(zSupplierBankAccountAdd).output(zSupplierBankAccount),
+    replace: oc.input(zSupplierBankAccountReplace).output(zSupplierBankAccount),
+    retire: oc.input(zSupplierBankAccountRetire).output(zSupplierBankAccount),
+    // The supplier's key is shredded, so the sealed number and holder can never be opened again: owners only.
+    erase: oc.input(zSupplierBankAccountErase).output(zSupplierBankAccountErased),
+  },
+  // The payments to a supplier approved in Ludy (#3113 S2). Owners and admins only; the request for approval is a proposal (kernel.proposal.request with command finance.supplier_payment.record and
+  // `purchaseDocumentId`). Marking that the supplier confirmed the account needs a fresh second factor (STEP_UP_REQUIRED otherwise). SUPPLIER_PAYMENT_NOT_FOUND, SUPPLIER_PAYMENT_INVOICE_NOT_FOUND (404),
+  // SUPPLIER_PAYMENT_NO_ACCOUNT, SUPPLIER_PAYMENT_ACCOUNT_AMBIGUOUS, SUPPLIER_PAYMENT_EXISTS, SUPPLIER_PAYMENT_PENDING, SUPPLIER_PAYMENT_CHANGED, SUPPLIER_PAYMENT_NOT_APPROVED,
+  // SUPPLIER_PAYMENT_ALREADY_CONFIRMED (409).
+  supplierPayment: {
+    list: oc.input(zSupplierPaymentListInput).output(zSupplierPaymentList),
+    // The received invoices that can be asked for payment (#3113 S4b), oldest first.
+    payable: oc.input(z.strictObject({})).output(zSupplierPayableList),
+    // The finance coworker's one line above that list (#3113 S4c): the facts by code, and one metered sentence when there is a model. A read; it asks for no payment.
+    payableLine: oc.input(zSupplierPayableLineAsk).output(zSupplierPayableLine),
+    confirmAccount: oc.input(zSupplierPaymentConfirm).output(zSupplierPayment),
+    cancel: oc.input(zSupplierPaymentCancel).output(zSupplierPayment),
+  },
+  paymentReminders: {
+    list: oc.input(z.object({ legalEntityId: zId.optional() }).optional()).output(zPaymentReminderList),
+    draft: oc.input(z.object({ partyId: zId, legalEntityId: zId.optional() })).output(zPaymentReminderDraft),
+    send: oc.input(zPaymentReminderSend).output(zPaymentReminderSent),
+    // The finance coworker's wording of the lead-in and the closing (#2488, slice 2), read-only and stored nowhere: the model is told the notice level, the
+    // language and the sender's name, never a fact of the books, and its text is refused when it holds a figure or a link. Any refusal leaves words null and the
+    // screen on the fixed template words.
+    wording: oc.input(zPaymentReminderWordingAsk).output(zPaymentReminderWording),
+    // The org's terms and weekly switch (#2488, slice 3): get for every role, set for owners and admins (R1, audited). The terms date the invoices of every customer
+    // that has none of its own; the weekly switch only adds a "Hôm nay cần bạn" item, it drafts and sends nothing.
+    settings: {
+      get: oc.output(zCollectionSetting),
+      set: oc.input(zCollectionSetting).output(zCollectionSetting),
+    },
+    // One customer's own terms (null: the org's) and its pause (the last day with no reminder; null: not paused): list and get for every role, set for owners, admins and
+    // members (R1, audited). The settings sit on the kept party of a duplicate group. PARTY_NOT_FOUND (404), PAUSE_DATE_INVALID and PAUSE_TOO_LONG (422).
+    customer: {
+      list: oc.output(zCustomerCollectionList),
+      get: oc.input(z.object({ partyId: zId })).output(zCustomerCollection),
+      set: oc.input(zCustomerCollectionSet).output(zCustomerCollection),
+    },
+  },
+  // Sales e-invoice drafts and the series they are issued from (#2500, ADR-0044). Nothing issues an invoice and no provider is called: a draft is made, checked,
+  // edited and deleted while it is a draft; the amounts are computed by the server from the lines. Every role reads; owners, admins and members write drafts;
+  // owners and admins read a series from the provider (the offline sandbox, when EINVOICE_SANDBOX is on).
+  einvoice: {
+    status: oc.output(zEInvoiceStatus),
+    series: {
+      list: oc.output(z.array(zEInvoiceSeries)),
+      // EINVOICE_DISABLED (404) when the sandbox is off; LEGAL_ENTITY_NOT_ALLOWED (403) for an entity the caller may not see.
+      sync: oc.input(zEInvoiceSeriesSync).output(zEInvoiceSeriesSynced),
+      // The entity's default series: owners and admins; EINVOICE_SERIES_NOT_FOUND (404).
+      setDefault: oc.input(zEInvoiceSeriesSetDefault).output(z.object({ series: z.array(zEInvoiceSeries) })),
+    },
+    // The org's own account at a provider (#2501, ADR-0044 point 2). The credential is sealed in the kernel and never in an answer, a log or an audit row. Every member
+    // reads the connections and their last test; owners and admins connect, test and disconnect.
+    providers: oc.output(z.array(zEInvoiceProviderInfo)),
+    connections: {
+      list: oc.output(z.array(zEInvoiceConnection)),
+      // EINVOICE_DISABLED (404) for a provider this deployment does not offer, EINVOICE_SIGNING_TOKEN (422) for a provider whose signature needs the seller's own token,
+      // EINVOICE_FIELDS (422) when the fields are not the adapter's, EINVOICE_TAX_CODE_NEEDED and EINVOICE_TAX_CODE_MISMATCH (422), EINVOICE_CONNECTION_EXISTS (409),
+      // FORBIDDEN (403) unless owner or admin.
+      connect: oc.input(zEInvoiceConnect).output(z.object({ id: zId })),
+      // Reads the provider's templates and series and records the state; the series it finds are added to the connection's entity. EINVOICE_PROVIDER_NOT_READY (503)
+      // for a provider that is reached through the worker.
+      test: oc.input(z.object({ id: zId })).output(zEInvoiceConnectionTested),
+      disconnect: oc.input(z.object({ id: zId })).output(z.object({ removed: z.boolean() })),
+    },
+    drafts: {
+      // The drafts of one legal entity, or of every entity the caller may see when none is named.
+      list: oc.input(z.object({ legalEntityId: zId.optional() }).optional()).output(z.array(zEInvoiceDraftSummary)),
+      get: oc.input(z.object({ draftId: zId })).output(zEInvoiceDraft),
+      // The live check of the form as it stands: the computed lines, the totals and the issues, nothing stored.
+      check: oc.input(zEInvoiceDraftCheckInput).output(zEInvoiceDraftCheck),
+      // EINVOICE_DRAFT_NOT_FOUND (404), EINVOICE_NOT_DRAFT (409), EINVOICE_SERIES_NOT_FOUND (404), EINVOICE_SERIES_ENTITY (422), EINVOICE_ENTITY_FIXED (422),
+      // EINVOICE_DRAFT_INVALID (422), PARTY_NOT_FOUND (404). A draft that fails a check is saved all the same, with its issues.
+      save: oc.input(zEInvoiceDraftSave).output(zEInvoiceDraft),
+      delete: oc.input(z.object({ draftId: zId })).output(z.object({ deleted: z.literal(true) })),
+      // "Điều chỉnh" or "Thay thế" from an issued invoice (#2504): a correcting draft with a copy of the original's buyer and lines (the lines of an adjustment start empty, the difference per line is
+      // typed with its sign). Owners, admins and members. It issues nothing: issuing is the same R3 approval as any invoice. See zEInvoiceStartCorrection for the refusals.
+      startCorrection: oc.input(zEInvoiceStartCorrection).output(zEInvoiceDraft),
+      // The reason codes a correction may carry (#2504); empty until Appendix XVII is entered. Owners, admins and members.
+      correctionOptions: oc.input(z.object({})).output(zEInvoiceCorrectionOptions),
+      // The VAT rate a correction proposes for the nature a person picked (#3709): the basis and the rate by code, the fixed reason and the Official Letter 2121/TCT-CS note, and the accounting
+      // coworker's plain explanation when the model is on and the AI budget allows (`ai` says why not). Read only; the person confirms by starting the correction. Owners, admins and members.
+      correctionRate: oc.input(zEInvoiceCorrectionRateInput).output(zEInvoiceCorrectionRateExplained),
+      // The accounting coworker's proposal of the reason code of an adjusting or replacing invoice (#3690): a read that never stores; the code is one of the entered list, picked by number and checked in code,
+      // and the person confirms by starting the correction (`ai` says why there is none). The note typed is never stored or logged. Owners, admins and members.
+      suggestReason: oc.input(zEInvoiceReasonInput).output(zEInvoiceReasonSuggested),
+      // An error only in the non-core content of an issued invoice (#2504, #3697): records it with the text that is right, sends the code-built buyer notice through Ludy's mail queue once a
+      // person approves, or lets a person tick both steps manually (form 04/SS-HĐĐT stays filed outside Ludy). Owners, admins and members.
+      noticeOpen: oc.input(zEInvoiceNoticeOpen).output(zEInvoiceNotice),
+      noticeStep: oc.input(zEInvoiceNoticeStep).output(zEInvoiceNotice),
+      noticeSend: oc.input(zEInvoiceNoticeSend).output(zEInvoiceNoticeSendResult),
+      noticeList: oc.input(zEInvoiceNoticeListInput).output(zEInvoiceNoticeList),
+      // The draft of a sales order (#2818, ADR-0050): the hand-off Engage's crm.salesOrders.handoff read, with the line numbers to invoice (none: every open item line); whole lines only. Owners, admins and members;
+      // the idempotency key replays the same draft. ORDER_PAYLOAD_MISMATCH, ORDER_LINE_UNKNOWN, ORDER_LINE_NOT_INVOICEABLE, ORDER_LINE_DISCOUNTED, ORDER_TOO_MANY_LINES, EINVOICE_TOTAL_TOO_LARGE (422),
+      // ORDER_LINE_ALREADY_INVOICED and ORDER_NOTHING_TO_INVOICE (409), LEGAL_ENTITY_NOT_ALLOWED (403). Nothing is issued: issuing needs finance's approval.
+      fromOrder: oc.input(zEInvoiceDraftFromOrder.extend({ idempotencyKey: zId })).output(zEInvoiceDraft),
+      // Which lines of these orders (1 to 50) a draft names, and whether it is issued (#3477): `draft` or `issued`, no other fact of the draft. Every role reads it, by the drafts' own row policy
+      // (a member limited to some legal entities sees only the drafts of theirs). A line no draft names is not listed. The screen is a hint: ORDER_LINE_ALREADY_INVOICED stays the server's refusal.
+      orderLines: oc.input(zOrderLineInvoiceStatesInput).output(zOrderLineInvoiceStates),
+      // The request to issue a draft as the Inbox card shows it (#2502): the draft now, and whether it is still what was asked for. Owners, admins and members.
+      issueRequest: oc.input(z.object({ proposalId: zId })).output(zEInvoiceIssueView),
+      // The coworker's proposal for the form from a text a person typed (#2505): lines, the VAT rate the text states, and the buyer from the org's customers. Owners, admins and members. Read only;
+      // the model is asked outside any transaction, and an answer with a figure or a rate the text or the date does not allow is refused (ai: refused).
+      suggest: oc.input(zEInvoiceSuggestInput).output(zEInvoiceSuggested),
+      // The previous issued invoice to a customer, to copy with no model (#2721): the buyer and the lines it held, each line marked with whether its VAT rate is still allowed on the date given.
+      // `invoice: null` when the customer has none in the books the caller may see. Owners, admins and members.
+      previousInvoice: oc.input(zEInvoicePreviousInput).output(zEInvoicePrevious),
+    },
+  },
+  // Marketplace order reports (#2515, ADR-0045): a Shopee, TikTok Shop or Lazada report read from a file waits, staged, for a member; nothing is stored as an order until the member confirms.
+  // staged lists the reports waiting; preview says how one stands against the org's orders and stock items now; confirm stores the orders once and moves stock for the lines that name an
+  // item (MARKETPLACE_NOT_STAGED, 409, when it was already decided or read again); reject skips it, storing nothing. orders lists the confirmed orders. No buyer data of any kind.
+  // The originals (XML) that arrived after a proposal was posted (#2376): what each says differently from the posted document, worked out by code from the stored proposal, and the finance coworker's three sentences on it
+  // when a model is on, within the AI budget. Read only: it stores nothing, posts nothing and has no action. Null for a proposal that is not posted or has no original.
+  originals: {
+    explain: oc.input(zOriginalExplainAsk).output(zOriginalExplain.nullable()),
+    // What a person may do about an original that differs or is not verified (#2376 B2): reverse the posting, then read the original again, each step an existing command a person presses; the answer says which step is open
+    // and, where it is not, why, in codes. Read only. Null for a proposal that is not posted, has no original that needs a look, or whose posting has no document.
+    remedy: oc.input(z.strictObject({ proposalId: zId })).output(zOriginalRemedy.nullable()),
+  },
+  marketplace: {
+    staged: oc.input(z.object({}).optional()).output(z.array(zMarketplaceStaged)),
+    preview: oc.input(z.object({ fileId: zId })).output(zMarketplacePreview),
+    confirm: oc.input(z.object({ fileId: zId, idempotencyKey: zId })).output(zMarketplaceConfirmResult),
+    reject: oc.input(z.object({ fileId: zId, idempotencyKey: zId })).output(z.object({ fileId: zId })),
+    orders: oc.input(zMarketplaceOrdersInput.optional()).output(z.array(zMarketplaceOrder)),
+    // The order lines that move stock and name no item yet, newest first, and the assignment of one: the shipment (and the return) move stock through the item, once.
+    // MARKETPLACE_LINE_ASSIGNED, MARKETPLACE_LINE_NOT_SHIPPED (409), MARKETPLACE_LINE_NOT_FOUND (404), STOCK_ITEM_ENTITY_MISMATCH (422), STOCK_ITEM_INACTIVE (409).
+    unassigned: oc.input(zMarketplaceUnassignedInput.optional()).output(z.array(zMarketplaceUnassignedLine)),
+    assign: oc.input(zMarketplaceAssign.extend({ idempotencyKey: zId })).output(z.object({ moves: z.number().int() })),
+    // The coworker's proposal of the item for unassigned lines (#2686): a read that never stores; it sees the product name and the SKU text of each line and the entity's items, nothing else of the order. A person
+    // fills the picker and assigns. Owners, admins and members.
+    suggest: oc.input(zMarketplaceSuggestInput).output(zMarketplaceSuggested),
+    // Takes a line back from its item: its stock comes back and it waits to be assigned again (#2633). MARKETPLACE_LINE_NOT_ASSIGNED (409) for a line that names no item, MARKETPLACE_LINE_CANCELLED (409) for one cancelled after it shipped (its stock came back by itself). forgot: whether the taught name of that SKU went too (only the one that put the line on its item).
+    unassign: oc.input(zMarketplaceUnassign.extend({ idempotencyKey: zId })).output(z.object({ moves: z.number().int(), forgot: z.boolean() })),
+    // The income reports (#2516): the platform's own statement of what it paid for the orders of a period, staged from a file until a member confirms. incomeStaged lists the reports waiting,
+    // incomePreview says how one stands against the org's orders and settlements now and what blocks it (MARKETPLACE_INCOME_NOT_STAGED, 409, when it was already decided or read again), incomeConfirm
+    // stores the settlement and its lines in one transaction (MARKETPLACE_INCOME_PERIOD_UNKNOWN, MARKETPLACE_INCOME_TOTAL_MISMATCH, MARKETPLACE_INCOME_UNKNOWN_ORDERS 422; MARKETPLACE_INCOME_OVERLAP,
+    // MARKETPLACE_INCOME_REPEATED_LINES, MARKETPLACE_INCOME_BUSY 409), incomeReject skips it, storing nothing. No buyer data of any kind.
+    incomeStaged: oc.input(z.object({}).optional()).output(z.array(zMarketplaceIncomeStaged)),
+    incomePreview: oc.input(z.object({ fileId: zId })).output(zMarketplaceIncomePreview),
+    incomeConfirm: oc.input(z.object({ fileId: zId, idempotencyKey: zId })).output(zMarketplaceIncomeConfirmResult),
+    incomeReject: oc.input(z.object({ fileId: zId, idempotencyKey: zId })).output(z.object({ fileId: zId })),
+    // The org's own seller account at a marketplace (#2519, ADR-0045 point 7): the adapters this deployment enabled and, for the platforms none serves, the file the org brings.
+    // The credential is sealed in the kernel and never in an answer, a log or an audit row. Every member reads the connections; owners and admins connect, test, pull and disconnect.
+    // A pull only stages what it reads, in the Inbox, for a member to confirm exactly as for an uploaded file; it never writes an order or moves stock by itself.
+    providers: oc.output(zMarketplaceProviders),
+    connections: {
+      list: oc.output(z.array(zMarketplaceConnection)),
+      // MARKETPLACE_DISABLED (404) for an adapter this deployment does not offer, MARKETPLACE_PLATFORM (422) for a platform the adapter does not serve, MARKETPLACE_FIELDS (422) when the
+      // fields are not the adapter's, MARKETPLACE_CONNECTION_EXISTS (409), FORBIDDEN (403) unless owner or admin.
+      connect: oc.input(zMarketplaceConnect).output(z.object({ id: zId })),
+      // The offline adapter answers the state at once; an adapter that reaches the platform answers `{queued: true}` and the worker records the state (the list shows it). CHANNEL_NOT_ACTIVE (409), MARKETPLACE_DISABLED (404).
+      test: oc.input(z.object({ id: zId })).output(zMarketplaceConnectionTestAnswer),
+      // With `deleteStaged` the reports of this connection still waiting in the Inbox are rejected first (each is the member's own decision, nothing is posted; their originals follow the retention that
+      // already exists), and `discarded` says how many. MARKETPLACE_TOO_MANY_STAGED (409) when there are more than can be discarded at once: nothing is done then.
+      disconnect: oc.input(z.object({ id: zId, deleteStaged: z.boolean().optional() })).output(z.object({ removed: z.boolean(), discarded: z.number().int().min(0).optional() })),
+      // Asks for the orders now: the offline adapter only (a real one is polled by the worker on its own schedule). The job is queued; the answer is whether it was. MARKETPLACE_DISABLED (404),
+      // MARKETPLACE_PROVIDER_NOT_READY (503), CHANNEL_NOT_ACTIVE (409).
+      pollNow: oc.input(z.object({ id: zId })).output(z.object({ queued: z.boolean() })),
+      // The seller's authorization of a connection on the platform's own page (#4238, Lazada). Start: the address of that page, with a one-time state bound to this connection and this member (10 minutes).
+      // MARKETPLACE_AUTHORIZE_UNSUPPORTED (422), MARKETPLACE_PARTNER_APP_CHANGED (409, a partner connection whose Ludy app changed: disconnect and connect again), MARKETPLACE_APP_KEY_MISSING (409), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
+      authorizeStart: oc.input(z.object({ id: zId })).output(zMarketplaceAuthorizeStarted),
+      // Finish: the page the platform returns the seller to calls this with the state and the one-time code. The code is sealed here and traded by the worker; the answer is only the connection. MARKETPLACE_AUTHORIZE_INVALID (400)
+      // for a state that is wrong, used, ended, another member's or another org's.
+      authorizeFinish: oc.input(zMarketplaceAuthorizeReturn).output(z.object({ id: zId })),
+      // The push address of one connection (#4348, S3b of #4315): owners and admins make it or replace it (the old one stops at once) and see it ONCE; the status never carries it. MARKETPLACE_CONNECTION_NOT_FOUND (404),
+      // MARKETPLACE_PUSH_UNSUPPORTED (422) for an adapter that takes no push or a deployment that does not run it, CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
+      pushHookSet: oc.input(zMarketplacePushHookSet).output(zMarketplacePushHookCreated),
+      pushHook: oc.input(zMarketplacePushHookSet).output(zMarketplacePushHookStatus),
+    },
+    // The VAT method and rate of an entity's marketplace sales (#4303 S3a): dated entries, by effective date and, within a date, in the order entered (the last of a date is in force); every role reads, owners and admins add rows from a date
+    // (R1, audited; append-only, a wrong row is corrected by a later entry for any date outside a locked period). The suggested schedule on the settings field applies only when a person picks the method and confirms it.
+    // MARKETPLACE_VAT_RATE_LOCKED (409) inside a locked period, MARKETPLACE_VAT_RATE_DATE (422), FORBIDDEN (403) unless owner or admin.
+    vatRates: {
+      list: oc.input(zMarketplaceVatRatesGet).output(zMarketplaceVatRates),
+      set: oc.input(zMarketplaceVatRateSet.extend({ idempotencyKey: zId })).output(zMarketplaceVatRates),
+    },
+    // The answer to "are the goods back?" for a marketplace line that came back (#4355, rule 8 of #2520): `back` writes the stock-in, `not_back` moves nothing; the work list offers the lines (`returns`). Owners, admins and
+    // members, a person only (R1, audited). MARKETPLACE_RETURN_NOT_FOUND (404), MARKETPLACE_RETURN_NOT_OFFERED (422), MARKETPLACE_RETURN_DECIDED (409), MARKETPLACE_RETURN_COMPENSATED (409), FORBIDDEN (403) for an agent.
+    returns: {
+      decide: oc.input(zMarketplaceReturnDecide.extend({ idempotencyKey: zId })).output(zMarketplaceReturnDecided),
+    },
+    // Where each platform's money stands in the books (#2516, the Sàn screen): sales posted to 131, paid out, the difference and the fees awaiting an invoice (1388), per entity and platform,
+    // read from the ledger by the platform's party. Every role reads; facts only, no model call, no order or buyer data.
+    balance: oc.input(zMarketplaceBalanceInput.optional()).output(zMarketplaceBalance),
+    // The facts the coworker's line is written from (#2516 slice E): stored settlements not yet posted, the platforms' balance and the fees awaiting an invoice. Every role reads; facts only.
+    facts: oc.input(zMarketplaceBalanceInput.optional()).output(zMarketplaceFacts),
+    // What the Sàn screen lets a person act on (#2516 slice F): the settlements to post, the posted settlements waiting for their payout with the bank lines it may be, the fee invoices that can clear, and
+    // whether the account map is confirmed. A read: the actions themselves are inbox.request of the finance commands.
+    worklist: oc.input(zMarketplaceBalanceInput.optional()).output(zMarketplaceWorklist),
+    // The finance coworker's one line on the Sàn screen: the facts always, and one checked sentence when a model is on, within the AI budget. Read only: it stores nothing and posts nothing.
+    line: oc.input(zMarketplaceLineAsk).output(zMarketplaceLine),
+    // The finance coworker's note under the Sàn table for each platform with fees waiting on its 331 (#3711 slice 7): how old they are and what to do, from the books read again on the server. Read only: it posts nothing and changes no figure.
+    feeNotes: oc.input(zMarketplaceFeeNotesAsk).output(zMarketplaceFeeNotes),
+    // The finance coworker's note on a pending settlement or payout proposal (#4389): the figures and the Uncertain (#2520) points are chosen by code from the stored proposal; the model only words the figures. Read only: it changes no payload and has no action.
+    proposalNote: oc.input(zMarketplaceProposalNoteAsk).output(zMarketplaceProposalNote.nullable()),
+    // The columns of a report no platform profile fits (#4036, slice 1c of #3850). The file is read in the extract sandbox, which only the worker reaches, so `columnsCheck` files a request and queues the worker's
+    // job (the sheet alone, or a mapping to check on the real file; a press while one waits returns it), `columns` reads what the worker found (the masked sheet, the check's refusal and a preview of at most 20
+    // parsed lines), and `columnsProposal` asks Ly for a first mapping from the masked sheet alone, within the AI budget. Nothing is imported or saved. Owners, admins and members.
+    // MARKETPLACE_COLUMNS_NOT_FOUND (404) for a file that is not a staged unrecognised report of the org, MARKETPLACE_COLUMNS_BUSY (409) when another request for the same file filed the row first.
+    columnsCheck: oc.input(zMarketplaceColumnsCheckAsk.extend({ idempotencyKey: zId })).output(zMarketplaceColumnsCheckQueued),
+    // The unrecognised spreadsheets of the org the screen offers a check for (newest first, at most 10), each with where its check stands.
+    columnsFiles: oc.input(z.strictObject({})).output(z.array(zMarketplaceColumnsFile)),
+    columns: oc.input(z.object({ fileId: zId })).output(zMarketplaceColumnsStatus),
+    columnsProposal: oc.input(zMarketplaceColumnsProposalAsk).output(zMarketplaceColumnsProposal),
+    // Saves the mapping of a passed check (#4037, slice 3 of #3850): the file whose check the person looked at and the platform and mapping they saw, which must be the file's last check (done, with parsed lines,
+    // the same platform and mapping), or MARKETPLACE_COLUMNS_NOT_CHECKED / MARKETPLACE_COLUMNS_STALE (409); the profile's headers and digest come from what the worker recorded, and the check row is deleted in the
+    // same transaction. Owners and admins; a person only. `columnsProfile` reads the org's latest saved mapping of a platform (every member).
+    columnsConfirm: oc.input(zMarketplaceColumnsConfirm.extend({ idempotencyKey: zId })).output(zMarketplaceColumnsConfirmed),
+    columnsProfile: oc.input(zMarketplaceColumnProfileQuery).output(zMarketplaceColumnProfile.nullable()),
+  },
+  // An entity's connection to MISA AMIS Kế toán (#3875, S2 of #3854). `status` says whether this deployment offers the connector (it does only when it holds the integrator's ClientID; the value is
+  // never in any answer). The customer's access code is sealed in the kernel at the edge and never in an answer, a log or an audit row: the screen shows only "connected since". Every role reads the
+  // connections; owners and admins connect and disconnect.
+  misaAmis: {
+    status: oc.output(zMisaAmisStatus),
+    connections: {
+      list: oc.output(z.array(zMisaAmisConnection)),
+      // MISA_AMIS_DISABLED (404) when this deployment does not offer the connector, MISA_AMIS_CONNECTION_EXISTS (409), FORBIDDEN (403) unless owner or admin.
+      connect: oc.input(zMisaAmisConnect).output(z.object({ id: zId })),
+      disconnect: oc.input(z.object({ id: zId })).output(z.object({ removed: z.boolean() })),
+      // Asks the worker to test the connection (S2b, #3885): it opens the sealed access code, asks AMIS for a token and the company's information, and records only a state (works, wrong_credentials,
+      // unreachable) and a time, which the list then shows. Owner or admin. MISA_AMIS_DISABLED (404) when this deployment does not offer the connector, MISA_AMIS_CONNECTION_NOT_FOUND (404),
+      // CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403).
+      test: oc.input(z.object({ id: zId })).output(z.object({ queued: z.boolean() })),
+      // Keeps (or, with a null code, clears) the default item of the connection for service lines or sales lines (S3b, #4124): a code typed as the MISA catalogue spells it, which the next check validates against
+      // the catalogue. Owner or admin. MISA_AMIS_CONNECTION_NOT_FOUND (404), FORBIDDEN (403); not gated by the connector's switch (nothing is sent).
+      setDefaultItem: oc.input(zMisaAmisDefaultItem).output(z.object({ saved: z.boolean() })),
+      // Keeps (or, with a null name, clears) the MISA name of one unit of Ludy on a MISA ASP connection (#4125): typed as the catalogue spells it, matched exactly by the next check. Owner or admin.
+      // MISA_AMIS_CONNECTION_NOT_FOUND (404), MISA_AMIS_UNIT_NOT_ASP (422), MISA_AMIS_UNIT_INVALID (422), MISA_AMIS_UNIT_ALIASES_FULL (422), FORBIDDEN (403).
+      setUnitAlias: oc.input(zMisaAmisUnitAlias).output(z.object({ saved: z.boolean() })),
+    },
+    // The check of a connection's vouchers against the firm's own MISA catalogue (S3a, #4112 of #4103): the worker opens the sealed access code, reads the catalogue pages in its memory, matches the parties
+    // (by tax code) and items (by code) of the batch and records only what it found, which the preview then shows ("checked at"). Owner or admin; a second press while a check waits returns it. The ask is the
+    // preview's own. MISA_AMIS_DISABLED (404), MISA_AMIS_CONNECTION_NOT_FOUND (404), CHANNEL_NOT_ACTIVE (409), MISA_AMIS_MATCH_ENTITY (422) when the ask names another entity, FORBIDDEN (403).
+    matches: {
+      check: oc.input(z.strictObject({ id: zId, ask: zMisaAmisPreviewAsk })).output(zMisaAmisMatchCheckQueued),
+      // The proposals of the last check (S3b, #4124): a party with no tax code and the one active catalogue entry of its name. Owner or admin. Confirming makes the entry's code the party's code on the vouchers (the
+      // preview then changes); rejecting deletes the proposal. MISA_AMIS_NAME_PROPOSAL_GONE (409) when a newer check replaced it, MISA_AMIS_CONNECTION_NOT_FOUND (404), FORBIDDEN (403).
+      proposals: oc.input(zMisaAmisNameProposalsAsk).output(z.array(zMisaAmisNameProposal)),
+      // The units of the last check of a MISA ASP connection that have no match (or a name typed) (#4125). Owner or admin.
+      units: oc.input(zMisaAmisUnitsAsk).output(z.array(zMisaAmisUnitRow)),
+      confirmName: oc.input(zMisaAmisNameDecision).output(zMisaAmisNameDecided),
+      rejectName: oc.input(zMisaAmisNameDecision).output(zMisaAmisNameDecided),
+    },
+    // Browsing the items of a connection's catalogue to pick its default item (#4153, follow-up of S3b #4124). The worker opens the sealed access code and reads the item catalogue in its memory; the list (at most 300 active
+    // entries, code and name) is private to the member who asked and is emptied when they close it, after 10 minutes, or when the connection is disconnected. A pick only fills the typed code field: `setDefaultItem`
+    // still keeps it. Owner or admin only (the same people who keep a default), never an agent. request: MISA_AMIS_DISABLED (404), MISA_AMIS_CONNECTION_NOT_FOUND (404), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403); a
+    // second press within a minute of one that still waits returns it. get: the state of the signed-in member's own list; close: empties it.
+    itemLookups: {
+      request: oc.input(zMisaAmisItemLookupRequest).output(zMisaAmisItemLookupQueued),
+      get: oc.input(zMisaAmisItemLookupAsk).output(zMisaAmisItemLookup),
+      close: oc.input(zMisaAmisItemLookupAsk).output(z.object({ closed: z.boolean() })),
+    },
+    // The vouchers pushed through a connection, with their state (#3902, S3b-2). Every role reads; a row's reason is MISA's own text (untrusted).
+    pushes: {
+      list: oc.input(zMisaAmisPushListAsk).output(z.array(zMisaAmisPushRow)),
+      // An owner or admin settles a row MISA never answered for (a `sent` one after 24 hours, an `ambiguous` one after three days): nothing is sent. MISA_AMIS_PUSH_STATE (409) when the row cannot be settled now,
+      // FORBIDDEN (403).
+      resolve: oc.input(zMisaAmisPushResolveAsk).output(z.object({ resolved: z.boolean() })),
+    },
+  },
+  // Stock (#2512, ADR-0045): the items of goods, the names a source uses for them, the append-only moves and the goods lines of posted documents not yet assigned to an item.
+  // Every role reads; owners, admins and members write. A move is never edited or removed: a correction is a reversing move.
+  stock: {
+    items: {
+      // The items of one legal entity, or of every entity the caller may see; the inactive ones only when asked. On hand is the sum of the item's moves.
+      list: oc.input(z.object({ legalEntityId: zId.optional(), includeInactive: z.boolean().optional() }).optional()).output(z.array(zStockItem)),
+      // STOCK_ITEM_CODE_EXISTS (409), STOCK_ITEM_CODE_FIXED, STOCK_ITEM_ENTITY_FIXED, STOCK_ITEM_IN_USE (the unit and the account stay once a move names the item),
+      // STOCK_ACCOUNT_UNKNOWN, STOCK_ACCOUNT_INACTIVE, STOCK_ACCOUNT_KIND (422), STOCK_ITEM_NOT_FOUND (404).
+      save: oc.input(zStockItemInput).output(z.object({ id: zId })),
+      setActive: oc.input(z.object({ itemId: zId, active: z.boolean() })).output(z.object({ active: z.boolean() })),
+    },
+    aliases: {
+      // STOCK_ALIAS_TAKEN and STOCK_ALIAS_FACTOR (409), STOCK_ALIAS_EMPTY (422), STOCK_ITEM_INACTIVE (409).
+      teach: oc.input(zStockAliasTeach).output(z.object({ id: zId, existing: z.boolean() })),
+      forget: oc.input(z.object({ aliasId: zId })).output(z.object({ removed: z.boolean() })),
+    },
+    moves: {
+      list: oc.input(z.object({ itemId: zId, limit: z.number().int().min(1).max(500).optional() })).output(z.array(zStockMove)),
+      // The correction of a move: a reversing move of the opposite quantity. STOCK_MOVE_NOT_FOUND (404), STOCK_MOVE_IS_REVERSAL and STOCK_MOVE_REVERSED (409).
+      reverse: oc.input(z.object({ moveId: zId })).output(z.object({ id: zId })),
+      // A partial return of the goods of a sale (#3712, a document line or a delivered CRM order line; not a marketplace order line): a stock-in of the same item naming the sale's stock-out, today's date, priced by the month close like any return in; no entry is posted.
+      // STOCK_MOVE_NOT_FOUND (404), STOCK_RETURN_NOT_SALE, STOCK_RETURN_REVERSED, STOCK_RETURN_EXCEEDS (409).
+      // The key is the identity of the return: a retry with the same key (a lost response) returns the first result and writes no second move.
+      return: oc.input(zStockMoveReturn.extend({ idempotencyKey: zId })).output(z.object({ id: zId })),
+    },
+    // The stock of a delivered CRM order line (#2818, ADR-0050): the hand-off, the line number, the date and 'deliver' (default) or 'return' (a reversing move). Idempotent on (order, line): a retry answers
+    // already_moved. A text line is a service and moves nothing. ORDER_PAYLOAD_MISMATCH, ORDER_DATE_FUTURE, STOCK_ORDER_LINE_NO_ITEM, STOCK_LINE_NO_QUANTITY, STOCK_ITEM_ENTITY_MISMATCH (422),
+    // ORDER_LINE_UNKNOWN (404), ORDER_LINE_NOT_DELIVERED and ORDER_LINE_RETURNED (409).
+    moveFromOrderLine: oc.input(zStockMoveFromOrderLine.extend({ idempotencyKey: zId })).output(zStockMoveFromOrderLineResult),
+    // The goods lines of posted documents that moved no stock: they matched no item by code or by a taught name.
+    unassigned: oc.input(zStockUnassignedInput.optional()).output(z.array(zStockUnassignedLine)),
+    // Writes the move of a line and, unless told not to, teaches its name to the item. STOCK_LINE_NOT_FOUND (404), STOCK_LINE_ASSIGNED and STOCK_LINE_VOIDED (409),
+    // STOCK_LINE_NOT_GOODS, STOCK_LINE_NO_QUANTITY and STOCK_ITEM_ENTITY_MISMATCH (422).
+    assign: oc.input(zStockAssign).output(z.object({ moveId: zId, aliasId: zId.nullable() })),
+    // Nhập xuất tồn of one month and the stock card of an item (#2513): read-only and provisional (the weighted average of the month); every role reads.
+    report: oc.input(zStockReportInput).output(z.array(zStockReportRow)),
+    card: oc.input(zStockCardInput).output(zStockCard),
+    // The months a person has closed, newest first, with the cost posted for each (#2513).
+    periods: oc.input(zStockPeriodsInput).output(z.array(zStockPeriod)),
+    // Closes a month that has no cost to post, with no entry and so with no approval (owners and admins; R3, a closed month is not reopened). A month with cost goes through inbox.request
+    // (finance.stock.close_period). STOCK_CLOSE_NOT_ENDED, STOCK_CLOSE_NEGATIVE, STOCK_CLOSE_UNPRICED (422), STOCK_CLOSE_DONE, STOCK_CLOSE_ORDER, STOCK_CLOSE_HAS_COST (409).
+    closeEmpty: oc.input(zStockCloseRequest).output(zStockCloseEmptyResult),
+    // What to know before closing a month (#3712 slice 3): the 1381 balance and whether Circular 99 asks it to be expensed at the reporting date. A read, a warning only; never blocks a close.
+    closeCheck: oc.input(zStockCloseRequest).output(zStockCloseCheck),
+    // The finance coworker on stock (#2514), all read-only. suggest: the item each unassigned line is most likely about (the model sees the line's description and unit and the
+    // entity's item codes, names and units, nothing else; a person still assigns, which teaches the name); ai says why there is none. low: the items whose stock will not last the lead
+    // days at the pace of the last eight weeks (from the org's setting unless leadDays is given), with the supplier they were last bought from. reorderDraft: the message to that supplier (the model's, or the fixed template when there is
+    // none), to copy or send from the person's own mail. STOCK_ITEM_NOT_FOUND and PARTY_NOT_FOUND (404), STOCK_ITEM_ENTITY_MISMATCH and STOCK_ITEM_INACTIVE (422/409).
+    suggest: oc.input(zStockSuggestInput).output(zStockSuggested),
+    low: oc.input(zStockLowInput.optional()).output(z.array(zStockLowItem)),
+    // How many days a supplier takes to deliver (#2685): every role reads (14 until the org sets another), owners and admins set (R1, audited).
+    settings: {
+      get: oc.output(zStockSetting),
+      set: oc.input(zStockSetting).output(zStockSetting),
+    },
+    reorderDraft: oc.input(zStockReorderAsk).output(zStockReorderDraft),
+    // Counts of stock (#2513 part b), newest first (every role reads). create makes a draft with what was counted (owners, admins, members; STOCK_COUNT_FUTURE (422), STOCK_COUNT_CLOSED,
+    // STOCK_COUNT_DUPLICATE_ITEM, STOCK_COUNT_ITEM_INACTIVE (409), STOCK_ITEM_NOT_FOUND (404), STOCK_COUNT_ITEM_ENTITY (422)); cancel drops a draft; confirmEmpty confirms a count that differs from the
+    // books nowhere, with nothing to post. A count with differences is confirmed through inbox.request (finance.stock.count_confirm).
+    counts: {
+      list: oc.input(zStockCountListInput.optional()).output(z.array(zStockCount)),
+      // Where the surplus of a confirmed count stands and the coworker's words about it (#3712 slice 2b).
+      surplusNote: oc.input(zStockSurplusNoteInput).output(zStockSurplusNote),
+      preview: oc.input(zStockCountPreviewInput).output(z.array(zStockCountPreviewRow)),
+      create: oc.input(zStockCountCreate).output(z.object({ id: zId })),
+      cancel: oc.input(zStockCountIdInput).output(z.object({ id: zId })),
+      confirmEmpty: oc.input(zStockCountIdInput).output(z.object({ id: zId })),
+    },
+  },
+  accountRules: {
+    list: oc.input(zLegalEntityChoice.optional()).output(z.array(zCategorizationRule)),
+    create: oc
+      .input(
+        z.object({
+          keyword: z.string().trim().min(1).max(500),
+          accountCode: zAccountCode,
+          direction: zDocumentDirection.optional(),
+          vendorPartyId: zId.nullable().optional(),
+          legalEntityId: zId.optional(),
+        }),
+      )
+      .output(z.object({ id: zId })),
+    remove: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+  },
+  // VAT working for one month or quarter (issue #316); the Excel file is GET /api/export/vat.xlsx?period=<period>.
+  // markPayment (owners, admins, members; R1, audited; #917): the accountant's mark on an input invoice of the period
+  // that needs proof of non-cash payment: paid_by_bank (optionally with the bank voucher, báo Nợ, that paid it),
+  // not_deductible, or cleared. NOT_FLAGGED (409) when the invoice does not need the check; VOUCHER_NOT_BANK (422)
+  // when the voucher is not a báo Nợ of the org.
+  vat: {
+    period: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatReport),
+    // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
+    // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
+    explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),
+    // workingExplain (#5422; finance roles, read-only): the coworker's plain-words note beside the worksheet (where the lines come from, the carry-forward, the supplementary block, why an invoice is flagged), written from
+    // closed facts derived by code (no amount, count, date or name reaches the model; the note states no figure). AI off, spent or refused: `ai` says so and the screen shows no note. Nothing is declared or posted.
+    workingExplain: oc.input(zVatWorkingExplainAsk).output(zVatWorkingExplanation),
+    // salesNumberGaps (every role; #2140): the numbers missing in the org's own sales e-invoice series, per template,
+    // series and year. With period, the runs that may fall in it (VAT working); with fromYear, the series of that year on
+    // (Overview); alone, every year. Read-only.
+    salesNumberGaps: oc
+      .input(z.object({ period: zVatPeriod.optional(), fromYear: z.number().int().min(2000).max(2100).optional(), legalEntityId: zId.optional() }))
+      .output(zSalesNumberGaps),
+    markPayment: oc
+      .input(
+        z.object({
+          documentId: zId,
+          outcome: zInputVatCheckOutcome,
+          voucherId: zId.nullable().optional(),
+          note: z.string().trim().min(1).max(500).nullable().optional(),
+        }),
+      )
+      .output(z.object({ documentId: zId, outcome: zInputVatCheckOutcome })),
+    // markReturn (owners, admins, members; R1, audited; #1400): marks the period's VAT return filed with [22], [25] and
+    // [43] as filed (figures; without them Ludy's own working is recorded) and the tax calendar's done mark with it,
+    // or takes both back (done false). The next period's [22] is prefilled from this [43].
+    markReturn: oc.input(zVatReturnMark).output(z.object({ period: zVatPeriod, done: z.boolean() })),
+  },
+  // The tax portal's invoice list (issue #465) for one VAT period. direction 'purchase' (the default) is the "mua vào"
+  // export compared with Ludy's purchases; 'sale' (#2141) is the "bán ra" export compared with the recorded sales, so a
+  // sale missing from the books or booked with another amount is flagged. reconcile: every role; the lists of the
+  // period and how their invoices compare with Ludy's. import (owners, admins, members; R1): files an .xlsx
+  // uploaded with purpose 'import' as a list of the period; the worker reads it (poll reconcile until no list is
+  // pending). remove (owners, admins, members; R1): takes a list out of its period; it is kept.
+  portalList: {
+    reconcile: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(zPortalReconciliation),
+    import: oc.input(z.object({ period: zVatPeriod, fileId: zId, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(z.object({ listId: zId })),
+    remove: oc.input(z.object({ listId: zId })).output(z.object({ listId: zId })),
+  },
+  // The assisted sync from the tax portal (issue #325, ADR-0036), off unless the deployment sets TAX_PORTAL_SYNC=true
+  // (PORTAL_SYNC_DISABLED, 404). Owners, admins and members of the client org; the steps in order: captcha, login (the
+  // password goes to the portal and is dropped), fetchList, then fetchXml until done. Errors: PORTAL_SYNC_ERRORS.
+  portalSync: {
+    captcha: oc.input(z.object({ period: zVatPeriod })).output(zPortalCaptcha),
+    login: oc.input(zPortalLoginInput).output(zPortalSession),
+    fetchList: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session })).output(zPortalListResult),
+    fetchXml: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, listId: zId })).output(zPortalXmlResult),
+  },
+  // Asking the client company for the purchase invoices the portal lists and Ludy lacks (issue #669). status: every
+  // role. request (owners, admins, members; R1): one mail listing a period's missing invoices to the org's contact email,
+  // queued and sent by the worker; CONTACT_EMAIL_REQUIRED (409) without a contact email, NOTHING_MISSING (409),
+  // REQUEST_TOO_SOON (409) within an hour of the last request for the period; status 'suppressed' when the org stopped
+  // mail to the address. setReminder (owners, admins, members; R1): the day of the month of the reminder, or null.
+  missingInvoices: {
+    status: oc.output(zMissingInvoiceStatus),
+    request: oc
+      .input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() }))
+      .output(z.object({ messageId: zId, status: z.enum(['queued', 'suppressed']), count: z.number().int().positive() })),
+    setReminder: oc
+      .input(z.object({ day: z.number().int().min(1).max(MISSING_INVOICE_REMINDER_DAY_MAX).nullable() }))
+      .output(z.object({ day: z.number().int().min(1).max(MISSING_INVOICE_REMINDER_DAY_MAX).nullable() })),
+  },
+  // The Tổng quan of the Kế toán app (#2631), every role: get answers the four cards (cash 111 + 112, profit before tax, receivables 131, payables 331) for a
+  // period against the period before, the six months' results and the expense mix, all read from the books; explain is the finance coworker's sentence on the
+  // biggest change, asked of the model outside any transaction from the aggregated figures only, and its text is dropped when it states a number the figures
+  // do not hold (ai says why there is none).
+  financeCashForecast: {
+    get: oc.input(zFinanceCashForecastInput).output(zCashForecast),
+    explain: oc.input(zFinanceCashForecastExplainAsk).output(zCashForecastExplanation),
+    // The items an owner enters into the forecast (#5326): items (every role) lists an entity's; setItem and removeItem (owners and admins, user actors only) create, edit and delete one.
+    items: oc.input(zFinanceCashForecastInput).output(zCashForecastItems),
+    setItem: oc.input(zCashForecastItemSet).output(zCashForecastItemSaved),
+    removeItem: oc.input(zCashForecastItemRemove).output(zCashForecastItemRemove),
+  },
+  // "Ask the books in plain words" (#5181): a question typed in words, or a report picked on the card; the answer is a card with every figure from an existing read, run as the asking member.
+  financeAskBooks: {
+    ask: oc.input(zFinanceAskBooksInput).output(zAskBooksAnswer),
+  },
+  financeOverview: {
+    get: oc.input(zFinanceOverviewInput).output(zFinanceOverview),
+    explain: oc.input(zFinanceOverviewExplainAsk).output(zOverviewExplanation),
+  },
+  // The three money tiles on Home (#4785): what customers owe, what the org owes suppliers and the money in the bank, as of today, read only and decided by the
+  // books; `available: false` for a member who may not see the org's money totals (the finance module decides who).
+  financeHomeMoney: {
+    get: oc.input(zFinanceHomeMoneyInput).output(zFinanceHomeMoney),
+  },
+  // The month-close checklist on the Kế toán screen, every role and read only: get answers, for one legal entity and month, the items still open (pending proposals, portal
+  // invoices not matched to a voucher, unbooked bank lines, marketplace settlements and payouts, the stock close, the VAT mark, the period lock), each counted by a read of the
+  // books; explain is the finance coworker's short note ordering the open items, asked of the model outside any transaction from which items are open (no count, no date) and
+  // refused when it states a number, a date, a link, a promise or a done step (ai says why there is none).
+  financeMonthClose: {
+    get: oc.input(zFinanceMonthCloseInput).output(zMonthClose),
+    explain: oc.input(zFinanceMonthCloseExplainAsk).output(zMonthCloseNote),
+  },
+  // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
+  // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
+  // each return from the tax calendar; explain is the finance coworker's short note ordering the open items, asked of the model outside any transaction from which items are open (no count,
+  // no date) and refused when it states a number, a date, a link, a promise, a done step, advice to move money or a certainty (ai says why there is none).
+  financeYearEnd: {
+    get: oc.input(zFinanceYearEndInput).output(zYearEnd),
+    explain: oc.input(zFinanceYearEndExplainAsk).output(zYearEndNote),
+  },
+  // The expense variance card of the Tổng quan (#4392), every role, read only: get answers the flagged expense lines of one ended month against the month before and the average of the three
+  // before it, with the suppliers or vouchers behind each; explain is the finance coworker's possible reason per flagged line, asked of the model outside any transaction, and a note that states a number,
+  // a date or a name it was not given is dropped.
+  financeExpenseVariance: {
+    get: oc.input(zFinanceExpenseVarianceInput).output(zFinanceExpenseVariance),
+    explain: oc.input(zFinanceExpenseVarianceExplainAsk).output(zExpenseVarianceExplanation),
+  },
+  // The monthly review of posted entries that look unusual (#5182) on the Tổng quan: get answers the entries of one ended month that five rules flag (a second copy of an invoice, a manual voucher on a control
+  // account, an amount far outside the usual range, an account never used with this party or kind of voucher, an entry typed on a day off), ranked and capped in SQL, every role, read only; explain is the finance
+  // coworker's one possible thing to look at per hit, asked of the model outside any transaction, and a note that states a number, a date, a name or says the entry is wrong is dropped; review is a person's
+  // audited, idempotent mark that a hit was looked at (owners, admins and members; it touches no ledger table).
+  financeUnusualEntries: {
+    get: oc.input(zFinanceUnusualEntriesInput).output(zFinanceUnusualEntries),
+    explain: oc.input(zFinanceUnusualEntriesExplainAsk).output(zUnusualEntriesExplanation),
+    review: oc.input(zFinanceUnusualEntryReviewInput).output(zFinanceUnusualEntryReviewOutput),
+  },
+  // The quarter in plain words (#5183), every role, read only: get answers the figures of one ended quarter of one legal entity (revenue, costs, profit, cash, receivables, payables, VAT or the household's tax,
+  // stock) with their comparison labels; explain is the finance coworker's three to five sentences, each tied to one figure row, asked of the model outside any transaction from fixed labels only (no figure,
+  // date, code or name), and a sentence that states a number, a date, a cause, a promise or advice is dropped.
+  financeQuarterSummary: {
+    get: oc.input(zFinanceQuarterSummaryInput).output(zFinanceQuarterSummary),
+    explain: oc.input(zFinanceQuarterSummaryExplainAsk).output(zQuarterSummaryExplanation),
+  },
+  // Ledger reports of a month, quarter or year (issue #321): the trial balance and the receivables and payables per
+  // party, and the general ledger of one account. The Excel workbook is GET /api/export/ledger.xlsx?period=<period>.
+  ledger: {
+    period: oc.input(z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zLedgerReport),
+    account: oc.input(z.object({ period: zLedgerPeriod, accountCode: zAccountCode, legalEntityId: zId.optional() })).output(zAccountLedger),
+    // Issue #154: the DRAFT B01-DNN at the period's last day and B02-DNN for the period. The Excel workbook is
+    // GET /api/export/statements.xlsx?period=<period>.
+    statements: oc.input(z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zFinancialStatements),
+    // Issue #920: what the HTKK XML of a year's statements (GET /api/export/statements-htkk.xml?year=<year>) would get
+    // wrong or leave out, for the screen to say before the download.
+    statementsHtkkCheck: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional() })).output(zStatementsHtkkCheck),
+  },
+  // Period lock (#329): every member reads it; owners and admins lock the next month once it has ended; only owners
+  // unlock the last locked month (R3: fresh MFA), with a reason. A retry with the same idempotencyKey returns the first
+  // result.
+  // The legal entities whose books the caller may see (#1280), default first: the finance screens show an entity picker
+  // only when there is more than one, and pass the chosen legalEntityId to the calls that take one.
+  bookEntities: {
+    list: oc.output(z.array(zBookEntity)),
+  },
+  // Each legal entity locks its own months (#1280): legalEntityId as in zLegalEntityChoice.
+  periodLock: {
+    state: oc.input(zLegalEntityChoice.optional()).output(zPeriodLockState),
+    lock: oc.input(zPeriodLockInput.extend({ idempotencyKey: zId })).output(zPeriodLockState),
+    unlock: oc.input(zPeriodUnlockInput.extend({ idempotencyKey: zId })).output(zPeriodLockState),
+  },
+  // The regime of each legal entity's books (#1403): every member reads what is in force and why a switch is or is not possible; an owner chooses Circular 99 from a fiscal year start (R3, fresh MFA, after
+  // saying the tax authority has been told) and an owner or an admin takes back a choice for a year nobody has posted in yet. A retry with the same idempotencyKey returns the first result.
+  booksRegime: {
+    state: oc.output(zBooksRegimeState),
+    set: oc.input(zBooksRegimeSetInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
+    cancel: oc.input(zBooksRegimeCancelInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
+  },
+  // The register of fixed assets and prepaid costs (#919): every member reads it with what each asset has posted and
+  // what is left; owners, admins and members add an entry (from an approved purchase line or by hand) and stop one
+  // early. A month's depreciation is asked for with inbox.request (finance.depreciation.record). The Excel workbook is
+  // GET /api/export/fixed-assets.xlsx. A retry with the same idempotencyKey returns the first result.
+  fixedAssets: {
+    list: oc.input(zLegalEntityChoice.optional()).output(z.array(zFixedAsset)),
+    create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
+    end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
+  },
+  // Fiscal year archive packages (#922), owners only: list them, and ask for one (R3: fresh MFA) for a year whose
+  // months are all locked. The package is GET /api/finance-archive/<year>/manifest and /api/finance-archive/<year>/<sha256>
+  // (a part), and GET /api/finance-archive/<year>/verify checks it (zYearArchiveVerification).
+  yearArchive: {
+    list: oc.output(zYearArchives),
+    build: oc.input(z.object({ year: zArchiveYear, idempotencyKey: zId })).output(zYearArchive),
+  },
+  // Bank statements (#326): owners, admins and members import a bank's export into an account's statement lines
+  // (preview writes nothing; import stores the new and ambiguous lines); every member reads them, each with its state
+  // (open, proposed as a voucher, settled by one). A retry with the same
+  // idempotencyKey returns the first result.
+  bank: {
+    preview: oc.input(zBankStatementImport).output(zBankImportPreview),
+    import: oc.input(zBankStatementImport.extend({ idempotencyKey: zId })).output(zBankImportResult),
+    // A statement read from a file sent by email or dropped in the Inbox (#2142) waits, staged, for a member: statementConfirm
+    // (owners, admins, members; R1, audited) stores its lines once, on the account its account number is mapped to, and
+    // statementReject skips it, storing nothing. STATEMENT_NOT_STAGED (409) when it was already decided or read again;
+    // STATEMENT_MAPPING_CHANGED (409) when its account is no longer mapped to the same bank account.
+    statementConfirm: oc.input(z.object({ fileId: zId, idempotencyKey: zId })).output(zBankImportResult),
+    statementReject: oc.input(z.object({ fileId: zId, idempotencyKey: zId })).output(z.object({ fileId: zId })),
+    // The staged statement's lines as they stand against the account now (#2191), conflicts first: each line with its
+    // reference, and for a conflict the line the account already holds under that reference. Owners, admins, members;
+    // STATEMENT_NOT_STAGED (409) once it was decided or read again.
+    statementLines: oc.input(z.object({ fileId: zId })).output(zStatementLines),
+    lines: oc.input(z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zBankLines),
+    // The statement lines of all of a legal entity's bank and card accounts in a range whose description holds one of `terms`
+    // as whole words (marks and case set aside), newest first, at most BANK_PLATFORM_LINES_LIMIT (`truncated` says more
+    // exist): what Ads shows beside a month's spend (slice D2). Read only; owners, admins, members and viewers, as `lines`.
+    platformLines: oc
+      .input(z.object({ from: zLocalDate, to: zLocalDate, terms: z.array(z.string().min(2).max(60)).min(1).max(8), legalEntityId: zId.optional() }))
+      .output(zBankPlatformLines),
+    // The báo Có or báo Nợ a line makes and the party it is probably about (#326, stage 2a), for the voucher form; the
+    // voucher itself is asked for with inbox.request (finance.voucher.record, bankLineId set). Owners, admins and
+    // members, who may ask for vouchers.
+    lineVoucher: oc.input(z.object({ bankLineId: zId })).output(zBankLineVoucher),
+    // The payroll payments a money-out line may be, by amount (#2532); owners and admins.
+    payrollMatch: oc.input(z.object({ bankLineId: zId })).output(zBankPayrollMatch),
+    // The approved supplier payments a money-out line may be, by amount and the rules of the payment (#3700 S3c); owners and admins. The settlement is asked for with inbox.request.
+    supplierMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSupplierMatch),
+    // Completed non-confidential eSign envelopes whose frozen deposit amount and CK-<CODE> memo match an open money-in bank line (#4723). Read-only prefill hint, zero auto-posting.
+    signDepositMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSignDepositMatch),
+    // Batched lookup of post-sign VietQR deposit matches across up to 50 open money-in bank lines (#4837).
+    signDepositMatches: oc.input(zBankSignDepositMatchesInput).output(zBankSignDepositMatches),
+    // The coworker's one line on why a line may be one of those payments (#2532): code decided, the model only words it; no text when AI is off, busy, over budget or refused.
+    payrollExplain: oc.input(zBankPayrollExplainAsk).output(zBankPayrollExplanation),
+    // The coworker's one sentence on why a money-in bank line matches a signed envelope deposit (#4723), from non-PII facts only.
+    signDepositExplain: oc.input(zBankSignDepositExplainAsk).output(zBankSignDepositExplanation),
+    // The coworker's one sentence on an open line the matcher could not settle: several candidates, or none stands out (#4219). Code listed the candidates, the model only words it; no text when AI is off, busy, over budget or refused.
+    candidatesLine: oc.input(zBankCandidatesLineAsk).output(zBankCandidatesLine),
+    accountSuggest: oc.input(zBankAccountSuggestionAsk).output(zBankAccountSuggestion),
+    // The open lines of an account and period whose party is named by its tax code or an invoice of the amount, with
+    // the voucher each makes (stage 2b); the SPA asks for them one by one with inbox.request. Owners, admins and members.
+    suggestions: oc.input(z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() })).output(z.array(zBankLineVoucher)),
+    // The open lines of an account and period sorted into a clean group (one exact candidate, no warning: ask for and approve
+    // together) and lines that need a look, each with why (#2385). Deterministic; the SPA asks for the clean lines' vouchers
+    // with inbox.request and approves them with inbox.approveMany. Owners, admins and members.
+    matchGroups: oc.input(z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zBankMatchGroups),
+    // The lines a voucher settles in a period (all accounts, or one), with the voucher, who approved it and how its party
+    // was found (#2385). Every member.
+    matched: oc.input(z.object({ bankAccount: zAccountCode.optional(), period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zBankMatched),
+    // The open lines per bank account, for the Inbox (stage 2b). Every member.
+    openLines: oc.input(zLegalEntityChoice.optional()).output(zBankOpenLines),
+  },
+  // Bank feeds (ADR-0039, #2044): a connection's accounts mapped to the org's bank accounts. Every member lists the
+  // mappings of the entities they read; owners and admins connect, map and unmap. Read-only feeds: nothing here moves
+  // money.
+  bankFeeds: {
+    accounts: oc.output(z.array(zBankFeedAccountView)),
+    // The org's live bank feed connections with their status, mapped accounts or not, for the Settings card (#2099).
+    // Owners and admins.
+    connections: oc.output(z.array(zBankFeedConnectionView)),
+    // The offline sandbox feed, when the deployment enables it (BANK_FEED_SANDBOX): a login of its own each time. The
+    // worker lists the accounts it reaches (listed), to map.
+    connectSandbox: oc.input(z.object({ displayName: z.string().trim().min(1).max(200) })).output(z.object({ connectionId: zId })),
+    // A Tingee account, when the deployment enables it (BANK_FEED_TINGEE): the org's own Client ID and Secret Token, tested with one read call, then sealed. Owners and admins. The worker lists the
+    // accounts it reaches (listed), to map. Read-only: Tingee's payment endpoints are never called.
+    connectTingee: oc.input(zBankFeedConnectTingee).output(z.object({ connectionId: zId })),
+    // A SePay account, when the deployment enables it (BANK_FEED_SEPAY): the API token the org made in its own SePay dashboard (and optionally its webhook's Secret Key), tested with one read call, then sealed. Owners and admins.
+    // The worker lists the accounts it reaches (listed), to map. Read-only: only SePay's two read endpoints are ever called.
+    connectSepay: oc.input(zBankFeedConnectSepay).output(z.object({ connectionId: zId })),
+    // The accounts a connection reaches, as the worker last listed them.
+    listed: oc
+      .input(z.object({ connectionId: zId }))
+      .output(z.array(z.object({ externalAccountId: z.string(), displayName: z.string(), listedAt: z.string() }))),
+    // The webhook hook key of a connection whose provider signs notices with the customer's own secret (Tingee, #4203): makes the hook or replaces its key, and answers the key once (only its SHA-256 is kept; the old address stops at
+    // once). No idempotency key: a replay would hand the secret out again. Owners and admins.
+    hookSet: oc.input(zBankFeedHookSet).output(zBankFeedHookCreated),
+    // The hook's status (made, rotated, last notice, notices refused in the hour, stopped), never its key. Owners and admins.
+    hook: oc.input(zBankFeedHookSet).output(zBankFeedHookStatus),
+    map: oc.input(zBankFeedMap.extend({ idempotencyKey: zId })).output(z.object({ feedAccountId: zId })),
+    unmap: oc.input(z.object({ feedAccountId: zId, idempotencyKey: zId })).output(z.object({ feedAccountId: zId })),
+    // Disconnects a bank feed connection (owners and admins, #4382): revokes the connection, drops its sealed credential,
+    // invalidates its webhook address, and prunes cached listed accounts while keeping mapped accounts and imported bank lines.
+    disconnect: oc.input(zBankFeedDisconnect.extend({ idempotencyKey: zId })).output(z.object({ connectionId: zId, status: z.literal('revoked') })),
+  },
+  // The numbers of the org's bank accounts (#2183): owners and admins record the digits a bank statement names on a bank
+  // account of an entity (set), list them and remove one (clear), so a statement that arrives by email or in the Inbox
+  // finds its account without a bank feed. A number belongs to one bank account of an org: BANK_ACCOUNT_NUMBER_TAKEN
+  // (409) when it is on another one, here or as a bank feed mapping, whether or not the caller may read that row.
+  bankAccountNumbers: {
+    list: oc.output(z.array(zBankAccountNumberView)),
+    set: oc.input(zBankAccountNumberSet.extend({ idempotencyKey: zId })).output(z.object({ id: zId })),
+    clear: oc.input(z.object({ id: zId, idempotencyKey: zId })).output(z.object({ id: zId })),
+  },
+};

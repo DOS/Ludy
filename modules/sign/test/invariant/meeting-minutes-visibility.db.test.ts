@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Self-contained PostgreSQL 17 security invariants for @ludy/mod-sign meeting_minutes helpers (#3811, Slice 3a):
-//   - Pinned search_path and crove_tenant-only EXECUTE grants on all crove_sign meeting-minutes SECURITY DEFINER functions
+//   - Pinned search_path and ludy_tenant-only EXECUTE grants on all ludy_sign meeting-minutes SECURITY DEFINER functions
 //   - Zero existence oracle (404 SIGN_SOURCE_NOT_FOUND) for unknown meeting sources across owner / admin / member
 //   - Strict uploader-only confidentiality on unattached sign_document files (even against workspace owners and admins)
 import { randomUUID } from 'node:crypto';
@@ -39,7 +39,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('eSign meeting_minutes module-boundary security invariants (#3811)', () => {
-  const dbName = `crove_test_sign_mtg_mod_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_sign_mtg_mod_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
@@ -88,11 +88,11 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'mtg-mod-app-pw', crove_worker: 'mtg-mod-worker-pw' }, ids);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'mtg-mod-app-pw', ludy_worker: 'mtg-mod-worker-pw' }, ids);
 
     adminPool = wrapPool(createPool({ connectionString: adminUrl, max: 2 }), ids);
-    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_app', 'mtg-mod-app-pw', ids), max: 6 }), ids);
-    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'crove_worker', 'mtg-mod-worker-pw', ids), max: 3 }), ids);
+    appPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_app', 'mtg-mod-app-pw', ids), max: 6 }), ids);
+    workerPool = wrapPool(createPool({ connectionString: roleUrl(adminUrl, 'ludy_worker', 'mtg-mod-worker-pw', ids), max: 3 }), ids);
 
     const manifests = [kernelManifest.tables, signManifest.tables];
     const appDb = createDb(appPool);
@@ -114,12 +114,12 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
     orgId = (await createOrg(runtime, asUser(ownerId), 'Cong ty Bien Ban')).orgId;
     // #4703: once the org setting "Ký biên bản họp" exists it is off by default and the server refuses to create a minutes envelope while it is off. These cases create them, so the org turns it
     // on; before the setting's column exists the update finds no column (42703) and is skipped.
-    await adminPool.query('UPDATE crove_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [orgId]).catch((error: { code?: string }) => {
+    await adminPool.query('UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [orgId]).catch((error: { code?: string }) => {
       if (error.code !== '42703') throw error;
     });
 
     await adminPool.query(
-      `INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES
        ($1::uuid, $2::uuid, 'admin'),
        ($1::uuid, $3::uuid, 'member'),
        ($1::uuid, $4::uuid, 'viewer')`,
@@ -137,26 +137,26 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
     await rootPool.end();
   });
 
-  it('pins search_path and restricts EXECUTE privileges on all crove_sign meeting-minutes SECURITY DEFINER functions', async () => {
+  it('pins search_path and restricts EXECUTE privileges on all ludy_sign meeting-minutes SECURITY DEFINER functions', async () => {
     const fnSignatures = [
-      'crove_sign.is_meeting_minutes_reader(uuid,uuid)',
-      'crove_sign.is_meeting_minutes_reader_record(uuid,uuid,boolean,uuid[])',
-      'crove_sign.has_shared_meeting_minutes(uuid,uuid)',
-      'crove_sign.check_meeting_minutes_source(uuid)',
-      'crove_sign.can_create_meeting_minutes_envelope(uuid,uuid)',
-      'crove_sign.can_access_meeting_minutes_envelope(uuid,uuid,uuid)',
-      'crove_sign.can_access_meeting_minutes_envelope_row(uuid,uuid,uuid,text,boolean,uuid[])',
-      'crove_sign.cleanup_meeting_minutes_envelopes(uuid,uuid,boolean,uuid[])',
-      'crove_sign.is_exportable_envelope(uuid,text,uuid)',
-      'crove_sign.is_exportable_envelope_id(uuid,uuid)',
-      'crove_sign.is_exportable_sign_file(uuid,uuid,text)',
-      'crove_sign.can_attach_confidential_source_file(uuid,uuid,text,uuid,timestamptz,boolean)',
-      'crove_sign.can_attach_template_source(uuid,uuid,uuid,text)',
-      'crove_sign.can_read_sign_file(uuid)',
-      'crove_sign.mint_in_person_signing_token(uuid,uuid,text,timestamptz)',
-      'crove_sign.meeting_minutes_revision_raw(uuid,uuid)',
-      'crove_sign.meeting_minutes_revision(uuid)',
-      'crove_sign.envelope_minutes_revision()',
+      'ludy_sign.is_meeting_minutes_reader(uuid,uuid)',
+      'ludy_sign.is_meeting_minutes_reader_record(uuid,uuid,boolean,uuid[])',
+      'ludy_sign.has_shared_meeting_minutes(uuid,uuid)',
+      'ludy_sign.check_meeting_minutes_source(uuid)',
+      'ludy_sign.can_create_meeting_minutes_envelope(uuid,uuid)',
+      'ludy_sign.can_access_meeting_minutes_envelope(uuid,uuid,uuid)',
+      'ludy_sign.can_access_meeting_minutes_envelope_row(uuid,uuid,uuid,text,boolean,uuid[])',
+      'ludy_sign.cleanup_meeting_minutes_envelopes(uuid,uuid,boolean,uuid[])',
+      'ludy_sign.is_exportable_envelope(uuid,text,uuid)',
+      'ludy_sign.is_exportable_envelope_id(uuid,uuid)',
+      'ludy_sign.is_exportable_sign_file(uuid,uuid,text)',
+      'ludy_sign.can_attach_confidential_source_file(uuid,uuid,text,uuid,timestamptz,boolean)',
+      'ludy_sign.can_attach_template_source(uuid,uuid,uuid,text)',
+      'ludy_sign.can_read_sign_file(uuid)',
+      'ludy_sign.mint_in_person_signing_token(uuid,uuid,text,timestamptz)',
+      'ludy_sign.meeting_minutes_revision_raw(uuid,uuid)',
+      'ludy_sign.meeting_minutes_revision(uuid)',
+      'ludy_sign.envelope_minutes_revision()',
     ] as const;
 
     const { rows } = await adminPool!.query<{
@@ -177,15 +177,22 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
     );
 
     const internalOnlyFns = new Set([
-      'crove_sign.is_meeting_minutes_reader(uuid,uuid)',
-      'crove_sign.is_meeting_minutes_reader_record(uuid,uuid,boolean,uuid[])',
-      'crove_sign.has_shared_meeting_minutes(uuid,uuid)',
-      'crove_sign.cleanup_meeting_minutes_envelopes(uuid,uuid,boolean,uuid[])',
-      'crove_sign.meeting_minutes_revision_raw(uuid,uuid)',
-      'crove_sign.envelope_minutes_revision()',
+      'ludy_sign.is_meeting_minutes_reader(uuid,uuid)',
+      'ludy_sign.is_meeting_minutes_reader_record(uuid,uuid,boolean,uuid[])',
+      'ludy_sign.has_shared_meeting_minutes(uuid,uuid)',
+      'ludy_sign.cleanup_meeting_minutes_envelopes(uuid,uuid,boolean,uuid[])',
+      'ludy_sign.meeting_minutes_revision_raw(uuid,uuid)',
+      'ludy_sign.envelope_minutes_revision()',
     ]);
-    const expectedCallers = ['crove_app', 'crove_definer_tenant', 'crove_tenant', 'crove_worker'] as const;
-    const checkedCanonicalRoles = [
+    const expectedCallers = ['ludy_app', 'ludy_definer_tenant', 'ludy_tenant', 'ludy_worker'] as const;
+    // Pass both canonical ludy_* and legacy crove_* roles explicitly: auditRoleFunctionExecute's checkedPairs
+    // expands crove_* -> ludy_* one-way, so listing all 10 keeps all 180 EXECUTE checks (including legacy crove_* denial).
+    const checkedRoles = [
+      'ludy_app',
+      'ludy_worker',
+      'ludy_tenant',
+      'ludy_definer_tenant',
+      'ludy_auth_reader',
       'crove_app',
       'crove_worker',
       'crove_tenant',
@@ -195,10 +202,9 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
 
     expect(rows).toHaveLength(18);
     for (const row of rows) {
-      const canonicalFn = ids.toCanonicalTable(row.fn);
-      expect(row.definer, canonicalFn).toBe(true);
-      expect(row.config, canonicalFn).toEqual(['search_path=pg_catalog, pg_temp']);
-      expect(row.public_exec, canonicalFn).toBe(false);
+      expect(row.definer, row.fn).toBe(true);
+      expect(row.config, row.fn).toEqual(['search_path=pg_catalog, pg_temp']);
+      expect(row.public_exec, row.fn).toBe(false);
     }
 
     for (const fn of fnSignatures) {
@@ -207,7 +213,7 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
         adminPool!,
         ids,
         fn,
-        checkedCanonicalRoles,
+        checkedRoles,
         allowedLegacyRoles,
       );
       const presentChecked = new Set(roleRows.map((r) => r.rolname));
@@ -339,7 +345,7 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
     // Table CHECK constraint refuses NULL source_id even for superuser / system writes.
     await expect(
       adminPool!.query(
-        `INSERT INTO crove_sign.envelope (
+        `INSERT INTO ludy_sign.envelope (
            org_id, title, status, routing_mode, source_kind, source_id,
            source_file_id, source_storage_key, source_generation, source_sha256,
            inspect_status, created_by
@@ -348,13 +354,13 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
       ),
     ).rejects.toMatchObject({ code: '23514' });
 
-    // Direct SQL check under crove_app: meeting_minutes_insert RLS refuses unshared / unknown meeting sources.
+    // Direct SQL check under ludy_app: meeting_minutes_insert RLS refuses unshared / unknown meeting sources.
     const client = await appPool!.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
         orgId,
-        mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+        mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
           userId: ownerId,
           orgId,
           sessionId: null,
@@ -365,7 +371,7 @@ suite('eSign meeting_minutes module-boundary security invariants (#3811)', () =>
       await client.query('SAVEPOINT sp_rls_src');
       await expect(
         client.query(
-          `INSERT INTO crove_sign.envelope (
+          `INSERT INTO ludy_sign.envelope (
              org_id, title, status, routing_mode, source_kind, source_id,
              source_file_id, source_storage_key, source_generation, source_sha256,
              inspect_status, created_by

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Envelope detail, pure-JS PDF field placer, Vy AI proposal overlays, send confirmation, and audit evidence (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
@@ -33,8 +33,10 @@ import {
   type PendingCreatedDocxNotice,
 } from '../lib/sign-docx-notices.ts';
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
+import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
+import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
@@ -466,6 +468,7 @@ export function SignEnvelopeDetailPage() {
   const t = useTranslations('sign');
   const common = useTranslations('common');
   const f = useFormat();
+  const navigate = useNavigate();
   const { slug = '', id = '' } = useParams({ strict: false }) as { slug?: string; id?: string };
 
   const [pageNumber, setPageNumber] = useState(1);
@@ -494,6 +497,7 @@ export function SignEnvelopeDetailPage() {
   const [expiresAtInput, setExpiresAtInput] = useState('');
   const [autoRemindInput, setAutoRemindInput] = useState(true);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
+  const [followupOpen, setFollowupOpen] = useState(false);
   const [vyOpen, setVyOpen] = useState(false);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
   const [voidDialogOpen, setVoidDialogOpen] = useState(false);
@@ -1578,6 +1582,12 @@ export function SignEnvelopeDetailPage() {
   if (detailQuery.isError) return <ErrorText>{errorMessage(detailQuery.error)}</ErrorText>;
   if (!envelope) return null;
 
+  const canCreateFollowup =
+    envelope.status === 'completed' &&
+    envelope.sourceKind !== 'meeting_minutes' &&
+    Boolean(roleHere && roleHere !== 'viewer') &&
+    (envelope.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1634,6 +1644,17 @@ export function SignEnvelopeDetailPage() {
             {canVoid && (envelope.status === 'sent' || envelope.status === 'in_progress') ? (
               <Button type="button" variant="destructive" onClick={() => setVoidDialogOpen(true)}>
                 {t('actions.void')}
+              </Button>
+            ) : null}
+            {canCreateFollowup ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                onClick={() => setFollowupOpen(true)}
+                data-testid="sign-detail-followup-btn"
+              >
+                {t('followup.openButton')}
               </Button>
             ) : null}
             {envelope.status === 'declined' ? (
@@ -2079,16 +2100,20 @@ export function SignEnvelopeDetailPage() {
 
           {envelope.status === 'completed' ? (
             <EnvelopeObligationsCard
+              slug={slug}
               envelopeId={envelope.id}
               sourceFileId={primarySource?.sourceFileId ?? envelope.sourceFileId}
               pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
               onJumpToPage={(targetPage) => {
-              const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
-              setActiveDocKey(doc1Id ?? 'doc-1');
-              setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
-            }}
+                const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                setActiveDocKey(doc1Id ?? 'doc-1');
+                setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
+              }}
+              onOpenFollowup={canCreateFollowup ? () => setFollowupOpen(true) : undefined}
             />
           ) : null}
+
+          <EnvelopeLineageCard slug={slug} envelopeId={envelope.id} />
 
           {!isDraft ? (
             <EnvelopeKycCard
@@ -2740,6 +2765,18 @@ export function SignEnvelopeDetailPage() {
         triggerRef={qrModalTriggerRef}
         testId="zalo-link-qr-modal"
       />
+
+      {followupOpen ? (
+        <FollowupEnvelopeDialog
+          parentEnvelopeId={envelope.id}
+          parentTitle={envelope.title}
+          onClose={() => setFollowupOpen(false)}
+          onCreated={(newEnvelopeId) => {
+            setFollowupOpen(false);
+            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

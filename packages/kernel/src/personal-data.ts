@@ -258,12 +258,24 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_finance.bank_feed_listed_account.display_name': {
     kind: 'name',
     handling: 'erase',
-    reason: "The name of a bank account a bank feed reaches, which may be its holder's; the next listing replaces it and disconnecting removes it",
+    reason: "A bank's account label for an account a bank feed reaches, which may hold the holder's name and embed the account number; the next listing replaces it and disconnecting removes it",
   },
   'ludy_finance.bank_feed_listed_account.external_account_id': {
     kind: 'other',
     handling: 'erase',
     reason: "The provider's id of a bank account a bank feed reaches, which may be its number; the next listing replaces it and disconnecting removes it",
+  },
+  // The number a provider that names its accounts by an opaque id (SePay) reported for an account a bank feed reaches (#5492, #2183): the digits of the account number, or '' when none was reported. The listing keeps the last one,
+  // the mapping the one it was made with. Both go with the connection (the listing when it is revoked, the mapping when it is removed) and with the org; the next listing replaces the listing's.
+  'ludy_finance.bank_feed_listed_account.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: "The account number a bank feed provider reported for an account it reaches (digits, or empty when none was reported); the next listing replaces it and disconnecting removes it",
+  },
+  'ludy_finance.bank_feed_account.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: "The account number a bank feed mapping was made with, copied from the provider's listing (digits, or empty when none was reported); an unmap removes the mapping and with it the number",
   },
   // Finance records.
   'ludy_finance.cash_voucher.person_name': {
@@ -275,6 +287,7 @@ export const PERSONAL_DATA_COLUMNS = {
   // An e-invoice provider connection (#2501): the tax code of the entity it issues for, which is a household's owner's national ID when the entity is a household. The row
   // is deleted when the connection is closed and with the org's working rows, so there is nothing to keep.
   'ludy_finance.einvoice_connection.seller_tax_code': { kind: 'tax_code', handling: 'erase', reason: "The tax code of the legal entity an e-invoice provider connection issues for; a household's is its owner's national ID number. Deleted when the connection is closed" },
+  'ludy_finance.einvoice_draft.pinned_seller_name': { kind: 'name', handling: 'keep_legal', reason: 'The seller legal entity name pinned at approval on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_name': { kind: 'name', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   'ludy_finance.einvoice_draft.buyer_address': { kind: 'address', handling: 'keep_legal', reason: 'The buyer on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
@@ -670,6 +683,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.shift_assignment.note': { kind: 'other', handling: 'erase', reason: "Optional manager or coordinator note on a scheduled shift assignment; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.shift_swap_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text reason on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.shift_swap_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.payslip_receipt.dispute_reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text payslip dispute note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.payslip_receipt.resolution_note': { kind: 'other', handling: 'erase', reason: "An HR or admin resolution note on a payslip dispute; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.candidate.display_name': { kind: 'name', handling: 'erase', reason: 'A job applicant name; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.email': { kind: 'email', handling: 'erase', reason: 'A job applicant email; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.phone': { kind: 'phone', handling: 'erase', reason: 'A job applicant phone number; erased by personal-data erasure or hr.recruiting.candidate.erase' },
@@ -1207,6 +1222,20 @@ function roadmapSignalRowExpr(alias: 't' | 's'): RawBuilder<Record<string, unkno
   END`;
 }
 
+// Maps roadmap_signal.source_type to its human-readable customer label prefix for party-matched personal-data findings.
+const PARTY_SIGNAL_SOURCE_LABEL: Readonly<Record<string, string>> = {
+  'crm.deal': 'CRM deal roadmap signal customer label',
+  'kernel.conversation': 'Conversation roadmap signal customer label',
+  'meetings.meeting': 'Meeting roadmap signal customer label',
+};
+
+function partySignalReason(sourceType: string, documented: boolean): string {
+  const prefix = PARTY_SIGNAL_SOURCE_LABEL[sourceType] ?? 'Roadmap signal customer label';
+  return documented
+    ? `${prefix} for a party named on accounting records`
+    : `${prefix} copied from a matched party`;
+}
+
 // Every row of the org that holds the value, column by column (the finder's answer), and, when privateCounts, per author
 // how many of their private notes and to-dos mention it (ADR-0037: counted, never shown, whoever runs the finder).
 async function findPersonalData(
@@ -1431,8 +1460,9 @@ async function findPersonalData(
     documentedPartyIds.length > 0
       ? sql<boolean>`(${partySignalMatch} OR p.id = ANY(${documentedPartyIds}::uuid[]))`
       : partySignalMatch;
-  const partyDealSignals = await sql<{ id: string; documented: boolean; row: Record<string, unknown> }>`
+  const partyDealSignals = await sql<{ id: string; source_type: string; documented: boolean; row: Record<string, unknown> }>`
     SELECT s.id,
+           s.source_type,
            pg_catalog.bool_or(
              EXISTS (SELECT 1 FROM ludy_finance.purchase_document pd WHERE pd.org_id = p.org_id AND pd.party_id = p.id)
              OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
@@ -1456,9 +1486,7 @@ async function findPersonalData(
     matches.push({
       column: 'ludy_projects.roadmap_signal.account_label',
       handling: r.documented ? 'keep_org' : 'erase',
-      reason: r.documented
-        ? 'CRM deal roadmap signal customer label for a party named on accounting records'
-        : 'CRM deal roadmap signal customer label copied from a matched party',
+      reason: partySignalReason(r.source_type, r.documented),
       rowId: r.id,
       row: r.row,
     });
@@ -1915,13 +1943,14 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_signal.account_label', clearedDealSignals.filter((r) => r.had_label).length);
       if (clearedDealSignals.length > 0) {
         const clearedIds = clearedDealSignals.map((r) => r.id);
+        const nullLabels = clearedDealSignals.map(() => null);
         await sql`
-          UPDATE ludy_kernel.idempotency_key
-             SET response = pg_catalog.jsonb_set(response, '{value,signal,accountLabel}', 'null'::jsonb, false)
-           WHERE org_id = ${ctx.orgId}::uuid
-             AND command = 'projects.roadmap.signal.create'
-             AND response IS NOT NULL
-             AND response -> 'value' -> 'signal' ->> 'id' = ANY(${clearedIds}::text[])`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_roadmap_signals(
+            ${clearedIds}::text[],
+            ${nullLabels}::text[],
+            ${nullLabels}::text[],
+            false
+          )`.execute(ctx.trx);
       }
     }
 
@@ -2499,40 +2528,12 @@ export const personalDataErase = defineCommand({
         const nextDescriptions = triageRows.map((r) => r.next_description);
         const nextDeclines = triageRows.map((r) => r.next_decline_reason);
         await sql`
-          UPDATE ludy_kernel.idempotency_key k
-             SET response = pg_catalog.jsonb_set(
-                   pg_catalog.jsonb_set(
-                     pg_catalog.jsonb_set(
-                       k.response,
-                       '{value,item,title}',
-                       pg_catalog.to_jsonb(u.next_title),
-                       false
-                     ),
-                     '{value,item,description}',
-                     coalesce(pg_catalog.to_jsonb(u.next_description), 'null'::jsonb),
-                     false
-                   ),
-                   '{value,item,declineReason}',
-                   coalesce(pg_catalog.to_jsonb(u.next_decline_reason), 'null'::jsonb),
-                   false
-                 )
-            FROM ROWS FROM (
-                   pg_catalog.unnest(${ids}::text[]),
-                   pg_catalog.unnest(${nextTitles}::text[]),
-                   pg_catalog.unnest(${nextDescriptions}::text[]),
-                   pg_catalog.unnest(${nextDeclines}::text[])
-                 ) AS u(triage_id, next_title, next_description, next_decline_reason)
-           WHERE k.org_id = ${ctx.orgId}::uuid
-             AND k.command IN (
-               'projects.triage.create',
-               'projects.triage.accept',
-               'projects.triage.merge',
-               'projects.triage.snooze',
-               'projects.triage.decline',
-               'projects.triage.reopen'
-             )
-             AND k.response IS NOT NULL
-             AND k.response -> 'value' -> 'item' ->> 'id' = u.triage_id`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_triage(
+            ${ids}::text[],
+            ${nextTitles}::text[],
+            ${nextDescriptions}::text[],
+            ${nextDeclines}::text[]
+          )`.execute(ctx.trx);
       }
 
       // Tasks that quote the person (#1961): the value is replaced in the title and the description, as the owner (an
@@ -2783,31 +2784,12 @@ export const personalDataErase = defineCommand({
         const nextAccounts = roadmapSignals.map((r) => r.next_account_label);
         const nextQuotes = roadmapSignals.map((r) => (r.source_type === 'meetings.meeting' ? null : r.next_quote_excerpt));
         await sql`
-          UPDATE ludy_kernel.idempotency_key k
-             SET response = pg_catalog.jsonb_set(
-                   pg_catalog.jsonb_set(
-                     k.response,
-                     '{value,signal,accountLabel}',
-                     coalesce(pg_catalog.to_jsonb(u.next_account_label), 'null'::jsonb),
-                     false
-                   ),
-                   '{value,signal,quoteExcerpt}',
-                   CASE
-                     WHEN k.response -> 'value' -> 'signal' ->> 'sourceType' = 'meetings.meeting'
-                       THEN 'null'::jsonb
-                     ELSE coalesce(pg_catalog.to_jsonb(u.next_quote_excerpt), 'null'::jsonb)
-                   END,
-                   false
-                 )
-            FROM ROWS FROM (
-                   pg_catalog.unnest(${ids}::text[]),
-                   pg_catalog.unnest(${nextAccounts}::text[]),
-                   pg_catalog.unnest(${nextQuotes}::text[])
-                 ) AS u(signal_id, next_account_label, next_quote_excerpt)
-           WHERE k.org_id = ${ctx.orgId}::uuid
-             AND k.command = 'projects.roadmap.signal.create'
-             AND k.response IS NOT NULL
-             AND k.response -> 'value' -> 'signal' ->> 'id' = u.signal_id`.execute(ctx.trx);
+          SELECT ludy_kernel.idempotency_scrub_personal_data_roadmap_signals(
+            ${ids}::text[],
+            ${nextAccounts}::text[],
+            ${nextQuotes}::text[],
+            true
+          )`.execute(ctx.trx);
       }
 
       const annTitleMatch = freeTextMatch(probe, sql.ref('a.title'));

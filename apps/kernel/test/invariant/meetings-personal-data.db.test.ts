@@ -4,10 +4,10 @@
 // before it is written. The base branch's copy runs against that code.
 // - The finder and the erasure never show or change the text of a meeting the owner cannot read (an attendees-only meeting, a draft): no row, no title, no text
 //   in the answer or in the audit row, and an erasure with no notice leaves it byte for byte as it was.
-// - The one matcher of every finder (crove_kernel.text_redact) replaces a value only as a whole number or address: digits inside a longer number, an amount, a date
+// - The one matcher of every finder (ludy_kernel.text_redact) replaces a value only as a whole number or address: digits inside a longer number, an amount, a date
 //   and a phone number that only contains the value are left alone; a value that equals the probe exactly goes, with its usual separators.
 // - The meeting text columns stay in the registry with handling erase (as a kind other today, free text once the finder searches them).
-// - A personal-data definer of crove_meetings, once it exists, pins search_path, is granted to no PUBLIC, refuses every caller but an owner's user context (or, for the row ids the
+// - A personal-data definer of ludy_meetings, once it exists, pins search_path, is granted to no PUBLIC, refuses every caller but an owner's user context (or, for the row ids the
 //   finder reads, an owner's or an admin's: member, viewer, agent, system refused), and answers numbers and ids, never text; the row ids are of rows the caller can read anyway.
 // While a definer does not exist yet, the walk over the functions that exist passes with nothing to check. Part of the invariant suite; imports package code under test only.
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
@@ -36,19 +36,19 @@ const SUMMARY = `Chốt giá, gửi báo giá tới ${EMAIL}`;
 // The definers the personal-data step adds (plan L5), by exact signature, with who may call each: the owner's counts, notice and erase are an owner's alone (the counts are an
 // oracle for a guessed value, #1972); the row ids the finder reads only an owner or an admin may ask for, and they are ids of rows the caller can read anyway.
 const PERSONAL_DEFINERS: Record<string, 'owner' | 'admin'> = {
-  'crove_meetings.personal_matches(text, text)': 'owner',
+  'ludy_meetings.personal_matches(text, text)': 'owner',
   // The recorders' rough notes (A5, #3163): counted per recorder, and the owner's own notes redacted. Owner only, numbers only.
-  'crove_meetings.personal_note_counts(text, text)': 'owner',
-  'crove_meetings.personal_note_erase(text, text)': 'owner',
-  'crove_meetings.personal_notice_items(text, text)': 'owner',
-  'crove_meetings.personal_erase(text, text)': 'owner',
-  'crove_meetings.personal_row_ids(text, text)': 'admin',
+  'ludy_meetings.personal_note_counts(text, text)': 'owner',
+  'ludy_meetings.personal_note_erase(text, text)': 'owner',
+  'ludy_meetings.personal_notice_items(text, text)': 'owner',
+  'ludy_meetings.personal_erase(text, text)': 'owner',
+  'ludy_meetings.personal_row_ids(text, text)': 'admin',
 };
 // What the kind code of a personal_row_ids answer stands for.
 const ROW_KIND_TABLE: Record<number, string> = { 1: 'transcript_segment', 2: 'meeting_result', 3: 'action_item', 4: 'meeting', 5: 'meeting_note' };
 
 suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
-  const dbName = `crove_test_meetings_personal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_meetings_personal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -85,13 +85,13 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
   const member = (name: string, userId: () => string): Actor => ({
     name,
     url: () => appUrl,
-    enter: (c) => c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId(), orgId)]),
+    enter: (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId(), orgId)]),
   });
-  const system: Actor = { name: 'the system context', url: () => workerUrl, enter: (c) => c.query('SELECT crove_kernel.enter_system_context($1::uuid)', [orgId]) };
+  const system: Actor = { name: 'the system context', url: () => workerUrl, enter: (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]) };
   const agentActor: Actor = {
     name: 'an agent context',
     url: () => workerUrl,
-    enter: (c) => c.query('SELECT crove_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]),
+    enter: (c) => c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgId, agent.agentId, agent.runId]),
   };
   const owner = member('an owner', () => users.owner);
   // Runs fn as a login role in a context, always rolled back.
@@ -111,10 +111,10 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
   const textOf = async (): Promise<string> =>
     JSON.stringify(
       await admin(async (c) => [
-        (await c.query('SELECT title FROM crove_meetings.meeting WHERE id = $1', [meetingId])).rows,
-        (await c.query('SELECT text, speaker_label, stage FROM crove_meetings.transcript_segment WHERE meeting_id = $1 ORDER BY id', [meetingId])).rows,
-        (await c.query('SELECT summary, decisions, stage FROM crove_meetings.meeting_result WHERE meeting_id = $1 ORDER BY id', [meetingId])).rows,
-        (await c.query('SELECT title, who_drafted, when_drafted, stage FROM crove_meetings.action_item WHERE meeting_id = $1 ORDER BY id', [meetingId])).rows,
+        (await c.query('SELECT title FROM ludy_meetings.meeting WHERE id = $1', [meetingId])).rows,
+        (await c.query('SELECT text, speaker_label, stage FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 ORDER BY id', [meetingId])).rows,
+        (await c.query('SELECT summary, decisions, stage FROM ludy_meetings.meeting_result WHERE meeting_id = $1 ORDER BY id', [meetingId])).rows,
+        (await c.query('SELECT title, who_drafted, when_drafted, stage FROM ludy_meetings.action_item WHERE meeting_id = $1 ORDER BY id', [meetingId])).rows,
       ]),
     );
 
@@ -128,15 +128,15 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const login = (username: string, password: string) => {
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(username) : username;
       url.password = password;
       return url.toString();
     };
-    appUrl = login('crove_app', 'test-app-pw');
-    workerUrl = login('crove_worker', 'test-worker-pw');
+    appUrl = login('ludy_app', 'test-app-pw');
+    workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
@@ -157,7 +157,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     sharedMeetingId = randomUUID();
     sharedSegmentId = randomUUID();
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`, [
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`, [
         orgId,
         users.admin,
         users.recorder,
@@ -166,28 +166,28 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       ]);
       // An attendees-only meeting of the recorder: the owner is no reader. Its title, a transcript line and a draft summary and item all hold the value.
       await c.query(
-        `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
          VALUES ($1, $2, $3, 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $4, 'attendees', 'ready', 'told_at_start', $4, now(), '1.0', current_date + 30, current_date + 365)`,
         [orgId, meetingId, `${TITLE} ${EMAIL}`, users.recorder],
       );
-      await c.query(`INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 0, 10, 'Tuấn', $4, 'published')`, [orgId, segmentId, meetingId, LINE]);
-      await c.query(`INSERT INTO crove_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, $4, $5::jsonb, 'manual', 'draft')`, [orgId, resultId, meetingId, SUMMARY, JSON.stringify([`Gửi ${EMAIL}`])]);
-      await c.query(`INSERT INTO crove_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage) VALUES ($1, $2, $3, $4, 'Tuấn', 'thứ sáu', 'draft')`, [orgId, itemId, meetingId, `Gửi báo giá tới ${EMAIL}`]);
+      await c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 0, 10, 'Tuấn', $4, 'published')`, [orgId, segmentId, meetingId, LINE]);
+      await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, $4, $5::jsonb, 'manual', 'draft')`, [orgId, resultId, meetingId, SUMMARY, JSON.stringify([`Gửi ${EMAIL}`])]);
+      await c.query(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage) VALUES ($1, $2, $3, $4, 'Tuấn', 'thứ sáu', 'draft')`, [orgId, itemId, meetingId, `Gửi báo giá tới ${EMAIL}`]);
     });
     // The admin is no reader of the hidden meeting, and not its recorder: row security gives them none of it.
     await admin(async (c) => {
-      expect((await c.query('SELECT 1 FROM crove_meetings.meeting_reader WHERE org_id = $1 AND meeting_id = $2 AND user_id = $3', [orgId, meetingId, users.admin])).rowCount).toBe(0);
-      expect((await c.query('SELECT 1 FROM crove_meetings.meeting WHERE org_id = $1 AND id = $2 AND recorder_user_id = $3', [orgId, meetingId, users.admin])).rowCount).toBe(0);
+      expect((await c.query('SELECT 1 FROM ludy_meetings.meeting_reader WHERE org_id = $1 AND meeting_id = $2 AND user_id = $3', [orgId, meetingId, users.admin])).rowCount).toBe(0);
+      expect((await c.query('SELECT 1 FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 AND recorder_user_id = $3', [orgId, meetingId, users.admin])).rowCount).toBe(0);
     });
     // A meeting shared with the whole org, which an owner and an admin read: its line is what the row ids may name.
     await admin(async (c) => {
       const shared = sharedMeetingId;
       await c.query(
-        `INSERT INTO crove_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
          VALUES ($1, $2, 'Họp chung', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $3, 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
         [orgId, shared, users.recorder],
       );
-      await c.query(`INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 0, 10, 'Hà', $4, 'published')`, [orgId, sharedSegmentId, shared, `Gửi về ${EMAIL}`]);
+      await c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 0, 10, 'Hà', $4, 'published')`, [orgId, sharedSegmentId, shared, `Gửi về ${EMAIL}`]);
     });
     const installed = await api.execute<{ agentId: string; positionId: string }>('kernel.agent.template.install', { templateKey: 'finance.chief_accountant', reportsTo: null }, { actor: asMfa(users.owner), orgId });
     await api.execute('kernel.task.create', { title: 'Việc thử', assigneePositionId: installed.positionId }, { actor: asUser(users.owner), orgId });
@@ -215,7 +215,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     const answer = JSON.stringify(found);
     for (const secret of [TITLE, LINE, SUMMARY, 'Tuấn']) expect(answer, secret).not.toContain(secret);
     const audit = JSON.stringify(
-      await admin(async (c) => (await c.query(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.find'`, [orgId])).rows),
+      await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.find'`, [orgId])).rows),
     );
     for (const secret of [EMAIL, TITLE, LINE, SUMMARY]) expect(audit, secret).not.toContain(secret);
   });
@@ -228,14 +228,14 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     const answer = JSON.stringify(erased);
     for (const secret of [TITLE, LINE, SUMMARY]) expect(answer, secret).not.toContain(secret);
     const audit = JSON.stringify(
-      await admin(async (c) => (await c.query(`SELECT detail FROM crove_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [orgId])).rows),
+      await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [orgId])).rows),
     );
     for (const secret of [EMAIL, TITLE, LINE, SUMMARY]) expect(audit, secret).not.toContain(secret);
   });
 
   it('replaces a value only as a whole number or address: amounts, dates and longer numbers are left alone', async () => {
     const redact = (text: string, kind: 'digits' | 'email', value: string) =>
-      admin(async (c) => (await c.query<{ out: string }>(`SELECT crove_kernel.text_redact($1, $2, $3, '[đã xóa]') AS out`, [text, kind, value])).rows[0]?.out);
+      admin(async (c) => (await c.query<{ out: string }>(`SELECT ludy_kernel.text_redact($1, $2, $3, '[đã xóa]') AS out`, [text, kind, value])).rows[0]?.out);
     // Numbers that merely contain, or sit next to, the value's digits.
     const untouched = [
       'Tổng 1.250.000 đồng, hạn 12/03/2026, mã đơn 000123',
@@ -257,34 +257,34 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
 
   it('keeps every meeting text column in the registry with handling erase', () => {
     const columns = [
-      'crove_meetings.meeting.title',
+      'ludy_meetings.meeting.title',
       'ludy_meetings.meeting.place',
-      'crove_meetings.transcript_segment.text',
-      'crove_meetings.transcript_segment.speaker_label',
-      'crove_meetings.meeting_result.summary',
-      'crove_meetings.meeting_result.decisions',
-      'crove_meetings.action_item.title',
-      'crove_meetings.action_item.who_drafted',
-      'crove_meetings.action_item.when_drafted',
+      'ludy_meetings.transcript_segment.text',
+      'ludy_meetings.transcript_segment.speaker_label',
+      'ludy_meetings.meeting_result.summary',
+      'ludy_meetings.meeting_result.decisions',
+      'ludy_meetings.action_item.title',
+      'ludy_meetings.action_item.who_drafted',
+      'ludy_meetings.action_item.when_drafted',
     ];
     for (const key of columns) {
       const entry =
         (PERSONAL_DATA_COLUMNS as Record<string, { handling: string; kind: string }>)[key] ??
-        (PERSONAL_DATA_COLUMNS as Record<string, { handling: string; kind: string }>)[key.replace(/^crove_meetings\./, 'ludy_meetings.')];
+        (PERSONAL_DATA_COLUMNS as Record<string, { handling: string; kind: string }>)[key.replace(/^ludy_meetings\./, 'ludy_meetings.')];
       expect(entry, key).toBeDefined();
       expect(entry?.handling, key).toBe('erase');
       expect(['other', 'free_text'], key).toContain(entry?.kind);
     }
   });
 
-  it('pins every personal-data definer of crove_meetings that exists: search_path, no PUBLIC or worker grant, an owner\'s user context only, no text', async () => {
+  it('pins every personal-data definer of ludy_meetings that exists: search_path, no PUBLIC or worker grant, an owner\'s user context only, no text', async () => {
     const present = await admin(async (c) =>
       (
         await c.query<{ sig: string; secdef: boolean; config: string[] | null; public_exec: boolean }>(
           `SELECT n.nspname || '.' || p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')' AS sig, p.prosecdef AS secdef, p.proconfig AS config,
                   pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
              FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-            WHERE n.nspname = 'crove_meetings' AND p.proname LIKE 'personal\\_%'`,
+            WHERE n.nspname = 'ludy_meetings' AND p.proname LIKE 'personal\\_%'`,
         )
       ).rows,
     );
@@ -310,19 +310,19 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
         for (const field of answered.value.fields) expect([25, 1043, 3802], `${row.sig} column ${field.name}`).not.toContain(field.dataTypeID);
         expect(JSON.stringify(answered.value.rows), row.sig).not.toContain(TITLE);
       }
-      if (row.sig.startsWith('crove_meetings.personal_row_ids')) {
+      if (row.sig.startsWith('ludy_meetings.personal_row_ids')) {
         // The shared meeting gets a fresh line holding the value for this check: an erasure earlier in this file (the owner reads that meeting, so it may redact the first line)
         // must not leave the check with nothing to find.
         const freshLine = randomUUID();
         await admin((c) =>
-          c.query(`INSERT INTO crove_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 20, 30, 'Hà', $4, 'published')`, [orgId, freshLine, sharedMeetingId, `Gửi lại về ${EMAIL}`]),
+          c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 20, 30, 'Hà', $4, 'published')`, [orgId, freshLine, sharedMeetingId, `Gửi lại về ${EMAIL}`]),
         );
         // Ids of rows the caller can read anyway, and never one of a meeting they cannot: asked for again under row security, every id is there, and none is the hidden meeting's.
         for (const actor of allowed) {
           const checked = await outcome(
             run(actor, async (c) => {
               const ids = (await c.query<{ kind: number; id: string }>(call)).rows;
-              const visible = await Promise.all(ids.map(async (r) => (await c.query(`SELECT 1 FROM crove_meetings.${ROW_KIND_TABLE[r.kind] ?? 'unknown'} WHERE id = $1`, [r.id])).rowCount === 1));
+              const visible = await Promise.all(ids.map(async (r) => (await c.query(`SELECT 1 FROM ludy_meetings.${ROW_KIND_TABLE[r.kind] ?? 'unknown'} WHERE id = $1`, [r.id])).rowCount === 1));
               return { ids, visible };
             }),
           );

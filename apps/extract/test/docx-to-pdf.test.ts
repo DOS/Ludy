@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
-import { EXTRACT_LIMITS } from '@ludy/extract-contract';
+import {
+  EXTRACT_LIMITS,
+  encodeDocxMergeToPdfInput,
+} from '@ludy/extract-contract';
 import { DocxError } from '../src/docx-text.ts';
-import { MAX_DOCX_PARAGRAPH_CHARS, convertDocxToPdf } from '../src/docx-to-pdf.ts';
+import {
+  MAX_DOCX_PARAGRAPH_CHARS,
+  convertDocxToPdf,
+  mergeDocxToPdf,
+  neutralizeMergeDoubleBraces,
+} from '../src/docx-to-pdf.ts';
 import { PdfFontContext } from '../src/fonts.ts';
 import { parse } from '../src/parse.ts';
 import { createExtractApp } from '../src/server.ts';
@@ -552,5 +560,129 @@ describe('docx_to_pdf conversion (#4721)', () => {
     } finally {
       drawSpy.mockRestore();
     }
+  });
+});
+
+describe('docx_to_pdf detectedVariables and docx_merge_to_pdf (#5436)', () => {
+  it('detects {{var_key}} across split <w:r><w:t> runs and excludes signing tags', async () => {
+    const docx = buildDocx({
+      'word/document.xml': [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:body>',
+        '<w:p><w:r><w:t>Bên mua: </w:t></w:r><w:r><w:t>{{cust</w:t></w:r><w:r><w:t>omer_name}}</w:t></w:r></w:p>',
+        '<w:tbl><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr>',
+        '<w:tc><w:p><w:r><w:t>MST: {{tax_</w:t></w:r><w:r><w:t>code}}</w:t></w:r></w:p></w:tc>',
+        '<w:tc><w:p><w:r><w:t>Lặp: {{customer_name}}</w:t></w:r></w:p></w:tc>',
+        '</w:tr></w:tbl>',
+        '<w:p><w:r><w:t>Ký: {{signature, r1}} {{date}} {{text}} {{signature_r2}}</w:t></w:r></w:p>',
+        '</w:body></w:document>',
+      ].join(''),
+    });
+
+    const converted = await convertDocxToPdf(docx);
+    expect(converted.detectedVariables).toEqual(['customer_name', 'tax_code']);
+
+    const tooManyVarsBody = Array.from({ length: 41 }, (_, i) => `<w:p><w:r><w:t>{{var_${i + 1}}}</w:t></w:r></w:p>`).join('');
+    const tooManyDocx = buildDocx({
+      'word/document.xml': `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${tooManyVarsBody}</w:body></w:document>`,
+    });
+    await expect(convertDocxToPdf(tooManyDocx)).rejects.toBeInstanceOf(DocxError);
+  });
+
+  it('merges split runs and neutralizes {{}} tag injection inside substituted values', async () => {
+    expect(neutralizeMergeDoubleBraces('{{signature, r1}} {{{text}}} {{{{nested}}}}')).not.toMatch(/\{\{|\}\}/);
+
+    const drawn: string[] = [];
+    const origDrawText = PdfFontContext.prototype.drawText;
+    const drawSpy = vi.spyOn(PdfFontContext.prototype, 'drawText').mockImplementation(async function (this: PdfFontContext, page, raw, options) {
+      drawn.push(raw);
+      return origDrawText.call(this, page, raw, options);
+    });
+
+    try {
+      const docx = buildDocx({
+        'word/document.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+          '<w:body>',
+          '<w:p><w:r><w:t>Khách hàng: </w:t></w:r><w:r><w:t>{{comp</w:t></w:r><w:r><w:t>any_name}}</w:t></w:r></w:p>',
+          '<w:p><w:r><w:t>Chữ ký hợp lệ: {{signature, r1}}</w:t></w:r></w:p>',
+          '</w:body></w:document>',
+        ].join(''),
+      });
+
+      const mergedPayload = encodeDocxMergeToPdfInput({
+        docxBase64: Buffer.from(docx).toString('base64'),
+        variables: {
+          company_name: 'Công ty {{signature, r2}} {{{text, r2}}} ABC',
+        },
+      });
+      const res = await mergeDocxToPdf(mergedPayload);
+      expect(res.ok).toBe(true);
+      expect(res.kind).toBe('docx_merge_to_pdf');
+      expect(res.detectedVariables).toEqual(['company_name']);
+      expect(res.detectedTags.map((t) => [t.fieldType, t.roleKey])).toEqual([['signature', 'r1']]);
+
+      const joinedDrawn = drawn.join(' ');
+      expect(joinedDrawn).toContain('Công ty');
+      expect(joinedDrawn).not.toContain('{{signature, r2}}');
+      expect(joinedDrawn).not.toContain('{{text, r2}}');
+    } finally {
+      drawSpy.mockRestore();
+    }
+  });
+
+  it('neutralizes interleaved zero-width and control characters around braces during merge', async () => {
+    for (const tricky of [
+      '{\u200b{signature, r1}\u200b}',
+      '{\uFEFF{text, r1}\uFEFF}',
+      '{\u0007{date, r1}\u0007}',
+      '{\u0085{stamp, r1}\u0085}',
+      '{\u202e{checkbox, r1}\u202c}',
+    ]) {
+      expect(neutralizeMergeDoubleBraces(tricky)).not.toMatch(/\{\{|\}\}/);
+    }
+
+    const docx = buildDocx({
+      'word/document.xml': [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:body>',
+        '<w:p><w:r><w:t>{\u200b</w:t></w:r><w:r><w:t>{{company_name}}</w:t></w:r><w:r><w:t>\uFEFF}</w:t></w:r></w:p>',
+        '<w:p><w:r><w:t>Chữ ký thật: {{signature, r1}}</w:t></w:r></w:p>',
+        '</w:body></w:document>',
+      ].join(''),
+    });
+
+    const mergedPayload = encodeDocxMergeToPdfInput({
+      docxBase64: Buffer.from(docx).toString('base64'),
+      variables: {
+        company_name: '{signature, r2\u200b}\u0007 {\u200b{signature, r2}\uFEFF}',
+      },
+    });
+    const res = await mergeDocxToPdf(mergedPayload);
+    expect(res.ok).toBe(true);
+    expect(res.detectedVariables).toEqual(['company_name']);
+    expect(res.detectedTags.map((t) => [t.fieldType, t.roleKey])).toEqual([['signature', 'r1']]);
+  });
+
+  it('fails closed on Track Changes or hidden text during docx_merge_to_pdf', async () => {
+    const trackedDocx = buildDocx({
+      'word/document.xml': [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:body><w:p><w:ins w:id="1"><w:r><w:t>{{company_name}}</w:t></w:r></w:ins></w:p></w:body>',
+        '</w:document>',
+      ].join(''),
+    });
+    const res = await parse(
+      'docx_merge_to_pdf',
+      encodeDocxMergeToPdfInput({
+        docxBase64: Buffer.from(trackedDocx).toString('base64'),
+        variables: { company_name: 'ABC' },
+      }),
+    );
+    expect(res).toMatchObject({ ok: false, code: 'invalid' });
   });
 });

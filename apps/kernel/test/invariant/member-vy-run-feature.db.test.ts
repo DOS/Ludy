@@ -22,7 +22,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 suite('one live Vy run per member per feature, held by the database (#3029)', () => {
-  const dbName = `crove_test_vy_run_feature_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_test_vy_run_feature_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -61,7 +61,7 @@ suite('one live Vy run per member per feature, held by the database (#3029)', ()
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query('SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
       return await fn(c);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
@@ -72,7 +72,7 @@ suite('one live Vy run per member per feature, held by the database (#3029)', ()
   const insertRun = (c: pg.Client, agent: string, feature: string | null, opts: { id?: string; status?: string; expires?: string } = {}) =>
     attempt(
       c,
-      `INSERT INTO crove_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at, finished_at)
+      `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at, finished_at)
        VALUES ($1, $2, $3, 'notes', $4, $5, true, now() - interval '1 minute', now() + $6::interval, CASE WHEN $5 = 'running' THEN NULL ELSE now() END)`,
       [orgId, opts.id ?? randomUUID(), agent, feature, opts.status ?? 'running', opts.expires ?? '30 minutes'],
     );
@@ -87,9 +87,9 @@ suite('one live Vy run per member per feature, held by the database (#3029)', ()
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
-    url.username = dbIds ? dbIds.roleName('crove_app') : 'crove_app';
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
     const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
@@ -101,14 +101,14 @@ suite('one live Vy run per member per feature, held by the database (#3029)', ()
     }
     orgId = (await createOrg(runtime, { type: 'user', userId: users.owner, aal: 'aal1' }, 'Vy theo tính năng')).orgId;
     await admin(async (c) => {
-      await c.query(`INSERT INTO crove_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.alice, users.bob]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.alice, users.bob]);
       // Each member's Vy is made in the member's own context; the org-chart agent by the superuser, as the matrix seeds it.
-      agents.chart = (await c.query<{ id: string }>(`INSERT INTO crove_kernel.agent (org_id, template_key, display_name, created_by) VALUES ($1, 'finance.chief_accountant', 'Kế toán', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id as string;
+      agents.chart = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, created_by) VALUES ($1, 'finance.chief_accountant', 'Kế toán', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id as string;
     });
     for (const who of ['alice', 'bob'] as const) {
       agents[who] = await asMember(users[who], async (c) => {
         const id = randomUUID();
-        await c.query(`INSERT INTO crove_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`, [orgId, id, users[who]]);
+        await c.query(`INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`, [orgId, id, users[who]]);
         await c.query('COMMIT');
         return id;
       });
@@ -126,7 +126,7 @@ suite('one live Vy run per member per feature, held by the database (#3029)', ()
 
   it('replaces the one-running-run index by two partial unique indexes: one per org-chart agent, one per (agent, feature)', async () => {
     const rows = await admin(async (c) =>
-      (await c.query<{ indexname: string; indexdef: string }>(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'crove_kernel' AND tablename = 'ai_run' AND indexname LIKE 'ai_run_one_running%' ORDER BY indexname`)).rows,
+      (await c.query<{ indexname: string; indexdef: string }>(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'ludy_kernel' AND tablename = 'ai_run' AND indexname LIKE 'ai_run_one_running%' ORDER BY indexname`)).rows,
     );
     expect(rows.map((r) => r.indexname)).toEqual(['ai_run_one_running_agent_uq', 'ai_run_one_running_feature_uq']);
     const byName = Object.fromEntries(rows.map((r) => [r.indexname, r.indexdef.replace(/\s+/g, ' ')]));
@@ -143,7 +143,7 @@ suite('one live Vy run per member per feature, held by the database (#3029)', ()
       expect(again, 'the same feature twice').toMatchObject({ ok: false, code: '23505', constraint: 'ai_run_one_running_feature_uq' });
       // A finished run of the feature does not count.
       expect(await insertRun(c, agents.alice, 'meetings.transcribe', { status: 'succeeded' })).toMatchObject({ ok: true });
-      const { rows } = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM crove_kernel.ai_run WHERE org_id = $1 AND agent_id = $2 AND status = 'running'`, [orgId, agents.alice]);
+      const { rows } = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND agent_id = $2 AND status = 'running'`, [orgId, agents.alice]);
       expect(rows[0]?.n).toBe('3');
     });
     // The rule is per member's Vy: another member's Vy runs the same feature at the same moment.
@@ -158,10 +158,10 @@ suite('one live Vy run per member per feature, held by the database (#3029)', ()
       const id = randomUUID();
       expect(await insertRun(c, agents.alice, 'notes.summary', { id })).toMatchObject({ ok: true });
       for (const next of ['meetings.summary', null]) {
-        expect(await attempt(c, `UPDATE crove_kernel.ai_run SET feature = $3 WHERE org_id = $1 AND id = $2`, [orgId, id, next]), `feature -> ${next}`).toMatchObject({ ok: false, code: '42501', message: 'MEMBER_VY_RUN_BINDING' });
+        expect(await attempt(c, `UPDATE ludy_kernel.ai_run SET feature = $3 WHERE org_id = $1 AND id = $2`, [orgId, id, next]), `feature -> ${next}`).toMatchObject({ ok: false, code: '42501', message: 'MEMBER_VY_RUN_BINDING' });
       }
       // The agent of a run never changes either (unchanged rule).
-      expect(await attempt(c, `UPDATE crove_kernel.ai_run SET agent_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, id, agents.bob])).toMatchObject({ ok: false, code: '42501', message: 'MEMBER_VY_RUN_BINDING' });
+      expect(await attempt(c, `UPDATE ludy_kernel.ai_run SET agent_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, id, agents.bob])).toMatchObject({ ok: false, code: '42501', message: 'MEMBER_VY_RUN_BINDING' });
     });
   });
 
@@ -193,7 +193,7 @@ suite('one live Vy run per member per feature, held by the database (#3029)', ()
       const insertResult = (feature: string) =>
         attempt(
           c,
-          `INSERT INTO crove_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, expires_at) VALUES ($1, $2, $3, $4, 'meeting', $5, now() + interval '20 days')`,
+          `INSERT INTO ludy_kernel.member_vy_result (org_id, member_user_id, run_id, feature, subject_type, subject_id, expires_at) VALUES ($1, $2, $3, $4, 'meeting', $5, now() + interval '20 days')`,
           [orgId, users.alice, run, feature, randomUUID()],
         );
       const wrong = await insertResult('meetings.summary');

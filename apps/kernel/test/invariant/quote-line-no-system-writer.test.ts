@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Invariant suite: no system-context code writes a quote line (#4234 item 2, from the independent review of #4233).
-// crove_kernel.mcp_origin_keep_line_taint() (20270128520000) skips the whole system actor when it records the taint key of a deleted tainted quote line, so a replacement line inserted in the same transaction
+// ludy_kernel.mcp_origin_keep_line_taint() (20270128520000) skips the whole system actor when it records the taint key of a deleted tainted quote line, so a replacement line inserted in the same transaction
 // with the same text stays tainted. That is safe only while the system context deletes lines and never inserts a replacement: the org purge deletes every line of an org and writes none. The insert policy of
-// `crove_crm.quote_line` still lets the system in, so the guarantee rests on the code: this file pins it. It fails when
-//   - any source outside modules/crm/src/quotes.ts writes `crove_crm.quote_line` (an insert, update or delete in the query builder or in raw SQL), or any migration inserts into or updates it;
+// `ludy_crm.quote_line` still lets the system in, so the guarantee rests on the code: this file pins it. It fails when
+//   - any source outside modules/crm/src/quotes.ts writes `ludy_crm.quote_line` (an insert, update or delete in the query builder or in raw SQL), or any migration inserts into or updates it;
 //   - a command of quotes.ts that writes lines declares `access: 'system'` (or an access list naming it), or its handler does not call `userOf(ctx.actor)` before its first write.
 // What keeps the system out is `userOf(ctx.actor)`, not the access list: the runtime lets the system actor through a role list (runtime.ts), and `userOf` refuses every actor that is not a person (403) before the
 // handler writes anything. The access checks below only keep the declaration honest; the `userOf` check is the guard.

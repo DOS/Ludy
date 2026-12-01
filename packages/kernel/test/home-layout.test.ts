@@ -1,6 +1,116 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery, type Transaction } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computeHomeBlockEligibility, createEntitlementsReader, mergeHomeLayout, mergeSavedBlocks } from '../src/home-layout.ts';
+import type { Database } from '@ludy/db';
+import type { CommandContext } from '@ludy/kernel-runtime';
+import {
+  computeHomeBlockEligibility,
+  createEntitlementsReader,
+  homeLayoutGetQuery,
+  homeLayoutSaveCommand,
+  mergeHomeLayout,
+  mergeSavedBlocks,
+} from '../src/home-layout.ts';
+
+function createCapturingTrx(events: string[]) {
+  const baseDriver = new DummyDriver();
+  const db = new Kysely<Database>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createIntrospector: (k) => new PostgresIntrospector(k),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+      createDriver: () => ({
+        ...baseDriver,
+        init: async () => undefined,
+        acquireConnection: async () => ({
+          executeQuery: async <R>(compiledQuery: CompiledQuery) => {
+            const sql = compiledQuery.sql.toLowerCase();
+            if (sql.includes('delete from "ludy_kernel"."member_home_layout"')) {
+              events.push('delete_layout');
+            } else if (sql.includes('insert into "ludy_kernel"."member_home_layout"')) {
+              events.push('upsert_layout');
+            } else if (sql.includes('from "ludy_kernel"."member_home_layout"')) {
+              events.push('select_layout');
+            }
+            return { rows: [] as R[] };
+          },
+          streamQuery: async function* <R>(): AsyncIterableIterator<{ rows: R[] }> {
+            yield { rows: [] };
+          },
+        }),
+        beginTransaction: async () => undefined,
+        commitTransaction: async () => undefined,
+        rollbackTransaction: async () => undefined,
+        releaseConnection: async () => undefined,
+        destroy: async () => undefined,
+      }),
+    },
+  });
+  return db as unknown as Transaction<Database>;
+}
+
+function createFakeCtx(events: string[]): {
+  ctx: CommandContext;
+  audits: unknown[];
+  emitted: Array<{ type: string; payload: unknown }>;
+} {
+  const audits: unknown[] = [];
+  const emitted: Array<{ type: string; payload: unknown }> = [];
+  const ctx: CommandContext = {
+    trx: createCapturingTrx(events),
+    orgId: '00000000-0000-4000-8000-000000000001',
+    actor: { type: 'user', userId: '00000000-0000-4000-8000-000000000002', aal: 'aal1' },
+    role: 'owner',
+    commandId: '00000000-0000-4000-8000-000000000003',
+    proposalId: null,
+    now: new Date('2026-11-29T00:00:00.000Z'),
+    build: 'test',
+    agent: null,
+    memberVy: null,
+    installed: () => true,
+    appEnabled: async () => true,
+    command: () => null,
+    reviserOf: () => null,
+    open: async () => {
+      throw new Error('unexpected open');
+    },
+    openMany: async () => {
+      throw new Error('unexpected openMany');
+    },
+    audit: (detail) => {
+      audits.push(detail);
+    },
+    emit: async (type, payload) => {
+      emitted.push({ type, payload });
+      return '00000000-0000-4000-8000-000000000004';
+    },
+    activity: async () => undefined,
+    permissionEntity: () => undefined,
+    seal: async () => {
+      throw new Error('unexpected seal');
+    },
+    subjectHash: (async () => {
+      throw new Error('unexpected subjectHash');
+    }) as CommandContext['subjectHash'],
+    keyedHash: () => {
+      throw new Error('unexpected keyedHash');
+    },
+    keyedHashKeyId: () => {
+      throw new Error('unexpected keyedHashKeyId');
+    },
+    run: async () => {
+      throw new Error('unexpected nested run');
+    },
+    tryRun: async () => {
+      throw new Error('unexpected nested tryRun');
+    },
+    query: async () => {
+      throw new Error('unexpected nested query');
+    },
+    numbering: {} as CommandContext['numbering'],
+  };
+  return { ctx, audits, emitted };
+}
 
 const allModulesOn = () => true;
 
@@ -147,5 +257,61 @@ describe('home-layout eligibility and merging', () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it('loads entitlements before DELETE on reset: true and skips redundant member_home_layout SELECT', async () => {
+    const events: string[] = [];
+    const port = vi.fn(async () => {
+      events.push('entitlements');
+      return ['notes', 'hr'];
+    });
+    const entitlementsReader = createEntitlementsReader(port);
+    const save = homeLayoutSaveCommand({
+      apps: {
+        deployment: ['kernel', 'finance', 'notes', 'hr'],
+        entitlements: port,
+        entitlementsReader,
+      },
+    });
+    const { ctx, audits, emitted } = createFakeCtx(events);
+
+    const view = await save.handler(ctx, { reset: true });
+    expect(events).toEqual(['entitlements', 'delete_layout']);
+    expect(audits).toEqual([{ reset: true, blockCount: 0 }]);
+    expect(emitted).toEqual([
+      {
+        type: 'kernel.member.home_layout_updated',
+        payload: { userId: '00000000-0000-4000-8000-000000000002', reset: true, blockCount: 0 },
+      },
+    ]);
+    expect(view.customized).toBe(false);
+    expect(view.blocks.map((b) => b.id)).toEqual(['teamwork_my_work', 'hr_pending']);
+    expect(view.defaults).toEqual(view.blocks);
+  });
+
+  it('shares one entitlementsReader cache between homeLayoutGetQuery and homeLayoutSaveCommand', async () => {
+    const port = vi
+      .fn<(_: string) => Promise<readonly string[]>>()
+      .mockResolvedValueOnce(['notes'])
+      .mockResolvedValueOnce(['finance', 'notes', 'hr']);
+    const sharedReader = createEntitlementsReader(port);
+    const apps = {
+      deployment: ['kernel', 'finance', 'notes', 'hr'],
+      entitlements: port,
+      entitlementsReader: sharedReader,
+    };
+    const get = homeLayoutGetQuery({ apps });
+    const save = homeLayoutSaveCommand({ apps });
+
+    const { ctx } = createFakeCtx([]);
+    const before = await get.handler(ctx, {});
+    expect(before.blocks.map((b) => b.id)).toEqual(['teamwork_my_work']);
+
+    const afterSave = await save.handler(ctx, { blocks: [{ id: 'teamwork_my_work', visible: false }] });
+    expect(afterSave.blocks.map((b) => [b.id, b.visible])).toEqual([['teamwork_my_work', false]]);
+
+    const afterReset = await save.handler(ctx, { reset: true });
+    expect(afterReset.blocks.map((b) => b.id)).toEqual(['teamwork_my_work']);
+    expect(port).toHaveBeenCalledTimes(1);
   });
 });

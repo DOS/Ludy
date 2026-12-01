@@ -698,4 +698,433 @@ suite('customer payment reminders (#2488)', () => {
     );
     expect(mixed.status).toBe('queued');
   });
+
+  it('ignores non-customer parties with customer_collection rows across list, draft, send, and weekly item (#2496)', async () => {
+    const o = await org();
+    const supplier = await customer(o, 'Công ty Nhà Cung Cấp', 'ncc@nhacungcap.test');
+    const plain = await customer(o, 'Công ty Đối Tác Chưa Giao Dịch', 'plain@doitac.test');
+    const dueCustomer = await customer(o, 'Công ty Khách Quá Hạn', 'kh@quahan.test');
+
+    // Supplier owes nothing on 131: only a purchase invoice (Dr 6422, Cr 331).
+    await admin(async (c) => {
+      const doc = randomUUID();
+      const entry = randomUUID();
+      const invoiceDate = dated(15);
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', 'P001', $4, 'VND', 800000, 0, 800000, 'purchase', $5)`,
+        [o.orgId, doc, supplier, invoiceDate, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3, 'HĐ mua P001', 'finance.purchase_document', $4, $5)`,
+        [o.orgId, entry, invoiceDate, doc, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 800000, 0, NULL, $4), ($1, $2, 2, '331', 0, 800000, $3, $4)`,
+        [o.orgId, entry, supplier, o.entity],
+      );
+      await c.query('COMMIT');
+    });
+    await sale(o, dueCustomer, 'S1', dated(10), '500000');
+
+    // Both non-customer parties hold customer_collection settings; only dueCustomer has open 131 receivables.
+    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: true });
+    await execute(o, 'finance.customer_collection.set', { partyId: supplier, termsDays: 10, pausedUntil: null });
+    await execute(o, 'finance.customer_collection.set', { partyId: plain, termsDays: 10, pausedUntil: null });
+
+    const reminders = await list(o);
+    expect(reminders.customers.map((c) => c.partyId)).toEqual([dueCustomer]);
+    expect(reminders.paused).toEqual([]);
+
+    const dummySend = (partyId: string) => ({
+      partyId,
+      level: 1 as const,
+      total: '500000',
+      invoiceKey: '0'.repeat(64),
+      subject: 'Nhắc thanh toán',
+      greeting: 'Kính gửi Quý đối tác,',
+      lead: 'Nhắc thanh toán hóa đơn quá hạn.',
+      closing: 'Trân trọng cảm ơn.',
+      payToId: null,
+    });
+    for (const nonCustomer of [supplier, plain]) {
+      await expect(draft(o, nonCustomer)).rejects.toMatchObject({ code: 'NOTHING_OVERDUE' });
+      await expect(execute(o, 'finance.payment_reminder.send', dummySend(nonCustomer))).rejects.toMatchObject({ code: 'NOTHING_OVERDUE' });
+    }
+    const weekly = (await query<Array<{ count?: number; title: { key: string } }>>(o, 'finance.today', {})).filter((i) => i.title.key === 'financeRemindersDue');
+    expect(weekly.map((i) => i.count)).toEqual([1]);
+  });
+
+  it('applies custom terms from a merged duplicate party across list, draft, send, and weekly item, and lets a legal-entity-scoped member read, draft, and send (#2496)', async () => {
+    const o = await org();
+    const kept = await customer(o, 'Công ty Giữ Lại Điều Khoản', 'gl@dieukhoan.test');
+    const dup = await customer(o, 'Công ty Bị Gộp Điều Khoản', 'bg@dieukhoan.test');
+    const scoped = await identity('scoped');
+    const branch = await admin(async (c) => {
+      const id = (await c.query<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Đọc Nhắc Nợ', 'branch', $2) RETURNING id", [o.orgId, o.owner])).rows[0]?.id as string;
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, scoped]);
+      await c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [o.orgId, scoped, id, o.owner]);
+      return id;
+    });
+
+    // Custom 10-day terms sit on `dup` before merging into `kept`; an invoice 15 days old is overdue under those terms (not org's 30).
+    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: true });
+    await execute(o, 'finance.customer_collection.set', { partyId: dup, termsDays: 10, pausedUntil: null });
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dup, kept]));
+    await sale(o, dup, 'D1', addDays(TODAY, -15), '600000', undefined, branch);
+
+    const listed = await query<PaymentReminderList>(o, 'finance.payment_reminders.list', { legalEntityId: branch }, scoped);
+    expect(listed.customers.map((c) => [c.partyId, c.daysOverdue, c.level, c.total])).toEqual([[kept, 5, 1, '600000']]);
+
+    const draftViaDup = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', { partyId: dup, legalEntityId: branch }, scoped);
+    const draftViaKept = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', { partyId: kept, legalEntityId: branch }, scoped);
+    expect(draftViaDup).toMatchObject({ partyId: kept, termsDays: 10, ownTermsDays: 10, total: '600000', level: 1 });
+    expect(draftViaKept).toMatchObject({ partyId: kept, termsDays: 10, ownTermsDays: 10, total: '600000', level: 1 });
+
+    const weeklyBefore = (await query<Array<{ count?: number; title: { key: string } }>>(o, 'finance.today', {}, scoped)).filter((i) => i.title.key === 'financeRemindersDue');
+    expect(weeklyBefore.map((i) => i.count)).toEqual([1]);
+
+    const sent = await execute<PaymentReminderSent>(
+      o,
+      'finance.payment_reminder.send',
+      { ...sendInput(draftViaDup), partyId: dup, legalEntityId: branch },
+      scoped,
+    );
+    expect(sent).toMatchObject({ status: 'queued', level: 1 });
+    expect(await mails(o, kept)).toHaveLength(1);
+    const sendAudits = await admin(async (c) =>
+      (await c.query<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.payment_reminder.send' AND outcome = 'ok' ORDER BY occurred_at", [o.orgId])).rows.map((r) => r.detail),
+    );
+    expect(sendAudits).toMatchObject([{ party_id: kept, legal_entity_id: branch, status: 'queued' }]);
+    const weeklyAfter = (await query<Array<{ count?: number; title: { key: string } }>>(o, 'finance.today', {}, scoped)).filter((i) => i.title.key === 'financeRemindersDue');
+    expect(weeklyAfter).toEqual([]);
+  });
+
+  it('groups customer collection settings across multiple duplicate groups and resolves duplicate parties safely on send (#5429)', async () => {
+    const o = await org();
+    const keptA = await customer(o, 'Công ty Nhóm Một Giữ', 'group1@multi.test');
+    const dupA = await customer(o, 'Công ty Nhóm Một Trùng', 'dup1@multi.test');
+    const keptB = await customer(o, 'Công ty Nhóm Hai Giữ', 'group2@multi.test');
+    const dupB = await customer(o, 'Công ty Nhóm Hai Trùng', 'dup2@multi.test');
+    const soloC = await customer(o, 'Công ty Nhóm Ba Đơn', 'solo3@multi.test');
+
+    await execute(o, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: false });
+    await execute(o, 'finance.customer_collection.set', { partyId: dupA, termsDays: 10, pausedUntil: null });
+    await execute(o, 'finance.customer_collection.set', { partyId: keptB, termsDays: 15, pausedUntil: null });
+    const pauseB = addDays(TODAY, 10);
+    await execute(o, 'finance.customer_collection.set', { partyId: dupB, termsDays: 60, pausedUntil: pauseB });
+
+    await admin(async (c) => {
+      await c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dupA, keptA]);
+      await c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dupB, keptB]);
+    });
+
+    await sale(o, dupA, 'M-A1', addDays(TODAY, -16), '500000');
+    await sale(o, dupB, 'M-B1', addDays(TODAY, -25), '700000');
+    await sale(o, soloC, 'M-C1', addDays(TODAY, -34), '900000');
+
+    const res = await list(o);
+    expect(res.customers.map((c) => [c.partyId, c.daysOverdue, c.total])).toEqual([
+      [keptA, 6, '500000'],
+      [soloC, 4, '900000'],
+    ]);
+    expect(res.paused).toEqual([
+      expect.objectContaining({ partyId: keptB, pausedUntil: pauseB, ownTermsDays: 15, total: '700000' }),
+    ]);
+
+    const dA = await draft(o, dupA);
+    expect(dA).toMatchObject({ partyId: keptA, termsDays: 10, ownTermsDays: 10, total: '500000' });
+    const dC = await draft(o, soloC);
+    expect(dC).toMatchObject({ partyId: soloC, termsDays: 30, ownTermsDays: null, total: '900000' });
+
+    const sentA = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', { ...sendInput(dA), partyId: dupA });
+    expect(sentA).toMatchObject({ status: 'queued', level: 1 });
+    expect(await mails(o, keptA)).toHaveLength(1);
+    expect(await mails(o, dupA)).toHaveLength(0);
+
+    const sentC = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(dC));
+    expect(sentC).toMatchObject({ status: 'queued', level: 1 });
+    expect(await mails(o, soloC)).toHaveLength(1);
+  });
+
+  type LockOutcome = { status: 'fulfilled'; value: unknown } | { status: 'rejected'; reason: unknown };
+
+  const waitForBlockedPartyLock = async (
+    observer: pg.Client,
+    blockerPid: number,
+    mode: 'for share' | 'for update',
+    label: string,
+    getOutcome: () => LockOutcome | null,
+  ): Promise<void> => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const early = getOutcome();
+      if (early?.status === 'rejected') throw early.reason;
+      if (early?.status === 'fulfilled') throw new Error(`${label} resolved without waiting for Transaction A row lock`);
+      const { rows } = await observer.query<{ pid: number }>(
+        `SELECT a.pid
+           FROM pg_catalog.pg_stat_activity a
+          WHERE a.datname = pg_catalog.current_database()
+            AND a.state = 'active'
+            AND a.wait_event_type = 'Lock'
+            AND a.query ILIKE $2
+            AND $1::int = ANY(pg_catalog.pg_blocking_pids(a.pid))
+          LIMIT 1`,
+        [blockerPid, `%party%${mode}%`],
+      );
+      if (rows.length > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    throw new Error(`Timed out waiting for Transaction A (pid ${blockerPid}) to block ${label}`);
+  };
+
+  it('waits on a concurrent party merge or unmark and sends under the post-commit canonical party (#5600)', async () => {
+    const o = await org();
+    type SendOutcome = { status: 'fulfilled'; value: PaymentReminderSent } | { status: 'rejected'; reason: unknown };
+
+    const waitForBlockedSend = (observer: pg.Client, blockerPid: number, getOutcome: () => SendOutcome | null): Promise<void> =>
+      waitForBlockedPartyLock(observer, blockerPid, 'for share', 'finance.payment_reminder.send', getOutcome);
+
+    const runContention = async (
+      mode: 'mark_duplicate' | 'unmark_duplicate',
+      kept: string,
+      dupParty: string,
+      expectedParty: string,
+      expectedEmail: string,
+      unusedParty: string,
+      draftForSend: PaymentReminderDraft,
+    ): Promise<void> => {
+      const txA = new pg.Client({ connectionString: adminUrl });
+      const observer = new pg.Client({ connectionString: adminUrl });
+      let outcome: SendOutcome | null = null;
+      let sendPromise: Promise<PaymentReminderSent> | null = null;
+      try {
+        await txA.connect();
+        await observer.connect();
+        await txA.query('BEGIN');
+        const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+        if (txAPid === undefined) throw new Error('missing pg_backend_pid for Transaction A');
+        await txA.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [
+          o.orgId,
+          dupParty,
+          mode === 'mark_duplicate' ? kept : null,
+        ]);
+
+        sendPromise = execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', { ...sendInput(draftForSend), partyId: dupParty }).then(
+          (value) => {
+            outcome = { status: 'fulfilled', value };
+            return value;
+          },
+          (reason) => {
+            outcome = { status: 'rejected', reason };
+            throw reason;
+          },
+        );
+        sendPromise.catch(() => undefined);
+
+        await waitForBlockedSend(observer, txAPid, () => outcome);
+        expect(outcome).toBeNull();
+        expect(await mails(o, expectedParty)).toHaveLength(0);
+        expect(await mails(o, unusedParty)).toHaveLength(0);
+
+        await txA.query('COMMIT');
+        const sent = await sendPromise;
+        expect(sent).toMatchObject({ status: 'queued', level: 1 });
+
+        const sentMails = await mails(o, expectedParty);
+        expect(sentMails).toHaveLength(1);
+        expect(sentMails[0]).toMatchObject({ id: sent.messageId, to_address: expectedEmail, status: 'queued' });
+        expect(await mails(o, unusedParty)).toHaveLength(0);
+
+        const audits = await admin(async (c) =>
+          (
+            await c.query<{ detail: Record<string, unknown> }>(
+              "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.payment_reminder.send' AND outcome = 'ok' AND detail->>'party_id' = $2",
+              [o.orgId, expectedParty],
+            )
+          ).rows.map((r) => r.detail),
+        );
+        expect(audits).toMatchObject([{ party_id: expectedParty, status: 'queued' }]);
+        const unusedAudits = await admin(async (c) =>
+          (
+            await c.query<{ id: string }>(
+              "SELECT id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.payment_reminder.send' AND outcome = 'ok' AND detail->>'party_id' = $2",
+              [o.orgId, unusedParty],
+            )
+          ).rows,
+        );
+        expect(unusedAudits).toHaveLength(0);
+      } finally {
+        await txA.query('ROLLBACK').catch(() => undefined);
+        await txA.end().catch(() => undefined);
+        await observer.end().catch(() => undefined);
+        if (sendPromise) await sendPromise.catch(() => undefined);
+      }
+    };
+
+    // 1. Concurrent mark_duplicate: dupA starts standalone, Transaction A sets duplicate_of = keptA and pauses before COMMIT.
+    const keptA = await customer(o, 'Công ty Giữ Lại Đồng Thời', 'kept-mark@race.test');
+    const dupA = await customer(o, 'Công ty Bị Gộp Đồng Thời', 'dup-mark@race.test');
+    await sale(o, dupA, 'RACE-MARK-1', dated(8), '1100000');
+    const draftA = await draft(o, dupA);
+    expect(draftA.partyId).toBe(dupA);
+    await runContention('mark_duplicate', keptA, dupA, keptA, 'kept-mark@race.test', dupA, draftA);
+
+    // 2. Concurrent unmark_duplicate: dupB starts merged into keptB, Transaction A clears duplicate_of = NULL and pauses before COMMIT.
+    const keptB = await customer(o, 'Công ty Giữ Lại Tách', 'kept-unmark@race.test');
+    const dupB = await customer(o, 'Công ty Tách Ra Đồng Thời', 'dup-unmark@race.test');
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dupB, keptB]));
+    await sale(o, dupB, 'RACE-UNMARK-1', dated(8), '1200000');
+    const draftB = await draft(o, dupB);
+    expect(draftB.partyId).toBe(keptB);
+    await runContention('unmark_duplicate', keptB, dupB, dupB, 'dup-unmark@race.test', keptB, draftB);
+  });
+
+  it('blocks send targeting kept party during concurrent unmark_duplicate and fails closed post-commit (#5622)', async () => {
+    const o = await org();
+
+    const runKeptTargetContention = async (withOwnKeptInvoice: boolean, expectedCode: 'NOTHING_OVERDUE' | 'STALE_REMINDER'): Promise<void> => {
+      const kept = await customer(o, `Công ty Giữ Lại ${expectedCode}`, `kept-${expectedCode.toLowerCase()}@race.test`);
+      const dup = await customer(o, `Công ty Bị Tách ${expectedCode}`, `dup-${expectedCode.toLowerCase()}@race.test`);
+      await execute(o, 'kernel.party.mark_duplicate', { partyId: dup, keepId: kept });
+      if (withOwnKeptInvoice) await sale(o, kept, `OWN-${expectedCode}`, dated(8), '500000');
+      await sale(o, dup, `DUP-${expectedCode}`, dated(8), '700000');
+      const d = await draft(o, dup);
+      expect(d.partyId).toBe(kept);
+
+      const txA = new pg.Client({ connectionString: adminUrl });
+      const observer = new pg.Client({ connectionString: adminUrl });
+      let outcome: LockOutcome | null = null;
+      let sendPromise: Promise<PaymentReminderSent> | null = null;
+      try {
+        await txA.connect();
+        await observer.connect();
+        await txA.query('BEGIN');
+        const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+        if (txAPid === undefined) throw new Error('missing pg_backend_pid for Transaction A');
+        // Mirror unmarkDuplicate: lock [dup, kept] in ascending id order FOR UPDATE, then clear duplicate_of.
+        await txA.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE', [o.orgId, [dup, kept]]);
+        await txA.query('UPDATE ludy_kernel.party SET duplicate_of = NULL WHERE org_id = $1 AND id = $2', [o.orgId, dup]);
+
+        sendPromise = execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d)).then(
+          (value) => {
+            outcome = { status: 'fulfilled', value };
+            return value;
+          },
+          (reason) => {
+            outcome = { status: 'rejected', reason };
+            throw reason;
+          },
+        );
+        sendPromise.catch(() => undefined);
+
+        await waitForBlockedPartyLock(observer, txAPid, 'for share', 'finance.payment_reminder.send', () => outcome);
+        expect(outcome).toBeNull();
+        expect(await mails(o, kept)).toHaveLength(0);
+        expect(await mails(o, dup)).toHaveLength(0);
+
+        await txA.query('COMMIT');
+        await expect(sendPromise).rejects.toMatchObject({ code: expectedCode, status: 409 });
+        expect(await mails(o, kept)).toHaveLength(0);
+        expect(await mails(o, dup)).toHaveLength(0);
+        const audits = await admin(async (c) =>
+          (
+            await c.query<{ id: string }>(
+              "SELECT id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.payment_reminder.send' AND outcome = 'ok' AND (detail->>'party_id' = $2 OR detail->>'party_id' = $3)",
+              [o.orgId, kept, dup],
+            )
+          ).rows,
+        );
+        expect(audits).toHaveLength(0);
+      } finally {
+        await txA.query('ROLLBACK').catch(() => undefined);
+        await txA.end().catch(() => undefined);
+        await observer.end().catch(() => undefined);
+        if (sendPromise) await sendPromise.catch(() => undefined);
+      }
+    };
+
+    await runKeptTargetContention(false, 'NOTHING_OVERDUE');
+    await runKeptTargetContention(true, 'STALE_REMINDER');
+  });
+
+  it('blocks real kernel.party.unmark_duplicate while Transaction A holds FOR SHARE on kept party (#5622)', async () => {
+    const o = await org();
+    const kept = await customer(o, 'Công ty Giữ Khóa Chia Sẻ', 'kept-lock@race.test');
+    const dup = await customer(o, 'Công ty Tách Chờ Khóa', 'dup-lock@race.test');
+    await execute(o, 'kernel.party.mark_duplicate', { partyId: dup, keepId: kept });
+
+    const txA = new pg.Client({ connectionString: adminUrl });
+    const observer = new pg.Client({ connectionString: adminUrl });
+    let outcome: LockOutcome | null = null;
+    let unmarkPromise: Promise<{ partyId: string }> | null = null;
+    try {
+      await txA.connect();
+      await observer.connect();
+      await txA.query('BEGIN');
+      const txAPid = (await txA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+      if (txAPid === undefined) throw new Error('missing pg_backend_pid for Transaction A');
+      await txA.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR SHARE', [o.orgId, kept]);
+
+      unmarkPromise = execute<{ partyId: string }>(o, 'kernel.party.unmark_duplicate', { partyId: dup }).then(
+        (value) => {
+          outcome = { status: 'fulfilled', value };
+          return value;
+        },
+        (reason) => {
+          outcome = { status: 'rejected', reason };
+          throw reason;
+        },
+      );
+      unmarkPromise.catch(() => undefined);
+
+      await waitForBlockedPartyLock(observer, txAPid, 'for update', 'kernel.party.unmark_duplicate', () => outcome);
+      expect(outcome).toBeNull();
+      const beforeCommit = await observer.query<{ duplicate_of: string | null }>('SELECT duplicate_of FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, dup]);
+      expect(beforeCommit.rows[0]?.duplicate_of).toBe(kept);
+
+      await txA.query('COMMIT');
+      await expect(unmarkPromise).resolves.toEqual({ partyId: dup });
+      const afterCommit = await observer.query<{ duplicate_of: string | null }>('SELECT duplicate_of FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, dup]);
+      expect(afterCommit.rows[0]?.duplicate_of).toBeNull();
+    } finally {
+      await txA.query('ROLLBACK').catch(() => undefined);
+      await txA.end().catch(() => undefined);
+      await observer.end().catch(() => undefined);
+      if (unmarkPromise) await unmarkPromise.catch(() => undefined);
+    }
+  });
+
+  it('normalizes uppercase UUID inputs in mark_duplicate, unmark_duplicate, and payment_reminder.send (#5622)', async () => {
+    const o = await org();
+    const kept = await customer(o, 'Công ty UUID Hoa Giữ', 'kept-upper@uuid.test');
+    const dup = await customer(o, 'Công ty UUID Hoa Tách', 'dup-upper@uuid.test');
+    await admin((c) => c.query(`INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number) VALUES ($1, $2, '112', '8877665544')`, [o.orgId, o.entity]));
+
+    await expect(execute(o, 'kernel.party.mark_duplicate', { partyId: kept.toUpperCase(), keepId: kept })).rejects.toMatchObject({ code: 'SAME_PARTY', status: 422 });
+    await expect(execute(o, 'kernel.party.mark_duplicate', { partyId: dup.toUpperCase(), keepId: kept.toUpperCase() })).resolves.toEqual({ partyId: dup, keepId: kept });
+
+    await sale(o, dup, 'UPPER-1', dated(8), '1500000');
+    const d = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', { partyId: dup.toUpperCase(), legalEntityId: o.entity.toUpperCase() });
+    expect(d.partyId).toBe(kept);
+    const payToId = d.payTo[0]?.id;
+    expect(payToId).toBeDefined();
+
+    const sent = await execute<PaymentReminderSent>(
+      o,
+      'finance.payment_reminder.send',
+      sendInput(d, { partyId: dup.toUpperCase(), legalEntityId: o.entity.toUpperCase(), payToId: payToId?.toUpperCase() ?? null }),
+    );
+    expect(sent).toMatchObject({ status: 'queued', level: 1 });
+    expect(await mails(o, kept)).toHaveLength(1);
+    expect(await mails(o, dup)).toHaveLength(0);
+
+    await expect(execute(o, 'kernel.party.unmark_duplicate', { partyId: dup.toUpperCase() })).resolves.toEqual({ partyId: dup });
+    const row = await admin(async (c) => (await c.query<{ duplicate_of: string | null }>('SELECT duplicate_of FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, dup])).rows[0]);
+    expect(row?.duplicate_of).toBeNull();
+    await expect(execute(o, 'kernel.party.unmark_duplicate', { partyId: dup.toUpperCase() })).resolves.toEqual({ partyId: dup });
+  });
 });

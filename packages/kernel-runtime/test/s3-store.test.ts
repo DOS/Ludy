@@ -5,6 +5,7 @@ import {
   GetObjectCommand,
   GetObjectLockConfigurationCommand,
   GetObjectRetentionCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   PutObjectRetentionCommand,
@@ -14,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BlobConflictError,
   BlobIntegrityError,
+  BlobWrongOrgError,
   BlobNotFoundError,
   BlobStoreAccessError,
   BlobStoreVersioningError,
@@ -39,7 +41,9 @@ type Command =
   | PutObjectCommand
   | GetObjectCommand
   | DeleteObjectCommand
+  | HeadObjectCommand
   | ListObjectsV2Command
+  | PutObjectTaggingCommand
   | PutObjectRetentionCommand
   | GetObjectRetentionCommand
   | GetObjectLockConfigurationCommand;
@@ -820,6 +824,15 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     expect(store.fetchUrls).toBeDefined();
   });
 
+  it('is switched off by the explicit opt-out, whatever the endpoint looks like (#2208)', () => {
+    expect(S3BlobStore.connect(r2).fetchUrls).toBeDefined();
+    expect(S3BlobStore.connect({ ...r2, platformFetchUrls: false }).fetchUrls).toBeUndefined();
+    expect(S3BlobStore.connect({ ...r2, platformFetchUrls: true }).fetchUrls).toBeDefined();
+    // An https endpoint that is an internal host passes the reachability test, so only the opt-out keeps a signed address from a platform; browser transfers are separate.
+    expect(S3BlobStore.connect({ bucket: 'b', region: 'ap-southeast-1', presign: true, platformFetchUrls: false }).fetchUrls).toBeUndefined();
+    expect(S3BlobStore.connect({ bucket: 'b', region: 'ap-southeast-1', presign: true, platformFetchUrls: false }).direct).toBeDefined();
+  });
+
   it('exists only where a platform can reach it: https, not plain http, not GCS', () => {
     const minio = { ...r2, endpoint: 'http://minio:9000' };
     expect(S3BlobStore.connect(minio).fetchUrls).toBeUndefined();
@@ -834,7 +847,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
 
   it('signs a pinned version without reading the object, for 60 seconds, as an attachment', async () => {
     const store = S3BlobStore.connect({ ...r2, versioning: 'required' });
-    const url = await store.fetchUrls?.presign({ key, generation: 's3:3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY', sha256 }, file);
+    const url = await store.fetchUrls?.presign({ key, generation: 's3:3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY', sha256 }, file, { orgId });
     const parsed = new URL(url ?? '');
     expect(parsed.hostname).toBe('acc0unt.r2.cloudflarestorage.com');
     expect(parsed.pathname).toBe(`/ludy-files/${key}`);
@@ -855,7 +868,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     });
     for (const generation of [`content:${sha256}`, 's3:r2-version', null]) {
       sent.length = 0;
-      const url = new URL((await store.fetchUrls?.presign({ key, generation, sha256 }, file)) ?? '');
+      const url = new URL((await store.fetchUrls?.presign({ key, generation, sha256 }, file, { orgId })) ?? '');
       expect(url.searchParams.get('versionId')).toBeNull();
       expect(url.searchParams.get('X-Amz-Expires')).toBe(String(DOWNLOAD_TTL_SECONDS));
       expect(sent.map((c) => [c.constructor.name, (c.input as { VersionId?: string }).VersionId])).toEqual([['GetObjectCommand', undefined]]);
@@ -864,34 +877,34 @@ describe('platform fetch URLs (#2192), signed offline', () => {
 
   it('pins the version it just read on a versioned bucket, for a row that recorded none', async () => {
     const { store } = fakeStore(() => ({ Body: body(bytes), VersionId: '3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY' }), { versioning: 'required', fetchSigner: signer() });
-    const url = new URL((await store.fetchUrls?.presign({ key, generation: null, sha256 }, file)) ?? '');
+    const url = new URL((await store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })) ?? '');
     expect(url.searchParams.get('versionId')).toBe('3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY');
     // The null version of an object written before versioning is signed as the current object.
     const unversioned = fakeStore(() => ({ Body: body(bytes), VersionId: 'null' }), { versioning: 'required', fetchSigner: signer() });
-    expect(new URL((await unversioned.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)) ?? '').searchParams.get('versionId')).toBeNull();
+    expect(new URL((await unversioned.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })) ?? '').searchParams.get('versionId')).toBeNull();
   });
 
   it('signs nothing for bytes that are not the recorded ones, a missing object or one past the cap', async () => {
     const swapped = fakeStore(() => ({ Body: body(new TextEncoder().encode('<HDon>swapped</HDon>')) }), { versioning: 'off', fetchSigner: signer() });
-    await expect(swapped.store.fetchUrls?.presign({ key, generation: `content:${sha256}`, sha256 }, file)).rejects.toBeInstanceOf(BlobIntegrityError);
+    await expect(swapped.store.fetchUrls?.presign({ key, generation: `content:${sha256}`, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobIntegrityError);
     const missing = fakeStore(() => {
       throw s3Error('NoSuchKey', 404);
     }, { versioning: 'off', fetchSigner: signer() });
-    await expect(missing.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobNotFoundError);
+    await expect(missing.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobNotFoundError);
     const forbidden = fakeStore(() => {
       throw s3Error('AccessDenied', 403);
     }, { versioning: 'off', fetchSigner: signer() });
-    await expect(forbidden.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobStoreAccessError);
+    await expect(forbidden.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobStoreAccessError);
     const huge = fakeStore(() => ({ Body: body(bytes), ContentLength: 600 * 1024 * 1024 }), { versioning: 'off', fetchSigner: signer() });
-    await expect(huge.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobTooLargeError);
+    await expect(huge.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobTooLargeError);
   });
 
   it('signs for the endpoint a platform reaches, which is the public one when it differs', async () => {
     const store = S3BlobStore.connect({ ...r2, versioning: 'required', endpoint: 'http://minio:9000', publicEndpoint: 'https://files.example.test' });
-    const url = new URL((await store.fetchUrls?.presign({ key, generation: 's3:3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY', sha256 }, file)) ?? '');
+    const url = new URL((await store.fetchUrls?.presign({ key, generation: 's3:3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY', sha256 }, file, { orgId })) ?? '');
     expect(url.origin).toBe('https://files.example.test');
     const same = S3BlobStore.connect({ ...r2, versioning: 'required' });
-    expect(new URL((await same.fetchUrls?.presign({ key, generation: 's3:v1', sha256 }, file)) ?? '').origin).toBe('https://acc0unt.r2.cloudflarestorage.com');
+    expect(new URL((await same.fetchUrls?.presign({ key, generation: 's3:v1', sha256 }, file, { orgId })) ?? '').origin).toBe('https://acc0unt.r2.cloudflarestorage.com');
   });
 
   it('gives the read a deadline as an abort signal, and fails on a store error without signing', async () => {
@@ -903,14 +916,14 @@ describe('platform fetch URLs (#2192), signed offline', () => {
       },
     } as unknown as S3Sender;
     const store = new S3BlobStore(client, 'ludy-files', { versioning: 'off', fetchSigner: signer() });
-    await store.fetchUrls?.presign({ key, generation: null, sha256 }, file);
+    await store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId });
     expect(seen).toBeInstanceOf(AbortSignal);
     expect(seen?.aborted).toBe(false);
     // A 5xx is neither a missing file nor an integrity failure: it surfaces as it is, and nothing is signed.
     const outage = fakeStore(() => {
       throw s3Error('ServiceUnavailable', 503);
     }, { versioning: 'off', fetchSigner: signer() });
-    await expect(outage.store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toMatchObject({ name: 'ServiceUnavailable' });
+    await expect(outage.store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toMatchObject({ name: 'ServiceUnavailable' });
   });
 
   it('ends the read when the caller’s own signal fires, and cancels the stream', async () => {
@@ -922,7 +935,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     const { store, sent } = fakeStore(() => ({ Body: slow }), { versioning: 'off', fetchSigner: signer() });
     const call = new AbortController();
     call.abort(new DOMException('the call is over', 'TimeoutError'));
-    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file, call.signal)).rejects.toMatchObject({ name: 'TimeoutError' });
+    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId, signal: call.signal })).rejects.toMatchObject({ name: 'TimeoutError' });
     expect(cancelled).toBe(1);
     expect(sent).toHaveLength(1);
   });
@@ -935,7 +948,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
       transformToByteArray: async () => chunk,
     };
     const { store } = fakeStore(() => ({ Body: endless }), { versioning: 'off', fetchSigner: signer() });
-    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobTooLargeError);
+    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobTooLargeError);
     expect(cancelled).toBe(1);
   }, 60_000);
 
@@ -946,15 +959,192 @@ describe('platform fetch URLs (#2192), signed offline', () => {
       transformToByteArray: async () => big,
     };
     const { store } = fakeStore(() => ({ Body: endless }), { versioning: 'off', fetchSigner: signer() });
-    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file)).rejects.toBeInstanceOf(BlobTooLargeError);
+    await expect(store.fetchUrls?.presign({ key, generation: null, sha256 }, file, { orgId })).rejects.toBeInstanceOf(BlobTooLargeError);
   }, 60_000);
+
+  it('signs only for the org the caller names, before any request (#2208)', async () => {
+    const { store, sent } = fakeStore(() => ({ Body: body(bytes) }), { versioning: 'off', fetchSigner: signer() });
+    const ref = { key, generation: `content:${sha256}`, sha256 };
+    await expect(store.fetchUrls?.presign(ref, file, { orgId: randomUUID() })).rejects.toBeInstanceOf(BlobWrongOrgError);
+    expect(sent).toHaveLength(0);
+    // Prefix lookalikes of the right org id do not pass either.
+    await expect(store.fetchUrls?.presign(ref, file, { orgId: `${orgId}0` })).rejects.toThrow(/not this org/);
+    expect(new URL((await store.fetchUrls?.presign(ref, file, { orgId })) ?? '').searchParams.has('X-Amz-Signature')).toBe(true);
+  });
 
   it('signs org files only, before any request', async () => {
     const { store, sent } = fakeStore(() => ({ Body: body(bytes) }), { versioning: 'off', fetchSigner: signer() });
     // Keys that are valid storage keys of other prefixes, so it is the org/ rule that refuses them, and malformed ones.
     for (const other of [newStagingKey(), `export/${orgId}/${sha256}`, `inbound/${sha256}`, `archive/${orgId}/2026/${sha256}`, '../org/x', 'org/x']) {
-      await expect(store.fetchUrls?.presign({ key: other, generation: `content:${sha256}`, sha256 }, file)).rejects.toThrow();
+      await expect(store.fetchUrls?.presign({ key: other, generation: `content:${sha256}`, sha256 }, file, { orgId })).rejects.toThrow();
     }
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('org/ orphan dedupe refresh and conditional delete (#5009)', () => {
+  const now = new Date('2026-12-01T10:00:00Z');
+  const stale = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+  const recent = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+
+  it('rewrites stale (>= 3h) org/ objects on 412 dedupe and returns the fresh VersionId, while keeping recent ones unchanged', async () => {
+    let puts = 0;
+    const versioned = fakeStore(
+      (c) => {
+        if (c instanceof PutObjectCommand) {
+          puts += 1;
+          if (puts === 1) {
+            expect(c.input.IfNoneMatch).toBe('*');
+            throw s3Error('PreconditionFailed', 412);
+          }
+          expect(c.input.IfNoneMatch).toBeUndefined();
+          return { ChecksumSHA256: checksum, VersionId: 'v-refreshed' };
+        }
+        return { Body: body(bytes), VersionId: 'v-stale', LastModified: stale };
+      },
+      { now: () => now },
+    );
+    await expect(versioned.store.put(key, bytes, 'application/xml')).resolves.toBe('s3:v-refreshed');
+    expect(versioned.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand', 'PutObjectCommand']);
+
+    // Checksum mismatch on the 412 dedupe refresh put must never delete the existing object.
+    let mismatchPuts = 0;
+    const badRefresh = fakeStore(
+      (c) => {
+        if (c instanceof PutObjectCommand) {
+          mismatchPuts += 1;
+          if (mismatchPuts === 1) throw s3Error('PreconditionFailed', 412);
+          return { ChecksumSHA256: createHash('sha256').update('other').digest('base64'), VersionId: 'v-bad' };
+        }
+        return { Body: body(bytes), VersionId: 'v-stale', LastModified: stale };
+      },
+      { now: () => now },
+    );
+    await expect(badRefresh.store.put(key, bytes, 'application/xml')).rejects.toThrow(/sha256 check/);
+    expect(badRefresh.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand', 'PutObjectCommand']);
+
+    // Recent (< 3h) org/ object dedupes without rewriting.
+    const fresh = fakeStore(
+      (c) => {
+        if (c instanceof PutObjectCommand) throw s3Error('PreconditionFailed', 412);
+        return { Body: body(bytes), VersionId: 'v-recent', LastModified: recent };
+      },
+      { now: () => now },
+    );
+    await expect(fresh.store.put(key, bytes, 'application/xml')).resolves.toBe('s3:v-recent');
+    expect(fresh.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand']);
+  });
+
+  it('refreshes stale org/ objects in place when bucket versioning is off', async () => {
+    let puts = 0;
+    const unversioned = fakeStore(
+      (c) => {
+        if (c instanceof PutObjectCommand) {
+          puts += 1;
+          if (puts === 1) throw s3Error('PreconditionFailed', 412);
+          return { ChecksumSHA256: checksum };
+        }
+        return { Body: body(bytes), LastModified: stale };
+      },
+      { versioning: 'off', now: () => now },
+    );
+    await expect(unversioned.store.put(key, bytes, 'application/xml')).resolves.toBe(`content:${sha256}`);
+    expect(unversioned.sent.map((c) => c.constructor.name)).toEqual(['PutObjectCommand', 'GetObjectCommand', 'PutObjectCommand']);
+  });
+
+  it('deletes only when HeadObject LastModified is strictly before cutoff and VersionId did not advance before tagging', async () => {
+    const cutoff = new Date(now.getTime() - 6 * 60 * 60 * 1000);
+    const skippedFresh = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: recent };
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(skippedFresh.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(skippedFresh.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand']);
+
+    // Fail closed when HeadObject omits LastModified.
+    const skippedNoMtime = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { VersionId: 'v-no-mtime' };
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(skippedNoMtime.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(skippedNoMtime.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand']);
+
+    const skippedMissing = fakeStore(() => {
+      throw s3Error('NotFound', 404);
+    });
+    await expect(skippedMissing.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+
+    // Fail closed when HeadObject omits VersionId on a versioned store.
+    const aged = new Date(cutoff.getTime() - 60_000);
+    const skippedNoVersion = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: aged };
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(skippedNoVersion.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(skippedNoVersion.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand']);
+
+    // Fail closed without DeleteObjectCommand if PutObjectTagging returns 404, 405 delete-marker, or omits VersionId.
+    for (const tagAnswer of [
+      () => {
+        throw s3Error('NoSuchKey', 404);
+      },
+      () => {
+        throw Object.assign(s3Error('MethodNotAllowed', 405), { $response: { headers: { 'x-amz-delete-marker': 'true' } } });
+      },
+      () => ({}),
+    ]) {
+      const skippedBadTag = fakeStore((c) => {
+        if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
+        if (c instanceof PutObjectTaggingCommand) return tagAnswer();
+        throw new Error(`unexpected ${c.constructor.name}`);
+      });
+      await expect(skippedBadTag.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+      expect(skippedBadTag.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand', 'PutObjectTaggingCommand']);
+    }
+
+    // Concurrent upload created a newer VersionId between HeadObject and PutObjectTagging -> clear expiry tag on v-new and skip DeleteObjectCommand.
+    let tagCalls = 0;
+    const versionRaced = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
+      if (c instanceof PutObjectTaggingCommand) {
+        tagCalls += 1;
+        if (tagCalls === 1) return { VersionId: 'v-new' };
+        expect(c.input.Tagging?.TagSet).toEqual([]);
+        return {};
+      }
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(versionRaced.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(versionRaced.sent.map((c) => c.constructor.name)).toEqual([
+      'HeadObjectCommand',
+      'PutObjectTaggingCommand',
+      'PutObjectTaggingCommand',
+    ]);
+
+    // Even if clearing the tag on v-new throws, deleteIfUnmodifiedBefore fails closed without DeleteObjectCommand.
+    let failClearCalls = 0;
+    const clearFailed = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
+      if (c instanceof PutObjectTaggingCommand) {
+        failClearCalls += 1;
+        if (failClearCalls === 1) return { VersionId: 'v-new' };
+        throw s3Error('AccessDenied', 403);
+      }
+      throw new Error(`unexpected ${c.constructor.name}`);
+    });
+    await expect(clearFailed.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(false);
+    expect(clearFailed.sent.map((c) => c.constructor.name)).toEqual([
+      'HeadObjectCommand',
+      'PutObjectTaggingCommand',
+      'PutObjectTaggingCommand',
+    ]);
+
+    const deletedExpired = fakeStore((c) => {
+      if (c instanceof HeadObjectCommand) return { LastModified: aged, VersionId: 'v-old' };
+      if (c instanceof PutObjectTaggingCommand) return { VersionId: 'v-old' };
+      return {};
+    });
+    await expect(deletedExpired.store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' })).resolves.toBe(true);
+    expect(deletedExpired.sent.map((c) => c.constructor.name)).toEqual(['HeadObjectCommand', 'PutObjectTaggingCommand', 'DeleteObjectCommand']);
   });
 });

@@ -861,4 +861,102 @@ describe('generateRecruitingBrief (#3447 Items 6 & 7)', () => {
     expect(resB2.status === 'ready' && resB2.draft.ai.reason).toBe('ok');
     expect(cvExtract).toHaveBeenCalledTimes(2);
   });
+
+  it('still audits a user who joined the shared inflight run when the bounded cache evicts the entry mid-flight (#4840, #4842)', async () => {
+    const userA = '00000000-0000-7000-8000-000000000093';
+    const userB = '00000000-0000-7000-8000-000000000094';
+    const floodUser = '00000000-0000-7000-8000-000000000095';
+    const makeContext = (jobId: string, text: string) => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ jobId, ok: true, kind: 'pdf_text', text }));
+      const sha = sha256Hex(bytes);
+      const key = hrCvBlobKey(ORG_ID, sha);
+      return {
+        bytes,
+        key,
+        context: {
+          jobId,
+          legalEntityId: '00000000-0000-7000-8000-000000000010',
+          openingId: null,
+          openingTitle: null,
+          requiredSkills: ['Excel'],
+          storageKey: key,
+          resultKey: key,
+          resultSha256: sha,
+          failedCode: null,
+          useAi: true,
+        },
+      };
+    };
+    const jobs = new Map<string, ReturnType<typeof makeContext>>();
+    const blobs = new Map<string, Uint8Array>();
+    const register = (jobId: string, text: string) => {
+      const job = makeContext(jobId, text);
+      jobs.set(jobId, job);
+      blobs.set(job.key, job.bytes);
+      return job;
+    };
+    const main = register('00000000-0000-7000-8000-000000000106', 'Nguyễn Văn An\n0912345678\nExcel');
+    const store = { get: vi.fn(async (key: string) => blobs.get(key) as Uint8Array) } as unknown as BlobStore;
+
+    const auditRows: Array<{ userId: string | undefined; input: unknown }> = [];
+    let flooded = false;
+    const pollAs = (userId: string, jobId: string, cvAi: Parameters<typeof handleHrCvExtractPoll>[0]['cvAi']) =>
+      handleHrCvExtractPoll({
+        runtime: fakeRuntime,
+        store,
+        user: { userId, sessionId: `s-${userId}`, mfaAt: 1, extension: false } as unknown as Parameters<typeof handleHrCvExtractPoll>[0]['user'],
+        orgId: ORG_ID,
+        jobId,
+        cvAi,
+        runInAiScope: <T>(fn: () => Promise<T>) => fn(),
+      });
+    const floodAi = { aiEnabled: false, reader: null, budget: new DraftBudget({ perUserPerMinute: 10_000, perOrgPerMinute: 10_000 }) };
+    const fakeRuntime: Runtime = {
+      query: vi.fn(async (_name: string, input: { jobId?: string }) => jobs.get(input.jobId ?? '')?.context ?? {}),
+      execute: vi.fn(async (_cmd: string, input: unknown, opts: { actor?: { userId?: string } }) => {
+        auditRows.push({ userId: opts?.actor?.userId, input });
+        if (opts?.actor?.userId === userA && !flooded) {
+          // While user B waits on the shared inflight run, 501 other CVs push the main entry out of the 500-slot cache.
+          flooded = true;
+          for (let i = 0; i < 501; i += 1) {
+            const jobId = `00000000-0000-7000-8000-${String(100_000 + i).padStart(12, '0')}`;
+            register(jobId, `Nguyễn Văn An\nCV số ${i}`);
+            await pollAs(floodUser, jobId, floodAi);
+          }
+        }
+        return { ok: true };
+      }),
+    } as unknown as Runtime;
+
+    const cvExtract = vi.fn(async () => ({
+      displayName: 'Nguyễn Văn An',
+      email: null,
+      phone: '0912345678',
+      yearsExperience: null,
+      matchedSkills: ['Excel'],
+      notes: 'Kỹ năng khớp: Excel',
+      aiSummary: null,
+      textPreview: 'Nguyễn Văn An',
+      extractedChars: 30,
+      sourceKind: 'pdf_text' as const,
+      ai: { ok: true, reason: 'ok' as const },
+      tainted: true as const,
+      draftKind: 'proposal' as const,
+      autoSaved: false as const,
+      autonomousDecision: 'none' as const,
+    }));
+    const cvAi = { aiEnabled: true, reader: { cvExtract }, budget: new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 10 }) };
+
+    const reqA = pollAs(userA, main.context.jobId, cvAi);
+    const reqB = pollAs(userB, main.context.jobId, cvAi);
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+
+    expect(flooded).toBe(true);
+    expect(resA.status === 'ready' && resA.draft.ai.reason).toBe('ok');
+    expect(resB.status === 'ready' && resB.draft.ai.reason).toBe('ok');
+    expect(cvExtract).toHaveBeenCalledTimes(1);
+    const mainAudits = auditRows.filter((row) => row.userId === userA || row.userId === userB);
+    expect(mainAudits.map((row) => row.userId)).toEqual([userA, userB]);
+    expect(mainAudits[1]?.input).toMatchObject({ kind: 'pdf_text', aiReason: 'ok' });
+  });
 });

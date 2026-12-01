@@ -26,9 +26,9 @@ const suite = ADMIN ? describe : describe.skip;
 
 suite('tax code invariants (#430)', () => {
   const stamp = `${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-  const dbName = `crove_test_tax_code_inv_${stamp}`;
+  const dbName = `ludy_test_tax_code_inv_${stamp}`;
   // A non-superuser staff role that can act as the table owner, as the migration runner does.
-  const staffRole = `crove_test_tax_staff_${stamp}`;
+  const staffRole = `ludy_test_tax_staff_${stamp}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appUrl = '';
@@ -76,7 +76,7 @@ suite('tax code invariants (#430)', () => {
   }
 
   const taxCode = (orgId: string) =>
-    admin(async (c) => (await c.query<{ tax_code: string | null }>('SELECT tax_code FROM crove_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]?.tax_code);
+    admin(async (c) => (await c.query<{ tax_code: string | null }>('SELECT tax_code FROM ludy_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]?.tax_code);
 
   // Statements in one transaction as a login role, after entering a context (`enter`), committed.
   async function commitAs(url: string, enter: { sql: string; params: unknown[] } | null, statements: Array<{ sql: string; params: unknown[] }>) {
@@ -92,11 +92,11 @@ suite('tax code invariants (#430)', () => {
       }
     });
   }
-  const userContext = (userId: string, orgId: string) => ({ sql: 'SELECT crove_kernel.enter_user_context($1::uuid, $2::text)', params: [orgId, contextToken(userId, orgId)] });
-  const setCode = (orgId: string, code: string | null) => ({ sql: 'UPDATE crove_kernel.tenant SET tax_code = $2 WHERE org_id = $1', params: [orgId, code] });
+  const userContext = (userId: string, orgId: string) => ({ sql: 'SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', params: [orgId, contextToken(userId, orgId)] });
+  const setCode = (orgId: string, code: string | null) => ({ sql: 'UPDATE ludy_kernel.tenant SET tax_code = $2 WHERE org_id = $1', params: [orgId, code] });
   // An audit row of the command, as execute() would write it, naming `actorId` and the new value.
   const forgedAudit = (orgId: string, actorId: string, code: string) => ({
-    sql: `INSERT INTO crove_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+    sql: `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
           VALUES ($1, 'user', $2, 'kernel.org.set_tax_code', gen_random_uuid(), 'ok', repeat('0', 64), $3::jsonb)`,
     params: [orgId, actorId, JSON.stringify({ previous: null, taxCode: code })],
   });
@@ -108,8 +108,8 @@ suite('tax code invariants (#430)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { crove_app: 'test-app-pw', crove_worker: 'test-worker-pw' }, dbIds);
-    const owner = await admin(async (c) => (await c.query<{ owner: string }>(`SELECT pg_get_userbyid(relowner) AS owner FROM pg_class WHERE oid = 'crove_kernel.tenant'::regclass`)).rows[0]?.owner);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    const owner = await admin(async (c) => (await c.query<{ owner: string }>(`SELECT pg_get_userbyid(relowner) AS owner FROM pg_class WHERE oid = 'ludy_kernel.tenant'::regclass`)).rows[0]?.owner);
     await admin(async (c) => {
       await c.query(`CREATE ROLE ${staffRole} LOGIN NOSUPERUSER PASSWORD 'test-staff-pw'`);
       await c.query(`GRANT ${owner} TO ${staffRole}`);
@@ -120,8 +120,8 @@ suite('tax code invariants (#430)', () => {
       url.password = password;
       return url.toString();
     };
-    appUrl = loginUrl('crove_app', 'test-app-pw');
-    workerUrl = loginUrl('crove_worker', 'test-worker-pw');
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     staffUrl = loginUrl(staffRole, 'test-staff-pw');
     pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
@@ -176,7 +176,7 @@ suite('tax code invariants (#430)', () => {
     ).rejects.toThrow(/TAX_CODE_FORBIDDEN/);
     // The worker's system context of the org.
     await expect(
-      commitAs(workerUrl, { sql: 'SELECT crove_kernel.enter_system_context($1)', params: [org.orgId] }, [
+      commitAs(workerUrl, { sql: 'SELECT ludy_kernel.enter_system_context($1)', params: [org.orgId] }, [
         forgedAudit(org.orgId, owner.id, FIRST),
         setCode(org.orgId, FIRST),
       ]),
@@ -191,7 +191,7 @@ suite('tax code invariants (#430)', () => {
     await expect(
       commitAs(appUrl, userContext(owner.id, org.orgId), [
         {
-          sql: `INSERT INTO crove_kernel.tenant (org_id, slug, name, created_by, tax_code) VALUES ($1, $2, 'Chèn', $3, $4)`,
+          sql: `INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by, tax_code) VALUES ($1, $2, 'Chèn', $3, $4)`,
           params: [org.orgId, `chen-${stamp}`, owner.id, FIRST],
         },
       ]),
@@ -210,15 +210,15 @@ suite('tax code invariants (#430)', () => {
     const { rows } = await admin((c) =>
       c.query<{ fn: string; definer: boolean; config: string[] | null; callers: string[] }>(
         `SELECT p.oid::regprocedure::text AS fn, p.prosecdef AS definer, p.proconfig AS config,
-                ARRAY(SELECT r FROM unnest(ARRAY['crove_app', 'crove_worker', 'crove_tenant', 'crove_definer_tenant']) r
+                ARRAY(SELECT r FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']) r
                       WHERE has_function_privilege(r, p.oid, 'EXECUTE')) AS callers
-         FROM pg_proc p WHERE p.oid IN ('crove_kernel.tenant_tax_code_guard()'::regprocedure, 'crove_kernel.tenant_tax_code_requires_audit()'::regprocedure)
+         FROM pg_proc p WHERE p.oid IN ('ludy_kernel.tenant_tax_code_guard()'::regprocedure, 'ludy_kernel.tenant_tax_code_requires_audit()'::regprocedure)
          ORDER BY 1`,
       ),
     );
     expect(rows).toEqual([
-      { fn: 'crove_kernel.tenant_tax_code_guard()', definer: true, config: ['search_path=pg_catalog, pg_temp'], callers: [] },
-      { fn: 'crove_kernel.tenant_tax_code_requires_audit()', definer: true, config: ['search_path=pg_catalog, pg_temp'], callers: [] },
+      { fn: 'ludy_kernel.tenant_tax_code_guard()', definer: true, config: ['search_path=pg_catalog, pg_temp'], callers: [] },
+      { fn: 'ludy_kernel.tenant_tax_code_requires_audit()', definer: true, config: ['search_path=pg_catalog, pg_temp'], callers: [] },
     ]);
   });
 });

@@ -34,7 +34,7 @@ describe('reviser registry (#216)', () => {
     const revisers = [...all.values()].filter((c) => c.access === 'proposal_revision');
     expect(revisers.length).toBeGreaterThan(0);
     for (const r of revisers) expect(all.get(r.revises ?? '')?.access).toBe('proposal');
-    // With finance left out (CROVE_MODULES=kernel) the kernel alone validates: an editor, no reviser.
+    // With finance left out (LUDY_MODULES=kernel) the kernel alone validates: an editor, no reviser.
     expect(() => runtime().register({ commands: kernelCommands }).validate({ absentModules: ['finance'] })).not.toThrow();
     expect(() => runtime().register({ commands: kernelCommands }).validate()).not.toThrow();
   });
@@ -79,7 +79,7 @@ describe('reviser registry (#216)', () => {
     expect(invalid([list, reviser('test.thing.revise', list.name), reviser('test.other.revise', 'test.missing')])).toThrow(
       /does not run through a proposal[\s\S]*not a registered command[\s\S]*no proposal editor/,
     );
-    // A reviser of a command in a module the deployment leaves out (CROVE_MODULES) never runs and does not fail the
+    // A reviser of a command in a module the deployment leaves out (LUDY_MODULES) never runs and does not fail the
     // boot; the same name fails when that module is not declared absent, and a typo in the module part still fails.
     const crossModule = [editor(), reviser('test.thing.revise', 'other.thing.record')];
     expect(() => runtime().register({ commands: crossModule }).validate({ absentModules: ['other'] })).not.toThrow();

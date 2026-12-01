@@ -73,6 +73,7 @@ export function SecondaryButton(props: {
   onPress: () => void;
   busy?: boolean;
   disabled?: boolean;
+  expanded?: boolean;
   accessibilityLabel?: string;
   accessibilityHint?: string;
 }) {
@@ -83,7 +84,11 @@ export function SecondaryButton(props: {
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityHint={props.accessibilityHint}
-      accessibilityState={{ disabled: inactive, busy: props.busy === true }}
+      accessibilityState={{
+        disabled: inactive,
+        busy: props.busy === true,
+        ...(props.expanded !== undefined ? { expanded: props.expanded } : {}),
+      }}
       disabled={inactive}
       onPress={props.onPress}
       style={[

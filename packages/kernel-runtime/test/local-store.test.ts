@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BlobConflictError, BlobNotFoundError, BlobTooLargeError, LocalDiskStore, fileKey, inboundKey, newInboundBlobId, readVerified, sha256Hex } from '../src/index.ts';
+import { BlobConflictError, BlobNotFoundError, BlobTooLargeError, LocalDiskStore, conversationKey, fileKey, inboundKey, newConversationBlobId, newInboundBlobId, readVerified, sha256Hex } from '../src/index.ts';
 
 const encode = (s: string) => new TextEncoder().encode(s);
 
@@ -194,6 +194,45 @@ describe('LocalDiskStore', () => {
     }
   });
 
+  it('preserves valid fsynced content-addressed files on syncDir failure without disabling hardLinks, and rolls back random keys (#2843 N6)', async () => {
+    const subOrg = randomUUID();
+    let links = 0;
+    let failSync = true;
+    let syncCode = 'ENOSYS';
+    const flaky = new LocalDiskStore(root, {
+      link: async (existing, target) => {
+        links++;
+        const { link } = await import('node:fs/promises');
+        await link(existing, target);
+      },
+      syncDir: async () => {
+        if (failSync) throw Object.assign(new Error(syncCode), { code: syncCode });
+      },
+    });
+    const bytes = encode(`<HDon>${randomUUID()}</HDon>`);
+    const kOrg = fileKey(subOrg, sha256Hex(bytes));
+    await expect(flaky.put(kOrg, bytes)).rejects.toMatchObject({ code: 'ENOSYS' });
+    // Content-addressed key remains intact and valid on syncDir failure.
+    expect(await store.get(kOrg)).toEqual(bytes);
+    // syncDir ENOSYS must NOT disable hardLinks: a subsequent put still invokes link().
+    failSync = false;
+    const bytes2 = encode(`<HDon>${randomUUID()}</HDon>`);
+    const kOrg2 = fileKey(subOrg, sha256Hex(bytes2));
+    const linksBefore = links;
+    await flaky.put(kOrg2, bytes2);
+    expect(links).toBeGreaterThan(linksBefore);
+
+    // Non-content-addressed random keys (inbound/, conversation/) are rolled back on syncDir failure.
+    failSync = true;
+    syncCode = 'EIO';
+    const kInbound = inboundKey(newInboundBlobId());
+    await expect(flaky.put(kInbound, encode('raw'))).rejects.toMatchObject({ code: 'EIO' });
+    await expect(store.get(kInbound)).rejects.toBeInstanceOf(BlobNotFoundError);
+    const kConv = conversationKey(subOrg, newConversationBlobId());
+    await expect(flaky.put(kConv, encode('img'))).rejects.toMatchObject({ code: 'EIO' });
+    await expect(store.get(kConv)).rejects.toBeInstanceOf(BlobNotFoundError);
+  });
+
   it('maps a missing blob to BlobNotFoundError and deletes idempotently; a deleted key can be written again', async () => {
     const key = inboundKey(newInboundBlobId());
     await expect(store.get(key)).rejects.toBeInstanceOf(BlobNotFoundError);
@@ -203,5 +242,36 @@ describe('LocalDiskStore', () => {
     await expect(store.delete(key)).resolves.toBeUndefined();
     await store.put(key, encode('raw again'));
     expect(await store.get(key)).toEqual(encode('raw again'));
+  });
+
+  it('refreshes mtime on org/ dedupe and deletes only blobs unmodified before cutoff (#5009)', async () => {
+    const data = encode('aged-org-orphan-content');
+    const sha = sha256Hex(data);
+    const key = fileKey(orgId, sha);
+    await store.put(key, data);
+
+    const old = new Date(Date.now() - 8 * 60 * 60 * 1000);
+    const cutoff = new Date(Date.now() - 6 * 60 * 60 * 1000);
+    await utimes(join(root, key), old, old);
+
+    // Re-uploading the same bytes via put() refreshes mtime so deleteIfUnmodifiedBefore skips it.
+    await store.put(key, data);
+    expect(await store.deleteIfUnmodifiedBefore(key, cutoff)).toBe(false);
+    expect(await store.get(key)).toEqual(data);
+
+    // Same for beginStagedWrite().commit() dedupe.
+    await utimes(join(root, key), old, old);
+    const staged = await store.beginStagedWrite(`org/${orgId}`);
+    await staged.write(data);
+    const committed = await staged.commit(({ sha256 }) => fileKey(orgId, sha256), 'text/plain');
+    expect(committed.created).toBe(false);
+    expect(await store.deleteIfUnmodifiedBefore(key, cutoff)).toBe(false);
+    expect(await store.get(key)).toEqual(data);
+
+    // Untouched aged blob strictly before cutoff is removed; a subsequent call returns false.
+    await utimes(join(root, key), old, old);
+    expect(await store.deleteIfUnmodifiedBefore(key, cutoff)).toBe(true);
+    expect(await store.deleteIfUnmodifiedBefore(key, cutoff)).toBe(false);
+    await expect(store.get(key)).rejects.toBeInstanceOf(BlobNotFoundError);
   });
 });

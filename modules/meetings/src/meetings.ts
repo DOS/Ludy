@@ -473,6 +473,7 @@ const OWNER_LIST_STATUS: Record<number, MeetingStatus> = { 1: 'ready', 2: 'proce
 
 export const meetingOwnerList = defineCommand({
   name: 'meetings.meeting.owner_list',
+  runsWhenOff: 'lists meeting metadata for the org owner\'s compliance deletion while the app is off',
   input: zMeetingOwnerListInput,
   risk: 'R0',
   sideEffect: 'none',
