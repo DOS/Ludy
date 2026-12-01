@@ -136,9 +136,24 @@ describe('which cards each tab of Settings holds', () => {
     expect(cardsOf(render('SettingsAccountingPage'))).toEqual(['chart-of-accounts', 'misa-goods-codes', 'account-rules', 'bank-party-rules', 'bank-account-rules']);
   });
 
-  it('Kết nối: the integrations and the bank account numbers', () => {
+  it('Kết nối: the integrations, the bank account numbers, and the eSign link when sign runs', () => {
     expect(cardsOf(render('SettingsConnectionsPage'))).toEqual(['integrations', 'bank-account-numbers']);
     expect(cardsOf(render('SettingsConnectionsPage', 'member'))).toEqual(['integrations']);
+    expect(render('SettingsConnectionsPage')).not.toContain('href="/o/$slug/sign/settings"');
+    modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings', 'sign'];
+    try {
+      const withSign = render('SettingsConnectionsPage');
+      expect(withSign).toContain('href="/o/$slug/sign/settings"');
+      expect(withSign).toContain('Chữ ký số &amp; con dấu');
+      expect(render('SettingsConnectionsPage', 'owner', 'en')).toContain('CA &amp; stamps');
+      modules.current = ['kernel', 'sign'];
+      const signOnly = render('SettingsConnectionsPage');
+      expect(cardsOf(signOnly)).toEqual([]);
+      expect(signOnly).toContain('data-testid="settings-sign-card"');
+      expect(signOnly).toContain('href="/o/$slug/sign/settings"');
+    } finally {
+      modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings'];
+    }
   });
 
   it('Bảo mật tài khoản: the person\'s own second factor and devices, and the team\'s devices for an admin', () => {
@@ -178,7 +193,7 @@ describe('which cards each tab of Settings holds', () => {
 
 describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
   it('lists the cards of a tab in one column, never a two-column grid', () => {
-    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsBookingsPage', 'SettingsQuotesPage', 'SettingsAccountingPage', 'SettingsSecurityPage'] as const) {
+    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsBookingsPage', 'SettingsQuotesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
       const html = render(page);
       expect(html, page).toContain('class="grid max-w-4xl gap-6"');
       expect(html, page).not.toContain('lg:grid-cols-2');

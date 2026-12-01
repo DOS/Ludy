@@ -238,8 +238,10 @@ export function SettingsAccountingPage() {
   );
 }
 
-// Kết nối, with the finance module: the bank feed, the e-invoice provider and the numbers of the bank accounts.
+// Kết nối, with the finance or sign module: the bank feed, the e-invoice provider, the numbers of the bank accounts, and eSign setup (#4797).
 export function SettingsConnectionsPage() {
+  const t = useTranslations('settings');
+  const root = useTranslations();
   return (
     <SettingsFrame>
       {({ org, canManage, modules }) => (
@@ -250,6 +252,25 @@ export function SettingsConnectionsPage() {
           {modules.includes('finance') && canManage && (
             <Anchor id={SETTINGS_CARD.bankAccountNumbers}>
               <BankAccountNumbersCard key={`bank-account-numbers:${org.slug}`} canManage={canManage} />
+            </Anchor>
+          )}
+          {/* eSign CA, company stamps, playbook rules, API keys, and deposit profile (#4797): one click from Settings when eSign is installed. */}
+          {modules.includes('sign') && (
+            <Anchor id={SETTINGS_CARD.signSettings}>
+              <Card className="flex-row flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-sign-card">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-sm font-medium text-muted-foreground">{root('nav.apps.sign')}</p>
+                  <p className="text-sm text-subtle-foreground">{t('signSettingsHint')}</p>
+                </div>
+                <Link
+                  to="/o/$slug/sign/settings"
+                  params={{ slug: org.slug }}
+                  className={buttonVariants({ variant: 'outline', size: 'lg' })}
+                  data-testid="settings-sign-link"
+                >
+                  {root('nav.signSettings')}
+                </Link>
+              </Card>
             </Anchor>
           )}
         </>

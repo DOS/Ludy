@@ -61,7 +61,7 @@ describe('the sidebar menu of Settings (#4499)', () => {
     }
   });
 
-  it('shows the accounting sub-page only where finance runs, sales and quotes where crm runs, and connections where finance runs', () => {
+  it('shows the accounting sub-page only where finance runs, sales and quotes where crm runs, and connections where finance or sign runs', () => {
     const itemsFor = (modules: string[]) => installedItems(modules, SETTINGS_ITEMS).map((item) => item.to.replace('/o/$slug/', ''));
     expect(itemsFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/bookings', 'settings/notifications', 'settings/security', 'settings/data']);
     expect(itemsFor(['kernel', 'crm'])).toContain('settings/sales');
@@ -69,6 +69,8 @@ describe('the sidebar menu of Settings (#4499)', () => {
     expect(itemsFor(['kernel', 'finance'])).not.toContain('settings/sales');
     expect(itemsFor(['kernel', 'finance'])).toContain('settings/accounting');
     expect(itemsFor(['kernel', 'finance'])).toContain('settings/connections');
+    expect(itemsFor(['kernel', 'sign'])).toContain('settings/connections');
+    expect(itemsFor(['kernel', 'sign'])).not.toContain('settings/accounting');
     expect(itemsFor(['kernel', 'meetings'])).not.toContain('settings/connections');
     expect(itemsFor(['kernel', 'meetings'])).not.toContain('settings/accounting');
     // ALL_NAV keeps all installed Settings routes discoverable in Ctrl K.
@@ -150,6 +152,9 @@ describe('an old link to the single Settings page', () => {
     expect(await lands('/o/acme/settings/sales')).toBe('/o/acme/overview');
     expect(await lands('/o/acme/settings/quotes')).toBe('/o/acme/overview');
     expect(await lands('/o/acme/settings/accounting')).toBe('/o/acme/settings/accounting');
+    session.modules = ['kernel', 'sign'];
+    expect(await lands('/o/acme/settings/connections')).toBe('/o/acme/settings/connections');
+    expect(await lands('/o/acme/settings#sign-settings')).toBe('/o/acme/settings/connections#sign-settings');
   });
 });
 

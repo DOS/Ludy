@@ -441,7 +441,17 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['documents', 'tax']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['documents', 'signSettings', 'signTemplates', 'signVerify', 'tax']);
+  });
+
+  it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {
+    const signEntries = entries((label) => (viMessages.nav as unknown as Record<string, string>)[label] ?? label);
+    expect(filterPalette(signEntries, 'mẫu tài liệu').map((e) => e.id)).toContain('go:/o/$slug/sign/templates');
+    expect(filterPalette(signEntries, 'mau hop dong').map((e) => e.id)).toContain('go:/o/$slug/sign/templates');
+    expect(filterPalette(signEntries, 'xác minh tệp').map((e) => e.id)).toContain('go:/o/$slug/sign/verify');
+    expect(filterPalette(signEntries, 'sha256').map((e) => e.id)).toContain('go:/o/$slug/sign/verify');
+    expect(filterPalette(signEntries, 'chữ ký số').map((e) => e.id)).toContain('go:/o/$slug/sign/settings');
+    expect(filterPalette(signEntries, 'con dau').map((e) => e.id)).toContain('go:/o/$slug/sign/settings');
   });
 });
 

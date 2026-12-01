@@ -13109,6 +13109,7 @@ export const en = {
     dataRecords: 'Personal data and activity log',
     dataRecordsHint: 'Open the personal data the organization holds and the log of who did what.',
     dataOwnerOnly: 'Only an owner can delete the organization.',
+    signSettingsHint: 'Set up CA digital signatures, company stamps, playbook rules, API keys, and deposit accounts.',
     org: 'Organization',
     name: 'Name',
     slug: 'Short code',
