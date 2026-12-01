@@ -110,7 +110,7 @@ export const esignEn: EsignCopy = {
         points: [
           'Ships 6 editable Vietnam SME playbook rules out of the box (including Commercial Law 2005 Article 301 8% penalty cap, 30-day payment terms, balanced termination notice, auto-renewal notice, Vietnam dispute venue and acceptance criteria): runs deterministic keyword checks offline or metered AI review with page quotes and 1-click copyable suggested redlines',
           'Post-signature obligation and renewal tracker in the Renewals / Obligations tab storing confirmed effective/expiry dates, renewal notice windows, decimal-string contract values and payment or delivery milestones, edited manually or proposed by AI with page citations and deposit suggestions',
-          `1-click Contract Renewal, Addendum & Termination chain (rolling out on dev): from any completed contract (excluding meeting minutes), create a draft renewal, addendum or termination linked in a permission-scoped parent-child lineage chain; generate deterministic Vietnamese/English A4 PDFs offline even with AI off plus optional ${N.gm} clause proposals (sign.addendum_draft), copy prior signers and automatically clear old renewal alerts across Renewals, Today and MCP once a renewal or termination seals (addenda keep parent renewal alerts active)`,
+          `1-click Contract Renewal, Addendum & Termination chain: from any completed contract (excluding meeting minutes), create a draft renewal, addendum or termination linked in a permission-scoped parent-child lineage chain; generate deterministic Vietnamese/English A4 PDFs offline even with AI off plus optional ${N.gm} clause proposals (sign.addendum_draft), copy prior signers and automatically clear old renewal alerts across Renewals, Today and MCP once a renewal or termination seals (addenda keep parent renewal alerts active)`,
           'Deterministic Today alerts (zero AI cost) surface envelopes expiring within 48h, unacknowledged declines, 30-day renewal notice windows and overdue obligations, plus up to one automatic 24h pre-expiry reminder email to pending email signers',
           'Permission-scoped Contract Vault Search & Q&A: instant keyword search over titles, confirmed obligations and approved summaries when AI is off, or page-cited natural-language Q&A filtering HR contracts and private meeting minutes before any search count or model call',
         ],
@@ -486,7 +486,7 @@ export const esignEn: EsignCopy = {
         id: 'renewal-addendum-chain',
         label: 'Contract renewal, addendum chains & auto-cleared alerts',
         values: [
-          '1-click follow-up from completed contracts into renewals, addenda or terminations (rolling out on dev): offline bilingual A4 PDFs plus clause proposals, parent-child lineage and auto-cleared old expiry alerts once the renewal seals.',
+          '1-click follow-up from completed contracts into renewals, addenda or terminations: offline bilingual A4 PDFs plus clause proposals, parent-child lineage and auto-cleared old expiry alerts once the renewal seals.',
           'Standalone per-envelope requests with no built-in parent-child renewal/addendum lineage or alert clearing.',
           'Agreement Manager tracks renewals on upper IAM tiers, without 1-click offline Vietnamese addendum PDFs.',
           'Supports addendum and liquidation templates without automatic chain-wide clearing of parent renewal alerts.',

@@ -114,7 +114,7 @@ export const esignVi = {
         points: [
           'Sổ tay rà soát hợp đồng SME có sẵn 6 quy tắc mặc định Việt Nam (bao gồm giới hạn phạt vi phạm 8% theo Điều 301 Luật Thương mại 2005, thanh toán tối đa 30 ngày, báo trước chấm dứt, gia hạn tự động, tài phán Việt Nam và tiêu chí nghiệm thu): kiểm tra theo từ khoá tất định khi tắt AI hoặc nhờ đồng nghiệp AI chấm kèm trích dẫn từng trang và mẫu câu đề xuất sửa đổi chép một chạm',
           'Theo dõi nghĩa vụ sau ký và ngày hết hạn ở thẻ Sắp gia hạn / Nghĩa vụ (giá trị hợp đồng lưu dạng chuỗi thập phân chính xác, thời hạn báo trước gia hạn và các mốc bàn giao thanh toán), cho phép nhập tay hoặc nhờ đồng nghiệp AI trích xuất kèm trích dẫn trang và gợi ý khoản đặt cọc để người dùng xác nhận',
-          `Gia hạn, Phụ lục & Thanh lý hợp đồng 1 chạm (rolling out trên nhánh dev): từ hợp đồng đã ký hoàn tất (trừ biên bản họp), tạo nhanh bản nháp gia hạn, phụ lục sửa đổi hoặc thanh lý nối chuỗi liên kết gốc và con cháu có lọc bảo mật quyền đọc; tạo sẵn PDF tiếng Việt/song ngữ khổ A4 ngoại tuyến kể cả khi tắt AI cùng tuỳ chọn nhờ ${N.gm} gợi ý điều khoản dạng Đề xuất (sign.addendum_draft), chép sẵn người ký và tự động gỡ cảnh báo hết hạn của hợp đồng cũ trên Sắp gia hạn, Hôm nay và MCP ngay khi bản gia hạn hoặc thanh lý niêm phong xong (riêng phụ lục giữ nguyên lịch nhắc hạn hợp đồng gốc)`,
+          `Gia hạn, Phụ lục & Thanh lý hợp đồng 1 chạm: từ hợp đồng đã ký hoàn tất (trừ biên bản họp), tạo nhanh bản nháp gia hạn, phụ lục sửa đổi hoặc thanh lý nối chuỗi liên kết gốc và con cháu có lọc bảo mật quyền đọc; tạo sẵn PDF tiếng Việt/song ngữ khổ A4 ngoại tuyến kể cả khi tắt AI cùng tuỳ chọn nhờ ${N.gm} gợi ý điều khoản dạng Đề xuất (sign.addendum_draft), chép sẵn người ký và tự động gỡ cảnh báo hết hạn của hợp đồng cũ trên Sắp gia hạn, Hôm nay và MCP ngay khi bản gia hạn hoặc thanh lý niêm phong xong (riêng phụ lục giữ nguyên lịch nhắc hạn hợp đồng gốc)`,
           'Tự động đưa hồ sơ sắp hết hạn ký trong 48 giờ, hồ sơ bị từ chối chưa xác nhận, hợp đồng vào cửa sổ báo trước gia hạn 30 ngày và nghĩa vụ quá hạn lên màn hình Hôm nay (hoàn toàn bằng quy tắc cố định, không tốn AI), kèm tối đa 1 email nhắc tự động trước 24 giờ cho người nhận qua email',
           'Tra cứu và Hỏi đáp kho hợp đồng theo phạm vi quyền đọc của từng người: tìm kiếm từ khoá tức thì trên các điều khoản, tóm tắt và nghĩa vụ đã xác nhận khi tắt AI hoặc hỏi bằng ngôn ngữ tự nhiên để nhận câu trả lời có trích dẫn trang; hợp đồng nhân sự và biên bản họp mật luôn được lọc chặt trước khi đếm hay trả lời',
         ],
@@ -491,7 +491,7 @@ export const esignVi = {
         id: 'renewal-addendum-chain',
         label: 'Chuỗi gia hạn, phụ lục & tự gỡ nhắc hạn',
         values: [
-          'Nối tiếp 1 chạm từ hợp đồng gốc sang gia hạn, phụ lục hoặc thanh lý (rolling out trên nhánh dev): tạo PDF tiếng Việt ngoại tuyến kèm gợi ý điều khoản, giữ chuỗi gốc/con và tự gỡ cảnh báo hết hạn cũ khi bản gia hạn ký xong.',
+          'Nối tiếp 1 chạm từ hợp đồng gốc sang gia hạn, phụ lục hoặc thanh lý: tạo PDF tiếng Việt ngoại tuyến kèm gợi ý điều khoản, giữ chuỗi gốc/con và tự gỡ cảnh báo hết hạn cũ khi bản gia hạn ký xong.',
           'Tạo từng hồ sơ độc lập, chưa có chuỗi nối gia hạn/phụ lục hay tự gỡ cảnh báo hết hạn cũ.',
           'Agreement Manager theo dõi gia hạn ở các mức IAM cao, chưa có tạo PDF phụ lục tiếng Việt ngoại tuyến 1 chạm.',
           'Hỗ trợ mẫu phụ lục và thanh lý hợp đồng, chưa tự động khép cảnh báo nghĩa vụ hợp đồng gốc theo chuỗi ký.',
