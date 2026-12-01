@@ -12225,6 +12225,7 @@ export const vi = {
       linesValue: '{lines} dòng ({news} mới, {duplicates} đã có)',
       linesValueWithFeed: '{lines} dòng ({news} mới, {duplicates} đã có, {feedSkipped} bỏ qua theo nguồn tự động)',
       feedSkipped: 'Đã bỏ qua {count, plural, other {# dòng}} từ ngày {from} trở đi: tài khoản ngân hàng này lấy giao dịch tự động từ kết nối ngân hàng kể từ ngày đó, nhập thêm sẽ bị ghi hai lần. Các dòng trước ngày đó vẫn nhập như thường.',
+      feedLifted: 'Tài khoản ngân hàng này không còn bỏ qua giao dịch từ ngày {from} theo nguồn tự động nữa: {count, plural, other {# dòng}} mà thẻ từng báo bỏ qua sẽ được nhập như thường.',
       source: 'Nguồn',
       sourceEmail: 'Nhận qua thư gửi đến địa chỉ nhận chứng từ của tổ chức, lúc {when}. Thư không có gì chứng minh người gửi là ai.',
       sourceEmailFrom: 'Nhận qua thư từ {from} gửi đến địa chỉ nhận chứng từ của tổ chức, lúc {when}. Địa chỉ người gửi do chính thư khai, không có gì chứng minh đúng.',
