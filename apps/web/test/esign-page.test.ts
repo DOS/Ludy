@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677):
-// verifies Slices 1 through 7b-1 coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731):
+// verifies Slices 1 through 7b-2 coverage, bilingual group/visual parity, and DESIGN.md visual/copy rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,8 +9,8 @@ import { esignVi } from '../src/content/esign-vi';
 
 const WEB_SRC = join(import.meta.dirname, '..', 'src');
 
-describe('Ludy eSign landing page (#4605, #5109, #5583, #5677)', () => {
-  it('covers Slices 1 through 7b-1 capabilities and lean nav in both Vietnamese and English', () => {
+describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731)', () => {
+  it('covers Slices 1 through 7b-2 capabilities and lean nav in both Vietnamese and English', () => {
     const viText = JSON.stringify(esignVi);
     const enText = JSON.stringify(esignEn);
 
@@ -40,8 +40,12 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677)', () => {
       'VietQR',
       'CK-',
       'zero escrow',
-      '12 tính năng',
+      '13 tính năng',
       'sign.addendum_draft',
+      'sign.logic_suggest',
+      'decimal.js',
+      'dependencyHash',
+      'VAT(subtotal, 8)',
       'Gia hạn, Phụ lục & Thanh lý hợp đồng 1 chạm',
       'tự động gỡ cảnh báo hết hạn',
       'theo tab',
@@ -84,8 +88,12 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677)', () => {
       'VietQR',
       'CK-',
       'zero escrow',
-      '12 metered',
+      '13 metered',
       'sign.addendum_draft',
+      'sign.logic_suggest',
+      'decimal.js',
+      'dependencyHash',
+      'VAT(subtotal, 8)',
       'Renewal, Addendum & Termination',
       'auto-cleared',
       'tabbed',
@@ -131,6 +139,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677)', () => {
         ...copy.fragments.templatesAndDrafting.mergeVarsKeys,
         copy.fragments.templatesAndDrafting.mergeVarsCode,
         copy.fragments.templatesAndDrafting.packetCheckCode,
+        copy.fragments.templatesAndDrafting.logicCode,
         ...copy.fragments.templatesAndDrafting.tagsDetected,
         ...copy.fragments.handoffs.cards.flatMap((card) => (card.code ? [card.code] : [])),
         ...copy.fragments.ceremony.urls,
@@ -160,6 +169,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677)', () => {
         'f.certCode',
         'f.docxCode',
         'f.lineageCode',
+        'f.logicCode',
         'f.mergeVarsCode',
         'f.packetCheckCode',
         'f.sealedHash',
