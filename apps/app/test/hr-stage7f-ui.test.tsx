@@ -11,16 +11,10 @@ import type {
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { formatSalaryBandLabel, readInitialReferrerFromSearch } from '../src/routes/careers-public.tsx';
-import {
-  CandidateCvAndConsentSummary,
-  InterviewScorecardsPanel,
-  JobOffersPanel,
-  PublicCareersLinkBar,
-  computeOfferTotalPreview,
-  computeScorecardFormAverage,
-  slugifyCriterionKey,
-} from '../src/components/hr-recruiting-stage7f.tsx';
+
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({}),
+}));
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -60,6 +54,18 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { OpeningForm } = await import('../src/routes/hr-recruiting.tsx');
+const { PublicCareersPage, formatSalaryBandLabel, readInitialReferrerFromSearch } = await import(
+  '../src/routes/careers-public.tsx'
+);
+const {
+  CandidateCvAndConsentSummary,
+  InterviewScorecardsPanel,
+  JobOffersPanel,
+  PublicCareersLinkBar,
+  computeOfferTotalPreview,
+  computeScorecardFormAverage,
+  slugifyCriterionKey,
+} = await import('../src/components/hr-recruiting-stage7f.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -251,14 +257,35 @@ describe('HR Stage 7F public careers, scorecards, Ly C1 summary, and Offer Lette
     expect(scorecardsVi).toContain(viMessages.hrRecruiting.stage7f.scorecards.lySummaryTitle);
     expect(scorecardsVi).toContain('C1');
 
-    const offersVi = wrap(<JobOffersPanel candidate={sampleCandidate} opening={sampleOpening} />, 'vi');
-    expect(offersVi).toContain('TM-202704-0001');
-    expect(offersVi).toContain(viMessages.hrRecruiting.stage7f.offers.approveButton);
-    expect(offersVi).toContain(viMessages.hrRecruiting.stage7f.offers.downloadPdfButton);
-    expect(offersVi).toContain(viMessages.hrRecruiting.stage7f.offers.manualSendNotice);
+    const offersDraftVi = wrap(<JobOffersPanel candidate={sampleCandidate} opening={sampleOpening} />, 'vi');
+    expect(offersDraftVi).toContain('TM-202704-0001');
+    expect(offersDraftVi).toContain(viMessages.hrRecruiting.stage7f.offers.approveButton);
+    expect(offersDraftVi).not.toContain(viMessages.hrRecruiting.stage7f.offers.downloadPdfButton);
+    expect(offersDraftVi).toContain(viMessages.hrRecruiting.stage7f.offers.manualSendNotice);
+
+    const approvedOffer: HrJobOfferView = {
+      ...draftOffer,
+      status: 'approved',
+      approvedBy: OWNER_ID,
+      approvedAt: NOW,
+    };
+    cache.current.setQueryData(['hr', 'recruiting', 'offers', 'list', { candidateId: CANDIDATE_ID }], [approvedOffer]);
+
+    const offersApprovedVi = wrap(<JobOffersPanel candidate={sampleCandidate} opening={sampleOpening} />, 'vi');
+    expect(offersApprovedVi).toContain(viMessages.hrRecruiting.stage7f.offers.downloadPdfButton);
+    expect(offersApprovedVi).toContain(viMessages.hrRecruiting.stage7f.offers.markSentButton);
 
     const offersEn = wrap(<JobOffersPanel candidate={sampleCandidate} opening={sampleOpening} />, 'en');
-    expect(offersEn).toContain(en.hrRecruiting.stage7f.offers.approveButton);
+    expect(offersEn).toContain(en.hrRecruiting.stage7f.offers.downloadPdfButton);
     expect(offersEn).toContain(en.hrRecruiting.stage7f.offers.manualSendNotice);
+
+    const voidedOffer: HrJobOfferView = { ...draftOffer, status: 'voided' };
+    cache.current.setQueryData(['hr', 'recruiting', 'offers', 'list', { candidateId: CANDIDATE_ID }], [voidedOffer]);
+    const offersVoidedVi = wrap(<JobOffersPanel candidate={sampleCandidate} opening={sampleOpening} />, 'vi');
+    expect(offersVoidedVi).not.toContain(viMessages.hrRecruiting.stage7f.offers.downloadPdfButton);
+
+    const publicCareersLoadingVi = wrap(<PublicCareersPage orgSlug="acme-vn" />, 'vi');
+    expect(publicCareersLoadingVi).toContain('<h1');
+    expect(publicCareersLoadingVi).toContain(viMessages.careersPublic.badge);
   });
 });

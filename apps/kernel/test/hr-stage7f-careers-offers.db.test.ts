@@ -611,7 +611,40 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     expect(refusedSummary.status).toBe(200);
     expect(refusedSummary.body.ai).toEqual({ ok: false, reason: 'refused' });
 
-    // Offer Letter lifecycle: create draft -> cannot mark 'sent' before human approval -> approve -> PDF -> mark 'sent' & 'accepted'.
+    // HR module AI kill switch stops both jdDraft and scorecardSummary without invoking the model.
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'hr', $2)`,
+        [o.orgId, o.owner],
+      ),
+    );
+    const jdCallsBeforeKill = jdSpy.mock.calls.length;
+    const scCallsBeforeKill = scorecardSpy.mock.calls.length;
+
+    const killedJd = await rpcWithAi<HrJdDraftResult>('hr/recruiting/jdDraft', o.admin, {
+      title: 'Chuyen vien Nhan su',
+      contractType: 'fixed_term',
+      requiredSkills: ['BHXH'],
+    });
+    expect(killedJd.status).toBe(200);
+    expect(killedJd.body.ai).toEqual({ ok: false, reason: 'off' });
+    expect(jdSpy.mock.calls.length).toBe(jdCallsBeforeKill);
+
+    const killedSummary = await rpcWithAi<HrScorecardSummaryResult>('hr/recruiting/scorecards/summary', o.admin, {
+      candidateId,
+    });
+    expect(killedSummary.status).toBe(200);
+    expect(killedSummary.body.ai).toEqual({ ok: false, reason: 'off' });
+    expect(scorecardSpy.mock.calls.length).toBe(scCallsBeforeKill);
+
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.kill_switch SET released_by = $2, released_at = now() WHERE org_id = $1 AND released_at IS NULL`,
+        [o.orgId, o.owner],
+      ),
+    );
+
+    // Offer Letter lifecycle: create draft -> cannot export PDF or mark 'sent' before human approval -> approve -> PDF -> mark 'sent' & 'accepted'.
     const offerCreated = await rpcWithAi<HrJobOfferWritten>('hr/recruiting/offers/create', o.admin, {
       candidateId,
       jobTitle: 'Chuyen vien Nhan su Tong hop',
@@ -629,7 +662,14 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     expect(offerCreated.body.status).toBe('draft');
     expect(offerCreated.body.offerNumber.length).toBeGreaterThan(2);
 
-    // Marking 'sent' before human approval is refused with 409 HR_OFFER_APPROVAL_REQUIRED.
+    // Exporting Offer Letter PDF or marking 'sent' before human approval is refused with 409 HR_OFFER_APPROVAL_REQUIRED.
+    const prematurePdf = await rpcWithAi('hr/recruiting/offers/pdf', o.admin, {
+      offerId: offerCreated.body.offerId,
+      includeSignTags: true,
+    });
+    expect(prematurePdf.status).toBe(409);
+    expect((prematurePdf.body as { code?: string }).code).toBe('HR_OFFER_APPROVAL_REQUIRED');
+
     const prematureSend = await rpcWithAi('hr/recruiting/offers/markStatus', o.admin, {
       offerId: offerCreated.body.offerId,
       status: 'sent',
@@ -679,5 +719,25 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     const offerRows = await rpcWithAi<HrJobOfferView[]>('hr/recruiting/offers/list', o.admin, { candidateId });
     expect(offerRows.status).toBe(200);
     expect(offerRows.body[0]?.status).toBe('accepted');
+
+    // Voided offers also refuse official PDF export with 409 HR_OFFER_ALREADY_VOIDED.
+    const secondOffer = await rpcWithAi<HrJobOfferWritten>('hr/recruiting/offers/create', o.admin, {
+      candidateId,
+      jobTitle: 'Chuyen vien Nhan su Tong hop',
+      contractType: 'fixed_term',
+      offeredBaseWage: '19000000',
+      startOn: '2027-05-10',
+    });
+    expect(secondOffer.status).toBe(200);
+    const voidedRes = await rpcWithAi<HrJobOfferWritten>('hr/recruiting/offers/markStatus', o.admin, {
+      offerId: secondOffer.body.offerId,
+      status: 'voided',
+    });
+    expect(voidedRes.status).toBe(200);
+    const voidedPdf = await rpcWithAi('hr/recruiting/offers/pdf', o.admin, {
+      offerId: secondOffer.body.offerId,
+    });
+    expect(voidedPdf.status).toBe(409);
+    expect((voidedPdf.body as { code?: string }).code).toBe('HR_OFFER_ALREADY_VOIDED');
   });
 });

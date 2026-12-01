@@ -231,10 +231,12 @@ export function PublicCareersPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
       <div className="mx-auto max-w-5xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
           <div className="flex items-center gap-3">
-            <Logo className="size-8" />
+            <Logo />
             <div>
               <Badge variant="secondary">{t('badge')}</Badge>
-              {view && <h1 className="mt-1 text-xl font-semibold text-foreground sm:text-2xl">{view.orgName}</h1>}
+              <h1 className="mt-1 text-xl font-semibold text-foreground sm:text-2xl">
+                {view ? view.orgName : notFoundState ? t('notFoundTitle') : t('badge')}
+              </h1>
             </div>
           </div>
           {view && (

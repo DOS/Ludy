@@ -522,6 +522,7 @@ export interface HrScorecardSummarySnapshot {
   openingTitle: string;
   departmentName: string | null;
   stage: HrCandidateStage;
+  aiStopped: boolean;
   scorecardCount: number;
   overallAverageScore: string | null;
   consensusSignal: HrScorecardConsensusSignal;
@@ -539,6 +540,22 @@ export interface HrScorecardSummarySnapshot {
   }>;
   notes: string[];
   forbidden: string[];
+}
+
+async function isHrAiStopped(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<boolean> {
+  const { rows } = await sql<{ ai_stopped: boolean }>`
+    SELECT
+      (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+           WHERE k.org_id = ${ctx.orgId}::uuid
+             AND k.released_at IS NULL
+             AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'hr'))
+        )
+      ) AS ai_stopped
+  `.execute(ctx.trx);
+  return rows[0]?.ai_stopped === true;
 }
 
 export const scorecardSummaryRead = defineQuery({
@@ -624,11 +641,14 @@ export const scorecardSummaryRead = defineQuery({
           .filter((n) => n.length > 0)
       : [];
 
+    const aiStopped = await isHrAiStopped(ctx);
+
     return {
       candidateId: candidate.id,
       openingTitle: candidate.opening_title ?? (input.lang === 'vi' ? 'Tuyển dụng nhân sự' : 'Open role'),
       departmentName: candidate.opening_department_name ?? null,
       stage: candidate.stage,
+      aiStopped,
       scorecardCount: agg.scorecardCount,
       overallAverageScore: agg.overallAverageScore,
       consensusSignal: agg.consensusSignal,
@@ -1188,6 +1208,20 @@ export const offerPdfQuery = defineQuery({
         'Hồ sơ ứng viên này đã được xóa theo yêu cầu, không xuất lại PDF thư mời được',
       );
     }
+    if (offer.status === 'draft') {
+      throw new DomainError(
+        'HR_OFFER_APPROVAL_REQUIRED',
+        409,
+        'Thư mời nhận việc cần được phê duyệt trước khi xuất PDF chính thức hoặc chuyển sang Ký kết',
+      );
+    }
+    if (offer.status === 'voided') {
+      throw new DomainError(
+        'HR_OFFER_ALREADY_VOIDED',
+        409,
+        'Thư mời nhận việc này đã bị hủy, không xuất PDF thư mời được',
+      );
+    }
 
     const [entity, opening, tenant] = await Promise.all([
       ctx.trx
@@ -1260,8 +1294,9 @@ export const jdDraftAuthorizeQuery = defineQuery({
   name: 'hr.recruiting.jd_draft.authorize',
   input: zHrJdDraftAsk,
   access: MANAGERS,
-  handler: async (ctx, input): Promise<{ openingId: string | null }> => {
+  handler: async (ctx, input): Promise<{ openingId: string | null; aiStopped: boolean }> => {
     userOf(ctx.actor);
+    const aiStopped = await isHrAiStopped(ctx);
     if (input.openingId) {
       const opening = await ctx.trx
         .selectFrom('ludy_hr.job_opening')
@@ -1270,9 +1305,9 @@ export const jdDraftAuthorizeQuery = defineQuery({
         .where('id', '=', input.openingId)
         .executeTakeFirst();
       if (!opening) throw openingNotFound();
-      return { openingId: opening.id };
+      return { openingId: opening.id, aiStopped };
     }
-    return { openingId: null };
+    return { openingId: null, aiStopped };
   },
 });
 

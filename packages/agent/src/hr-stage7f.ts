@@ -150,7 +150,7 @@ function sanitizeRoleField(value: string | null | undefined, maxChars: number, f
 // 1. Job Description Drafting (`hr.job_description_draft`)
 // ---------------------------------------------------------------------------------------------------------------------
 
-export type HrContractKind = 'indefinite' | 'definite' | 'probation';
+export type HrContractKind = 'indefinite' | 'fixed_term' | 'none';
 export type HrRegionCode = 'I' | 'II' | 'III' | 'IV';
 
 export interface HrJdDraftInput {
@@ -214,13 +214,13 @@ export interface DraftJobDescriptionOptions {
 const CONTRACT_LABELS: Record<'vi' | 'en', Record<HrContractKind, string>> = {
   vi: {
     indefinite: 'hợp đồng không xác định thời hạn',
-    definite: 'hợp đồng xác định thời hạn',
-    probation: 'hợp đồng thử việc',
+    fixed_term: 'hợp đồng xác định thời hạn',
+    none: 'thỏa thuận làm việc hoặc cộng tác',
   },
   en: {
     indefinite: 'indefinite-term contract',
-    definite: 'fixed-term contract',
-    probation: 'probation contract',
+    fixed_term: 'fixed-term contract',
+    none: 'service or work agreement',
   },
 };
 

@@ -64,6 +64,25 @@ describe('HR Stage 7F Ly coworker (#5383)', () => {
     expect(offRes.tainted).toBe(true);
     expect(offRes.humanApprovalRequired).toBe(true);
     expect(offRes.fullText).toContain('Chuyên viên Kế toán');
+    expect(offRes.fullText).not.toContain('undefined');
+
+    const fixedTermRes = await draftJobDescription({
+      language: 'en',
+      title: 'HR Coordinator',
+      contractType: 'fixed_term',
+      region: 'I',
+    });
+    expect(fixedTermRes.summary).toContain('fixed-term contract');
+    expect(fixedTermRes.fullText).not.toContain('undefined');
+
+    const noneRes = await draftJobDescription({
+      language: 'vi',
+      title: 'Cộng tác viên Thiết kế',
+      contractType: 'none',
+      region: 'I',
+    });
+    expect(noneRes.summary).toContain('thỏa thuận làm việc hoặc cộng tác');
+    expect(noneRes.fullText).not.toContain('undefined');
 
     const refusedRes = await draftJobDescription(
       {

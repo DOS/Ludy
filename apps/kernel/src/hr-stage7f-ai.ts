@@ -32,7 +32,7 @@ export interface HrStage7fAi {
 }
 
 export interface HrJdDraftPorts {
-  authorize(input: HrJdDraftAsk): Promise<{ openingId: string | null }>;
+  authorize(input: HrJdDraftAsk): Promise<{ openingId: string | null; aiStopped?: boolean }>;
   record(input: { openingId: string | null; skillsCount: number; aiReason: HrStage7fAiReason }): Promise<unknown>;
 }
 
@@ -73,7 +73,7 @@ export async function generateHrJdDraft(
 
   let result: HrJdDraftOutcome;
   const ask = ai.reader?.hrJdDraft;
-  if (!ask) {
+  if (!ask || auth.aiStopped) {
     result = await draftJobDescription(promptInput, { generate: null, aiDisabledReason: 'off' });
   } else {
     const ticket = ai.jdBudget.take(orgId, userId);
@@ -136,7 +136,7 @@ export async function generateHrScorecardSummary(
 
   let result: HrScorecardSummaryOutcome;
   const ask = ai.reader?.hrScorecardSummary;
-  if (!ask || snapshot.scorecardCount === 0) {
+  if (!ask || snapshot.aiStopped || snapshot.scorecardCount === 0) {
     result = await summarizeCandidateScorecards(promptInput, {
       generate: null,
       aiDisabledReason: 'off',

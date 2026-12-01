@@ -936,17 +936,19 @@ export function JobOffersPanel({
                 {offer.expiresOn ? ` · ${t('expiresOnLabel')}: ${f.date(offer.expiresOn)}` : ''}
               </p>
               <div className="flex flex-wrap gap-2 pt-1">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11"
-                  loading={downloadPdf.isPending}
-                  onClick={() => downloadPdf.mutate(offer.id)}
-                  data-testid={`hr-offer-pdf-${offer.id}`}
-                >
-                  {t('downloadPdfButton')}
-                </Button>
+                {offer.status !== 'draft' && offer.status !== 'voided' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    loading={downloadPdf.isPending}
+                    onClick={() => downloadPdf.mutate(offer.id)}
+                    data-testid={`hr-offer-pdf-${offer.id}`}
+                  >
+                    {t('downloadPdfButton')}
+                  </Button>
+                )}
                 {offer.status === 'draft' && (
                   <>
                     <Button

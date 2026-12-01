@@ -1138,7 +1138,11 @@ export function createRpcHandler(
     record: (input) => runtime.execute('hr.okr.draft.audit', input, { actor, orgId }),
   });
   const hrJdDraftPorts = (orgId: string, actor: UserActor): HrJdDraftPorts => ({
-    authorize: (input) => runtime.query<{ openingId: string | null }>('hr.recruiting.jd_draft.authorize', input, { actor, orgId }),
+    authorize: (input) =>
+      runtime.query<{ openingId: string | null; aiStopped: boolean }>('hr.recruiting.jd_draft.authorize', input, {
+        actor,
+        orgId,
+      }),
     record: (input) => runtime.execute('hr.recruiting.jd_draft.audit', input, { actor, orgId }),
   });
   const hrScorecardSummaryPorts = (orgId: string, actor: UserActor): HrScorecardSummaryPorts => ({
