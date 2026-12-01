@@ -70,7 +70,7 @@ export interface CareersApplyRawInput {
 }
 
 const stripNulAndEmDash = (value: string): string =>
-  value.replace(/\u0000/gu, '').replace(/[\u2013\u2014]/gu, '-').trim();
+  value.replaceAll('\0', '').replace(/[\u2013\u2014]/gu, '-').trim();
 
 function safeCvFilename(raw: string): string {
   const base = raw
