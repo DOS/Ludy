@@ -1668,10 +1668,11 @@ export const conversationReply = defineCommand({
   },
 });
 
-// Sends a one-shot private reply in Messenger to a customer's comment on a Facebook Page post (CV4, #2308, plan section 7): opens a `direct`
-// conversation linked to the comment thread (`parent_conversation_id`) with `external_thread_id = 'private:' + comment.external_message_id`,
-// queues the message, and emits `REPLY_QUEUED`. When the customer answers in Messenger, Meta delivers a standard `messages` webhook under
-// their PSID and the conversation continues there.
+// Sends a one-shot private reply in Messenger or Instagram to a customer's comment (CV4, #2308, plan section 7): opens a `direct`
+// conversation linked to the comment thread (`parent_conversation_id`) with `external_thread_id = 'private:' + comment.external_message_id`
+// and `reply_window_until = comment.sent_at + 7d`, queues the message, and emits `REPLY_QUEUED`. When the customer answers in Messenger
+// or Instagram and no separate PSID/IGSID thread exists yet, their answer links into this private-reply conversation so the comment link,
+// assignee, and reply history stay intact.
 export const conversationReplyPrivately = defineCommand({
   name: 'kernel.conversation.reply_privately',
   input: zConversationPrivateReply,
@@ -2051,7 +2052,7 @@ export const conversationReplyRecord = defineCommand({
     // then deletes its messages, so this takes the two in the same order (channel, then message) for YouTube: otherwise the two could wait for each other.
     const own = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['channel_connection_id', 'conversation_id', 'send_attempt'])
+      .select(['channel_connection_id', 'conversation_id', 'send_attempt', 'send_state'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
       .executeTakeFirst();
@@ -2064,7 +2065,8 @@ export const conversationReplyRecord = defineCommand({
       ownChannel &&
       input.result.kind === 'accepted' &&
       input.result.recipientId &&
-      input.callKey === replyCallKey(input.messageId, own.send_attempt)
+      input.callKey === replyCallKey(input.messageId, own.send_attempt) &&
+      (own.send_state === 'sending' || own.send_state === 'unknown' || own.send_state === 'sent')
     ) {
       const candidate = await ctx.trx
         .selectFrom('ludy_kernel.conversation')

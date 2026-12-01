@@ -679,6 +679,31 @@ describe('FacebookPageConversations adapter (#2307)', () => {
       scopes: ['pages_manage_metadata', 'pages_messaging'],
     });
     expect(errRes).toMatchObject({ kind: 'failed', retry: true });
+
+    // Combined scopes still fall back from feed,messages,message_echoes -> feed -> messages,message_echoes on permission errors.
+    const fallbackFields: string[] = [];
+    const fetchFallback: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/subscribed_apps`) {
+        const fields = new URLSearchParams(String(init.body ?? '')).get('subscribed_fields') ?? '';
+        fallbackFields.push(fields);
+        if (fields === 'messages,message_echoes') return new Response(JSON.stringify({ success: true }), { status: 200 });
+        return new Response(JSON.stringify({ error: { message: 'permission denied', code: 10 } }), { status: 403 });
+      }
+      if (url.pathname === `/v24.0/${PAGE_ID}/published_posts`) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      throw new Error(`unexpected fallback call ${url.pathname}`);
+    };
+    const fallbackRes = await new FacebookPagePublisher({ appSecret: SECRET }, fetchFallback).conversations!.history!({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      since: new Date('2026-11-04T00:00:00Z'),
+      maxChats: 10,
+      scopes: ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'],
+    });
+    expect(fallbackRes).toEqual({ kind: 'ok', events: [], complete: true, oldest: null });
+    expect(fallbackFields).toEqual(['feed,messages,message_echoes', 'feed', 'messages,message_echoes']);
   });
 });
 

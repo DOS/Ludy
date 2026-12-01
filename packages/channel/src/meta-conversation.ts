@@ -522,7 +522,7 @@ export class FacebookPageConversations implements ConversationAdapter {
           return {
             kind: 'accepted',
             externalId: msgId.slice(0, MESSAGE_ID_MAX),
-            ...(recipientId && recipientId.length <= ID_MAX ? { recipientId } : {}),
+            ...(recipientId && NUMERIC_ID.test(recipientId) && recipientId !== input.externalAccountId ? { recipientId } : {}),
           };
         } catch (error) {
           return messengerCallError(error);
@@ -600,7 +600,7 @@ export class FacebookPageConversations implements ConversationAdapter {
       return answer.success === true ? { ok: true } : { ok: false, error: 'unknown', code: 'SUBSCRIBE_NOT_CONFIRMED' };
     } catch (error) {
       const res = graphPublishResult(error);
-      if (!input.fields && res.kind === 'rejected' && res.error === 'permission') {
+      if ((!input.fields || input.fields === 'feed,messages,message_echoes') && res.kind === 'rejected' && res.error === 'permission') {
         const feedOnly = await this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'feed' });
         if (feedOnly.ok || feedOnly.error !== 'permission') return feedOnly;
         return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'messages,message_echoes' });
@@ -789,7 +789,7 @@ export class InstagramConversations implements ConversationAdapter {
           return {
             kind: 'accepted',
             externalId: msgId.slice(0, MESSAGE_ID_MAX),
-            ...(recipientId && recipientId.length <= ID_MAX ? { recipientId } : {}),
+            ...(recipientId && NUMERIC_ID.test(recipientId) && recipientId !== input.externalAccountId ? { recipientId } : {}),
           };
         } catch (error) {
           return messengerCallError(error);
@@ -869,7 +869,7 @@ export class InstagramConversations implements ConversationAdapter {
       return answer.success === true ? { ok: true } : { ok: false, error: 'unknown', code: 'SUBSCRIBE_NOT_CONFIRMED' };
     } catch (error) {
       const res = graphPublishResult(error);
-      if (!input.fields && res.kind === 'rejected' && res.error === 'permission') {
+      if ((!input.fields || input.fields === 'feed,messages,message_echoes') && res.kind === 'rejected' && res.error === 'permission') {
         const feedOnly = await this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'feed' });
         if (feedOnly.ok || feedOnly.error !== 'permission') return feedOnly;
         return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'messages,message_echoes' });
