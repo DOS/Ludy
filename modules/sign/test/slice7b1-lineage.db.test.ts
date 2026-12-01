@@ -376,7 +376,7 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
     // Completed meeting_minutes parent rejected by both command and envelope_guard()
     const mmParent = await createCompletedParent(orgA, ownerA, 'mm-parent');
     await adminPool!.query(
-      "UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $3::uuid, retained_org_visible = true, retained_reader_ids = ARRAY[$4::uuid] WHERE org_id = $1::uuid AND id = $2::uuid",
+      "UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $3::uuid, source_revision = 'legacy', retained_org_visible = true, retained_reader_ids = ARRAY[$4::uuid] WHERE org_id = $1::uuid AND id = $2::uuid",
       [orgA, mmParent.envelopeId, randomUUID(), ownerA],
     );
     await expect(

@@ -20,6 +20,27 @@ const routerState = vi.hoisted(() => ({
   id: '01900000-0000-7000-8000-000000000001',
 }));
 
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, ...rest }: { children?: ReactNode | undefined } & Record<string, unknown>) =>
+      createElement(
+        tag,
+        typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : null,
+        children,
+      );
+  return {
+    Dialog: wrap('div'),
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+  };
+});
+
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
