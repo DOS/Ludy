@@ -507,6 +507,23 @@ export function ObligationsAndPlaybookVisual({ copy }: Props) {
           </div>
           <p className="num mt-1.5 text-muted">{f.renewalMeta}</p>
         </div>
+        <div className="rounded-sm border border-line bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-fg">
+              <Layers className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+              {f.lineageTitle}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <code className="rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
+                {f.lineageCode}
+              </code>
+              <Chip tone="ok" wrap>
+                {f.lineageBadge}
+              </Chip>
+            </div>
+          </div>
+          <p className="mt-1.5 text-muted">{f.lineageNote}</p>
+        </div>
         <div className="rounded-sm border border-dashed border-accent/60 bg-surface p-3">
           <span className="flex items-center gap-1.5 font-semibold text-fg">
             <Search className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
