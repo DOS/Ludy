@@ -13,10 +13,12 @@ import type { Role } from '../lib/members.ts';
 import { countMatchingTodayForPrompt, matchHomeVyTargets } from '../lib/home-vy.ts';
 import { resolveVyDrawerStatus } from '../lib/vy.ts';
 import { AiMeter } from './ai-meter.tsx';
+import { CoworkerChatPanel } from './coworker-chat-drawer.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
 
 export function VyDrawerBody({
+  orgId,
   slug,
   open,
   onClose,
@@ -33,6 +35,7 @@ export function VyDrawerBody({
   prompt = null,
   canApproveFinance = false,
 }: {
+  orgId?: string | undefined;
   slug: string;
   open: boolean;
   onClose: () => void;
@@ -95,6 +98,19 @@ export function VyDrawerBody({
           )}
         </ProposalSurface>
       )}
+      {orgId ? (
+        <CoworkerChatPanel
+          key={orgId}
+          orgId={orgId}
+          slug={slug}
+          open={open}
+          canUseVy={canUseVy}
+          permissionsLoaded={permissionsLoaded}
+          aiMeter={aiMeter}
+          initialPrompt={prompt}
+          onClose={onClose}
+        />
+      ) : null}
       <ProposalSurface proposed={false} className="space-y-2 p-3" data-testid="vy-drawer-status">
         {status === 'noPermission' ? (
           <p className="text-sm text-muted-foreground" data-testid="vy-drawer-no-permission">
@@ -178,6 +194,7 @@ export function VyDrawerBody({
 }
 
 export function VyDrawer({
+  orgId,
   slug,
   open,
   onOpenChange,
@@ -194,6 +211,7 @@ export function VyDrawer({
   prompt = null,
   canApproveFinance = false,
 }: {
+  orgId?: string | undefined;
   slug: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -216,13 +234,14 @@ export function VyDrawer({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent closeLabel={tc('close')} className="sm:max-w-md" data-testid="vy-drawer">
+      <SheetContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="vy-drawer">
         <SheetHeader>
           <CoworkerAttribution coworker="gm" name={gmName} showRole />
           <SheetTitle>{t('title', { name: gmName })}</SheetTitle>
           <SheetDescription>{t('subtitle')}</SheetDescription>
         </SheetHeader>
         <VyDrawerBody
+          orgId={orgId}
           slug={slug}
           open={open}
           onClose={close}

@@ -28,7 +28,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e) };
 });
 
-const { MarketplaceConnectionsCard } = await import('../src/routes/marketplace-connections.tsx');
+const { MarketplaceConnectionsCard, DisconnectControls } = await import('../src/routes/marketplace-connections.tsx');
 
 type Role = 'owner' | 'admin' | 'member' | 'viewer';
 // The markup escapes an apostrophe.
@@ -257,6 +257,45 @@ describe('MarketplaceConnectionsCard', () => {
     }
     const ids = [...full.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('renders the disconnect confirmation state with a @ludy/ui Label for the discard checkbox, min-h-11, font-normal, and unique for/id pairs (#5720)', () => {
+    const noop = () => undefined;
+    const html = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <DisconnectControls ordersWaiting={3} confirming discard={false} pending={false} onStart={noop} onDiscardChange={noop} onConfirm={noop} onCancel={noop} />
+        <DisconnectControls ordersWaiting={2} confirming discard pending={false} onStart={noop} onDiscardChange={noop} onConfirm={noop} onCancel={noop} />
+      </IntlProvider>,
+    );
+    expect(html).toContain(en.marketplaceConnections.disconnectConfirm);
+    expect(html).toContain(en.marketplaceConnections.disconnectYes);
+    expect(html).toContain(en.marketplaceConnections.keep);
+    expect(html).toContain(esc(en.marketplaceConnections.discardWaiting.replace('{count}', '3')));
+    expect(html).toContain(esc(en.marketplaceConnections.discardWaiting.replace('{count}', '2')));
+    const labels = [...html.matchAll(/<label\b([^>]*)>/g)];
+    expect(labels).toHaveLength(2);
+    const seenFor = new Set<string>();
+    for (const match of labels) {
+      const attrs = match[1] ?? '';
+      expect(attrs).toContain('data-slot="label"');
+      expect(attrs).toContain('font-normal');
+      expect(attrs).toContain('min-h-11');
+      const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1] ?? '';
+      expect(forId).toBeTruthy();
+      expect(seenFor.has(forId)).toBe(false);
+      seenFor.add(forId);
+      expect(html).toMatch(new RegExp(`<input\\b[^>]*\\bid="${rx(forId)}"[^>]*type="checkbox"|<input\\b[^>]*type="checkbox"[^>]*\\bid="${rx(forId)}"`));
+    }
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    const noWaiting = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <DisconnectControls ordersWaiting={0} confirming discard={false} pending={false} onStart={noop} onDiscardChange={noop} onConfirm={noop} onCancel={noop} />
+      </IntlProvider>,
+    );
+    expect(noWaiting).toContain(en.marketplaceConnections.disconnectConfirm);
+    expect(noWaiting).not.toContain('<label');
   });
 
   it('draws the push address card only for an owner or admin, a live connection and an adapter this deployment can give an address for (#4348)', () => {
