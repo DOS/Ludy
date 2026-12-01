@@ -331,6 +331,10 @@ export class S3BlobStore implements BlobStore {
   readonly holds: EvidenceHolds;
 
   constructor(client: S3Sender, bucket: string, options: S3BlobStoreOptions = {}) {
+    const verifyIdleTimeoutMs = options.verifyIdleTimeoutMs ?? FETCH_VERIFY_TIMEOUT_MS;
+    if (!Number.isFinite(verifyIdleTimeoutMs) || verifyIdleTimeoutMs <= 0) {
+      throw new RangeError('verifyIdleTimeoutMs must be a positive finite number');
+    }
     this.client = client;
     this.bucket = bucket;
     this.versioning = options.versioning ?? 'required';
@@ -338,7 +342,7 @@ export class S3BlobStore implements BlobStore {
     this.archiveLock = options.archiveLock;
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((message) => console.warn(`[s3-store] ${message}`));
-    this.verifyIdleTimeoutMs = options.verifyIdleTimeoutMs ?? FETCH_VERIFY_TIMEOUT_MS;
+    this.verifyIdleTimeoutMs = verifyIdleTimeoutMs;
     const presigner = options.presigner;
     this.direct = presigner
       ? {
@@ -404,7 +408,12 @@ export class S3BlobStore implements BlobStore {
     if (!/^(?:org|export|conversation|tmp)\/[0-9a-f-]{36}$/.test(directory)) throw new Error('invalid storage directory');
     const staging = newStagingKey();
     const created = await this.client.send(
-      new CreateMultipartUploadCommand({ Bucket: this.bucket, Key: staging, ContentType: 'application/octet-stream', ChecksumAlgorithm: 'SHA256' }),
+      new CreateMultipartUploadCommand({
+        Bucket: this.bucket,
+        Key: staging,
+        ContentType: 'application/octet-stream',
+        ...(this.flavor === 's3' ? { ChecksumAlgorithm: 'SHA256' as const } : {}),
+      }),
     );
     const uploadId = created.UploadId;
     if (!uploadId) throw new Error(`multipart upload not started: ${staging}`);
