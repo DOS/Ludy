@@ -734,7 +734,7 @@ suite('channel token refresh on PostgreSQL (S6.4)', () => {
         workerDb,
         refreshers: { pinterest: refresher },
       });
-      expect(outcome).toEqual({ failed: 1, refreshed: 0, expired: 0, skipped: 0 });
+      expect(outcome).toEqual({ failed: 1, refreshed: 0, expired: 0, skipped: false });
       expect(errorSpy).toHaveBeenCalledTimes(1);
       const logged = errorSpy.mock.calls.flat().map(String).join(' ');
       expect(logged).toContain(`connection=${id}`);
