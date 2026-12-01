@@ -1047,7 +1047,7 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
       const text = await ok.text();
       const all = text.trim().split('\n').map((l) => JSON.parse(l) as { org_id: string; _end?: boolean; rows?: number });
       // The last line says how many rows came before it, so a cut download cannot look whole.
-      const expected = table === 'hr.payroll_bank_template' || table === 'hr.department' || table === 'hr.job_opening' || table === 'hr.candidate' || table === 'hr.candidate_stage_transition' || table === 'hr.leave_request' || table === 'hr.attendance_log' || table === 'hr.onboarding_submission' || table === 'hr.overtime_request' || table === 'hr.probation_review' || table === 'hr.salary_advance_request' || table === 'hr.payroll_adjustment_item' || table === 'hr.business_trip_request' || table === 'hr.contract_addendum' || table === 'hr.employee_asset_handover' || table === 'hr.okr_objective' || table === 'hr.okr_key_result' || table === 'hr.shift_template' || table === 'hr.shift_assignment' || table === 'hr.shift_swap_request' || table === 'hr.payslip_receipt' || table === 'hr.policy_acknowledgement' || table === 'hr.workplace_geofence' || table === 'meetings.glossary_term' ? 0 : 1;
+      const expected = table === 'hr.payroll_bank_template' || table === 'hr.department' || table === 'hr.job_opening' || table === 'hr.candidate' || table === 'hr.candidate_stage_transition' || table === 'hr.interview_scorecard' || table === 'hr.job_offer' || table === 'hr.leave_request' || table === 'hr.attendance_log' || table === 'hr.onboarding_submission' || table === 'hr.overtime_request' || table === 'hr.probation_review' || table === 'hr.salary_advance_request' || table === 'hr.payroll_adjustment_item' || table === 'hr.business_trip_request' || table === 'hr.contract_addendum' || table === 'hr.employee_asset_handover' || table === 'hr.okr_objective' || table === 'hr.okr_key_result' || table === 'hr.shift_template' || table === 'hr.shift_assignment' || table === 'hr.shift_swap_request' || table === 'hr.payslip_receipt' || table === 'hr.policy_acknowledgement' || table === 'hr.workplace_geofence' || table === 'meetings.glossary_term' ? 0 : 1;
       expect(all.at(-1), table).toEqual({ _end: true, rows: expected });
       const rows = all.slice(0, -1);
       expect(rows.length, table).toBe(expected);
@@ -1326,6 +1326,8 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
       contract_addendum: ['INSERT', 'SELECT'],
       department: ['INSERT', 'SELECT'],
       employee_asset_handover: ['INSERT', 'SELECT'],
+      interview_scorecard: ['INSERT', 'SELECT'],
+      job_offer: ['INSERT', 'SELECT'],
       job_opening: ['INSERT', 'SELECT'],
       leave_request: ['INSERT', 'SELECT'],
       okr_key_result: ['DELETE', 'INSERT', 'SELECT'],

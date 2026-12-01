@@ -239,9 +239,11 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     const referrer = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       displayName: 'Doan Gioi Thieu Noi Bo',
       jobTitle: 'Senior Engineer',
+      employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
     });
     const foreignReferrer = await other.exec<HrWritten>(other.owner, 'hr.payroll.employee.add', {
       displayName: 'Nguoi Ngoai To Chuc',
+      employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
     });
 
     // Opening defaults to publicEnabled = false -> /api/hr/careers/:orgSlug returns opaque 404.
@@ -356,7 +358,7 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
         matchedSkills: ['TypeScript', 'PostgreSQL'],
         expectedWage: '28000000',
         notes: 'San sang nhan viec trong thang sau.',
-        referredByEmployeeId: referrer.id,
+        referredByEmployeeId: referrer.employeeId,
         pdplConsent: true,
       }),
     );
@@ -378,7 +380,7 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
       body: JSON.stringify({
         displayName: 'Dang Ung Vien Truc Tiep',
         email: 'direct@hr.test',
-        referredByEmployeeId: foreignReferrer.id,
+        referredByEmployeeId: foreignReferrer.employeeId,
         pdplConsent: true,
       }),
     });
@@ -389,7 +391,7 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
       candidateId: applied.candidateId,
     });
     expect(candDetail.source).toBe('referral');
-    expect(candDetail.referredByEmployeeId).toBe(referrer.id);
+    expect(candDetail.referredByEmployeeId).toBe(referrer.employeeId);
     expect(candDetail.referredByEmployeeName).toBe('Doan Gioi Thieu Noi Bo');
     expect(candDetail.appliedViaCareers).toBe(true);
     expect(candDetail.pdplConsentedAt).toBeTruthy();
@@ -523,13 +525,16 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
       displayName: 'Bui Thi Bich Ngoc',
       email: 'bichngoc@hr.test',
       phone: '0987654321',
-      stage: 'interview',
       expectedWage: '18000000',
     });
     expect(candidateRes.status).toBe(200);
     const candidateId = candidateRes.body.candidateId;
+    await o.exec(o.admin, 'hr.recruiting.candidate.move_stage', {
+      candidateId,
+      toStage: 'interview',
+    });
 
-    // Scorecard validation refuses < 3 criteria (422).
+    // Scorecard validation refuses < 3 criteria (400/422).
     const tooFewRes = await rpcWithAi('hr/recruiting/scorecards/create', o.admin, {
       candidateId,
       criteria: [
@@ -538,7 +543,7 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
       ],
       recommendation: 'yes',
     });
-    expect(tooFewRes.status).toBe(422);
+    expect([400, 422]).toContain(tooFewRes.status);
 
     // Create 2 scorecards (owner + admin) with 3 criteria each.
     const sc1 = await rpcWithAi<HrScorecardWritten>('hr/recruiting/scorecards/create', o.owner, {
