@@ -151,29 +151,61 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       }
 
       // Settlements whose posting stands and that have no payout voucher (reversed or not): what the platform still has to be recorded as paying.
+      // Flat 2-stage CTE avoids deeply nested RLS SubPlans (14+ table refs) timing out under un-analyzed bulk sets while excluding half-reversed settlements pre-limit.
       const posted = (
         await sql<{ id: string; legal_entity_id: string; platform: string; period_start: string; period_end: string; receivable: string; received: string; other: string; min_other: string }>`
-          SELECT s.id, s.legal_entity_id, s.platform, s.period_start::text, s.period_end::text,
-                 coalesce(sum(l.sales - l.seller_discount - l.refund), 0)::text AS receivable, coalesce(sum(l.net), 0)::text AS received, coalesce(sum(l.other), 0)::text AS other, coalesce(min(l.other), 0)::text AS min_other
-          FROM ludy_finance.channel_settlement s
-          JOIN ludy_finance.channel_settlement_line l ON l.org_id = s.org_id AND l.settlement_id = s.id
-          WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND ${standing}
-            AND EXISTS (
-              SELECT 1 FROM ludy_finance.journal_voucher v
-              WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND NOT ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_finance.journal_voucher j
-              WHERE j.org_id = s.org_id AND j.settlement_id = s.id AND j.settlement_month IS NOT NULL
-                AND ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)}
-                AND NOT EXISTS (
-                  SELECT 1 FROM ludy_finance.journal_voucher v2
-                  WHERE v2.org_id = j.org_id AND v2.settlement_id = j.settlement_id
-                    AND (v2.settlement_month = j.settlement_month OR v2.settlement_month IS NULL)
-                    AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)}))
-            AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher p WHERE p.org_id = s.org_id AND p.payout_settlement_id = s.id)
-          GROUP BY s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
-          ORDER BY s.period_end DESC, s.id LIMIT ${MAX_SETTLEMENTS * 4}`.execute(ctx.trx)
+          WITH candidate AS (
+            SELECT s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
+            FROM ludy_finance.channel_settlement s
+            WHERE s.org_id = ${ctx.orgId}::uuid AND ${entity} AND ${standing}
+              AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher p WHERE p.org_id = s.org_id AND p.payout_settlement_id = s.id)
+          ),
+          voucher_state AS (
+            SELECT v.settlement_id,
+                   v.settlement_month,
+                   (pg_catalog.count(o.id) > 0 AND pg_catalog.count(r.id) = pg_catalog.count(o.id)) AS reversed
+            FROM candidate c
+            JOIN ludy_finance.journal_voucher v
+              ON v.org_id = ${ctx.orgId}::uuid AND v.settlement_id = c.id AND v.settlement_id IS NOT NULL
+            LEFT JOIN ludy_finance.journal_entry o
+              ON o.org_id = v.org_id
+             AND o.source_type = ${JOURNAL_VOUCHER_SOURCE}
+             AND o.source_id = v.id
+             AND o.reverses_entry_id IS NULL
+            LEFT JOIN ludy_finance.journal_entry r
+              ON r.org_id = o.org_id
+             AND r.reverses_entry_id = o.id
+             AND r.reverses_entry_id IS NOT NULL
+            GROUP BY v.id, v.settlement_id, v.settlement_month
+          ),
+          slot_state AS (
+            SELECT vs.settlement_id,
+                   vs.settlement_month,
+                   pg_catalog.bool_or(NOT vs.reversed) AS has_live,
+                   pg_catalog.bool_or(vs.reversed) AS has_reversed
+            FROM voucher_state vs
+            GROUP BY vs.settlement_id, vs.settlement_month
+          ),
+          posted_ids AS (
+            SELECT ss.settlement_id
+            FROM slot_state ss
+            GROUP BY ss.settlement_id
+            HAVING coalesce(pg_catalog.bool_or(ss.has_live), false)
+               AND (
+                 coalesce(pg_catalog.bool_or(ss.settlement_month IS NULL AND ss.has_live), false)
+                 OR NOT coalesce(pg_catalog.bool_or(ss.settlement_month IS NOT NULL AND ss.has_reversed AND NOT ss.has_live), false)
+               )
+          )
+          SELECT c.id, c.legal_entity_id, c.platform, c.period_start::text AS period_start, c.period_end::text AS period_end,
+                 coalesce(sum(l.sales - l.seller_discount - l.refund), 0)::text AS receivable,
+                 coalesce(sum(l.net), 0)::text AS received,
+                 coalesce(sum(l.other), 0)::text AS other,
+                 coalesce(min(l.other), 0)::text AS min_other
+          FROM posted_ids p
+          JOIN candidate c ON c.id = p.settlement_id
+          JOIN ludy_finance.channel_settlement_line l ON l.org_id = ${ctx.orgId}::uuid AND l.settlement_id = c.id
+          GROUP BY c.id, c.legal_entity_id, c.platform, c.period_start, c.period_end
+          ORDER BY c.period_end DESC, c.id LIMIT ${MAX_SETTLEMENTS * 4}`.execute(ctx.trx)
       ).rows;
       // Posted: the settlement stands posted (live vouchers with no unreplaced reversed month), matching the payout command.
       const postedPostings = await postingsOf(ctx, posted.map((p) => p.id));
