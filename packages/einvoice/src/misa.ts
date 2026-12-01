@@ -28,10 +28,10 @@ import {
 } from './port.ts';
 
 export const MISA_BASE_URL = 'https://developer.misa.vn/apis/itg/meinvoice';
-export const MISA_HOSTS = ['developer.misa.vn'] as const;
+export const MISA_HOSTS = Object.freeze(['developer.misa.vn'] as const);
 
 // The limits of the document, as data: invoices per publishing request, lines per invoice, and sequential requests per series.
-export const MISA_LIMITS = { batchSize: 30, maxLinesPerInvoice: 400 } as const;
+export const MISA_LIMITS = Object.freeze({ batchSize: 30, maxLinesPerInvoice: 400 } as const);
 
 // What the owner must have done before `misa` may be named: the issues stay refused until they are done and written in the issue (issue #2503). Each entry is turned off by
 // adding its number to MISA_GATES_DONE in a PR that links the issue comment that says it is done; nothing else enables the adapter.
@@ -67,7 +67,7 @@ export interface MisaOptions {
 }
 
 // The fields the org types to connect, in the order the form shows them. ClientID and ClientSecret are the app's (issued by MISA to the owner's developer app).
-export const MISA_CONNECT_FIELDS = ['clientId', 'clientSecret', 'taxCode', 'username', 'password'] as const;
+export const MISA_CONNECT_FIELDS = Object.freeze(['clientId', 'clientSecret', 'taxCode', 'username', 'password'] as const);
 
 interface Credentials {
   clientId: string;

@@ -14,8 +14,9 @@ import { money, toMoney } from '@ludy/l10n-vn';
 import { REVERSAL_KIND } from './reversal.ts';
 import type { MarketplacePostingMap } from './marketplace-posting-map.ts';
 import { feeAccrualDescription, feeAccrualsOf, pendingFeeAccrualProposal } from './marketplace-fee-accrual-guard.ts';
+import type { BooksRow } from './books.ts';
 import { lastDayOf } from './marketplace-settlement-months.ts';
-import { booksOn } from './payroll-posting.ts';
+import { readRegimeCached } from './marketplace-settlement-vat.ts';
 import { addDays } from './domain/payment-reminder.ts';
 import { periodLockedThrough } from './period-lock.ts';
 
@@ -63,6 +64,7 @@ export async function feeAccrualOffers(
   today: string,
   maps: Maps,
   platformName: (platform: string) => string,
+  booksCache: Map<string, Promise<BooksRow[]>> = new Map(),
 ): Promise<{ accruals: FeeAccrualOffer[]; reversals: FeeAccrualReversalOffer[] }> {
   let links = ctx.trx
     .selectFrom('ludy_finance.marketplace_party as m')
@@ -107,7 +109,7 @@ export async function feeAccrualOffers(
     }
     if (everMonths.has(month)) continue;
     if (lockedThrough && date <= lockedThrough) continue;
-    const regime = (await booksOn(ctx, link.legal_entity_id, date)).regime;
+    const regime = await readRegimeCached(ctx, link.legal_entity_id, date, booksCache);
     const map = Object.hasOwn(maps, regime) ? maps[regime] : undefined;
     if (!map) continue;
     // The fees the platform kept, as the books say at the end of the month: its debit balance on 331 (a credit balance is an invoice no fee waited for, and nothing to accrue).

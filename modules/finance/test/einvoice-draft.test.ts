@@ -279,4 +279,16 @@ describe('rateDate validation (#3682)', () => {
     expect(codes(draft({ date: '2027-01-10', rateDate: '2024-02-29', lines: eight }), '2027-01-10')).toEqual([]);
     expect(codes(draft({ date: '2026-11-03', rateDate: '2027-01-01', lines: eight }), '2026-11-03')).toEqual([REFUSED]);
   });
+
+  it.each(['2026/05/01', '2026-02-30', '2026-13-01', '01-05-2026', ''])(
+    'rejects invalid rateDate %j even when a separate valid saleDate is provided, without falling back to saleDate',
+    (bad) => {
+      // Valid saleDate inside the 8% period: still rejects with RATE_DATE_INVALID.
+      expect(codes(draft({ date: '2026-11-03', saleDate: '2026-11-02', rateDate: bad, lines: eight }), '2026-11-03')).toEqual(['rateDate:RATE_DATE_INVALID']);
+      // Valid saleDate outside the 8% period: fails closed on rateDate instead of falling back to saleDate.
+      const outside = codes(draft({ date: '2027-01-05', saleDate: '2027-01-04', rateDate: bad, lines: eight }), '2027-01-05');
+      expect(outside).toEqual(['rateDate:RATE_DATE_INVALID']);
+      expect(outside).not.toContain(REFUSED);
+    },
+  );
 });

@@ -20,7 +20,7 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 async function settlementsHalfReversedCount(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string | undefined): Promise<number> {
   // Flat 2-stage aggregation avoids deeply nested RLS SubPlans (14+ table refs) timing out under un-analyzed bulk sets while preserving exact whole-settlement and monthly slot semantics.
   const { rows } = await sql<{ n: string }>`
-    WITH standing AS (
+    WITH standing AS MATERIALIZED (
       SELECT s.id
       FROM ludy_finance.channel_settlement s
       WHERE ${standingSettlementWhere(ctx.orgId, legalEntityId)}
