@@ -96,7 +96,12 @@ async function waitForPdfViewerReady(page: Page): Promise<void> {
 
 async function drawSignatureOnCanvas(page: Page): Promise<void> {
   await page.locator('[data-testid^="ceremony-sign-btn-"]', { hasText: 'Bấm để ký' }).first().click();
-  const canvas = page.getByTestId('signature-draw-canvas');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate((el) =>
+    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => undefined))),
+  );
+  const canvas = dialog.getByTestId('signature-draw-canvas');
   await expect(canvas).toBeVisible();
   const box = await canvas.boundingBox();
   expect(box).not.toBeNull();
@@ -236,12 +241,14 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
 
     const linkCard = page.getByTestId('minted-zalo-links-card');
     const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+    const prevUrl = (await urlInput.count()) > 0 ? await urlInput.inputValue() : '';
     const mintRespPromise = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
     );
     await page.locator('[data-testid^="signer-row-"]').first().getByRole('button', { name: 'Chép link Zalo' }).click();
     expect((await mintRespPromise).status()).toBe(200);
     await expect(linkCard).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => urlInput.inputValue(), { timeout: 15_000 }).not.toBe(prevUrl);
 
     signingUrl = await urlInput.inputValue();
     expect(signingUrl).toContain('/-/sign#');
