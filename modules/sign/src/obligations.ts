@@ -461,6 +461,27 @@ export function toObligationRecord(
   };
 }
 
+async function loadVisibleSupersedingTitle(
+  ctx: Pick<QueryContext | CommandContext, 'trx' | 'orgId' | 'actor' | 'role'>,
+  supersededByEnvelopeId: string | null | undefined,
+): Promise<string | null> {
+  if (!supersededByEnvelopeId) return null;
+  const supEnv = await ctx.trx
+    .selectFrom('ludy_sign.envelope')
+    .select(['id', 'title', 'status', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', supersededByEnvelopeId)
+    .executeTakeFirst();
+  if (
+    supEnv &&
+    canAccessEnvelopeRow(ctx, supEnv) &&
+    (await canAccessMeetingMinutesEnvelopeRow(ctx, supEnv))
+  ) {
+    return cleanLine(supEnv.title, 300);
+  }
+  return null;
+}
+
 async function isSignAiStoppedOnTrx(
   trx: QueryContext['trx'] | CommandContext['trx'],
   orgId: string,
@@ -771,7 +792,8 @@ export const obligationPropose = defineCommand({
       obligationStatus: saved.status,
       itemCount: sanitized.obligations.length,
     });
-    return toObligationRecord(saved);
+    const supersededByTitle = await loadVisibleSupersedingTitle(ctx, saved.superseded_by_envelope_id);
+    return toObligationRecord(saved, supersededByTitle);
   },
 });
 
@@ -936,7 +958,8 @@ export const obligationUpsert = defineCommand({
       hasContractValue: contractValue !== null,
       currency,
     });
-    return toObligationRecord(saved);
+    const supersededByTitle = await loadVisibleSupersedingTitle(ctx, saved.superseded_by_envelope_id);
+    return toObligationRecord(saved, supersededByTitle);
   },
 });
 
@@ -991,10 +1014,13 @@ export const obligationDismissProposal = defineCommand({
       envelopeId: env.id,
       obligationStatus: nextStatus,
     });
+    const supersededByTitle = updated
+      ? await loadVisibleSupersedingTitle(ctx, updated.superseded_by_envelope_id)
+      : null;
     return {
       envelopeId: env.id,
       dismissed: true,
-      obligation: updated ? toObligationRecord(updated) : null,
+      obligation: updated ? toObligationRecord(updated, supersededByTitle) : null,
     };
   },
 });
@@ -1070,7 +1096,8 @@ export const obligationCompleteItem = defineCommand({
       itemId: input.itemId,
       completed: input.completed,
     });
-    return toObligationRecord(updated);
+    const supersededByTitle = await loadVisibleSupersedingTitle(ctx, updated.superseded_by_envelope_id);
+    return toObligationRecord(updated, supersededByTitle);
   },
 });
 
@@ -1099,22 +1126,9 @@ export const obligationGet = defineQuery({
       .where('envelope_id', '=', env.id)
       .executeTakeFirst();
 
-    let supersededByTitle: string | null = null;
-    if (row?.superseded_by_envelope_id) {
-      const supEnv = await ctx.trx
-        .selectFrom('ludy_sign.envelope')
-        .select(['id', 'title', 'status', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.superseded_by_envelope_id)
-        .executeTakeFirst();
-      if (
-        supEnv &&
-        canAccessEnvelopeRow(ctx, supEnv) &&
-        (await canAccessMeetingMinutesEnvelopeRow(ctx, supEnv))
-      ) {
-        supersededByTitle = cleanLine(supEnv.title, 300);
-      }
-    }
+    const supersededByTitle = row
+      ? await loadVisibleSupersedingTitle(ctx, row.superseded_by_envelope_id)
+      : null;
 
     return {
       obligation: row ? toObligationRecord(row, supersededByTitle) : null,

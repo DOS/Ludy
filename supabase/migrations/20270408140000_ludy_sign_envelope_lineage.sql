@@ -181,8 +181,12 @@ BEGIN
           AND p.id = NEW.parent_envelope_id
           AND p.status = 'completed'
           AND p.source_kind <> 'meeting_minutes'
+          AND (
+            p.source_kind <> 'hr_contract'
+            OR (NEW.source_kind = 'hr_contract' AND NEW.source_id IS NOT DISTINCT FROM p.source_id)
+          )
       ) THEN
-        RAISE EXCEPTION 'SIGN_INVALID_PARENT' USING ERRCODE = '42501', DETAIL = 'parent envelope must be a completed non-meeting-minutes envelope in the same organization';
+        RAISE EXCEPTION 'SIGN_INVALID_PARENT' USING ERRCODE = '42501', DETAIL = 'parent envelope must be a completed non-meeting-minutes envelope in the same organization with matching HR confidentiality';
       END IF;
     END IF;
     IF NEW.share_summary_with_signers IS TRUE OR NEW.shared_summary_json IS NOT NULL THEN
@@ -221,7 +225,7 @@ BEGIN
      AND NEW.status = 'draft'
      AND v_inherit_owner IS NOT NULL
      AND v_cur_role = v_inherit_owner
-     AND pg_catalog.current_setting('crove.sign_template_inherit', true) IS NOT DISTINCT FROM NEW.id::text
+     AND pg_catalog.current_setting('ludy.sign_template_inherit', true) IS NOT DISTINCT FROM NEW.id::text
      AND OLD.inspect_status = 'pending'
      AND NEW.inspect_status = 'passed'
      AND NEW.page_count IS NOT NULL
@@ -244,7 +248,7 @@ BEGIN
      AND OLD.sealed_file_id IS NULL
      AND v_correct_owner IS NOT NULL
      AND v_cur_role = v_correct_owner
-     AND pg_catalog.current_setting('crove.sign_correct_signer', true) = NEW.id::text
+     AND pg_catalog.current_setting('ludy.sign_correct_signer', true) = NEW.id::text
      AND (pg_catalog.to_jsonb(OLD) - ARRAY['completed_at', 'version', 'updated_at'])
          IS NOT DISTINCT FROM (pg_catalog.to_jsonb(NEW) - ARRAY['completed_at', 'version', 'updated_at']) THEN
     RETURN NEW;

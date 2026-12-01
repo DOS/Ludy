@@ -427,7 +427,6 @@ export const envelopeCreateFollowup = defineCommand({
         allow_delegation: childAllowDelegation,
         source_kind: childSourceKind,
         source_id: childSourceId,
-        source_revision: null,
         parent_envelope_id: parent.id,
         relationship_kind: input.relationshipKind,
         source_file_id: file.id,

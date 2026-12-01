@@ -5308,16 +5308,16 @@ export type SignAddendumRelationshipKind = 'renewal' | 'addendum' | 'termination
 export interface SignAddendumDraftAiRequest {
   relationshipKind: SignAddendumRelationshipKind;
   parentTitle: string;
-  parentCertificateCode?: string | null;
-  parentCompletedAt?: string | null;
-  counterpartyName?: string | null;
-  effectiveDate?: string | null;
-  expiryDate?: string | null;
-  newExpiryDate?: string | null;
-  contractValue?: string | null;
-  currency?: string | null;
-  parties?: ReadonlyArray<{ name: string; roleLabel?: string | null }>;
-  instructions?: string | null;
+  parentCertificateCode?: string | null | undefined;
+  parentCompletedAt?: string | null | undefined;
+  counterpartyName?: string | null | undefined;
+  effectiveDate?: string | null | undefined;
+  expiryDate?: string | null | undefined;
+  newExpiryDate?: string | null | undefined;
+  contractValue?: string | null | undefined;
+  currency?: string | null | undefined;
+  parties?: ReadonlyArray<{ name: string; roleLabel?: string | null | undefined }> | undefined;
+  instructions?: string | null | undefined;
 }
 
 export interface SignAddendumDraftModelClause {

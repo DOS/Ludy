@@ -953,15 +953,15 @@ export const signApi = {
     parentEnvelopeId: string;
     relationshipKind: SignRelationshipKind;
     title: string;
-    subject?: string | null;
-    message?: string | null;
+    subject?: string | null | undefined;
+    message?: string | null | undefined;
     sourceFileId: string;
-    sourceDocxSha256?: string;
-    copySigners?: boolean;
-    routingMode?: SignRoutingMode;
-    allowDelegation?: boolean;
-    autoRemindBeforeExpiry?: boolean;
-    expiresAt?: string | null;
+    sourceDocxSha256?: string | undefined;
+    copySigners?: boolean | undefined;
+    routingMode?: SignRoutingMode | undefined;
+    allowDelegation?: boolean | undefined;
+    autoRemindBeforeExpiry?: boolean | undefined;
+    expiresAt?: string | null | undefined;
   }) => client.sign.envelope.create_followup({ ...input, idempotencyKey: crypto.randomUUID() }),
   getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
     client.sign.envelope.lineage({ envelopeId }),

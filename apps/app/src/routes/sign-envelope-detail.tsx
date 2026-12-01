@@ -1585,7 +1585,8 @@ export function SignEnvelopeDetailPage() {
   const canCreateFollowup =
     envelope.status === 'completed' &&
     envelope.sourceKind !== 'meeting_minutes' &&
-    Boolean(roleHere && roleHere !== 'viewer');
+    Boolean(roleHere && roleHere !== 'viewer') &&
+    (envelope.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
 
   return (
     <div className="space-y-4">

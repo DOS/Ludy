@@ -1785,7 +1785,7 @@ export interface ProposeSignFollowupDraftParams {
   actor: UserActor;
   input: SignFollowupDraftAiInput;
   meter: AiMeter | 'runtime';
-  meterOptions?: MeterOptions;
+  meterOptions?: MeterOptions | undefined;
 }
 
 export async function proposeSignFollowupDraft(

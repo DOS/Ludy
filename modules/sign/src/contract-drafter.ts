@@ -565,26 +565,26 @@ export function relationshipToFollowupTemplateKind(kind: SignRelationshipKind): 
 
 export interface FollowupContractParty {
   readonly name: string;
-  readonly email?: string | null;
-  readonly roleLabel?: string | null;
+  readonly email?: string | null | undefined;
+  readonly roleLabel?: string | null | undefined;
 }
 
 export interface FollowupContractClauseInput {
-  readonly heading?: string | null;
+  readonly heading?: string | null | undefined;
   readonly body: string;
 }
 
 export interface FollowupContractPdfInput {
   readonly templateKind: SignFollowupTemplateKind;
-  readonly title?: string | null;
+  readonly title?: string | null | undefined;
   readonly parentTitle: string;
-  readonly parentCertificateCode?: string | null;
-  readonly parentCompletedAt?: string | null;
+  readonly parentCertificateCode?: string | null | undefined;
+  readonly parentCompletedAt?: string | null | undefined;
   readonly orgName: string;
   readonly parties: readonly FollowupContractParty[];
   readonly effectiveDate: string;
-  readonly newExpiryDate?: string | null;
-  readonly contractValue?: string | null;
+  readonly newExpiryDate?: string | null | undefined;
+  readonly contractValue?: string | null | undefined;
   readonly currency: SignContractCurrency;
   readonly clauses: readonly FollowupContractClauseInput[];
 }
@@ -602,7 +602,7 @@ function formatFollowupDecimalValue(rawDecimal: string, currency: SignContractCu
 export function buildFollowupContractTitle(input: {
   templateKind: SignFollowupTemplateKind;
   parentTitle: string;
-  title?: string | null;
+  title?: string | null | undefined;
 }): string {
   const custom = input.title ? neutralizeContractInputText(input.title) : '';
   if (custom) return custom.slice(0, 280);

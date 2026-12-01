@@ -249,10 +249,10 @@ export function buildOfflineFollowupContractPdfBytes(input: {
   relationshipKind: SignRelationshipKind;
   parentTitle: string;
   effectiveDate: string;
-  newExpiryDate?: string | null;
-  contractValue?: string | null;
+  newExpiryDate?: string | null | undefined;
+  contractValue?: string | null | undefined;
   currency: SignContractCurrency;
-  clauses: ReadonlyArray<{ heading?: string | null; body: string }>;
+  clauses: ReadonlyArray<{ heading?: string | null | undefined; body: string }>;
 }): Uint8Array {
   const pages: TextDraw[][] = [[]];
   let currentPage = pages[0]!;

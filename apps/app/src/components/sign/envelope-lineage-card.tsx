@@ -57,7 +57,7 @@ export function EnvelopeLineageCard({ slug, envelopeId }: EnvelopeLineageCardPro
   }
 
   const renderNode = (node: SignEnvelopeLineageNode) => (
-    <li key={node.id} className="rounded-md border border-border bg-muted/20 p-2">
+    <li key={node.id} className="min-w-0 rounded-md border border-border bg-muted/20 p-2">
       <div className="flex flex-wrap items-center gap-1.5">
         {node.relationshipKind ? (
           <Badge variant="outline">{t(`followup.kinds.${node.relationshipKind}`)}</Badge>
@@ -69,13 +69,13 @@ export function EnvelopeLineageCard({ slug, envelopeId }: EnvelopeLineageCardPro
       <Link
         to="/o/$slug/sign/envelopes/$id"
         params={{ slug, id: node.id }}
-        className="mt-1 inline-flex max-md:min-h-11 items-center font-medium text-link hover:underline"
+        className="mt-1 flex w-full min-w-0 max-md:min-h-11 items-center break-words font-medium text-link hover:underline"
         data-testid={`sign-lineage-link-${node.id}`}
       >
         {node.title}
       </Link>
       {node.certificateCode ? (
-        <p className="font-mono text-[11px] text-muted-foreground">{node.certificateCode}</p>
+        <p className="break-all font-mono text-[11px] text-muted-foreground">{node.certificateCode}</p>
       ) : null}
     </li>
   );

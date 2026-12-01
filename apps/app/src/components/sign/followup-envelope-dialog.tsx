@@ -54,10 +54,10 @@ interface EditableClause {
 export interface FollowupEnvelopeDialogProps {
   parentEnvelopeId: string;
   parentTitle: string;
-  defaultRelationshipKind?: SignRelationshipKind;
-  defaultExpiryDate?: string | null;
-  defaultContractValue?: string | null;
-  defaultCurrency?: string | null;
+  defaultRelationshipKind?: SignRelationshipKind | undefined;
+  defaultExpiryDate?: string | null | undefined;
+  defaultContractValue?: string | null | undefined;
+  defaultCurrency?: string | null | undefined;
   onClose: () => void;
   onCreated: (envelopeId: string) => void;
 }

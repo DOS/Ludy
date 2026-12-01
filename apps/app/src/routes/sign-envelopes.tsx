@@ -1290,10 +1290,10 @@ export function SignEnvelopesPage() {
   const [followupTarget, setFollowupTarget] = useState<{
     parentEnvelopeId: string;
     parentTitle: string;
-    defaultRelationshipKind?: SignRelationshipKind;
-    defaultExpiryDate?: string | null;
-    defaultContractValue?: string | null;
-    defaultCurrency?: string | null;
+    defaultRelationshipKind?: SignRelationshipKind | undefined;
+    defaultExpiryDate?: string | null | undefined;
+    defaultContractValue?: string | null | undefined;
+    defaultCurrency?: string | null | undefined;
   } | null>(null);
   const [sharedLinkDialog, setSharedLinkDialog] = useState<{ title: string; url: string } | null>(null);
   const [pendingRowAction, setPendingRowAction] = useState<{ id: string; kind: 'zalo' | 'remind' | 'sealed' } | null>(null);
@@ -1511,6 +1511,11 @@ export function SignEnvelopesPage() {
   // Meeting-minutes envelopes are read by all meeting readers, but only creators, owners, or admins may act on them (#4530).
   const canActOnEnvelope = (item: Pick<SignEnvelopeSummary, 'createdBy' | 'sourceKind'>): boolean =>
     canWriteSign && (item.sourceKind !== 'meeting_minutes' || canManageEnvelope(item));
+  const canCreateFollowupFor = (item: Pick<SignEnvelopeSummary, 'sourceKind' | 'status'>): boolean =>
+    canWriteSign &&
+    item.status === 'completed' &&
+    item.sourceKind !== 'meeting_minutes' &&
+    (item.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
   const isRenewalsTab = tab === 'renewals';
 
   const envelopesQuery = useQuery({
@@ -2167,7 +2172,7 @@ export function SignEnvelopesPage() {
                           >
                             {t('peek.inspect')}
                           </Button>
-                          {canWriteSign && item.sourceKind !== 'meeting_minutes' ? (
+                          {canCreateFollowupFor(item) ? (
                             <Button
                               type="button"
                               size="sm"
@@ -2420,7 +2425,7 @@ export function SignEnvelopesPage() {
                   {t('actions.startInPerson')}
                 </Button>
               ) : null}
-              {canWriteSign && activeEnvelope.status === 'completed' && activeEnvelope.sourceKind !== 'meeting_minutes' ? (
+              {canCreateFollowupFor(activeEnvelope) ? (
                 <Button
                   type="button"
                   size="sm"

@@ -26,12 +26,12 @@ import { ErrorText } from '../ui.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 
 export interface EnvelopeObligationsCardProps {
-  slug?: string;
+  slug?: string | undefined;
   envelopeId: string;
   sourceFileId: string;
   pdfBytes: Uint8Array | null;
   onJumpToPage: (pageNumber: number) => void;
-  onOpenFollowup?: () => void;
+  onOpenFollowup?: (() => void) | undefined;
 }
 
 interface DraftObligationRow {
