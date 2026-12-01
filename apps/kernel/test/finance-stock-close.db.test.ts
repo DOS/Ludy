@@ -172,4 +172,19 @@ suite('the stock month close: tables, guards and reports (#2513)', () => {
     // An entity that closed nothing keeps the provisional figures, and a viewer reads the same report.
     expect((await report(o, '2026-09', o.viewer)).find((r) => r.itemId === item)).toMatchObject({ closed: false, closingQuantity: '3' });
   });
+
+  it('refuses closing a stock period outside READ COMMITTED isolation (#5160, #2682)', async () => {
+    const o = await org();
+    const entity = await entityOf(o);
+    await admin(async (c) => {
+      await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      try {
+        await expect(
+          c.query('INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month) VALUES ($1, $2, $3)', [o.orgId, entity, '2026-07-01']),
+        ).rejects.toMatchObject({ code: '25001', message: 'STOCK_COUNT_ISOLATION' });
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+  });
 });

@@ -808,5 +808,13 @@ suite('MISA AMIS callback (#3903)', () => {
       expect(new Set(got).size).toBe(8);
       await clearPending();
     });
+
+    it('indexes misa_amis_callback_pending by received_at for sweep (#4048, #5160)', async () => {
+      const idx = await rows<{ indexname: string; indexdef: string }>(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'ludy_finance' AND tablename = 'misa_amis_callback_pending' AND indexname = 'misa_amis_callback_pending_received_at_idx'",
+      );
+      expect(idx).toHaveLength(1);
+      expect(idx[0]?.indexdef).toContain('received_at');
+    });
   });
 });
