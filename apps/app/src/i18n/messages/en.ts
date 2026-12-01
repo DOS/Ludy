@@ -20152,6 +20152,7 @@ export const en = {
         resume: 'Switch a paused ad object back on (an approved request)',
         sync_state: 'Record the review state the platform reports for the ad objects of a launch',
         sync_target: 'See which ad launches have objects to read from the platform',
+        prune_state_reads: 'Prune old platform state-read ledger entries for ad launches',
       },
       launches: {
         prepare_unblock: 'Ask to open ad launches again',

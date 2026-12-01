@@ -20152,6 +20152,7 @@ export const vi = {
         resume: 'Bật lại một đối tượng quảng cáo đang tạm dừng (đề xuất đã duyệt)',
         sync_state: 'Ghi trạng thái duyệt mà nền tảng báo về các đối tượng quảng cáo của một lần chạy',
         sync_target: 'Xem các lần chạy quảng cáo cần đọc trạng thái từ nền tảng',
+        prune_state_reads: 'Dọn các bản ghi đọc trạng thái nền tảng cũ của các lần chạy quảng cáo',
       },
       launches: {
         prepare_unblock: 'Đề nghị mở lại các lần chạy quảng cáo',
