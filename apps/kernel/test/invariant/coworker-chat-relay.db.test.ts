@@ -561,7 +561,7 @@ suite('coworker chat relay security invariants (#5682)', () => {
       );
     }
 
-    // 4. Agent-scoped kill switch targeting externalAgentId
+    // 4. Agent-scoped kill switch targeting externalAgentId (including pre-existing thread after entitlement rotation)
     const agentSwitchRow = await sqlAdmin(
       `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
        VALUES ($1, 'agent', $2, 'invariant test', $3)
@@ -569,14 +569,61 @@ suite('coworker chat relay security invariants (#5682)', () => {
       [orgId, externalAgentId, accounts.owner.userId],
     );
     const agentSwitchId = agentSwitchRow.rows[0]?.id as string;
+    const rotatedAgentId = randomUUID();
     try {
       await assertBlocked(403, 'KILL_SWITCH_ON');
+
+      // Rotate entitlement to a new external_agent_id; pre-existing thread still carries externalAgentId and must fail closed.
+      await runtime.execute(
+        'kernel.coworker.entitlement.set',
+        { coworkerKey: 'gm', status: 'active', externalAgentId: rotatedAgentId, externalGrantId },
+        { actor: asUser(accounts.owner.userId), orgId },
+      );
+      recordedCalls.length = 0;
+      const rotatedMsgRes = await app.request(`/api/orgs/${orgId}/coworkers/gm/threads/${threadId}/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${memberAToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Blocked after rotation' }),
+      });
+      expect(rotatedMsgRes.status).toBe(403);
+      expect(await rotatedMsgRes.json()).toMatchObject({ code: 'KILL_SWITCH_ON' });
+
+      const rotatedEventsRes = await app.request(`/api/orgs/${orgId}/coworkers/gm/threads/${threadId}/events`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${memberAToken}` },
+      });
+      expect(rotatedEventsRes.status).toBe(403);
+      expect(await rotatedEventsRes.json()).toMatchObject({ code: 'KILL_SWITCH_ON' });
+      expect(recordedCalls).toEqual([]);
     } finally {
+      await runtime.execute(
+        'kernel.coworker.entitlement.set',
+        { coworkerKey: 'gm', status: 'active', externalAgentId, externalGrantId },
+        { actor: asUser(accounts.owner.userId), orgId },
+      );
       await sqlAdmin(
         `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $1 WHERE org_id = $2 AND id = $3`,
         [accounts.owner.userId, orgId, agentSwitchId],
       );
     }
+
+    // Malformed non-empty JSON on optional-body routes must fail with 422 INVALID while empty body succeeds validation.
+    const malformedThread = await app.request(`/api/orgs/${orgId}/coworkers/gm/threads`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${memberAToken}`, 'content-type': 'application/json' },
+      body: '{bad json',
+    });
+    expect(malformedThread.status).toBe(422);
+    expect(await malformedThread.json()).toMatchObject({ code: 'INVALID' });
+
+    const malformedInterrupt = await app.request(`/api/orgs/${orgId}/coworkers/gm/threads/${threadId}/interrupt`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${memberAToken}`, 'content-type': 'application/json' },
+      body: '{bad json',
+    });
+    expect(malformedInterrupt.status).toBe(422);
+    expect(await malformedInterrupt.json()).toMatchObject({ code: 'INVALID' });
+    expect(recordedCalls).toEqual([]);
 
     // 5. Hard-stop AI budget exhaustion
     await sqlAdmin(

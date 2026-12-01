@@ -136,6 +136,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function collectKillSwitchTargets(
   entitlement: { id: string; external_agent_id: string | null; external_grant_id: string | null } | undefined,
+  thread?: { external_agent_id: string } | undefined,
 ): string[] {
   const targets = new Set<string>();
   if (entitlement) {
@@ -146,6 +147,9 @@ function collectKillSwitchTargets(
     if (entitlement.external_grant_id && UUID_RE.test(entitlement.external_grant_id)) {
       targets.add(entitlement.external_grant_id.toLowerCase());
     }
+  }
+  if (thread?.external_agent_id && UUID_RE.test(thread.external_agent_id)) {
+    targets.add(thread.external_agent_id.toLowerCase());
   }
   return [...targets];
 }
@@ -550,7 +554,7 @@ export const coworkerChatPreflight = defineQuery({
       }
     }
 
-    const killSwitchTargets = collectKillSwitchTargets(entitlementRow);
+    const killSwitchTargets = collectKillSwitchTargets(entitlementRow, threadRow);
 
     if (input.mode === 'create_thread' || input.mode === 'send_message' || input.mode === 'list_events') {
       if (await isCoworkerKillSwitchEngaged(ctx, userId, killSwitchTargets)) {

@@ -182,6 +182,16 @@ function requireParamThreadId(c: Context): string {
   return parsed.data;
 }
 
+async function readOptionalJsonBody(c: Context): Promise<unknown> {
+  const text = await c.req.text();
+  if (text.trim().length === 0) return {};
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new DomainError('INVALID', 422, 'Dữ liệu JSON không hợp lệ');
+  }
+}
+
 function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSeconds?: number } {
   if (error instanceof DomainError) return { domainError: error };
   if (error instanceof ExternalAgentNotConfiguredError) {
@@ -415,7 +425,7 @@ export function mountCoworkerChatRoutes(
       const verified = resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
       const orgId = requireParamOrgId(c);
       const coworkerKey = requireParamCoworkerKey(c);
-      const rawBody: unknown = await c.req.json().catch(() => ({}));
+      const rawBody: unknown = await readOptionalJsonBody(c);
       const parsed = zCreateThreadBody.safeParse(rawBody);
       if (!parsed.success) {
         throw new DomainError('INVALID', 422, 'Thông tin tạo cuộc trò chuyện không hợp lệ');
@@ -736,7 +746,7 @@ export function mountCoworkerChatRoutes(
         const orgId = requireParamOrgId(c);
         const coworkerKey = requireParamCoworkerKey(c);
         const threadId = requireParamThreadId(c);
-        const rawBody: unknown = await c.req.json().catch(() => ({}));
+        const rawBody: unknown = await readOptionalJsonBody(c);
         const parsed = zInterruptBody.safeParse(rawBody);
         if (!parsed.success) {
           throw new DomainError('INVALID', 422, 'Thông tin dừng phiên không hợp lệ');
