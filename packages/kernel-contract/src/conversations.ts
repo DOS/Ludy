@@ -637,8 +637,13 @@ export const YOUTUBE_REPLY_UNITS = 50;
 export const YOUTUBE_MODERATE_UNITS = 50;
 // What polling may spend for one connection in one Pacific day. A poll of the newest comments is a few list requests, so 150 is about one poll
 // every 15 minutes (96 a day) with room to catch up; a deployment's 10,000 units a day then hold the polling of about 60 channels with replies to spare.
-// Replies are a person's act and are never held back by this budget; their units are counted beside it and shown.
+// Replies are a person's act and are never held back by this per-connection polling budget; their units are counted beside it and governed by the per-org cap below.
 export const YOUTUBE_POLL_BUDGET_UNITS = 150;
+// Default per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (polls, replies, and hides combined, #3149).
+// 1,000 units/day covers a typical OPC/SME out of the box (e.g. 1-2 channels polling all day plus 14-17 replies or hides) while keeping any single org
+// to at most 10% of a shared Google project's 10,000 daily units on Ludy Cloud. Operators can tune it via CHANNEL_YOUTUBE_ORG_DAILY_BUDGET.
+export const YOUTUBE_ORG_DAILY_BUDGET_UNITS = 1_000;
+export const YOUTUBE_ORG_DAILY_BUDGET_MAX = 10_000_000;
 // The wait to the next poll, by how many polls in a row found nothing new: 15 minutes, then 30, 60 and 120, back to 15 at the first new comment.
 export const YOUTUBE_POLL_DELAYS_MINUTES = [15, 30, 60, 120] as const;
 // A read that failed for a reason worth trying again (a network error, a burst limit) waits this long.
@@ -685,6 +690,44 @@ export function youtubePollAllowed(state: YoutubeQuotaState, now: Date, cost: nu
   if (q.pollUnits + cost > YOUTUBE_POLL_BUDGET_UNITS) return { allowed: false, until: q.resetAt, reason: 'budget' };
   return { allowed: true };
 }
+// Aggregated YouTube quota state across all YouTube connections of one org (active and revoked) in the current Pacific day (#3149).
+export interface YoutubeOrgQuotaState {
+  totalUnits: number;
+  resetAt: Date;
+  blockedUntil: Date | null;
+}
+export function youtubeOrgQuotaNow(states: readonly YoutubeQuotaState[], now: Date): YoutubeOrgQuotaState {
+  let totalUnits = 0;
+  let resetAt: Date | null = null;
+  let blockedUntil: Date | null = null;
+  for (const state of states) {
+    const q = youtubeQuotaNow(state, now);
+    totalUnits += q.pollUnits + q.replyUnits;
+    if (state.resetAt !== null && state.resetAt.getTime() > now.getTime()) {
+      if (resetAt === null || q.resetAt.getTime() < resetAt.getTime()) resetAt = q.resetAt;
+    }
+    if (q.blockedUntil && (blockedUntil === null || q.blockedUntil.getTime() > blockedUntil.getTime())) {
+      blockedUntil = q.blockedUntil;
+    }
+  }
+  return { totalUnits, resetAt: resetAt ?? youtubeQuotaResetAt(now), blockedUntil };
+}
+// Whether the org's fair-share daily budget (covering polls, replies, hides, and in-flight sends) can fit `cost` more units at `now`.
+export function youtubeOrgBudgetAllowed(
+  org: YoutubeOrgQuotaState,
+  now: Date,
+  cost: number,
+  orgBudget: number = YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+  inFlightUnits: number = 0,
+): { allowed: true } | { allowed: false; until: Date; reason: 'blocked' | 'org_budget' } {
+  if (org.blockedUntil && org.blockedUntil.getTime() > now.getTime()) {
+    return { allowed: false, until: org.blockedUntil, reason: 'blocked' };
+  }
+  if (org.totalUnits + inFlightUnits + cost > orgBudget) {
+    return { allowed: false, until: org.resetAt, reason: 'org_budget' };
+  }
+  return { allowed: true };
+}
 // The most units one poll may spend: the pages read plus the reply refreshes, so a poll that would not fit the day's budget does not start.
 export const YOUTUBE_POLL_MAX_UNITS = 8;
 // What the Channels screen shows for a YouTube connection (units counted by Ludy for this connection; the project's own total is Google's).
@@ -698,6 +741,9 @@ export const zYoutubeCommentsStatus = z.strictObject({
   pollUnitsUsed: z.number().int().min(0),
   pollBudget: z.number().int().min(0),
   replyUnitsUsed: z.number().int().min(0),
+  // The org's total YouTube units spent today across all its YouTube channels (polls, replies, and hides) and its daily fair-share cap (#3149).
+  orgUnitsUsed: z.number().int().min(0),
+  orgBudget: z.number().int().min(1),
   // When the day's counters reset (ISO), when polling is held until (the project's quota was spent, or the day's budget), when it next runs, and when it last did.
   resetAt: z.string(),
   blockedUntil: z.string().nullable(),

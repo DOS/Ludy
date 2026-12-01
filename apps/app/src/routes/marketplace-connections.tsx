@@ -35,13 +35,59 @@ const TEST_WATCH_TIMES = 10;
 
 const STATUS_KEYS = { active: 'status.active', expired: 'status.expired', revoked: 'status.revoked', error: 'status.error' } as const;
 
+export function DisconnectControls({
+  ordersWaiting,
+  confirming,
+  discard,
+  pending,
+  onStart,
+  onDiscardChange,
+  onConfirm,
+  onCancel,
+}: {
+  ordersWaiting: number;
+  confirming: boolean;
+  discard: boolean;
+  pending: boolean;
+  onStart: () => void;
+  onDiscardChange: (discard: boolean) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const t = useTranslations('marketplaceConnections');
+  const discardId = useId();
+  if (!confirming) {
+    return (
+      <Button size="sm" variant="ghost" onClick={onStart}>
+        {t('disconnect')}
+      </Button>
+    );
+  }
+  return (
+    <>
+      <span className="self-center text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
+      {ordersWaiting > 0 && (
+        <Label htmlFor={discardId} className="min-h-11 text-xs font-normal text-muted-foreground">
+          <Checkbox id={discardId} checked={discard} onCheckedChange={(checked) => onDiscardChange(checked === true)} />
+          {t('discardWaiting', { count: String(ordersWaiting) })}
+        </Label>
+      )}
+      <Button loading={pending} size="sm" variant="destructive" onClick={onConfirm}>
+        {t('disconnectYes')}
+      </Button>
+      <Button size="sm" variant="ghost" onClick={onCancel}>
+        {t('keep')}
+      </Button>
+    </>
+  );
+}
+
 function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: { connection: MarketplaceConnection; adapters: readonly MarketplaceAdapterInfo[]; entities: readonly LegalEntity[]; canManage: boolean; orgSlug: string }) {
   const t = useTranslations('marketplaceConnections');
   const f = useFormat();
   const [confirming, setConfirming] = useState(false);
   // "Also discard what is still waiting" (#4240 S3b): off until the member ticks it.
   const [discard, setDiscard] = useState(false);
-  const discardId = useId();
   // Each queued answer starts a new window (`round`), so a second click is watched for the full time; `silent` is a window that ended with no answer.
   const [watching, setWatching] = useState(false);
   const [round, setRound] = useState(0);
@@ -138,34 +184,19 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
               {t('pollNow')}
             </Button>
           )}
-          {confirming ? (
-            <>
-              <span className="self-center text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
-              {connection.ordersWaiting > 0 && (
-                <Label htmlFor={discardId} className="min-h-11 text-xs font-normal text-muted-foreground">
-                  <Checkbox id={discardId} checked={discard} onCheckedChange={(checked) => setDiscard(checked === true)} />
-                  {t('discardWaiting', { count: String(connection.ordersWaiting) })}
-                </Label>
-              )}
-              <Button loading={disconnect.isPending} size="sm" variant="destructive" onClick={() => disconnect.mutate(disconnectInput(connection, discard))}>
-                {t('disconnectYes')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setConfirming(false);
-                  setDiscard(false);
-                }}
-              >
-                {t('keep')}
-              </Button>
-            </>
-          ) : (
-            <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
-              {t('disconnect')}
-            </Button>
-          )}
+          <DisconnectControls
+            ordersWaiting={connection.ordersWaiting}
+            confirming={confirming}
+            discard={discard}
+            pending={disconnect.isPending}
+            onStart={() => setConfirming(true)}
+            onDiscardChange={setDiscard}
+            onConfirm={() => disconnect.mutate(disconnectInput(connection, discard))}
+            onCancel={() => {
+              setConfirming(false);
+              setDiscard(false);
+            }}
+          />
         </div>
       )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). A

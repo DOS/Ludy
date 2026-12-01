@@ -18,6 +18,11 @@ export const hrManifest = defineModule({
       ),
       // Office attendance QR secret hashes per legal entity (#4447 Stage 5C): SHA-256 secret hashes, owner/admin only.
       attendance_qr_config: columns(['org_id', 'id', 'legal_entity_id', 'active', 'created_by', 'created_at', 'updated_at'], { qr_secret_hash: 'sensitive' }),
+      // Post-trip expense reimbursement line items (#5420 Stage 8A): `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`), omitted from `ctx.audit` so employee figures never enter WORM `audit_event`.
+      business_trip_expense: columns(
+        ['org_id', 'id', 'legal_entity_id', 'trip_request_id', 'employee_id', 'department_id', 'category', 'expense_on', 'amount', 'receipt_mime_type', 'receipt_size_bytes', 'receipt_sha256', 'ocr_suggested', 'status', 'settlement_mode', 'settlement_month', 'payroll_run_id', 'finance_proposal_id', 'reviewed_by', 'reviewed_at', 'created_by', 'created_at', 'updated_at'],
+        { vendor_name: 'pii', invoice_number: 'pii', description: 'pii', receipt_filename: 'pii', decision_note: 'pii' },
+      ),
       // Employee business trip requests with 2-level approval (#4527 Stage 6B).
       business_trip_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'start_on', 'end_on', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
@@ -189,7 +194,8 @@ export const hrManifest = defineModule({
     // Daily attendance logs and office QR config (#4447 Stage 5C).
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_qr_config', table: 'attendance_qr_config', legalEntityScoped: true, audit: 'command' },
-    // Employee business trip requests (#4527 Stage 6B).
+    // Employee business trip requests and post-trip expense reimbursements (#4527 Stage 6B, #5420 Stage 8A).
+    { type: 'hr.business_trip_expense', table: 'business_trip_expense', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.business_trip_request', table: 'business_trip_request', legalEntityScoped: true, audit: 'command' },
     // Lightweight recruiting candidates and job openings (#3425): edited by owners and admins, audited as commands.
     { type: 'hr.candidate', table: 'candidate', legalEntityScoped: true, audit: 'command' },
