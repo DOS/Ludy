@@ -105,6 +105,8 @@ const zHrPayrollInputsObject = z.strictObject({
   kpiCommissionFromEntries: z.boolean().nullable().optional(),
   retroPay: zHrWage.default('0'),
   retroPayFromAdjustments: z.boolean().nullable().default(null),
+  expenseReimbursement: zHrWage.default('0'),
+  expenseReimbursementFromExpenses: z.boolean().nullable().default(null),
   advance: zHrWage.default('0'),
   advanceFromRequests: z.boolean().nullable().default(null),
   offsetDeduction: zHrWage.default('0'),
@@ -135,6 +137,8 @@ const zHrLineInputsEdit = zHrPayrollInputsObject
     overtimeFromRequests: z.boolean().nullable().optional(),
     retroPay: zHrWage.optional(),
     retroPayFromAdjustments: z.boolean().nullable().optional(),
+    expenseReimbursement: zHrWage.optional(),
+    expenseReimbursementFromExpenses: z.boolean().nullable().optional(),
     advance: zHrWage.optional(),
     advanceFromRequests: z.boolean().nullable().optional(),
     offsetDeduction: zHrWage.optional(),
@@ -305,7 +309,7 @@ export type HrRunSummary = z.infer<typeof zHrRunSummary>;
 export const HR_LINE_FLAGS = ['check_minimum_wage', 'check_deduction_cap', 'check_overtime_cap', 'refused', 'new_hire', 'ends_this_month', 'probation_ends_this_month', 'fixed_term_months_missing', 'net_below_minimum', 'severance_check', 'annual_leave_exceeded', 'work_permit_expiring', 'bhxh_suspended_regime', 'non_resident_flat_pit', 'stage6b_manual_override'] as const;
 export type HrLineFlag = (typeof HR_LINE_FLAGS)[number];
 
-export const HR_STAGE6B_MANUAL_OVERRIDE_FIELDS = ['advance', 'retroPay', 'offsetDeduction'] as const;
+export const HR_STAGE6B_MANUAL_OVERRIDE_FIELDS = ['advance', 'retroPay', 'expenseReimbursement', 'offsetDeduction'] as const;
 export type HrStage6bManualOverrideField = (typeof HR_STAGE6B_MANUAL_OVERRIDE_FIELDS)[number];
 export const zHrStage6bManualOverride = z.object({
   field: z.enum(HR_STAGE6B_MANUAL_OVERRIDE_FIELDS),

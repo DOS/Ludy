@@ -28,6 +28,7 @@ export type PayrollComponent = (typeof PAYROLL_COMPONENTS)[number];
 export type PayrollFigures = Record<PayrollComponent, string> & {
   retro_pay?: string;
   kpi_commission?: string;
+  expense_reimbursement?: string;
 };
 
 export const PAYROLL_SENTENCE_MAX = 280;
@@ -641,6 +642,10 @@ export function payrollFiguresOf(
     }
   }
   const bonus = bonusDec.toFixed();
+  const expenseReimbursement =
+    pay.expenseReimbursement !== undefined && !new Decimal(str(pay.expenseReimbursement)).isZero()
+      ? str(pay.expenseReimbursement)
+      : undefined;
   return {
     base_wage: str(pay.baseWage),
     allowances: sum(list(pay.allowances).map((a) => rec(a).paid)),
@@ -650,6 +655,7 @@ export function payrollFiguresOf(
     bonus,
     ...(retroPay !== undefined ? { retro_pay: retroPay } : {}),
     ...(kpiCommission !== undefined ? { kpi_commission: kpiCommission } : {}),
+    ...(expenseReimbursement !== undefined ? { expense_reimbursement: expenseReimbursement } : {}),
     unpaid_reduction: str(pay.unpaidReduction),
     sickness_bhxh_reduction: str(pay.sicknessBhxhReduction),
     maternity_bhxh_reduction: str(pay.maternityBhxhReduction),
@@ -681,6 +687,12 @@ export function explainFactsText(request: PayslipExplainRequest): string {
     figures.kpi_commission !== undefined && !new Decimal(figures.kpi_commission).isZero()
       ? [`- ${language === 'vi' ? 'Thưởng KPI & hoa hồng' : 'KPI bonus & commission'}: ${amountOf(figures.kpi_commission, language)}`]
       : [];
+  const reimbursementLine =
+    figures.expense_reimbursement !== undefined && !new Decimal(figures.expense_reimbursement).isZero()
+      ? [
+          `- ${language === 'vi' ? 'Hoàn chi công tác (không chịu thuế)' : 'Business trip reimbursement (non-taxable)'}: ${amountOf(figures.expense_reimbursement, language)}`,
+        ]
+      : [];
   const taken = (['employee_insurance', 'pit', 'deductions'] as const).filter((k) => !new Decimal(figures[k]).isZero());
   const dependents = request.dependentsCounted > 0 ? [language === 'vi' ? `- Số người phụ thuộc được tính giảm trừ: ${request.dependentsCounted}` : `- Dependents counted for the deduction: ${request.dependentsCounted}`] : [];
   const notes: string[] = [];
@@ -708,6 +720,7 @@ export function explainFactsText(request: PayslipExplainRequest): string {
     line('gross'),
     language === 'vi' ? 'Các khoản trừ:' : 'Deductions:',
     ...taken.map(line),
+    ...reimbursementLine,
     ...dependents,
     ...notes,
     line('net'),

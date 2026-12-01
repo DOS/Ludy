@@ -615,6 +615,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.salary_advance_request': { from: 'ludy_hr.salary_advance_request', omit: [] },
   'hr.payroll_adjustment_item': { from: 'ludy_hr.payroll_adjustment_item', omit: [] },
   'hr.business_trip_request': { from: 'ludy_hr.business_trip_request', omit: [] },
+  'hr.business_trip_expense': { from: 'ludy_hr.business_trip_expense', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.okr_objective': { from: 'ludy_hr.okr_objective', omit: [] },

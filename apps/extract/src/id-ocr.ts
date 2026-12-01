@@ -349,16 +349,20 @@ async function readPdfEmbeddedText(bytes: Uint8Array): Promise<string> {
   return joined.slice(0, EXTRACT_LIMITS.maxTextChars);
 }
 
-export async function readHrIdOcrDocument(bytes: Uint8Array): Promise<HrIdOcrResult> {
+export async function extractEmbeddedDocumentText(
+  bytes: Uint8Array,
+  maxBytes: number,
+  label: string,
+): Promise<{ format: HrIdOcrFormat; boundedText: string }> {
   if (bytes.byteLength === 0) {
-    throw new HrIdOcrError('Empty ID/BHXH document');
+    throw new HrIdOcrError(`Empty ${label} document`);
   }
-  if (bytes.byteLength > EXTRACT_LIMITS.maxIdOcrBytes) {
-    throw new HrIdOcrError('ID/BHXH document exceeds 5 MiB limit');
+  if (bytes.byteLength > maxBytes) {
+    throw new HrIdOcrError(`${label} document exceeds 5 MiB limit`);
   }
   const format = detectHrIdFormat(bytes);
   if (!format) {
-    throw new HrIdOcrError('Unsupported ID/BHXH file format (expected PDF, PNG, JPEG, or WebP)');
+    throw new HrIdOcrError(`Unsupported ${label} file format (expected PDF, PNG, JPEG, or WebP)`);
   }
 
   let extractedText = '';
@@ -367,7 +371,18 @@ export async function readHrIdOcrDocument(bytes: Uint8Array): Promise<HrIdOcrRes
   else if (format === 'jpeg') extractedText = readJpegEmbeddedText(bytes);
   else extractedText = readWebpEmbeddedText(bytes);
 
-  const boundedText = extractedText.slice(0, EXTRACT_LIMITS.maxTextChars);
+  return {
+    format,
+    boundedText: extractedText.slice(0, EXTRACT_LIMITS.maxTextChars),
+  };
+}
+
+export async function readHrIdOcrDocument(bytes: Uint8Array): Promise<HrIdOcrResult> {
+  const { format, boundedText } = await extractEmbeddedDocumentText(
+    bytes,
+    EXTRACT_LIMITS.maxIdOcrBytes,
+    'ID/BHXH',
+  );
   const fields = extractVietnameseIdDocumentFields(boundedText);
 
   return {

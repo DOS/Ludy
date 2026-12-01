@@ -209,6 +209,8 @@ export const AI_FEATURES = {
   'hr.executive_digest': 'hr',
   // Ly's pseudonymized team absence coverage summary (#5379 Stage 7B): reads E1..En / D1..Dk aliases, dates, and headcounts only; never approves or rejects requests.
   'hr.absence_coverage_summary': 'hr',
+  // Ly's sandboxed business trip receipt/invoice OCR draft helper (#5420 Stage 8A): reads scrubbed text from ludy-extract, grounds every figure/date deterministically via decimal.js, and returns tainted proposals only.
+  'hr.receipt_ocr': 'hr',
   // Ly's payroll raise & PIT-split allowance impact summary (#5424 Stage 8C): reads aggregated raise simulation totals and randomized D1..Dn department deltas only; tainted advisory output, human approves before modifying salary records.
   'hr.raise_impact_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.

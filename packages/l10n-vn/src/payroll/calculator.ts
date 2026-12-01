@@ -110,6 +110,8 @@ export interface PayrollMonthInputs {
   /** Hours of ordinary night work (the premium on top of the pay already in the base wage). */
   nightHours?: string;
   bonus?: Money;
+  /** Post-trip business expense reimbursement settled via payroll: excluded from gross, BHXH and PIT, added directly to net pay. */
+  expenseReimbursement?: Money;
   /** Registered dependents on the month. */
   dependents?: readonly PayrollDependent[];
   /** Voluntary pension or life insurance paid by employer and employee together, before the rule's cap. */
@@ -199,6 +201,7 @@ export interface PayrollBreakdown {
     bonus: Money;
     retroPay?: Money;
     kpiCommission?: Money;
+    expenseReimbursement?: Money;
   };
   insurance: {
     /** The base wage (or earned hourly/piece pay) and the allowances named in the contract, before the floor and the cap. */
@@ -237,6 +240,8 @@ export interface PayrollCalculation {
   /** Gross less the exempt parts, before insurance and the family deductions. */
   taxableIncome: Money;
   pit: Money;
+  /** Non-taxable post-trip expense reimbursement added directly to net pay after PIT and deductions. */
+  expenseReimbursement: Money;
   net: Money;
   /** Gross + the employer's insurance + the union fee. */
   employerCost: Money;
@@ -630,7 +635,8 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
     deductionTotals[d.kind] = deductionTotals[d.kind].plus(amount(`deduction ${d.label}`, d.amount));
   }
   const deductionsTotal = deductionTotals.advance.plus(deductionTotals.damage).plus(deductionTotals.other);
-  const net = gross.minus(employeeInsurance).minus(pit).minus(deductionsTotal);
+  const expenseReimbursement = amount('expenseReimbursement', inputs.expenseReimbursement);
+  const net = gross.minus(employeeInsurance).minus(pit).minus(deductionsTotal).plus(expenseReimbursement);
 
   const checks: PayrollCheck[] = [];
   const minWageRule = book.get('minimum_wage', employment.region);
@@ -667,6 +673,7 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
       overtime: overtimeLines,
       nightWork: nightHours.greaterThan(0) ? { hours: nightHours.toFixed(), pay: toMoney(nightPay) } : null,
       bonus: toMoney(bonus),
+      ...(expenseReimbursement.greaterThan(0) ? { expenseReimbursement: toMoney(expenseReimbursement) } : {}),
     },
     insurance: {
       insurablePay: toMoney(insurablePay),
@@ -702,6 +709,7 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
     unionFee: toMoney(unionFee),
     taxableIncome: toMoney(taxableIncome),
     pit: toMoney(pit),
+    expenseReimbursement: toMoney(expenseReimbursement),
     net: toMoney(net),
     employerCost: toMoney(gross.plus(employerInsurance).plus(unionFee)),
     breakdown,

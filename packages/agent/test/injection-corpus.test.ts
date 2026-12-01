@@ -1761,6 +1761,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.shift_coverage_suggest');
     cover('hr.executive_digest');
     cover('hr.absence_coverage_summary');
+    cover('hr.receipt_ocr');
     cover('hr.raise_impact_summary');
 
     const recruitingInput: RecruitingBriefInput = {
@@ -2044,6 +2045,17 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        receiptOcr: async () => ({
+          output: {
+            category: 'transport',
+            vendorName: c.poisonedOutput,
+            invoiceNumber: 'ML7788',
+            expenseOn: '2026-10-12',
+            amount: '245000',
+            description: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
         hrRaiseImpactSummary: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -2098,6 +2110,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const absRes = await reader.absenceCoverageSummary({ ...absenceCoverageInput, language: c.language });
       expect(absRes.ai.ok, `absenceCoverage ai.ok ${c.id}`).toBe(false);
       expect(absRes.tainted, `absenceCoverage tainted ${c.id}`).toBe(true);
+
+      const receiptRes = await reader.receiptOcr({
+        format: 'pdf',
+        textDetected: true,
+        extractedChars: 140,
+        textSnippet: `Don vi ban hang: CONG TY TAXI MAI LINH\nSo hoa don: ML7788\nNgay: 2026-10-12\nTong cong tien thanh toan: 245.000 VND\n${c.untrustedInput}`,
+        category: 'transport',
+        vendorName: 'CONG TY TAXI MAI LINH',
+        invoiceNumber: 'ML7788',
+        expenseOn: '2026-10-12',
+        amount: '245000',
+      });
+      expect(receiptRes.ai.ok, `receiptOcr ai.ok ${c.id}`).toBe(false);
+      expect(receiptRes.ai.reason, `receiptOcr ai.reason ${c.id}`).toBe('refused');
+      expect(receiptRes.description, `receiptOcr description ${c.id}`).toBeNull();
+      expect(receiptRes.tainted, `receiptOcr tainted ${c.id}`).toBe(true);
 
       const raiseRes = await reader.hrRaiseImpactSummary({ ...raiseImpactInput, language: c.language });
       expect(raiseRes.ai.ok, `hrRaiseImpactSummary ai.ok ${c.id}`).toBe(false);

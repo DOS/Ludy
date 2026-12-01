@@ -35,6 +35,7 @@ import {
   nameTail,
   objectName,
   parseLaunchCallKey,
+  sendDeadlineOf,
   stepAction,
   stepLevel,
   stepVariant,
@@ -88,8 +89,10 @@ export type LaunchBegin =
       connectionId: string;
       provider: string;
       account: { externalAccountId: string; currency: string };
-      // The first create of a launch: the job verifies the token reaches the account once, before it.
+      // Before the first create of a launch and before every reconcile (and any create that follows a missing result): the job verifies the token and currency up front.
       verify: boolean;
+      // ISO 8601 deadline after which the job must not send a create call (late-start guard), so a stalled worker reconciles instead of racing another run.
+      sendBefore: string;
       request: LaunchRequest;
     };
 
@@ -116,6 +119,8 @@ export interface LaunchRecorded {
   step?: string | null;
   // What the job does next: continue with the next step, make the call now (a reconcile found nothing), or stop.
   next?: 'continue' | 'call' | 'stop';
+  // Fresh send deadline when a reconcile that found nothing re-arms the row for a create call.
+  sendBefore?: string;
 }
 
 const none = (reason: string): LaunchBegin => ({ action: 'none', reason });
@@ -309,6 +314,19 @@ export const adsLaunchBegin = defineCommand({
       }
       await setLaunch(ctx, launch.id, { state: 'launching' });
     }
+    // A launch that was already launching or waiting on a retry can also outlive its flight (worker down, or retried after end_on):
+    // fail it cleanly with its commitment released (or stop and pause if activation ever began) instead of calling the platform with a past window.
+    if (launch.end_text < todayIn(account.time_zone as string, ctx.now)) {
+      if (await activationEverBegun(ctx, launch.id)) {
+        await stopRunningLaunch(ctx, 'flight_over', launch.id);
+        await ctx.emit('ads.pause.queued', { launchId: launch.id, adAccountId: launch.ad_account_id });
+        ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, stopped: 'flight_over' });
+      } else {
+        await failLaunch(ctx, launch.id, 'flight_over');
+        ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, failed: 'flight_over' });
+      }
+      return none('flight_over');
+    }
     if (!page || page.status !== 'active' || page.provider !== 'facebook_page') {
       await needAttention(ctx, launch.id, 'page_inactive');
       return none('page_inactive');
@@ -423,7 +441,8 @@ export const adsLaunchBegin = defineCommand({
       connectionId: connection.id,
       provider: connection.provider,
       account: { externalAccountId: account.external_account_id, currency: launch.currency },
-      verify: action === 'call' && objects.length === 0,
+      verify: action === 'reconcile' || objects.length === 0,
+      sendBefore: sendDeadlineOf(ctx.now),
       request,
     };
   },
@@ -514,7 +533,7 @@ export const adsLaunchRecord = defineCommand({
       if (stopConditionOf(await currentSetting(ctx), found.account, found.connection)) return { recorded: true, state: launch.state, step: launch.step, next: 'stop' };
       await settle({ state: 'started', calls: row.calls + 1 });
       ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, step, attempt: launch.attempt, phase: input.phase, outcome: 'missing' });
-      return { recorded: true, state: 'launching', step: launch.step, next: 'call' };
+      return { recorded: true, state: 'launching', step: launch.step, next: 'call', sendBefore: sendDeadlineOf(ctx.now) };
     }
     if (result.kind === 'unknown' || result.kind === 'unknowable') {
       // An answer that cannot be told (a timeout, a lost answer, a platform that could not be asked): the object may exist, so the row is unclear until reconcile finds
@@ -531,17 +550,20 @@ export const adsLaunchRecord = defineCommand({
       return { recorded: true, state: 'launching', step: launch.step, next: 'stop' };
     }
     // The rest ends this run of the launch: the platform refused the call, the token is refused, or the call was not made.
+    // During reconcile an earlier create may already have made the object at the platform, so the call row stays `ambiguous` (never `failed`, which would let a retry skip
+    // reconciling earlier attempts and create a duplicate) while the launch still moves to needs_attention so a person sees the refusal up front.
+    const terminalCall = input.phase === 'reconcile' ? ({ state: 'ambiguous' as const }) : ({ state: 'failed' as const, finished_at: ctx.now });
     if (result.kind === 'rejected') {
-      await settle({ state: 'failed', error_kind: result.error, error_code: result.code ?? 'REFUSED', finished_at: ctx.now });
+      await settle({ ...terminalCall, error_kind: result.error, error_code: result.code ?? 'REFUSED' });
       await needAttention(ctx, launch.id, 'platform_refused');
       ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, step, attempt: launch.attempt, phase: input.phase, outcome: 'rejected', code: result.code });
     } else if (result.kind === 'token') {
-      await settle({ state: 'failed', error_kind: 'token_expired', error_code: result.code ?? 'TOKEN', finished_at: ctx.now });
+      await settle({ ...terminalCall, error_kind: 'token_expired', error_code: result.code ?? 'TOKEN' });
       await needAttention(ctx, launch.id, 'token_expired');
       ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, step, attempt: launch.attempt, phase: input.phase, outcome: 'token', code: result.code });
     } else {
       const reason = reasonOf(result.code);
-      await settle({ state: 'failed', error_kind: callErrorKind(result.code.toLowerCase()), error_code: result.code, finished_at: ctx.now });
+      await settle({ ...terminalCall, error_kind: callErrorKind(result.code.toLowerCase()), error_code: result.code });
       await needAttention(ctx, launch.id, reason);
       // The names the platform does not know are listed for the person (business text of the plan's targeting, never a customer's; bounded).
       ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, step, attempt: launch.attempt, phase: input.phase, outcome: 'blocked', code: result.code, unknownTargeting: result.names ?? [] });
