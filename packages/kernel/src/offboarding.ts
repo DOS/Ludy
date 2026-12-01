@@ -612,10 +612,12 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
-  // Lightweight recruiting openings and candidates (#3425, #4487), readable by owners and admins only.
+  // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only.
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
-  'hr.candidate': { from: 'ludy_hr.candidate', omit: [] },
+  'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },
   'hr.candidate_stage_transition': { from: 'ludy_hr.candidate_stage_transition', omit: [] },
+  'hr.interview_scorecard': { from: 'ludy_hr.interview_scorecard', omit: [] },
+  'hr.job_offer': { from: 'ludy_hr.job_offer', omit: [] },
   // The glossary the org keeps for Vy's spelling (#4043): plain text an owner or admin wrote (no personal data by its rules). Its owner_admin policy shows the system actor nothing, so the snapshot would
   // export an empty table: the owner's own session reads it here.
   'meetings.glossary_term': { from: 'ludy_meetings.glossary_term', omit: [] },

@@ -80,6 +80,9 @@ const CHECKED: ReadonlyArray<readonly [string, string]> = [
   ['crove_projects.public_roadmap_vote(text,text,uuid,text,text,text,boolean,text,text)', 'projects'],
   ['crove_projects.public_roadmap_subscribe(text,text,boolean,text,text,text,text,text)', 'projects'],
   ['crove_projects.public_roadmap_unsubscribe(text,text,text)', 'projects'],
+  ['crove_hr.public_careers_resolve_opening(text,uuid)', 'hr'],
+  ['crove_hr.public_careers_list_openings(text)', 'hr'],
+  ['crove_hr.public_careers_submit_application(text,uuid,text,text,text,integer,text[],numeric,text,uuid,timestamptz,text,text,text,integer,text,text,text)', 'hr'],
 ];
 
 suite('the public definers carry the app check (ADR-0053, C2)', () => {

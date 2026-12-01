@@ -13,6 +13,7 @@ import {
   ACCEPTED_ARCHIVE_TYPES,
   ACCEPTED_UPLOAD_TYPES,
   AGREEMENT_TYPES,
+  CAREERS_PAGE_PREFIX,
   DIRECT_UPLOAD_MAX_BYTES,
   HR_BANK_FILE_COLUMNS,
   HR_DECLARATION_KINDS,
@@ -211,6 +212,16 @@ import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
 import type { OauthServer } from './oauth-server.ts';
 import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
+import {
+  CAREERS_CV_MAX_BYTES,
+  CAREERS_JSON_MAX_BYTES,
+  CAREERS_OPENING_APPLIES_PER_MINUTE,
+  CAREERS_PUBLIC_APPLIES_PER_MINUTE,
+  CAREERS_PUBLIC_VIEWS_PER_MINUTE,
+  runPublicCareersApply,
+  runPublicCareersView,
+  type CareersApplyRawInput,
+} from './hr-careers-http.ts';
 import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import {
@@ -537,6 +548,13 @@ export interface HttpDeps {
     otpVerify: RateLimiter;
     ideas: RateLimiter;
     votes: RateLimiter;
+  }>;
+  // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
+  careersLimits?: Partial<{
+    views: RateLimiter;
+    applies: RateLimiter;
+    openingApplies: RateLimiter;
+    cvUploads: ConcurrencyLimiter;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -3133,6 +3151,206 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+  }
+
+  // Orgless opt-in HR public careers portal routes (#5383, Stage 7F, ADR-0053, #203):
+  // zero CAPTCHA, enforces org_app_on + billing entitlement + published open job opening -> identical opaque 404,
+  // mandatory Vietnam PDPL (91/2025/QH15) consent, per-IP and per-opening rate limits, and magic-byte verified CV upload.
+  if (runtime.installed('hr')) {
+    const careersViewLimit = deps.careersLimits?.views ?? new RateLimiter({ perMinute: CAREERS_PUBLIC_VIEWS_PER_MINUTE });
+    const careersApplyLimit = deps.careersLimits?.applies ?? new RateLimiter({ perMinute: CAREERS_PUBLIC_APPLIES_PER_MINUTE });
+    const careersOpeningLimit = deps.careersLimits?.openingApplies ?? new RateLimiter({ perMinute: CAREERS_OPENING_APPLIES_PER_MINUTE });
+    const careersCvUploads = deps.careersLimits?.cvUploads ?? new ConcurrencyLimiter({ total: 4, perKey: 2 });
+
+    const setCareersSecurityHeaders = (c: Context) => {
+      c.header('referrer-policy', 'no-referrer');
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex, nofollow');
+    };
+
+    const careersBodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setCareersSecurityHeaders(c);
+          return c.json({ code: 'HR_CV_TOO_LARGE', message: 'Hồ sơ đính kèm vượt quá giới hạn dung lượng cho phép (10 MB)' }, 413);
+        },
+      });
+
+    const careersEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setCareersSecurityHeaders(c);
+      if (c.req.query('token') !== undefined || c.req.query('access_token') !== undefined) {
+        return c.json({ code: 'CAREERS_QUERY_TOKEN_FORBIDDEN', message: 'Credentials must not be passed in URL query parameters' }, 400);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      await next();
+    };
+
+    const careersOpaqueNotFound = (c: Context) => c.json({ code: 'NOT_FOUND', message: 'Not found' }, 404);
+
+    const parseCareersFormBody = (form: FormData): { body: unknown; invalidEncoding?: boolean } => {
+      const payloadField = form.get('payload');
+      if (typeof payloadField === 'string') {
+        try {
+          return { body: JSON.parse(payloadField) as unknown };
+        } catch {
+          return { body: null, invalidEncoding: true };
+        }
+      }
+      const rawSkills = form.get('matchedSkills');
+      let matchedSkills: string[] | undefined;
+      if (typeof rawSkills === 'string' && rawSkills.trim().length > 0) {
+        if (rawSkills.trim().startsWith('[')) {
+          try {
+            const parsed = JSON.parse(rawSkills) as unknown;
+            if (Array.isArray(parsed)) {
+              matchedSkills = parsed.filter((item): item is string => typeof item === 'string');
+            }
+          } catch {
+            return { body: null, invalidEncoding: true };
+          }
+        } else {
+          matchedSkills = rawSkills
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+        }
+      }
+      const rawYears = form.get('yearsExperience');
+      const yearsExperience =
+        typeof rawYears === 'string' && rawYears.trim().length > 0 ? Number(rawYears.trim()) : undefined;
+      const rawConsent = form.get('pdplConsent');
+      const pdplConsent =
+        rawConsent === 'true' || rawConsent === '1' || rawConsent === 'on'
+          ? true
+          : rawConsent === 'false' || rawConsent === '0'
+            ? false
+            : undefined;
+      const strOrNull = (key: string): string | null | undefined => {
+        const val = form.get(key);
+        if (typeof val !== 'string') return undefined;
+        const trimmed = val.trim();
+        return trimmed.length > 0 ? trimmed : null;
+      };
+      const resolvedRef = strOrNull('referredByEmployeeId') ?? strOrNull('referrerEmployeeId');
+      return {
+        body: {
+          displayName: typeof form.get('displayName') === 'string' ? (form.get('displayName') as string) : '',
+          email: typeof form.get('email') === 'string' ? (form.get('email') as string) : '',
+          ...(strOrNull('phone') !== undefined ? { phone: strOrNull('phone') } : {}),
+          ...(yearsExperience !== undefined ? { yearsExperience } : {}),
+          ...(matchedSkills !== undefined ? { matchedSkills } : {}),
+          ...(strOrNull('expectedWage') !== undefined ? { expectedWage: strOrNull('expectedWage') } : {}),
+          ...(strOrNull('notes') !== undefined ? { notes: strOrNull('notes') } : {}),
+          ...(resolvedRef !== undefined ? { referredByEmployeeId: resolvedRef } : {}),
+          ...(pdplConsent !== undefined ? { pdplConsent } : {}),
+        },
+      };
+    };
+
+    app.get('/api/hr/careers/:orgSlug', careersEdgeGuard(careersViewLimit), async (c) => {
+      try {
+        const orgSlug = c.req.param('orgSlug');
+        const res = await runPublicCareersView(runtime, roadmapBilling, orgSlug);
+        if (res.status === 'not_found') return careersOpaqueNotFound(c);
+        return c.json(res.view);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post(
+      '/api/hr/careers/:orgSlug/:openingId/apply',
+      careersEdgeGuard(careersApplyLimit),
+      careersBodyLimit(CAREERS_CV_MAX_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const orgSlug = c.req.param('orgSlug');
+          const openingId = c.req.param('openingId');
+          const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+          let rawInput: CareersApplyRawInput;
+
+          if (contentType.startsWith('application/json')) {
+            const rawText = await c.req.text();
+            if (Buffer.byteLength(rawText, 'utf8') > CAREERS_JSON_MAX_BYTES) {
+              return c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Dữ liệu hồ sơ vượt quá giới hạn cho phép' }, 413);
+            }
+            try {
+              rawInput = { body: JSON.parse(rawText) as unknown };
+            } catch {
+              rawInput = { body: null, invalidEncoding: true };
+            }
+          } else if (contentType.startsWith('multipart/form-data')) {
+            const release = careersCvUploads.tryAcquire(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+            if (!release) {
+              c.header('retry-after', '5');
+              return c.json(
+                { code: 'UPLOAD_BUSY', message: 'Hệ thống đang xử lý nhiều tệp CV cùng lúc, hãy thử lại sau giây lát' },
+                503,
+              );
+            }
+            try {
+              const form = await c.req.formData().catch(() => null);
+              if (!form) {
+                rawInput = { body: null, invalidEncoding: true };
+              } else {
+                const parsedBody = parseCareersFormBody(form);
+                const cvPart = form.get('cv');
+                if (cvPart instanceof File && cvPart.size > 0) {
+                  if (cvPart.size > CAREERS_CV_MAX_BYTES) {
+                    rawInput = { body: parsedBody.body, oversizeCv: true };
+                  } else {
+                    const bytes = new Uint8Array(await cvPart.arrayBuffer());
+                    rawInput = {
+                      body: parsedBody.body,
+                      invalidEncoding: parsedBody.invalidEncoding,
+                      cv: {
+                        filename: cvPart.name || 'cv.pdf',
+                        declaredMimeType: cvPart.type || null,
+                        bytes,
+                      },
+                    };
+                  }
+                } else {
+                  rawInput = { body: parsedBody.body, invalidEncoding: parsedBody.invalidEncoding };
+                }
+              }
+            } finally {
+              release();
+            }
+          } else {
+            rawInput = { body: null, unsupportedMediaType: true };
+          }
+
+          const res = await runPublicCareersApply(
+            runtime,
+            store,
+            roadmapBilling,
+            orgSlug,
+            openingId,
+            rawInput,
+            (bucket) => careersOpeningLimit.take(bucket),
+          );
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
+          if (res.status === 'rate_limited') {
+            c.header('retry-after', String(res.retryAfterSeconds));
+            return c.json(
+              { code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: res.retryAfterSeconds },
+              429,
+            );
+          }
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The client review page (#589): no account, the link's token is the only credential. It comes in the body, never the
@@ -6374,8 +6592,11 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path === SIGN_DIRECT_PAGE_PATH ||
         c.req.path.startsWith(`${SIGN_DIRECT_PAGE_PATH}/`) ||
         c.req.path.startsWith(`${SIGN_PUBLIC_HUB_PAGE_PREFIX}/`);
+      const isCareersPage =
+        c.req.path === CAREERS_PAGE_PREFIX ||
+        c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`);
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage ? signCsp : csp;
+      let pageCsp = isSignPage || isCareersPage ? signCsp : csp;
       if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
@@ -6384,7 +6605,7 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || roadmapRoute) {
+      if (isSignPage || isCareersPage || roadmapRoute) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');

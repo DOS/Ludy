@@ -820,6 +820,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_swap_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['referred_by_employee_id', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -1079,6 +1080,12 @@ export const employeeErase = defineCommand({
       .where('employee_id', '=', input.employeeId)
       .where((eb) => eb.or([eb('dispute_reason', 'is not', null), eb('resolution_note', 'is not', null)]))
       .returning('id')
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.candidate')
+      .set({ referred_by_employee_id: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('referred_by_employee_id', '=', input.employeeId)
       .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);

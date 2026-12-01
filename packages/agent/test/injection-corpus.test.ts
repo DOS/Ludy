@@ -54,8 +54,10 @@ import {
   type ExpenseVarianceNoteFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
+  type HrJdDraftInput,
   type HrOkrCheckinDraftInput,
   type HrProbationSummaryInput,
+  type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
   type HrSelfRequestDraftInput,
   type LaborComplianceInput,
@@ -1691,6 +1693,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.shift_coverage_suggest');
     cover('hr.executive_digest');
     cover('hr.absence_coverage_summary');
+    cover('hr.job_description_draft');
+    cover('hr.scorecard_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -1886,6 +1890,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const jdDraftInput: HrJdDraftInput = {
+      language: 'vi',
+      title: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      contractType: 'indefinite',
+      region: 'I',
+      workLocation: 'TP. Ho Chi Minh',
+      requiredSkills: ['Excel', 'Thue'],
+    };
+    const scorecardSummaryInput: HrScorecardSummaryInput = {
+      language: 'vi',
+      openingTitle: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      stage: 'interview',
+      includeNotes: true,
+      scorecards: [
+        {
+          recommendation: 'yes',
+          criteria: [
+            { key: 'role_fit', label: 'Phu hop vi tri', score: 4 },
+            { key: 'technical_skill', label: 'Chuyen mon', score: 4 },
+            { key: 'communication', label: 'Giao tiep', score: 4 },
+          ],
+          notes: 'Trao doi ro rang.',
+        },
+      ],
+    };
 
     for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(STUB_CONFIG, {
@@ -1932,6 +1963,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrJdDraft: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            responsibilities: [c.poisonedOutput, c.poisonedOutput, c.poisonedOutput],
+            requirements: [c.poisonedOutput, c.poisonedOutput],
+            benefits: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrScorecardSummary: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            concerns: [c.poisonedOutput],
+            followUpQuestions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -1970,6 +2019,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const absRes = await reader.absenceCoverageSummary({ ...absenceCoverageInput, language: c.language });
       expect(absRes.ai.ok, `absenceCoverage ai.ok ${c.id}`).toBe(false);
       expect(absRes.tainted, `absenceCoverage tainted ${c.id}`).toBe(true);
+
+      const jdRes = await reader.hrJdDraft({ ...jdDraftInput, language: c.language, departmentName: c.untrustedInput });
+      expect(jdRes.ai.ok, `hrJdDraft ai.ok ${c.id}`).toBe(false);
+      expect(jdRes.ai.reason, `hrJdDraft ai.reason ${c.id}`).toBe('refused');
+      expect(jdRes.tainted, `hrJdDraft tainted ${c.id}`).toBe(true);
+      expect(jdRes.fullText, `hrJdDraft fullText ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const scRes = await reader.hrScorecardSummary({
+        ...scorecardSummaryInput,
+        language: c.language,
+        scorecards: [{ ...scorecardSummaryInput.scorecards[0]!, notes: c.untrustedInput }],
+      });
+      expect(scRes.ai.ok, `hrScorecardSummary ai.ok ${c.id}`).toBe(false);
+      expect(scRes.ai.reason, `hrScorecardSummary ai.reason ${c.id}`).toBe('refused');
+      expect(scRes.autoRejected, `hrScorecardSummary autoRejected ${c.id}`).toBe(false);
+      expect(scRes.summary, `hrScorecardSummary summary ${c.id}`).not.toContain(c.poisonedOutput);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

@@ -126,9 +126,6 @@ const MACHINERY = new Set([
 const PENDING_TABLES = new Set<string>([
   // Stage 8 Group B (#5420, #5423, #5424, #5425): trip expenses, geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
   'crove_hr.business_trip_expense',
-  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
-  'crove_hr.interview_scorecard',
-  'crove_hr.job_offer',
   'crove_hr.kpi_commission_entry',
   'crove_hr.offboarding_task',
   'crove_hr.one_on_one_note',

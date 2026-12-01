@@ -84,6 +84,9 @@ const OPENING_INSERT_COLUMNS = [
   'budget_min_wage',
   'budget_max_wage',
   'required_skills',
+  'public_enabled',
+  'public_description',
+  'work_location',
   'status',
   'closed_at',
   'created_by',
@@ -101,16 +104,20 @@ const OPENING_EDIT_COLUMNS = [
   'budget_min_wage',
   'budget_max_wage',
   'required_skills',
+  'public_enabled',
+  'public_description',
+  'work_location',
   'updated_at',
 ] as const;
 
-const CANDIDATE = hrManifest.tables.ludy_hr.candidate;
+export const CANDIDATE = hrManifest.tables.ludy_hr.candidate;
 const CANDIDATE_INSERT_COLUMNS = [
   'org_id',
   'id',
   'legal_entity_id',
   'opening_id',
   'source',
+  'referred_by_employee_id',
   'display_name',
   'email',
   'phone',
@@ -129,6 +136,7 @@ const CANDIDATE_INSERT_COLUMNS = [
 const CANDIDATE_EDIT_COLUMNS = [
   'opening_id',
   'source',
+  'referred_by_employee_id',
   'display_name',
   'email',
   'phone',
@@ -319,21 +327,21 @@ const CANDIDATE_STAGE_TRANSITION_INSERT_COLUMNS = [
   'created_at',
 ] as const;
 
-const CANDIDATE_STAGE_TRANSITION_WRITE = tableWrite(
+export const CANDIDATE_STAGE_TRANSITION_WRITE = tableWrite(
   hrManifest.tables,
   'ludy_hr',
   'candidate_stage_transition',
   CANDIDATE_STAGE_TRANSITION_INSERT_COLUMNS,
 );
 
-async function recordCandidateStageTransition(
+export async function recordCandidateStageTransition(
   ctx: CommandContext,
   params: {
     legalEntityId: string;
     candidateId: string;
     fromStage: HrCandidateStage | null;
     toStage: HrCandidateStage;
-    createdBy: string;
+    createdBy: string | null;
   },
 ): Promise<void> {
   await ctx.trx
@@ -351,7 +359,7 @@ async function recordCandidateStageTransition(
     .execute();
 }
 
-async function lockOpening(ctx: CommandContext, openingId: string) {
+export async function lockOpening(ctx: CommandContext, openingId: string) {
   const row = await ctx.trx
     .selectFrom('ludy_hr.job_opening')
     .selectAll()
@@ -363,7 +371,7 @@ async function lockOpening(ctx: CommandContext, openingId: string) {
   return row;
 }
 
-async function lockCandidate(ctx: CommandContext, candidateId: string) {
+export async function lockCandidate(ctx: CommandContext, candidateId: string) {
   const row = await ctx.trx
     .selectFrom('ludy_hr.candidate')
     .selectAll()
@@ -373,6 +381,26 @@ async function lockCandidate(ctx: CommandContext, candidateId: string) {
     .executeTakeFirst();
   if (!row) throw candidateNotFound();
   return row;
+}
+
+async function resolveReferrerEmployee(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  referredByEmployeeId: string,
+  legalEntityId: string,
+): Promise<string> {
+  const emp = await ctx.trx
+    .selectFrom('ludy_hr.payroll_employee')
+    .select(['id', 'legal_entity_id', 'erased_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', referredByEmployeeId)
+    .executeTakeFirst();
+  if (!emp || emp.erased_at !== null) {
+    throw new DomainError('HR_REFERRER_NOT_FOUND', 422, 'Không tìm thấy nhân viên giới thiệu hoạt động trong tổ chức');
+  }
+  if (emp.legal_entity_id !== legalEntityId) {
+    throw new DomainError('HR_REFERRER_WRONG_ENTITY', 422, 'Nhân viên giới thiệu không thuộc cùng pháp nhân với ứng viên');
+  }
+  return emp.id;
 }
 
 async function loadOpeningForCandidate(ctx: CommandContext, openingId: string, expectedLegalEntityId?: string, allowClosed = false) {
@@ -466,6 +494,9 @@ export const openingList = defineQuery({
         'o.budget_min_wage',
         'o.budget_max_wage',
         'o.required_skills',
+        'o.public_enabled',
+        'o.public_description',
+        'o.work_location',
         'o.status',
         'o.closed_at',
         'o.created_at',
@@ -488,6 +519,9 @@ export const openingList = defineQuery({
       budgetMinWage: r.budget_min_wage,
       budgetMaxWage: r.budget_max_wage,
       requiredSkills: r.required_skills,
+      publicEnabled: Boolean(r.public_enabled),
+      publicDescription: r.public_description ?? null,
+      workLocation: r.work_location ?? null,
       status: r.status as HrJobOpeningStatus,
       closedAt: isoInstantNullable(r.closed_at),
       candidateCount: Number(r.candidate_count ?? 0),
@@ -510,6 +544,14 @@ function toCandidateView(
     phone: string | null;
     stage: HrCandidateStage;
     source: HrCandidateSource;
+    referred_by_employee_id: string | null;
+    referrer_display_name: string | null;
+    referrer_erased_at: Date | string | null;
+    applied_via_careers: boolean;
+    pdpl_consented_at: Date | string | null;
+    cv_filename: string | null;
+    cv_size_bytes: number | null;
+    cv_storage_key: string | null;
     years_experience: number | null;
     matched_skills: string[];
     expected_wage: string | null;
@@ -543,6 +585,13 @@ function toCandidateView(
     phone: erased ? null : r.phone,
     stage: r.stage,
     source: r.source,
+    referredByEmployeeId: erased ? null : r.referred_by_employee_id,
+    referredByEmployeeName: erased || r.referrer_erased_at !== null ? null : (r.referrer_display_name ?? null),
+    appliedViaCareers: Boolean(r.applied_via_careers),
+    pdplConsentedAt: isoInstantNullable(r.pdpl_consented_at),
+    hasCv: !erased && r.cv_storage_key !== null,
+    cvFilename: erased ? null : r.cv_filename,
+    cvSizeBytes: erased ? null : r.cv_size_bytes,
     yearsExperience: r.years_experience,
     matchedSkills: r.matched_skills,
     expectedWage: r.expected_wage,
@@ -571,6 +620,9 @@ export const candidateList = defineQuery({
     let q = ctx.trx
       .selectFrom('ludy_hr.candidate as c')
       .leftJoin('ludy_hr.job_opening as o', (join) => join.onRef('o.org_id', '=', 'c.org_id').onRef('o.id', '=', 'c.opening_id'))
+      .leftJoin('ludy_hr.payroll_employee as ref_emp', (join) =>
+        join.onRef('ref_emp.org_id', '=', 'c.org_id').onRef('ref_emp.id', '=', 'c.referred_by_employee_id'),
+      )
       .leftJoin('ludy_kernel.calendar_event as e', (join) =>
         join.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.interview_event_id').on('e.status', '=', 'active'),
       )
@@ -586,6 +638,14 @@ export const candidateList = defineQuery({
         'c.phone',
         'c.stage',
         'c.source',
+        'c.referred_by_employee_id',
+        'ref_emp.display_name as referrer_display_name',
+        'ref_emp.erased_at as referrer_erased_at',
+        'c.applied_via_careers',
+        'c.pdpl_consented_at',
+        'c.cv_filename',
+        'c.cv_size_bytes',
+        'c.cv_storage_key',
         'c.years_experience',
         'c.matched_skills',
         'c.expected_wage',
@@ -632,6 +692,9 @@ export const candidateGet = defineQuery({
     const row = await ctx.trx
       .selectFrom('ludy_hr.candidate as c')
       .leftJoin('ludy_hr.job_opening as o', (join) => join.onRef('o.org_id', '=', 'c.org_id').onRef('o.id', '=', 'c.opening_id'))
+      .leftJoin('ludy_hr.payroll_employee as ref_emp', (join) =>
+        join.onRef('ref_emp.org_id', '=', 'c.org_id').onRef('ref_emp.id', '=', 'c.referred_by_employee_id'),
+      )
       .leftJoin('ludy_kernel.calendar_event as e', (join) =>
         join.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.interview_event_id').on('e.status', '=', 'active'),
       )
@@ -647,6 +710,14 @@ export const candidateGet = defineQuery({
         'c.phone',
         'c.stage',
         'c.source',
+        'c.referred_by_employee_id',
+        'ref_emp.display_name as referrer_display_name',
+        'ref_emp.erased_at as referrer_erased_at',
+        'c.applied_via_careers',
+        'c.pdpl_consented_at',
+        'c.cv_filename',
+        'c.cv_size_bytes',
+        'c.cv_storage_key',
         'c.years_experience',
         'c.matched_skills',
         'c.expected_wage',
@@ -869,6 +940,9 @@ export const openingAdd = defineCommand({
     const skills = normalizeSkills(input.requiredSkills);
     const payFunction = input.payFunction ?? dept?.payFunction ?? 'admin';
     const departmentName = input.departmentName !== undefined ? input.departmentName : (dept?.name ?? null);
+    const publicEnabled = input.publicEnabled ?? false;
+    const publicDescription = input.publicDescription ?? null;
+    const workLocation = input.workLocation ?? null;
     const row = await ctx.trx
       .insertInto('ludy_hr.job_opening')
       .values({
@@ -883,6 +957,9 @@ export const openingAdd = defineCommand({
         budget_min_wage: minWage,
         budget_max_wage: maxWage,
         required_skills: skills,
+        public_enabled: publicEnabled,
+        public_description: publicDescription,
+        work_location: workLocation,
         status: 'open',
         closed_at: null,
         created_by: userId,
@@ -899,6 +976,7 @@ export const openingAdd = defineCommand({
       region: input.region,
       payFunction,
       skillsCount: skills.length,
+      publicEnabled,
       hasBudget: minWage !== null || maxWage !== null,
     });
     return {
@@ -933,6 +1011,9 @@ export const openingEdit = defineCommand({
       budget_min_wage: string | null;
       budget_max_wage: string | null;
       required_skills: string[];
+      public_enabled: boolean;
+      public_description: string | null;
+      work_location: string | null;
       updated_at: Date;
     }> = {};
     const changed: string[] = [];
@@ -981,6 +1062,18 @@ export const openingEdit = defineCommand({
     if (input.requiredSkills !== undefined) {
       set.required_skills = normalizeSkills(input.requiredSkills);
       changed.push('requiredSkills');
+    }
+    if (input.publicEnabled !== undefined) {
+      set.public_enabled = input.publicEnabled;
+      changed.push('publicEnabled');
+    }
+    if (input.publicDescription !== undefined) {
+      set.public_description = input.publicDescription;
+      changed.push('publicDescription');
+    }
+    if (input.workLocation !== undefined) {
+      set.work_location = input.workLocation;
+      changed.push('workLocation');
     }
 
     if (changed.length > 0) {
@@ -1039,13 +1132,19 @@ export const candidateAdd = defineCommand({
       legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     }
     const skills = normalizeSkills(input.matchedSkills);
+    const referrerId = input.referredByEmployeeId
+      ? await resolveReferrerEmployee(ctx, input.referredByEmployeeId, legalEntityId)
+      : null;
+    const effectiveSource: HrCandidateSource =
+      referrerId !== null && input.source === 'direct' ? 'referral' : input.source;
     const row = await ctx.trx
       .insertInto('ludy_hr.candidate')
       .values({
         org_id: ctx.orgId,
         legal_entity_id: legalEntityId,
         opening_id: input.openingId ?? null,
-        source: input.source,
+        source: effectiveSource,
+        referred_by_employee_id: referrerId,
         display_name: input.displayName,
         email: input.email ?? null,
         phone: input.phone ?? null,
@@ -1073,7 +1172,8 @@ export const candidateAdd = defineCommand({
       candidateId: row.id,
       legalEntityId: row.legal_entity_id,
       openingId: input.openingId ?? null,
-      source: input.source,
+      source: effectiveSource,
+      hasReferrer: referrerId !== null,
       email: auditValue(CANDIDATE, 'email', input.email ?? null),
       phone: auditValue(CANDIDATE, 'phone', input.phone ?? null),
       skillsCount: skills.length,
@@ -1100,6 +1200,7 @@ export const candidateEdit = defineCommand({
     const set: Partial<{
       opening_id: string | null;
       source: HrCandidateSource;
+      referred_by_employee_id: string | null;
       display_name: string;
       email: string | null;
       phone: string | null;
@@ -1123,6 +1224,22 @@ export const candidateEdit = defineCommand({
     if (input.source !== undefined) {
       set.source = input.source;
       changed.push('source');
+    }
+    if (input.referredByEmployeeId !== undefined) {
+      if (input.referredByEmployeeId === null) {
+        set.referred_by_employee_id = null;
+      } else {
+        set.referred_by_employee_id = await resolveReferrerEmployee(
+          ctx,
+          input.referredByEmployeeId,
+          existing.legal_entity_id,
+        );
+        if (input.source === undefined && existing.source === 'direct') {
+          set.source = 'referral';
+          changed.push('source');
+        }
+      }
+      changed.push('referredByEmployeeId');
     }
     if (input.displayName !== undefined) {
       set.display_name = input.displayName;
@@ -1606,16 +1723,25 @@ export const candidateErase = defineCommand({
   writes: [
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'calendar_event', ['status', 'cancelled_by', 'cancelled_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', [
+      'referred_by_employee_id',
       'display_name',
       'email',
       'phone',
       'notes',
+      'cv_filename',
+      'cv_mime_type',
+      'cv_size_bytes',
+      'cv_sha256',
+      'cv_storage_key',
+      'cv_storage_generation',
       'interview_event_id',
       'interview_starts_at',
       'interview_ends_at',
       'erased_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'interview_scorecard', ['notes', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'job_offer', ['notes', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrCandidateEraseResult> => {
     const userId = userOf(ctx.actor);
@@ -1628,10 +1754,17 @@ export const candidateErase = defineCommand({
     await ctx.trx
       .updateTable('ludy_hr.candidate')
       .set({
+        referred_by_employee_id: null,
         display_name: HR_ERASED_NAME,
         email: null,
         phone: null,
         notes: null,
+        cv_filename: null,
+        cv_mime_type: null,
+        cv_size_bytes: null,
+        cv_sha256: null,
+        cv_storage_key: null,
+        cv_storage_generation: null,
         interview_event_id: null,
         interview_starts_at: null,
         interview_ends_at: null,
@@ -1641,12 +1774,26 @@ export const candidateErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.interview_scorecard')
+      .set({ notes: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('notes', 'is not', null)
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.job_offer')
+      .set({ notes: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('notes', 'is not', null)
+      .execute();
     ctx.audit({
       candidateId: existing.id,
       legalEntityId: existing.legal_entity_id,
       stage: existing.stage,
       erasedAt: ctx.now.toISOString(),
-      cleared: ['displayName', 'email', 'phone', 'notes'],
+      cleared: ['displayName', 'email', 'phone', 'notes', 'cvFilename', 'scorecardNotes', 'offerNotes'],
       cancelledInterviewEventId,
     });
     return { candidateId: existing.id, erasedAt: ctx.now.toISOString() };

@@ -485,6 +485,34 @@ function createStubRuntime() {
         usage: zeroUsage,
       };
     },
+    hrJdDraft: async () => ({
+      output: {
+        summary: 'Phụ trách công tác kế toán tổng hợp và lập báo cáo thuế định kỳ cho doanh nghiệp.',
+        responsibilities: [
+          'Kiểm tra và hạch toán chứng từ thu chi hằng ngày.',
+          'Lập tờ khai thuế định kỳ và đối chiếu sổ sách cuối tháng.',
+          'Phối hợp với các bộ phận nội bộ để rà soát chứng từ.',
+        ],
+        requirements: [
+          'Sử dụng thành thạo Excel và nắm vững quy định báo cáo thuế.',
+          'Cẩn thận, trung thực và chủ động trong công việc.',
+        ],
+        benefits: [
+          'Đóng bảo hiểm bắt buộc đầy đủ theo quy định của Bộ luật Lao động.',
+          'Môi trường làm việc thân thiện, rõ ràng và hỗ trợ phát triển nghề nghiệp.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrScorecardSummary: async () => ({
+      output: {
+        summary: 'Ứng viên C1 nhận được sự đồng thuận tích cực trên 2 phiếu đánh giá phỏng vấn với điểm trung bình 4.17 trên thang 5.',
+        highlights: ['Độ phù hợp vị trí đạt điểm trung bình 4.50 trên 2 phiếu đánh giá.'],
+        concerns: [],
+        followUpQuestions: ['Trao đổi thêm với C1 về quy trình bàn giao chứng từ trong tháng đầu tiên.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

@@ -117,15 +117,30 @@ import {
   type AbsenceCoverageAi,
   type AbsenceCoveragePorts,
 } from './hr-absence-ai.ts';
-import type { HrAbsenceCoverageSnapshot, HrAttendanceAnomaliesSnapshot, HrShiftCoverageSnapshot } from '@ludy/kernel-contract';
+import {
+  generateHrJdDraft,
+  generateHrScorecardSummary,
+  type HrJdDraftPorts,
+  type HrScorecardSummaryPorts,
+  type HrStage7fAi,
+} from './hr-stage7f-ai.ts';
+import type {
+  HrAbsenceCoverageSnapshot,
+  HrAttendanceAnomaliesSnapshot,
+  HrCandidateCvResult,
+  HrCandidateEraseResult,
+  HrShiftCoverageSnapshot,
+} from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
+  HrCandidateCvMeta,
   HrExecutiveDigestSource,
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
   HrOkrDraftSource,
   HrProbationBriefSource,
   HrRecruitingBriefSnapshot,
+  HrScorecardSummarySnapshot,
   HrSelfAiStatusContext,
   HrSelfPolicySearchContext,
 } from '@ludy/mod-hr';
@@ -185,7 +200,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -738,6 +753,19 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const hrStage7fAi: HrStage7fAi = {
+    reader:
+      conversationReader && (conversationReader.hrJdDraft || conversationReader.hrScorecardSummary)
+        ? {
+            ...(conversationReader.hrJdDraft ? { hrJdDraft: conversationReader.hrJdDraft.bind(conversationReader) } : {}),
+            ...(conversationReader.hrScorecardSummary
+              ? { hrScorecardSummary: conversationReader.hrScorecardSummary.bind(conversationReader) }
+              : {}),
+          }
+        : null,
+    jdBudget: suggestionBudget(),
+    scorecardBudget: suggestionBudget(),
+  };
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1049,6 +1077,14 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrOkrDraftSource>('hr.okr.draft.read', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.okr.ai_status', {}, { actor, orgId })).aiStopped,
     record: (input) => runtime.execute('hr.okr.draft.audit', input, { actor, orgId }),
+  });
+  const hrJdDraftPorts = (orgId: string, actor: UserActor): HrJdDraftPorts => ({
+    authorize: (input) => runtime.query<{ openingId: string | null }>('hr.recruiting.jd_draft.authorize', input, { actor, orgId }),
+    record: (input) => runtime.execute('hr.recruiting.jd_draft.audit', input, { actor, orgId }),
+  });
+  const hrScorecardSummaryPorts = (orgId: string, actor: UserActor): HrScorecardSummaryPorts => ({
+    read: (input) => runtime.query<HrScorecardSummarySnapshot>('hr.recruiting.scorecard.summary_read', input, { actor, orgId }),
+    record: (input) => runtime.execute('hr.recruiting.scorecard.summary_audit', input, { actor, orgId }),
   });
   const hrQuery =
     (name: string) =>
@@ -1836,8 +1872,76 @@ export function createRpcHandler(
           scheduleInterview: os.hr.recruiting.candidates.scheduleInterview.handler(hrCommand('hr.recruiting.candidate.schedule_interview')),
           cancelInterview: os.hr.recruiting.candidates.cancelInterview.handler(hrCommand('hr.recruiting.candidate.cancel_interview')),
           hire: os.hr.recruiting.candidates.hire.handler(hrCommand('hr.recruiting.candidate.hire')),
-          erase: os.hr.recruiting.candidates.erase.handler(hrCommand('hr.recruiting.candidate.erase')),
+          erase: os.hr.recruiting.candidates.erase.handler(({ context, input }) =>
+            inHr(context, async (orgId, actor) => {
+              let cvStorageKey: string | null = null;
+              if (store && hasFreshMfa(actor)) {
+                const target = await runtime
+                  .query<{ storageKey: string | null }>('hr.recruiting.candidate.cv_erase_target', input, { actor, orgId })
+                  .catch(() => null);
+                cvStorageKey = target?.storageKey ?? null;
+              }
+              const erased = await runtime.execute<HrCandidateEraseResult>('hr.recruiting.candidate.erase', input, { actor, orgId });
+              if (cvStorageKey && store) {
+                const orphan = await runtime
+                  .query<{ deletable: boolean }>(
+                    'hr.recruiting.candidate.cv_orphan_check',
+                    { storageKey: cvStorageKey },
+                    { actor, orgId },
+                  )
+                  .catch(() => ({ deletable: false }));
+                if (orphan.deletable) {
+                  await store.delete(cvStorageKey).catch(() => {});
+                }
+              }
+              return erased;
+            }),
+          ),
+          cvDownload: os.hr.recruiting.candidates.cvDownload.handler(({ context, input }) =>
+            inHr(context, async (orgId, actor): Promise<HrCandidateCvResult> => {
+              const meta = await runtime.query<HrCandidateCvMeta>('hr.recruiting.candidate.cv_meta', input, { actor, orgId });
+              if (!store) {
+                throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+              }
+              const bytes = await readVerified(
+                store,
+                { key: meta.storageKey, generation: meta.storageGeneration, sha256: meta.sha256 },
+                meta.sizeBytes,
+              );
+              return {
+                candidateId: meta.candidateId,
+                filename: meta.filename,
+                contentType: meta.mimeType,
+                sizeBytes: meta.sizeBytes,
+                sha256: meta.sha256,
+                cvBase64: Buffer.from(bytes).toString('base64'),
+              };
+            }),
+          ),
         },
+        scorecards: {
+          list: os.hr.recruiting.scorecards.list.handler(hrQuery('hr.recruiting.scorecard.list')),
+          create: os.hr.recruiting.scorecards.create.handler(hrCommand('hr.recruiting.scorecard.create')),
+          update: os.hr.recruiting.scorecards.update.handler(hrCommand('hr.recruiting.scorecard.update')),
+          summary: os.hr.recruiting.scorecards.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrScorecardSummary(hrStage7fAi, hrScorecardSummaryPorts(orgId, actor), orgId, actor.userId, input),
+            ),
+          ),
+        },
+        offers: {
+          list: os.hr.recruiting.offers.list.handler(hrQuery('hr.recruiting.offer.list')),
+          create: os.hr.recruiting.offers.create.handler(hrCommand('hr.recruiting.offer.create')),
+          update: os.hr.recruiting.offers.update.handler(hrCommand('hr.recruiting.offer.update')),
+          approve: os.hr.recruiting.offers.approve.handler(hrCommand('hr.recruiting.offer.approve')),
+          markStatus: os.hr.recruiting.offers.markStatus.handler(hrCommand('hr.recruiting.offer.mark_status')),
+          pdf: os.hr.recruiting.offers.pdf.handler(hrQuery('hr.recruiting.offer.pdf')),
+        },
+        jdDraft: os.hr.recruiting.jdDraft.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrJdDraft(hrStage7fAi, hrJdDraftPorts(orgId, actor), orgId, actor.userId, input),
+          ),
+        ),
         interviewers: {
           list: os.hr.recruiting.interviewers.list.handler(({ context }) =>
             inHr(context, (orgId, actor) => runtime.query('hr.recruiting.interviewers.list', {}, { actor, orgId })),
