@@ -4,10 +4,10 @@
 // marketplaceVatRateAt. No row for a day gives null, which holds the settlement back with words (MARKETPLACE_SETTLEMENT_WAITING_VAT_RATE) instead of posting a guessed rate; method `none` gives no VAT line. No rate is a constant here.
 import type { MarketplaceVatRateRow } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
+import { booksFromRows, booksOn, entityBooksRows, type BooksRow } from './books.ts';
 import type { SettlementMonth } from './marketplace-settlement-months.ts';
 import { entryIsEmpty, vatDatesOf, type SettlementVatRate, type SettlementVatRates } from './marketplace-settlement-posting.ts';
 import { MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketplace-posting-map.ts';
-import { booksOn } from './payroll-posting.ts';
 import { marketplaceVatRateEntries, pickMarketplaceVatRate } from './marketplace-vat-rate.ts';
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
@@ -55,11 +55,45 @@ export async function resolveVatRates(ctx: Ctx, entityId: string, days: Iterable
 export const vatRatesOfMonth = (ctx: Ctx, entityId: string, month: SettlementMonth, memo?: Map<string, SettlementVatRate | null>): Promise<SettlementVatRates> =>
   resolveVatRates(ctx, entityId, vatDatesOf({ lines: month.lines, date: month.date }), memo);
 
-// Whether the entity's chart on `date` books a refund on its own account (TT99: 521), read from the regime's map; false for a regime with no map (the gate refuses it elsewhere).
-export async function separateReturnOn(ctx: QueryContext, entityId: string, date: string, maps: Readonly<Record<string, MarketplacePostingMap>> = MARKETPLACE_POSTING_MAPS): Promise<boolean> {
-  const regime = (await booksOn(ctx, entityId, date)).regime;
+// Whether `regime` books a refund on its own account (TT99: 521), read from the regime's map; false for a regime with no map (the gate refuses it elsewhere).
+export function separateReturnForRegime(regime: string, maps: Readonly<Record<string, MarketplacePostingMap>> = MARKETPLACE_POSTING_MAPS): boolean {
   const map = Object.hasOwn(maps, regime) ? maps[regime] : undefined;
   return map ? map.salesReturn.code !== map.revenue.code : false;
+}
+
+// Reads the entity's accounting regime on `date` from a per-request cache of `legal_entity_books` rows so multi-settlement and gate reads query each entity at most once.
+export async function readRegimeCached(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entityId: string,
+  date: string,
+  booksCache: Map<string, Promise<BooksRow[]>>,
+): Promise<string> {
+  const cacheKey = `${ctx.orgId}:${entityId}`;
+  let rows = booksCache.get(cacheKey);
+  if (!rows) {
+    rows = entityBooksRows(ctx, entityId).catch((error) => {
+      if (booksCache.get(cacheKey) === rows) booksCache.delete(cacheKey);
+      throw error;
+    });
+    booksCache.set(cacheKey, rows);
+  }
+  return booksFromRows(await rows, date.slice(0, 10)).regime;
+}
+
+// Whether the entity's chart on `date` books a refund on its own account (TT99: 521), sharing a request-scoped `booksCache`.
+export async function separateReturnCached(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entityId: string,
+  date: string,
+  booksCache: Map<string, Promise<BooksRow[]>>,
+  maps: Readonly<Record<string, MarketplacePostingMap>> = MARKETPLACE_POSTING_MAPS,
+): Promise<boolean> {
+  return separateReturnForRegime(await readRegimeCached(ctx, entityId, date, booksCache), maps);
+}
+
+// Whether the entity's chart on `date` books a refund on its own account (TT99: 521), read from the regime's map; false for a regime with no map (the gate refuses it elsewhere).
+export async function separateReturnOn(ctx: Ctx, entityId: string, date: string, maps: Readonly<Record<string, MarketplacePostingMap>> = MARKETPLACE_POSTING_MAPS): Promise<boolean> {
+  return separateReturnForRegime((await booksOn(ctx, entityId, date)).regime, maps);
 }
 
 // The months of a settlement a person can be offered, with the months that wait for a VAT rate: a month with a piece whose day has no rate row waits (kept, with its gap); the others are kept only when their

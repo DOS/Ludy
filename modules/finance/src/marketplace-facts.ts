@@ -8,31 +8,14 @@ import { zMarketplaceBalanceInput, type MarketplaceFacts } from '@ludy/kernel-co
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
-import { booksFromRows, entityBooksRows, type BooksRow } from './books.ts';
+import type { BooksRow } from './books.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadMarketplaceBalance } from './marketplace-balance.ts';
-import { MARKETPLACE_POSTING_MAPS } from './marketplace-posting-map.ts';
 import { postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
-import { offeredMonths } from './marketplace-settlement-vat.ts';
+import { offeredMonths, separateReturnCached } from './marketplace-settlement-vat.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-
-async function separateReturnFor(
-  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  legalEntityId: string,
-  date: string,
-  booksCache: Map<string, Promise<BooksRow[]>>,
-): Promise<boolean> {
-  let rows = booksCache.get(legalEntityId);
-  if (!rows) {
-    rows = entityBooksRows(ctx, legalEntityId);
-    booksCache.set(legalEntityId, rows);
-  }
-  const regime = booksFromRows(await rows, date.slice(0, 10)).regime;
-  const map = Object.hasOwn(MARKETPLACE_POSTING_MAPS, regime) ? MARKETPLACE_POSTING_MAPS[regime] : undefined;
-  return map ? map.salesReturn.code !== map.revenue.code : false;
-}
 
 async function settlementsHalfReversedCount(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string | undefined): Promise<number> {
   const entity = legalEntityId === undefined ? sql`TRUE` : sql`s.legal_entity_id = ${legalEntityId}::uuid`;
@@ -115,7 +98,7 @@ export const marketplaceFacts = defineQuery({
       const p = postings.get(s.id) ?? [];
       const hasLivePosting = p.some((x) => !x.reversed);
       // A settlement with no live voucher waits to be posted when a month has something to post (known with the VAT rates: #4303 S3b) or its sales wait for a delivery day.
-      const offered = !hasLivePosting && m.waiting === 0 ? await offeredMonths(ctx, s.legal_entity_id, m.months, await separateReturnFor(ctx, s.legal_entity_id, s.period_end, booksCache), vatMemo) : { months: m.months };
+      const offered = !hasLivePosting && m.waiting === 0 ? await offeredMonths(ctx, s.legal_entity_id, m.months, await separateReturnCached(ctx, s.legal_entity_id, s.period_end, booksCache), vatMemo) : { months: m.months };
       if (!hasLivePosting && (offered.months.length > 0 || m.waiting > 0)) toPost += 1;
       if (settlementPosted(p)) toMatch += 1;
     }

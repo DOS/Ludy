@@ -18,7 +18,7 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { bankLineStates } from './bank-match.ts';
-import { booksFromRows, entityBooksRows, type BooksRow } from './books.ts';
+import type { BooksRow } from './books.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { balanceOf, resolveInvoiceClearingState, standingInvoiceEntry } from './marketplace-fee-clearing-record.ts';
 import { payoutOfBankLine } from './marketplace-payout-line.ts';
@@ -30,8 +30,7 @@ import { halfReversedSettlements } from './marketplace-half-reversed.ts';
 import { postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { platformPartyName } from './marketplace-settlement-record.ts';
-import { offeredMonths } from './marketplace-settlement-vat.ts';
-import { booksOn } from './payroll-posting.ts';
+import { offeredMonths, readRegimeCached, separateReturnCached } from './marketplace-settlement-vat.ts';
 import { databaseToday } from './period-lock.ts';
 import { reversedSource } from './source-entry.ts';
 
@@ -74,14 +73,20 @@ const pendingOf = (ctx: QueryContext, command: string, key: string, id: string) 
     .then((r) => r.rows[0]?.id ?? null);
 
 // Whether the account map of every entity in view is confirmed for `paths`, on the chart the entity keeps today.
-async function postingConfirmed(ctx: QueryContext, legalEntityId: string | undefined, maps: Maps, paths: Parameters<typeof requireConfirmedMarketplaceMap>[2]): Promise<boolean> {
-  const entities = (await sql<{ id: string }>`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = ${ctx.orgId}::uuid AND (${legalEntityId ?? null}::uuid IS NULL OR id = ${legalEntityId ?? null}::uuid)`.execute(ctx.trx)).rows;
+async function postingConfirmed(
+  ctx: QueryContext,
+  entities: readonly { id: string }[],
+  today: string,
+  booksCache: Map<string, Promise<BooksRow[]>>,
+  maps: Maps,
+  paths: Parameters<typeof requireConfirmedMarketplaceMap>[2],
+): Promise<boolean> {
   if (entities.length === 0) return false;
-  const today = await databaseToday(ctx.trx);
   for (const entity of entities) {
+    const regime = await readRegimeCached(ctx, entity.id, today, booksCache);
     try {
       // The paths every entity uses; the household tax path is gated at the request itself (refused as unconfirmed), so it does not lock the other buttons.
-      requireConfirmedMarketplaceMap((await booksOn(ctx, entity.id, today)).regime, maps, paths);
+      requireConfirmedMarketplaceMap(regime, maps, paths);
     } catch {
       return false;
     }
@@ -102,6 +107,7 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       const standing = sql`s.reversal_of IS NULL AND NOT EXISTS (SELECT 1 FROM ludy_finance.channel_settlement r WHERE r.org_id = s.org_id AND r.legal_entity_id = s.legal_entity_id AND r.reversal_of = s.id)`;
       const maps = options.maps ?? MARKETPLACE_POSTING_MAPS;
       const today = typeof options.today === 'function' ? options.today() : (options.today ?? (await databaseToday(ctx.trx)));
+      const booksCache = new Map<string, Promise<BooksRow[]>>();
 
       // Settlements that stand and have no live posting voucher (including settlements whose earlier posting was reversed in full, #3106): the platform paid for them and the books do not say so yet. A settlement posts as one voucher per month of delivery, all by ONE proposal
       // (#2516 rework, slice C1), so it is one row with its months and the net of their entries (a settlement of zero net posts nothing and is not offered). A settlement with a sale that has no
@@ -121,25 +127,11 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       const settlements: MarketplaceWorklist['settlements'] = [];
       // The VAT rate of each delivery day, asked of the rate table once per entity and day for the whole list.
       const vatMemo = new Map<string, SettlementVatRate | null>();
-      const booksCache = new Map<string, Promise<BooksRow[]>>();
-      const readRegime = async (entityId: string, date: string) => {
-        let p = booksCache.get(entityId);
-        if (!p) {
-          p = entityBooksRows(ctx, entityId);
-          booksCache.set(entityId, p);
-        }
-        return booksFromRows(await p, date).regime;
-      };
-      const separateReturnAt = async (entityId: string, date: string) => {
-        const regime = await readRegime(entityId, date);
-        const map = Object.hasOwn(maps, regime) ? maps[regime] : undefined;
-        return map ? map.salesReturn.code !== map.revenue.code : false;
-      };
       for (const s of standingRows) {
         const stored = monthsOf.get(s.id) ?? { months: [], waiting: 0 };
         // The months with something to post, known with the VAT rates (a month of pieces at different rates can net to zero while 33311 is not); a settlement whose sales have a delivery day but no VAT rate row for
         // it waits too (#4303 S3b): the months it waits for, nothing to ask for.
-        const offered = stored.waiting > 0 ? { months: [], gaps: [] } : await offeredMonths(ctx, s.legal_entity_id, stored.months, await separateReturnAt(s.legal_entity_id, s.period_end), vatMemo);
+        const offered = stored.waiting > 0 ? { months: [], gaps: [] } : await offeredMonths(ctx, s.legal_entity_id, stored.months, await separateReturnCached(ctx, s.legal_entity_id, s.period_end, booksCache, maps), vatMemo);
         const m = { months: offered.months, waiting: stored.waiting };
         const vatGaps = offered.gaps;
         if (m.months.length === 0 && m.waiting === 0) continue;
@@ -276,7 +268,10 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
         for (const doc of docs) {
           const entry = await standingInvoiceEntry(ctx, doc.id);
           if (!entry || entry.reversed) continue;
-          const resolved = await resolveInvoiceClearingState(ctx, maps, link.legal_entity_id, link.party_id, doc.id, entry.id, entry.entryDate, { readBalance, readRegime });
+          const resolved = await resolveInvoiceClearingState(ctx, maps, link.legal_entity_id, link.party_id, doc.id, entry.id, entry.entryDate, {
+            readBalance,
+            readRegime: (entityId, date) => readRegimeCached(ctx, entityId, date, booksCache),
+          });
           if (!resolved) continue;
           const waiting = money(resolved.waiting.balance);
           if (!waiting.greaterThan(0)) continue;
@@ -313,9 +308,13 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       const accruals: MarketplaceWorklist['accruals'] = offers.accruals.map((a) => ({ ...a, platformName: platformPartyName(a.platform) }));
       const accrualReversals: MarketplaceWorklist['accrualReversals'] = offers.reversals.map((r) => ({ ...r, platformName: platformPartyName(r.platform) }));
 
+      const entities = (
+        await sql<{ id: string }>`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = ${ctx.orgId}::uuid AND (${input.legalEntityId ?? null}::uuid IS NULL OR id = ${input.legalEntityId ?? null}::uuid)`.execute(ctx.trx)
+      ).rows;
+
       return {
-        postingConfirmed: await postingConfirmed(ctx, input.legalEntityId, maps, ['sales', 'payout', 'fee_accrual']),
-        salesPostingConfirmed: await postingConfirmed(ctx, input.legalEntityId, maps, ['sales']),
+        postingConfirmed: await postingConfirmed(ctx, entities, today, booksCache, maps, ['sales', 'payout', 'fee_accrual']),
+        salesPostingConfirmed: await postingConfirmed(ctx, entities, today, booksCache, maps, ['sales']),
         settlements,
         payouts,
         invoices,
