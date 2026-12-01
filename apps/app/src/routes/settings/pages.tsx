@@ -257,8 +257,8 @@ export function SettingsConnectionsPage() {
           {/* eSign CA, company stamps, playbook rules, API keys, and deposit profile (#4797): one click from Settings when eSign is installed. */}
           {modules.includes('sign') && (
             <Anchor id={SETTINGS_CARD.signSettings}>
-              <Card className="flex flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-sign-card">
-                <div className="min-w-0 space-y-1">
+              <Card className="flex-row flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-sign-card">
+                <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-sm font-medium text-muted-foreground">{root('nav.apps.sign')}</p>
                   <p className="text-sm text-subtle-foreground">{t('signSettingsHint')}</p>
                 </div>

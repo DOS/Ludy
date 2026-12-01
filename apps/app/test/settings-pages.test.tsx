@@ -146,6 +146,11 @@ describe('which cards each tab of Settings holds', () => {
       expect(withSign).toContain('href="/o/$slug/sign/settings"');
       expect(withSign).toContain('Chữ ký số &amp; con dấu');
       expect(render('SettingsConnectionsPage', 'owner', 'en')).toContain('CA &amp; stamps');
+      modules.current = ['kernel', 'sign'];
+      const signOnly = render('SettingsConnectionsPage');
+      expect(cardsOf(signOnly)).toEqual([]);
+      expect(signOnly).toContain('data-testid="settings-sign-card"');
+      expect(signOnly).toContain('href="/o/$slug/sign/settings"');
     } finally {
       modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings'];
     }
@@ -188,7 +193,7 @@ describe('which cards each tab of Settings holds', () => {
 
 describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
   it('lists the cards of a tab in one column, never a two-column grid', () => {
-    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsBookingsPage', 'SettingsQuotesPage', 'SettingsAccountingPage', 'SettingsSecurityPage'] as const) {
+    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsBookingsPage', 'SettingsQuotesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
       const html = render(page);
       expect(html, page).toContain('class="grid max-w-4xl gap-6"');
       expect(html, page).not.toContain('lg:grid-cols-2');
