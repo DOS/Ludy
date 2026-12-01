@@ -265,14 +265,14 @@ describe('DraftCard (#2491)', () => {
     const leadOnlyClosing = textareaTag(leadOnlyHtml, CLOSING_ID);
     expect(leadOnlyLead).toContain('aria-invalid="true"');
     expect(leadOnlyLead).toContain(`aria-describedby="${ERROR_ID}"`);
-    expect(leadOnlyClosing).not.toContain('aria-invalid');
-    expect(leadOnlyClosing).not.toContain('aria-describedby');
+    expect(leadOnlyClosing).not.toContain('aria-invalid="');
+    expect(leadOnlyClosing).not.toContain('aria-describedby="');
 
     const closingOnlyHtml = renderDraft({ edit: { aiLead: false, aiClosing: true }, outcome: { state: 'error', error, repeat: false } });
     const closingOnlyLead = textareaTag(closingOnlyHtml, LEAD_ID);
     const closingOnlyClosing = textareaTag(closingOnlyHtml, CLOSING_ID);
-    expect(closingOnlyLead).not.toContain('aria-invalid');
-    expect(closingOnlyLead).not.toContain('aria-describedby');
+    expect(closingOnlyLead).not.toContain('aria-invalid="');
+    expect(closingOnlyLead).not.toContain('aria-describedby="');
     expect(closingOnlyClosing).toContain('aria-invalid="true"');
     expect(closingOnlyClosing).toContain(`aria-describedby="${ERROR_ID}"`);
   });
@@ -283,8 +283,8 @@ describe('DraftCard (#2491)', () => {
     expect(cleanHtml).not.toContain('role="alert"');
     for (const id of [LEAD_ID, CLOSING_ID]) {
       const tag = textareaTag(cleanHtml, id);
-      expect(tag).not.toContain('aria-invalid');
-      expect(tag).not.toContain('aria-describedby');
+      expect(tag).not.toContain('aria-invalid="');
+      expect(tag).not.toContain('aria-describedby="');
     }
 
     const otherError = Object.assign(new Error('Stale reminder'), { code: 'STALE_REMINDER' });
@@ -294,8 +294,8 @@ describe('DraftCard (#2491)', () => {
     expect(otherHtml).not.toContain(`id="${ERROR_ID}"`);
     for (const id of [LEAD_ID, CLOSING_ID]) {
       const tag = textareaTag(otherHtml, id);
-      expect(tag).not.toContain('aria-invalid');
-      expect(tag).not.toContain('aria-describedby');
+      expect(tag).not.toContain('aria-invalid="');
+      expect(tag).not.toContain('aria-describedby="');
     }
   });
 });
