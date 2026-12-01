@@ -53,6 +53,11 @@ const MACHINERY = new Set([
   'ludy_ads.ad_token_seal',
   // #540 (Email E3, step 0): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.dkim_key',
+  // #5425 (Stage 8D, step 0b): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
+  // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_hr.pulse_participation',
+  'ludy_hr.pulse_response',
+  'ludy_hr.pulse_survey_secret',
   // #2975: the grant an owner or admin gave an MCP client (ADR-0051, ADR-0032): one org, the consenting user, a client, the scope `ludy.read`, R0. Definer-only, no login role grant.
   'ludy_kernel.agent_grant',
   // #3024: the wake-up receiver and sealed secret of an MCP grant (ADR-0051 decision 4): reached only by definers, no login role grant.
@@ -129,15 +134,17 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'ludy_email.dkim_key',
   'ludy_email.sender_domain',
-  // Stage 8 Group B (#5423, #5424, #5425): geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
+  // Stage 8 Group B (#5423, #5424, #5425): geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys, and definer-only pulse participation, response, and secret machinery.
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.interview_scorecard',
   'ludy_hr.job_offer',
   'ludy_hr.kpi_commission_entry',
   'ludy_hr.offboarding_task',
   'ludy_hr.one_on_one_note',
+  'ludy_hr.pulse_participation',
   'ludy_hr.pulse_response',
   'ludy_hr.pulse_survey',
+  'ludy_hr.pulse_survey_secret',
   'ludy_hr.recurring_allowance',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
@@ -221,7 +228,6 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.payslip_receipt', () => 'false'], // HR, as above.
   ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['ludy_hr.probation_review', () => 'false'], // HR, as above.
-  ['ludy_hr.pulse_response', () => 'false'], // HR, as above.
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
   ['ludy_hr.recurring_allowance', () => 'false'], // HR, as above.
   ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
@@ -387,7 +393,6 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.payslip_receipt', 'false'],
   ['ludy_hr.policy_acknowledgement', 'false'],
   ['ludy_hr.probation_review', 'false'],
-  ['ludy_hr.pulse_response', 'false'],
   ['ludy_hr.pulse_survey', 'false'],
   ['ludy_hr.recurring_allowance', 'false'],
   ['ludy_hr.salary_advance_request', 'false'],
@@ -2927,18 +2932,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #5425 (Stage 8D): anonymous pulse eNPS response, one per employee and survey; never read as an individual rating (strict privacy; system and agent contexts read and write none).
-  'ludy_hr.pulse_response': {
-    update: { set: 'updated_at = updated_at' },
+  // #5425 (Stage 8D): per-survey HMAC participation mark preventing duplicate submissions without linking employee_id to pulse_response. Definer-only, in MACHINERY.
+  'ludy_hr.pulse_participation': {
     make: (o) => {
-      const employee = randomUUID();
       const survey = randomUUID();
       return {
-        setup: [
-          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
-          { table: 'ludy_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } },
-        ],
-        row: { org_id: o.id, id: randomUUID(), survey_id: survey, employee_id: employee, score: 8 },
+        setup: [{ table: 'ludy_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }],
+        row: { org_id: o.id, id: randomUUID(), survey_id: survey, participant_hmac: `\\x${hex64()}` },
+      };
+    },
+  },
+  // #5425 (Stage 8D): anonymous pulse eNPS response with no respondent identifier; read only in aggregate (>= 5 closed responses) through definers. Definer-only, in MACHINERY.
+  'ludy_hr.pulse_response': {
+    make: (o) => {
+      const survey = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }],
+        row: { org_id: o.id, id: randomUUID(), survey_id: survey, score: 8 },
       };
     },
   },
@@ -2946,6 +2956,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_hr.pulse_survey': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }),
+  },
+  // #5425 (Stage 8D): per-survey 32-byte HMAC secret for anonymous participation deduplication. Definer-only, in MACHINERY.
+  'ludy_hr.pulse_survey_secret': {
+    make: (o) => {
+      const survey = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }],
+        row: { org_id: o.id, id: randomUUID(), survey_id: survey, hmac_key: `\\x${hex64()}` },
+      };
+    },
   },
   // #5424 (Stage 8C): recurring monthly allowance per employee with its PIT-exempt part (owner/admin and linked self employee in a user context; system and agent contexts read and write none).
   'ludy_hr.recurring_allowance': {
@@ -6893,7 +6913,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       // HR data (wages, insurance, tax, the sealed identity and account numbers) is for owners and admins alone (#2538, ADR-0046), and that has to hold in the database, not only in the
       // commands: a plain member and a viewer, with no assigned role and no branch scope, reach no row, write none and delete none, while the owner and an admin do the same things
       // with the same outcomes. AUTHOR_ONLY proves the system context is out; this proves the people are. A policy that tests the actor is a user and drops the role test fails here (#2715).
-      if (table.startsWith('ludy_hr.')) {
+      if (table.startsWith('ludy_hr.') && !MACHINERY.has(table)) {
         it('is for owners and admins only: a plain member and a viewer reach no row, and an admin does what the owner does', async () => {
           const factory = factoryFor(table);
           // Prove plainMember and viewerPerson have unrestricted entity scope ('*'), so le_scope cannot be what hides ludy_hr rows (#2717 G2).
