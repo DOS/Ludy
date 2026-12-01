@@ -141,9 +141,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.pulse_survey',
   'ludy_hr.recurring_allowance',
   'ludy_hr.workplace_geofence',
-  // #5681 (Slice A of #5673, step 0): per-member external coworker threads and org-level coworker entitlements (apply_tenant_rls + member-only thread RLS).
-  'ludy_kernel.member_coworker_thread',
-  'ludy_kernel.org_coworker_entitlement',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
 ]);

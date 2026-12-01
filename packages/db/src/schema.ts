@@ -308,6 +308,27 @@ export type AgentTable = Refine<
   }
 >;
 
+// External coworker entitlements and per-member coworker chat threads (#5681, #5673).
+export const ORG_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
+export type OrgCoworkerKey = (typeof ORG_COWORKER_KEYS)[number];
+export const ORG_COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
+export type OrgCoworkerEntitlementStatus = (typeof ORG_COWORKER_ENTITLEMENT_STATUSES)[number];
+
+export type OrgCoworkerEntitlementTable = Refine<
+  G.KernelOrgCoworkerEntitlementTable,
+  {
+    coworker_key: OrgCoworkerKey;
+    status: OrgCoworkerEntitlementStatus;
+  }
+>;
+
+export type MemberCoworkerThreadTable = Refine<
+  G.KernelMemberCoworkerThreadTable,
+  {
+    coworker_key: OrgCoworkerKey;
+  }
+>;
+
 export const POSITION_STATUSES = ['active', 'paused', 'archived'] as const;
 export type PositionStatus = (typeof POSITION_STATUSES)[number];
 
@@ -2173,6 +2194,8 @@ type Refined = Tables<{
   'ludy_kernel.mail_suppression': MailSuppressionTable;
   'ludy_kernel.mail_event': MailEventTable;
   'ludy_kernel.native_push_device': NativePushDeviceTable;
+  'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
+  'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
