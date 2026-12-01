@@ -35,7 +35,7 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
   return chunk;
 }
 
-function buildMinimalPng(text?: string): Uint8Array {
+function buildMinimalPng(text?: string): Uint8Array<ArrayBuffer> {
   const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const ihdrData = new Uint8Array(13);
   const view = new DataView(ihdrData.buffer);
@@ -95,7 +95,7 @@ describe('sandboxed ludy-extract hr_receipt_ocr (#5420 Stage 8A)', () => {
     );
     const okRes = await app.request('http://extract.local/extract?kind=hr_receipt_ocr', {
       method: 'POST',
-      body: png,
+      body: new Uint8Array(png),
     });
     expect(okRes.status).toBe(200);
     const okBody = (await okRes.json()) as {
@@ -111,7 +111,7 @@ describe('sandboxed ludy-extract hr_receipt_ocr (#5420 Stage 8A)', () => {
 
     const badRes = await app.request('http://extract.local/extract?kind=hr_receipt_ocr', {
       method: 'POST',
-      body: new TextEncoder().encode('not-an-image-or-pdf'),
+      body: 'not-an-image-or-pdf',
     });
     expect(badRes.status).toBe(422);
   });
