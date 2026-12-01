@@ -717,16 +717,16 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
         await c.query(
           `INSERT INTO ludy_finance.channel_settlement_line (org_id, legal_entity_id, settlement_id, order_id, line_key, sales, net)
            SELECT $1::uuid, $2::uuid, u.sid, u.oid, 'L1', 10000, 10000
-           FROM pg_catalog.unnest($3::uuid[], $4::uuid[]) AS u(sid, oid)`,
+           FROM unnest($3::uuid[], $4::uuid[]) AS u(sid, oid)`,
           [o.orgId, o.entity, sids, oids],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_voucher (org_id, id, voucher_date, description, proposal_id, settlement_id, settlement_month, legal_entity_id)
            SELECT $1::uuid, u.vid, '2025-02-10'::date, 'Post settlement month', u.pid, u.sid, u.smonth, $2::uuid
            FROM (
-             SELECT vid, pid, sid, '2025-02-01'::date AS smonth FROM pg_catalog.unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS t(vid, pid, sid)
+             SELECT vid, pid, sid, '2025-02-01'::date AS smonth FROM unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS t(vid, pid, sid)
              UNION ALL
-             SELECT vid, pid, sid, '2025-01-01'::date AS smonth FROM pg_catalog.unnest($6::uuid[], $4::uuid[], $5::uuid[]) AS t(vid, pid, sid)
+             SELECT vid, pid, sid, '2025-01-01'::date AS smonth FROM unnest($6::uuid[], $4::uuid[], $5::uuid[]) AS t(vid, pid, sid)
            ) u`,
           [o.orgId, o.entity, liveVids, pids, sids, revVids],
         );
@@ -734,16 +734,16 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
           `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
            SELECT $1::uuid, u.eid, '2025-02-10'::date, 'Marketplace entry', 'finance.journal_voucher', u.vid, $2::uuid
            FROM (
-             SELECT eid, vid FROM pg_catalog.unnest($3::uuid[], $4::uuid[]) AS t(eid, vid)
+             SELECT eid, vid FROM unnest($3::uuid[], $4::uuid[]) AS t(eid, vid)
              UNION ALL
-             SELECT eid, vid FROM pg_catalog.unnest($5::uuid[], $6::uuid[]) AS t(eid, vid)
+             SELECT eid, vid FROM unnest($5::uuid[], $6::uuid[]) AS t(eid, vid)
            ) u`,
           [o.orgId, o.entity, liveEids, liveVids, revOrigEids, revVids],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
            SELECT $1::uuid, u.reid, '2025-02-11'::date, 'Reversal', 'kernel.proposal', u.pid, u.oeid, $2::uuid
-           FROM pg_catalog.unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS u(reid, pid, oeid)`,
+           FROM unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS u(reid, pid, oeid)`,
           [o.orgId, o.entity, revEids, revPids, revOrigEids],
         );
         await c.query(
