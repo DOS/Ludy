@@ -7,11 +7,17 @@
 // (ludy_kernel.conversation_deletion_request) each get a request under the same confirmation code. The Meta user id and the body
 // are stored nowhere; each side keeps only the keyed hash its connections carry. The worker erases; the status page Meta shows the
 // person reads both sides by the code.
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { platformUserHash } from '@ludy/ad-platform';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { signedRequestHash, verifySignedRequest, type AdsDeletionOutcome } from './ads-deletion.ts';
+
+// What the conversations side remembers of a signed request to refuse its replay (#5508): a domain-separated HMAC-SHA256,
+// keyed with the app secret that verified the request, of its payload part (the text the signature covers byte for byte).
+// Neither the Meta user id nor the body is kept.
+export const conversationSignedRequestHash = (signedRequest: string, appSecret: string): string =>
+  createHmac('sha256', appSecret).update(`ludy.kernel.conversation_deletion.request:${signedRequest.split('.')[1] ?? signedRequest}`).digest('hex');
 
 export interface MetaDeletionApps {
   // The Ads app's secret, when the Ads module is installed and its app configured.
@@ -58,7 +64,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
         const { rows } =
           t.side === 'ads'
             ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}, ${signedRequestHash(signed, t.secret)}) AS code`.execute(db)
-            : await sql<{ code: string }>`SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${hash}) AS code`.execute(db);
+            : await sql<{ code: string }>`SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${hash}, ${conversationSignedRequestHash(signed, t.secret)}) AS code`.execute(db);
         if (rows[0]?.code) out.push(rows[0].code);
       }
       return out;

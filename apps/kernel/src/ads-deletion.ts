@@ -123,12 +123,13 @@ const SYSTEM = { type: 'system' as const, component: 'ads' };
 
 // One relay pass: for each open request that is due, closes the connection of every ad account its hash names (as a platform's
 // deletion closes it: the credential is forgotten) and erases the account's figures, sync log and row, each in the account's
-// own org, then marks the request completed. An account whose write connection alone the person granted (another person's grant
-// reads it) keeps its row and figures: its write connection is closed and forgotten (`ads.account.forget_write`). A request that
-// names no account (none was ever linked with this person's grant, or its accounts were deleted already) is completed with none.
-// Every step is idempotent, so a pass that dies half way is run again whole. A request that fails is put off for five minutes in
-// the database (ludy_ads.deletion_request_defer), so it holds nothing behind it and no restart forgets it. Returns how many
-// requests it completed.
+// own org, recording each erased account durably (ludy_ads.deletion_request_mark_erased) so process death mid-pass keeps the
+// count and two concurrent workers never double-count an account. An account whose write connection alone the person granted
+// (another person's grant reads it) keeps its row and figures: its write connection is closed and forgotten
+// (`ads.account.forget_write`). A request that names no account (none was ever linked with this person's grant, or its accounts
+// were deleted already) is completed with none. Every step is idempotent, so a pass that dies half way is run again whole.
+// A request that fails is put off for five minutes in the database (ludy_ads.deletion_request_defer), so it holds nothing
+// behind it and no restart forgets it. Returns how many requests it completed.
 export async function runAdsDeletions(deps: { runtime: Runtime; workerDb: Db }): Promise<number> {
   const claimed = await claimAdsDeletions(deps.workerDb);
   const byCode = new Map<string, { accounts: Array<{ orgId: string; adAccountId: string; connectionId: string }>; writeOnly: Array<{ orgId: string; adAccountId: string }> }>();
@@ -140,28 +141,31 @@ export async function runAdsDeletions(deps: { runtime: Runtime; workerDb: Db }):
   for (const grant of await claimAdsWriteGrants(deps.workerDb, [...byCode.keys()])) byCode.get(grant.code)?.writeOnly.push({ orgId: grant.orgId, adAccountId: grant.adAccountId });
   let completed = 0;
   for (const [code, { accounts, writeOnly }] of byCode) {
-    // The accounts this pass erased so far: a pass that fails keeps them in the request's count, so the retry (which sees only the
-    // accounts left) adds to it instead of understating it (#2312).
-    let erased = 0;
     try {
       for (const account of accounts) {
         const options = { actor: SYSTEM, orgId: account.orgId };
         await deps.runtime.execute('kernel.channel.revoke_by_platform', { connectionId: account.connectionId }, options);
-        // The erasure closes the account's write connection too.
-        await deps.runtime.execute('ads.account.erase', { adAccountId: account.adAccountId }, options);
-        erased++;
+        // The erasure closes the account's write connection too. When two workers claim the same request concurrently, the
+        // second worker may see NOT_FOUND after the first erased the row; mark_erased deduplicates per (code, org, account).
+        try {
+          await deps.runtime.execute('ads.account.erase', { adAccountId: account.adAccountId }, options);
+        } catch (error) {
+          if (!(error instanceof DomainError && error.code === 'NOT_FOUND')) throw error;
+        }
+        await sql`SELECT ludy_ads.deletion_request_mark_erased(${code}, ${account.orgId}::uuid, ${account.adAccountId}::uuid)`.execute(deps.workerDb);
       }
       // A write grant that is forgotten leaves its account, so it is not counted among the accounts the page says were deleted.
       for (const account of writeOnly) await deps.runtime.execute('ads.account.forget_write', { adAccountId: account.adAccountId }, { actor: SYSTEM, orgId: account.orgId });
       // The sealed copies and the revoke state of the closed connections this person granted are deleted too (#2296): they hold the person's keyed hash and a
       // sealed token of theirs, and the person removed the app, so nothing is left to revoke. Other people's obligations stay.
       await sql`SELECT ludy_ads.deletion_request_forget(${code})`.execute(deps.workerDb);
-      await sql`SELECT ludy_ads.deletion_request_complete(${code}, ${accounts.length}::int)`.execute(deps.workerDb);
+      // Erased accounts were already counted durably and deduplicated by deletion_request_mark_erased above.
+      await sql`SELECT ludy_ads.deletion_request_complete(${code}, 0::int)`.execute(deps.workerDb);
       completed++;
     } catch (error) {
       // By code only: nothing of the request or the accounts goes to the log.
       console.error(`[ads-deletion] request ${code.slice(0, 8)} not completed`, error instanceof Error ? error.name : 'error');
-      await sql`SELECT ludy_ads.deletion_request_defer(${code}, ${erased}::int)`.execute(deps.workerDb).catch(() => undefined);
+      await sql`SELECT ludy_ads.deletion_request_defer(${code}, 0::int)`.execute(deps.workerDb).catch(() => undefined);
     }
   }
   return completed;

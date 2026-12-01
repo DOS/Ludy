@@ -5727,6 +5727,101 @@ suite('ads on PostgreSQL (#2217)', () => {
       for (const made of [a, b]) expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, made.adAccountId])).toEqual([]);
       expect(await adsDeletionStatus(api, code)).toMatchObject({ accounts: 2 });
     });
+
+    it('refuses a replay of a joined signed request after the open request completes (#5508)', async () => {
+      const first = await linkedAs(orgId, asOwner(), 'Gộp yêu cầu 1', '7773');
+      const nowSec = Math.floor(Date.now() / 1000);
+      const req1 = form(signed('7773', SECRET_META, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 120, user_id: '7773' }));
+      const req2 = form(signed('7773', SECRET_META, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 60, user_id: '7773' }));
+      const accepted1 = await acceptAdsDeletion(api, SECRET_META, req1);
+      expect(accepted1.status).toBe(200);
+      const code = (accepted1 as { code: string }).code;
+      // Second distinct signed_request arrives while the first is still open and joins it.
+      expect(await acceptAdsDeletion(api, SECRET_META, req2)).toEqual({ status: 200, code });
+      expect(await row(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request_hash WHERE code = $1`, [code])).toEqual([{ n: '2' }]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, first.adAccountId])).toEqual([]);
+      // Person re-links an account; replaying either the joined request or the first request is refused and erases nothing.
+      const relinked = await linkedAs(orgId, asOwner(), 'Gộp yêu cầu nối lại', '7773');
+      expect(await acceptAdsDeletion(api, SECRET_META, req2)).toEqual({ status: 200, code });
+      expect(await acceptAdsDeletion(api, SECRET_META, req1)).toEqual({ status: 200, code });
+      expect(await row(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request WHERE user_hash = $1`, [platformUserHash(SECRET_META, '7773')])).toEqual([{ n: '1' }]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toHaveLength(1);
+      // A brand-new signed request for the same person is not a replay and erases the re-linked account.
+      const req3 = form(signed('7773', SECRET_META, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 30, user_id: '7773' }));
+      const next = await acceptAdsDeletion(api, SECRET_META, req3);
+      expect(next.status).toBe(200);
+      expect((next as { code: string }).code).not.toBe(code);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toEqual([]);
+    });
+
+    it('keeps erased account counts across worker process death and deduplicates across two concurrent workers (#5508)', async () => {
+      const workerPool = workerPools[0] as pg.Pool;
+      // 1. Mid-pass process death (no defer or complete runs): per-account mark_erased persists progress for the next worker.
+      const a1 = await linkedAs(orgId, asOwner(), 'Chết giữa chừng 1', '7774');
+      const a2 = await linkedAs(orgId, asOwner(), 'Chết giữa chừng 2', '7774');
+      const accepted1 = await acceptAdsDeletion(api, SECRET_META, form(signed('7774')));
+      expect(accepted1.status).toBe(200);
+      const code1 = (accepted1 as { code: string }).code;
+      const sys = { actor: { type: 'system' as const, component: 'ads' }, orgId };
+      await worker.execute('kernel.channel.revoke_by_platform', { connectionId: a1.connectionId }, sys);
+      await worker.execute('ads.account.erase', { adAccountId: a1.adAccountId }, sys);
+      await workerPool.query('SELECT ludy_ads.deletion_request_mark_erased($1, $2::uuid, $3::uuid)', [code1, orgId, a1.adAccountId]);
+      // Calling mark_erased again for the same account is idempotent.
+      await workerPool.query('SELECT ludy_ads.deletion_request_mark_erased($1, $2::uuid, $3::uuid)', [code1, orgId, a1.adAccountId]);
+      expect(await row<{ accounts: number | null }>(`SELECT accounts FROM ludy_ads.deletion_request WHERE code = $1`, [code1])).toEqual([{ accounts: 1 }]);
+      expect(await row(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request_erased WHERE code = $1`, [code1])).toEqual([{ n: '1' }]);
+      // Second worker picks up immediately (request was never deferred because worker 1 died) and completes with exact count 2.
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(1);
+      for (const made of [a1, a2]) expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, made.adAccountId])).toEqual([]);
+      expect(await adsDeletionStatus(api, code1)).toMatchObject({ accounts: 2 });
+      expect((await adsDeletionStatus(api, code1))?.completedAt).not.toBeNull();
+      expect(await row(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request_erased WHERE code = $1`, [code1])).toEqual([{ n: '0' }]);
+
+      // 2. Two concurrent workers claiming the same open request never double-count any account.
+      const b1 = await linkedAs(orgId, asOwner(), 'Hai worker 1', '7775');
+      const b2 = await linkedAs(orgId, asOwner(), 'Hai worker 2', '7775');
+      const accepted2 = await acceptAdsDeletion(api, SECRET_META, form(signed('7775')));
+      expect(accepted2.status).toBe(200);
+      const code2 = (accepted2 as { code: string }).code;
+      let arrived = 0;
+      let release!: () => void;
+      const bothClaimed = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const barrierWorker = (): typeof worker => {
+        let waited = false;
+        return {
+          execute: async (command: string, input: unknown, options: unknown) => {
+            if (command === 'kernel.channel.revoke_by_platform' && !waited) {
+              waited = true;
+              if (++arrived >= 2) release();
+              await bothClaimed;
+            }
+            return (worker.execute as (c: string, i: unknown, o: unknown) => Promise<unknown>)(command, input, options);
+          },
+        } as unknown as typeof worker;
+      };
+      await Promise.all([
+        runAdsDeletions({ runtime: barrierWorker(), workerDb }),
+        runAdsDeletions({ runtime: barrierWorker(), workerDb }),
+      ]);
+      for (const made of [b1, b2]) expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, made.adAccountId])).toEqual([]);
+      expect(await adsDeletionStatus(api, code2)).toMatchObject({ accounts: 2 });
+      expect((await adsDeletionStatus(api, code2))?.completedAt).not.toBeNull();
+
+      // 3. Grants and direct table access isolation for the new definer and machinery tables.
+      const can = async (role: string, signature: string) =>
+        (await row<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
+      const mark = 'ludy_ads.deletion_request_mark_erased(text, uuid, uuid)';
+      expect([await can('ludy_worker', mark), await can('ludy_app', mark), await can('ludy_tenant', mark), await can('public', mark)]).toEqual([true, false, false, false]);
+      await expect(pool.query('SELECT * FROM ludy_ads.deletion_request_hash')).rejects.toMatchObject({ code: '42501' });
+      await expect(pool.query('SELECT * FROM ludy_ads.deletion_request_erased')).rejects.toMatchObject({ code: '42501' });
+      await expect(workerPool.query('SELECT * FROM ludy_ads.deletion_request_hash')).rejects.toMatchObject({ code: '42501' });
+      await expect(workerPool.query('SELECT * FROM ludy_ads.deletion_request_erased')).rejects.toMatchObject({ code: '42501' });
+    });
   });
 
   // Meta (#2218): the OAuth grant connects each ad account and links it, the real adapter reads recorded Graph answers, a

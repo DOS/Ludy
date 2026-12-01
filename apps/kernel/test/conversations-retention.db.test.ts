@@ -15,7 +15,7 @@ import { EXPORT_TABLE_NAMES, createOrg, kernelCommands, kernelQueries, upsertIde
 import type { ConversationDetail, ConversationEvent, ConversationRetention } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { purgeExpiredConversations, runConversationDeletions, runConversationIntake } from '../src/conversations-worker.ts';
-import { acceptMetaDeletion, metaDeletionStatus, renderMetaDeletionStatus } from '../src/meta-deletion.ts';
+import { acceptMetaDeletion, conversationSignedRequestHash, metaDeletionStatus, renderMetaDeletionStatus } from '../src/meta-deletion.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -551,6 +551,82 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       await workerPool.query('SELECT ludy_ads.deletion_request_complete($1, 0)', [adsCode]);
       expect((await metaDeletionStatus(rt, adsCode))?.completedAt).not.toBeNull();
       expect((await metaDeletionStatus(rt, conv?.code as string))?.completedAt).not.toBeNull();
+    });
+
+    it('refuses replays on both Ads and conversations sides for a shared Meta app, including joined and linked requests (#5508)', async () => {
+      const o = await org();
+      const userHash = platformUserHash(SECRET, '8201');
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [userHash, o.orgId]);
+      await thread(o, 'replay-1', 'Bình luận ban đầu', 'u-replay-1');
+      const nowSec = Math.floor(Date.now() / 1000);
+      const req1 = form(signed('8201', SECRET, nowSec - 120));
+      const req2 = form(signed('8201', SECRET, nowSec - 60));
+      const accepted1 = await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, req1);
+      expect(accepted1.status).toBe(200);
+      const code = (accepted1 as { code: string }).code;
+      // Second distinct signed request joins the open request on both sides.
+      expect(await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, req2)).toEqual({ status: 200, code });
+      const storedHashes = await rows<{ request_hash: string }>('SELECT request_hash FROM ludy_kernel.conversation_deletion_request_hash WHERE code = $1', [code]);
+      expect(storedHashes.map((r) => r.request_hash).sort()).toEqual(
+        [
+          conversationSignedRequestHash(new URLSearchParams(req1).get('signed_request') as string, SECRET),
+          conversationSignedRequestHash(new URLSearchParams(req2).get('signed_request') as string, SECRET),
+        ].sort(),
+      );
+      expect(JSON.stringify(storedHashes)).not.toContain('8201');
+
+      // Complete both sides.
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      await workerPool.query('SELECT ludy_ads.deletion_request_complete($1, 0)', [code]);
+      expect(await threads(o)).toEqual([]);
+
+      // Person re-links a page grant and receives a new conversation thread.
+      const relinked = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [userHash, relinked.orgId]);
+      await thread(relinked, 'replay-keep', 'Bình luận sau khi nối lại', 'u-replay-2');
+
+      // Replaying either the first request or the joined request is refused on BOTH sides and erases nothing.
+      expect(await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, req1)).toEqual({ status: 200, code });
+      expect(await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, req2)).toEqual({ status: 200, code });
+      expect(await rows(`SELECT count(*)::text AS n FROM ludy_ads.deletion_request WHERE user_hash = $1`, [userHash])).toEqual([{ n: '1' }]);
+      expect(await rows(`SELECT count(*)::text AS n FROM ludy_kernel.conversation_deletion_request WHERE user_hash = $1`, [userHash])).toEqual([{ n: '1' }]);
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await threads(relinked)).toEqual(['replay-keep']);
+
+      // A fresh signed request (new issued_at) is not a replay and erases the re-linked thread.
+      const req3 = form(signed('8201', SECRET, nowSec - 30));
+      const fresh = await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, req3);
+      expect(fresh.status).toBe(200);
+      expect((fresh as { code: string }).code).not.toBe(code);
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await threads(relinked)).toEqual([]);
+      await workerPool.query('SELECT ludy_ads.deletion_request_complete($1, 0)', [(fresh as { code: string }).code]);
+
+      // Linked sibling_codes across sides: a replay after both sides complete returns the linked Ads code and queues nothing.
+      const linkedOrg = await org();
+      const linkedHash = platformUserHash(SECRET, '8202');
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [linkedHash, linkedOrg.orgId]);
+      await thread(linkedOrg, 'linked-1', 'Bình luận liên kết', 'u-linked-1');
+      const adsCode = randomBytes(16).toString('hex');
+      await pool.query('SELECT ludy_ads.deletion_request_enqueue($1, $2)', [adsCode, linkedHash]);
+      const linkedReq = form(signed('8202', SECRET, nowSec - 90));
+      expect(await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, linkedReq)).toEqual({ status: 200, code: adsCode });
+      await runConversationDeletions({ runtime: worker, workerDb });
+      await workerPool.query('SELECT ludy_ads.deletion_request_complete($1, 0)', [adsCode]);
+      const relinked2 = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [linkedHash, relinked2.orgId]);
+      await thread(relinked2, 'linked-keep', 'Giữ lại sau phát lại', 'u-linked-2');
+      expect(await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, linkedReq)).toEqual({ status: 200, code: adsCode });
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await threads(relinked2)).toEqual(['linked-keep']);
+
+      // Grants and table isolation for the 3-arg conversations enqueue and hash table.
+      const can = async (role: string, signature: string) =>
+        (await rows<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
+      const convEnqueue = 'ludy_kernel.conversation_deletion_enqueue(text, text, text)';
+      expect([await can('ludy_app', convEnqueue), await can('ludy_worker', convEnqueue), await can('ludy_tenant', convEnqueue), await can('public', convEnqueue)]).toEqual([true, false, false, false]);
+      await expect(pool.query('SELECT * FROM ludy_kernel.conversation_deletion_request_hash')).rejects.toMatchObject({ code: '42501' });
+      await expect(workerPool.query('SELECT * FROM ludy_kernel.conversation_deletion_request_hash')).rejects.toMatchObject({ code: '42501' });
     });
 
     it('is reached through the one URL, signed with the Pages app’s secret, rate limited and answered with the status page', async () => {
