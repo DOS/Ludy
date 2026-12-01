@@ -107,40 +107,52 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
       [orgId, admin, staffA, staffB, unlinked, viewer],
     );
 
-    const exec = <T>(userId: string, command: string, input: unknown, actorOverride?: ReturnType<typeof asMfa>) =>
-      rt.execute<T>(command, input, { actor: actorOverride ?? asUser(userId), orgId });
+    const exec = <T>(
+      userId: string,
+      command: string,
+      input: unknown,
+      actorOverride?: ReturnType<typeof asUser> | ReturnType<typeof asMfa>,
+    ) => rt.execute<T>(command, input, { actor: actorOverride ?? asUser(userId), orgId });
     const query = <T>(userId: string, q: string, input: unknown) =>
       rt.query<T>(q, input, { actor: asUser(userId), orgId });
 
     const empA = (
-      await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
-        displayName: 'Nguyễn Minh Khôi',
-        employment: {
-          effectiveFrom: '2020-01-01',
-          contractType: 'indefinite',
-          region: 'I',
-          payFunction: 'admin',
-          payBasis: 'monthly',
-          baseWage: '15000000',
+      await exec<HrWritten>(
+        owner,
+        'hr.payroll.employee.add',
+        {
+          displayName: 'Nguyễn Minh Khôi',
+          employment: {
+            effectiveFrom: '2020-01-01',
+            contractType: 'indefinite',
+            region: 'I',
+            payBasis: 'monthly',
+            baseWage: '15000000',
+          },
         },
-      })
-    ).id;
-    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empA, userId: staffA });
+        asMfa(owner),
+      )
+    ).employeeId as string;
+    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empA, userId: staffA }, asMfa(owner));
 
     const empB = (
-      await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
-        displayName: 'Trần Thu Hà',
-        employment: {
-          effectiveFrom: '2020-01-01',
-          contractType: 'indefinite',
-          region: 'I',
-          payFunction: 'admin',
-          payBasis: 'monthly',
-          baseWage: '14000000',
+      await exec<HrWritten>(
+        owner,
+        'hr.payroll.employee.add',
+        {
+          displayName: 'Trần Thu Hà',
+          employment: {
+            effectiveFrom: '2020-01-01',
+            contractType: 'indefinite',
+            region: 'I',
+            payBasis: 'monthly',
+            baseWage: '14000000',
+          },
         },
-      })
-    ).id;
-    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empB, userId: staffB });
+        asMfa(owner),
+      )
+    ).employeeId as string;
+    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empB, userId: staffB }, asMfa(owner));
 
     const defaultLeId = (
       await adminPool.query<{ id: string }>(
@@ -182,13 +194,14 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
       readAuditKey: randomBytes(32),
       stepUp: 'required' as const,
     };
-    const registerAll = (p: pg.Pool) =>
-      new Runtime(p, rtOpts)
-        .register({ commands: kernelCommands, queries: kernelQueries })
-        .register({ commands: hrCommands, queries: hrQueries });
-
-    rt = registerAll(appPool);
-    workerRt = registerAll(workerPool).register({ commands: [orgPurgeCommand({ store })] });
+    rt = new Runtime(createDb(appPool), rtOpts).register({
+      commands: [...kernelCommands, ...hrCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault }).register({
+      commands: [...kernelCommands, ...hrCommands, orgPurgeCommand({ store })],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    });
   }, 120_000);
 
   afterAll(async () => {
@@ -266,7 +279,7 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
       const client = await appPool.connect();
       try {
         await client.query('BEGIN');
-        await enterUser(client, o1.orgId, who);
+        await enterUser(client, who, o1.orgId);
         const directRows = await client.query(
           `SELECT id FROM ludy_hr.workplace_geofence WHERE org_id = $1`,
           [o1.orgId],
@@ -297,16 +310,22 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
         [o1.orgId, o1.owner],
       )
     ).rows[0]!.id;
-    const leClient = await appPool.connect();
+    const leClient = await adminPool.connect();
     try {
       await leClient.query('BEGIN');
-      await enterUser(leClient, o1.orgId, o1.admin, [branchB]);
+      await leClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'admin', 'le_scope', jsonb_build_array($3::text), 'flags', '[]'::jsonb
+        ))`,
+        [o1.orgId, o1.admin, branchB],
+      );
+      await leClient.query('SET LOCAL ROLE ludy_tenant');
       const scopedRows = await leClient.query(
         `SELECT id FROM ludy_hr.workplace_geofence WHERE org_id = $1`,
         [o1.orgId],
       );
       expect(scopedRows.rowCount).toBe(0);
-      await leClient.query('COMMIT');
+      await leClient.query('ROLLBACK');
     } finally {
       leClient.release();
     }
@@ -315,7 +334,7 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
     const forgeClient = await appPool.connect();
     try {
       await forgeClient.query('BEGIN');
-      await enterUser(forgeClient, o1.orgId, o1.staffA);
+      await enterUser(forgeClient, o1.staffA, o1.orgId);
       await expect(
         forgeClient.query(
           `INSERT INTO ludy_hr.attendance_log (org_id, legal_entity_id, employee_id, work_date, checked_in_at, check_in_method, status, geofence_status)
@@ -406,7 +425,7 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
         await o1.exec(o1.admin, 'hr.attendance.anomalies.audit', { month: m, legalEntityId: le, aiReason });
       },
     };
-    const offAi: AttendanceAnomaliesAi = { reader: null, budget: new DraftBudget({ maxPerWindow: 10, windowMs: 60_000 }) };
+    const offAi: AttendanceAnomaliesAi = { reader: null, budget: new DraftBudget() };
     const briefOff = await generateAttendanceAnomaliesBrief(offAi, ports, o1.orgId, o1.admin, { month, lang: 'vi' });
     expect(briefOff.ai).toEqual({ ok: false, reason: 'off' });
     expect(briefOff.anomalies.some((a) => a.kind === 'out_of_zone')).toBe(true);
@@ -424,7 +443,7 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
           };
         },
       },
-      budget: new DraftBudget({ maxPerWindow: 10, windowMs: 60_000 }),
+      budget: new DraftBudget(),
     };
     const briefOn = await generateAttendanceAnomaliesBrief(onAi, ports, o1.orgId, o1.admin, { month, lang: 'vi' });
     expect(seenItemsCount).toBeGreaterThan(0);
@@ -444,10 +463,20 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
 
     // 7. PDPL employee erasure scrubs note while preserving geofence summary, and org_purge cleans all rows.
     await o1.exec(o1.owner, 'hr.payroll.employee.end', { employeeId: o1.empA, endedOn: '2026-12-31' });
-    await adminPool.query(
-      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-12-31' WHERE org_id = $1 AND id = $2`,
-      [o1.orgId, o1.empA],
-    );
+    const erasePrep = await adminPool.connect();
+    try {
+      await erasePrep.query('BEGIN');
+      await erasePrep.query('SET LOCAL session_replication_role = replica');
+      await erasePrep.query(
+        `UPDATE ludy_hr.payroll_employee
+            SET ended_on = ((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date
+          WHERE org_id = $1 AND id = $2`,
+        [o1.orgId, o1.empA],
+      );
+      await erasePrep.query('COMMIT');
+    } finally {
+      erasePrep.release();
+    }
     await o1.exec(o1.owner, 'hr.payroll.employee.erase', { employeeId: o1.empA }, asMfa(o1.owner));
 
     const erasedLog = (

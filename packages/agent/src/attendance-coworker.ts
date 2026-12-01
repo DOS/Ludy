@@ -207,8 +207,8 @@ function containsForbiddenPii(text: string, forbidden: readonly string[]): boole
 
 function attendanceInstructions(lang: 'vi' | 'en'): string {
   return lang === 'vi'
-    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường chấm công và lượt ngoài vùng văn phòng dựa trên dữ liệu đã ẩn danh (E1, E2...) để quản lý/nhân sự xem xét duyệt ngoại lệ. Không bịa số liệu, không tự động chỉnh công, duyệt ngoại lệ hay duyệt lương, trả về văn bản thuần tiếng Việt.'
-    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance and out-of-zone anomalies (E1, E2...) for manager/HR human review. Never invent numbers, never claim to modify attendance, approve exceptions, or approve payroll, plain text only.';
+    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường chấm công và lượt ngoài vùng văn phòng dựa trên dữ liệu đã ẩn danh (E1, E2...) để quản lý/nhân sự xem xét duyệt ngoại lệ. Ghi khoảng cách bằng đơn vị mét. Không bịa số liệu, không tự động chỉnh công, duyệt ngoại lệ hay duyệt lương, trả về văn bản thuần tiếng Việt.'
+    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance and out-of-zone anomalies (E1, E2...) for manager/HR human review. Write distances using meters. Never invent numbers, never claim to modify attendance, approve exceptions, or approve payroll, plain text only.';
 }
 
 /** Creates the metered OpenAI-compatible generator for attendance anomaly narration (`hr.attendance_anomaly`). */
@@ -299,12 +299,21 @@ export async function reviewAttendanceAnomalies(
     .slice(0, ATTENDANCE_HIGHLIGHTS_MAX);
 
   const combined = `${summaryRaw}\n${highlightsRaw.join('\n')}`;
+  const knownDistances = new Set(
+    items.flatMap((i) => (typeof i.distanceMeters === 'number' ? [String(i.distanceMeters)] : [])),
+  );
+  const combinedForFigures =
+    knownDistances.size === 0
+      ? combined
+      : combined.replace(/(?<![\p{L}\p{N}.,])(\d+)\s*m(?![\p{L}\p{N}])/giu, (full, digits: string) =>
+          knownDistances.has(digits) ? `${digits} meters` : full,
+        );
   if (
     summaryRaw.length === 0 ||
     hasMarkdownNoise(combined) ||
     hasAddress(combined) ||
     containsForbiddenPii(combined, forbidden) ||
-    statedFiguresProblem(combined, [prompt]) !== null
+    statedFiguresProblem(combinedForFigures, [prompt]) !== null
   ) {
     return { ...fallback, ai: { ok: false, reason: 'refused' } };
   }
