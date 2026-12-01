@@ -577,7 +577,7 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
       await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
         `UPDATE ludy_kernel.audit_event
-            SET occurred_at = CASE WHEN command = 'kernel.org.offboard' THEN $1 ELSE $2 END
+            SET occurred_at = CASE WHEN command = 'kernel.org.offboard' THEN $1::timestamptz ELSE $2::timestamptz END
           WHERE org_id = $3 AND command IN ('kernel.org.offboard', 'kernel.org.export.record')`,
         [new Date(Date.now() - 33 * DAY), new Date(Date.now() - 32 * DAY), org.orgId],
       );
