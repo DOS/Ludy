@@ -31,3 +31,9 @@ On an iPhone and an Android phone: sign in once; kill and reopen the app and unl
 ## Not decided here
 
 The AGPL question for store distribution is with the lawyer ([#62](https://github.com/DOS/Ludy/issues/62)); do not submit to the public stores before it is answered.
+
+## Public Store Release & Compliance
+
+When preparing for public Apple App Store and Google Play submissions (Phase 2c, [#5661](https://github.com/DOS/Ludy/issues/5661)), see:
+- [Store release runbook and Apple/Google compliance checklist](./store-runbook.md) (owner-operated release, `#62` legal gate, Guideline 4.8 / 3.1.1 / 5.1.1(v), Google Play Data Safety & Account Deletion, EAS Build / Update & rollback).
+- [Bilingual store listings (`vi` and `en`) for v0.1.0](./store-listings.md) (App Store Connect and Google Play Console metadata matching shipped Phase 2a + 2b features).
