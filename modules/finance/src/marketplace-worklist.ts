@@ -316,7 +316,7 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       }));
 
       // The month-end accrual of the fees without an invoice, and the reversal of a standing one (slice F, option 2): a company's, never a household's. `options.today` is for a test.
-      const offers = await feeAccrualOffers(ctx, input.legalEntityId, today, maps, platformPartyName);
+      const offers = await feeAccrualOffers(ctx, input.legalEntityId, today, maps, platformPartyName, booksCache);
       const accruals: MarketplaceWorklist['accruals'] = offers.accruals.map((a) => ({ ...a, platformName: platformPartyName(a.platform) }));
       const accrualReversals: MarketplaceWorklist['accrualReversals'] = offers.reversals.map((r) => ({ ...r, platformName: platformPartyName(r.platform) }));
 
