@@ -13622,6 +13622,7 @@ export const vi = {
       hr_absence_coverage_summary: 'Tóm tắt rủi ro thiếu hụt nhân sự theo phòng ban từ lịch nghỉ phép và công tác',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
+      kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
       ads_campaign_draft: 'Soạn nội dung chiến dịch quảng cáo',
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',

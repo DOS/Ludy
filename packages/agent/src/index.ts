@@ -15,6 +15,8 @@ export * from './ads-campaign.ts';
 export * from './conversation.ts';
 export * from './errors.ts';
 export * from './eval.ts';
+export * from './external-agent-http.ts';
+export * from './external-agent-port.ts';
 export * from './inbox.ts';
 export * from './reminder.ts';
 export * from './followup.ts';

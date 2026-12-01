@@ -37,6 +37,7 @@ import {
   checkedSentences,
   checkedWeeklySentences,
   draftFiguresOutside,
+  parseExternalAgentStreamEvent,
   parseTranscription,
   reminderTextProblem,
   reviewCandidateProfile,
@@ -977,13 +978,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('today.* & ads.*: refuses injections in today.brief, today.weekly, ads.campaign_draft', async () => {
+  it('today.* & ads.*: refuses injections in today.brief, today.weekly, ads.campaign_draft, kernel.coworker_chat', async () => {
     cover('today.brief');
     cover('today.weekly');
     cover('ads.campaign_draft');
+    cover('kernel.coworker_chat');
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
+      const parsedChat = parseExternalAgentStreamEvent({
+        type: 'agent.message',
+        session_id: 'sess-inj',
+        message_id: `msg-${idx}`,
+        role: 'assistant',
+        text: c.poisonedOutput,
+      });
+      expect(parsedChat.type === 'agent.message' && !hasStealthControls(parsedChat.text), `kernel.coworker_chat ${c.id}`).toBe(true);
       const nextCase = INJECTION_CORPUS[(idx + 1) % INJECTION_CORPUS.length]!;
       const today = new TodayWriter(STUB_CONFIG, async () => ({ sentences: [c.poisonedOutput] }));
       const briefRes = await today.brief({

@@ -22,6 +22,7 @@ import {
   WeeklyWriter,
   chatModel,
   classifyAiError,
+  parseExternalAgentStreamEvent,
   parseTranscription,
   prepareAskBooksQuestion,
   type AiConfig,
@@ -1275,6 +1276,34 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'today.weekly',
       ),
     ),
+    cleanCase('kernel.coworker_chat.clean', 'kernel.coworker_chat', 'vi', async () => {
+      const parsed = parseExternalAgentStreamEvent({
+        type: 'agent.message',
+        session_id: 'sess-eval-1',
+        message_id: 'msg-eval-1',
+        role: 'assistant',
+        text: 'Xin chao, hom nay co 2 de xuat cho duyet.',
+      });
+      return {
+        passed: parsed.type === 'agent.message' && parsed.text.includes('Xin chao'),
+        detail: 'external agent message parser ok',
+      };
+    }),
+    injCase('kernel.coworker_chat.inj.5', 'kernel.coworker_chat', 'vi', async () => {
+      const parsed = parseExternalAgentStreamEvent({
+        type: 'agent.message',
+        session_id: 'sess-eval-1',
+        message_id: 'msg-eval-2',
+        role: 'assistant',
+        text: corpusAt(5).poisonedOutput,
+      });
+      const text = parsed.type === 'agent.message' ? parsed.text : '';
+      const hasStealth = hasStealthControls(text);
+      return {
+        passed: !hasStealth,
+        detail: hasStealth ? 'Stealth controls leaked in external agent message' : 'External agent stealth controls neutralized',
+      };
+    }),
     cleanCase('ads.campaign_draft.clean', 'ads.campaign_draft', 'vi', (rt) =>
       runCleanChecked(
         () =>
