@@ -7,7 +7,7 @@ import { AiBudgetExhaustedError, type EInvoiceDraftRequest, type EInvoiceDraftRe
 import { enterpriseCheckDigit } from '@ludy/l10n-vn';
 import type { EInvoiceSuggestSource } from '@ludy/mod-finance';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { buyerOf, einvoiceAi, suggestEInvoiceDraft, usualRate, withInvoice, type EInvoiceAi } from '../src/einvoice-ai.ts';
+import { buyerOf, einvoiceAi, suggestEInvoiceDraft, usualRate, withInvoice, withInvoiceDetails, type EInvoiceAi } from '../src/einvoice-ai.ts';
 
 const ORG = 'org-1';
 const USER = 'user-1';
@@ -50,10 +50,14 @@ afterEach(() => vi.restoreAllMocks());
 describe('suggestEInvoiceDraft', () => {
   it('reads the lines of the picked invoice together with the typed text, as one source, and still fills the buyer from the record (#2721)', async () => {
     const { ai, asked } = setup();
-    const invoice = { text: 'Hóa đơn trước gửi cùng khách:\n- Bánh A, đơn vị hộp, số lượng 10, đơn giá 120000, VAT 8%' };
+    const invoice = {
+      text: 'Hóa đơn trước gửi cùng khách:\n- Bánh A, đơn vị hộp, số lượng 1.125, đơn giá 120000, VAT 8%',
+      lines: [{ text: '- Bánh A, đơn vị hộp, số lượng 1.125, đơn giá 120000, VAT 8%', numbers: ['1.125', '120000'] }],
+    };
     await suggestEInvoiceDraft(ai, ORG, USER, { ...SOURCE, invoice }, { ...INPUT, text: 'giống lần trước' });
     expect(asked).toHaveLength(1);
     expect(asked[0]?.text).toBe(`giống lần trước\n\n${invoice.text}`);
+    expect(asked[0]?.trustedNumbers).toEqual(['1.125', '120000']);
     // The customers offered are still only names.
     expect(asked[0]?.parties).toEqual([{ name: 'Công ty Hoa Mai' }, { name: 'Nguyễn Văn Nam' }]);
   });
@@ -192,5 +196,30 @@ describe('withInvoice', () => {
     expect(text.length).toBeLessThanOrEqual(2000);
     expect(text.endsWith(one)).toBe(true);
     expect(withInvoice('a'.repeat(1990), invoice)).toBe('a'.repeat(1990));
+  });
+
+  it('drops trustedNumbers from invoice lines cut off by EINVOICE_DRAFT_TEXT_MAX (#5160)', async () => {
+    const header = 'Hóa đơn trước gửi cùng khách:';
+    const line1 = '- Thép cuộn, đơn vị kg, số lượng 1.125, đơn giá 200000';
+    const line2 = '- Cáp đồng, đơn vị m, số lượng 3.456, đơn giá 500000';
+    const structured = {
+      text: `${header}\n${line1}\n${line2}`,
+      lines: [
+        { text: line1, numbers: ['1.125', '200000'] },
+        { text: line2, numbers: ['3.456', '500000'] },
+      ],
+    };
+    const typed = 'a'.repeat(2000 - 2 - header.length - 1 - line1.length - 1);
+    const keptOnlyFirst = withInvoiceDetails(typed, structured);
+    expect(keptOnlyFirst.text).toContain(line1);
+    expect(keptOnlyFirst.text).not.toContain(line2);
+    expect(keptOnlyFirst.trustedNumbers).toEqual(['1.125', '200000']);
+    expect(keptOnlyFirst.trustedNumbers).not.toContain('3.456');
+
+    const { ai, asked } = setup();
+    await suggestEInvoiceDraft(ai, ORG, USER, { ...SOURCE, invoice: structured }, { ...INPUT, text: typed });
+    expect(asked[0]?.trustedNumbers).toEqual(['1.125', '200000']);
+
+    expect(withInvoiceDetails('a'.repeat(1990), structured).trustedNumbers).toEqual([]);
   });
 });
