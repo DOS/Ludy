@@ -13,6 +13,7 @@ import {
   zonedInstant,
   zProjectCapacityUpsertInput,
   zProjectTaskSetEstimateInput,
+  zProjectWorkloadExportCsvInput,
   zProjectWorkloadRebalanceInput,
   zProjectWorkloadSummaryInput,
   type ProjectCapacityUpsertResult,
@@ -23,20 +24,23 @@ import {
   type ProjectVisibility,
   type ProjectWorkloadAgentStripItem,
   type ProjectWorkloadCell,
+  type ProjectWorkloadExportCsvResult,
   type ProjectWorkloadHorizon,
   type ProjectWorkloadMemberRow,
   type ProjectWorkloadOverloadReason,
   type ProjectWorkloadProjectOption,
   type ProjectWorkloadRebalanceResult,
   type ProjectWorkloadSummary,
+  type ProjectWorkloadSummaryInput,
   type ProjectWorkloadTaskItem,
   type ProjectWorkloadUnassignedWeekCell,
   type ProjectWorkloadWeekBucket,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { assertProjectTaskMutable } from './cycles.ts';
 import { projectsManifest } from './manifest.ts';
 import { addLocalDays } from './recurring.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
 import {
   READERS,
   WRITERS,
@@ -48,6 +52,7 @@ import {
   taskNotFound,
   userOf,
 } from './shared.ts';
+import { computeTimeHoursString, projectTimeCsvCell } from './time.ts';
 
 const TABLES = projectsManifest.tables;
 
@@ -141,12 +146,11 @@ function makeEmptyUnassignedCell(weekStart: string): ProjectWorkloadUnassignedWe
   };
 }
 
-export const projectWorkloadSummary = defineQuery({
-  name: 'projects.workload.summary',
-  input: zProjectWorkloadSummaryInput,
-  access: READERS,
-  handler: async (ctx, input): Promise<ProjectWorkloadSummary> => {
-    const viewerUserId = userOf(ctx.actor);
+async function computeWorkloadSummaryData(
+  ctx: QueryContext,
+  input: ProjectWorkloadSummaryInput,
+): Promise<ProjectWorkloadSummary> {
+  const viewerUserId = userOf(ctx.actor);
     const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
     const horizon = input.horizon ?? '2w';
     const now = new Date();
@@ -618,6 +622,333 @@ export const projectWorkloadSummary = defineQuery({
       },
       truncated,
     };
+}
+
+export const projectWorkloadSummary = defineQuery({
+  name: 'projects.workload.summary',
+  input: zProjectWorkloadSummaryInput,
+  access: READERS,
+  handler: (ctx, input): Promise<ProjectWorkloadSummary> => computeWorkloadSummaryData(ctx, input),
+});
+
+export const PROJECT_WORKLOAD_CSV_HEADERS = [
+  'Thành viên',
+  'Vai trò',
+  'Vị trí',
+  'Tuần',
+  'Từ ngày',
+  'Đến ngày',
+  'Định mức (giờ)',
+  'Giới hạn việc mở',
+  'Việc đang mở',
+  'Cần làm',
+  'Đang làm',
+  'Chờ duyệt',
+  'Đang chờ',
+  'Bị chặn',
+  'Quá hạn',
+  'Chưa xếp lịch',
+  'Ước lượng (giờ)',
+  'Đã ghi (giờ)',
+  'Điểm',
+  'Trạng thái tải',
+  'Công việc',
+] as const;
+
+/** Builds a UTF-8 BOM + RFC 4180 formula-safe CSV export from a caller-scoped workload summary. */
+export function buildWorkloadCsv(summary: ProjectWorkloadSummary): ProjectWorkloadExportCsvResult {
+  const csvLines: string[] = [];
+
+  for (const member of summary.members) {
+    const memberLabel = member.displayName ?? member.email ?? member.userId;
+    const positionsLabel = member.positionTitles.join('; ');
+    const capHours = computeTimeHoursString(member.capacity.weeklyMinutes);
+    const maxTasks = member.capacity.maxActiveTasks === null ? '' : String(member.capacity.maxActiveTasks);
+
+    summary.window.weeks.forEach((week, idx) => {
+      const cell = member.weeks[idx] ?? makeEmptyMemberCell(week.weekStart);
+      const taskTitles = cell.tasks.map((t) => t.title).join('; ');
+      const overloadLabel = cell.overloaded ? 'Quá tải' : 'Bình thường';
+
+      csvLines.push(
+        [
+          memberLabel,
+          member.role,
+          positionsLabel,
+          `Tuần ${week.isoWeek} (${week.isoYear})`,
+          week.weekStart,
+          week.weekEnd,
+          capHours,
+          maxTasks,
+          String(cell.openTasks),
+          String(cell.todoTasks),
+          String(cell.inProgressTasks),
+          String(cell.inReviewTasks),
+          String(cell.waitingTasks),
+          String(cell.blockedTasks),
+          String(idx === 0 ? member.overdue.openTasks : 0),
+          String(idx === 0 ? member.unscheduledCount : 0),
+          computeTimeHoursString(cell.estimatedMinutes),
+          computeTimeHoursString(cell.loggedMinutes),
+          String(cell.storyPoints),
+          overloadLabel,
+          taskTitles,
+        ]
+          .map(projectTimeCsvCell)
+          .join(','),
+      );
+    });
+  }
+
+  summary.window.weeks.forEach((week, idx) => {
+    const cell = summary.unassigned.weeks[idx];
+    if (!cell || cell.openTasks === 0) return;
+    csvLines.push(
+      [
+        'Chưa giao',
+        '',
+        '',
+        `Tuần ${week.isoWeek} (${week.isoYear})`,
+        week.weekStart,
+        week.weekEnd,
+        '',
+        '',
+        String(cell.openTasks),
+        '',
+        '',
+        '',
+        '',
+        String(cell.blockedTasks),
+        String(idx === 0 ? summary.unassigned.overdueCount : 0),
+        String(idx === 0 ? summary.unassigned.unscheduledCount : 0),
+        computeTimeHoursString(cell.estimatedMinutes),
+        '0.00',
+        String(cell.storyPoints),
+        'Chưa giao',
+        cell.tasks.map((t) => t.title).join('; '),
+      ]
+        .map(projectTimeCsvCell)
+        .join(','),
+    );
+  });
+
+  const outsideWindowUnassigned = summary.unassigned.tasks.filter(
+    (t) => t.dueDate === null || t.dueDate < summary.window.startDate || t.dueDate > summary.window.endDate,
+  );
+  if (outsideWindowUnassigned.length > 0) {
+    csvLines.push(
+      [
+        'Chưa giao (Ngoài khung / Chưa xếp lịch)',
+        '',
+        '',
+        '',
+        summary.window.startDate,
+        summary.window.endDate,
+        '',
+        '',
+        String(outsideWindowUnassigned.length),
+        '',
+        '',
+        '',
+        '',
+        String(outsideWindowUnassigned.filter((t) => t.isBlocked).length),
+        String(outsideWindowUnassigned.filter((t) => t.isOverdue).length),
+        String(outsideWindowUnassigned.filter((t) => t.dueDate === null).length),
+        computeTimeHoursString(outsideWindowUnassigned.reduce((acc, t) => acc + (t.estimatedMinutes ?? 0), 0)),
+        '0.00',
+        String(outsideWindowUnassigned.reduce((acc, t) => acc + (t.storyPoints ?? 0), 0)),
+        'Chưa giao',
+        outsideWindowUnassigned.map((t) => t.title).join('; '),
+      ]
+        .map(projectTimeCsvCell)
+        .join(','),
+    );
+  }
+
+  const filename = `ludy-khoi-luong-${summary.window.startDate}-${summary.window.endDate}.csv`;
+  const csv = `\uFEFF${[PROJECT_WORKLOAD_CSV_HEADERS.map(projectTimeCsvCell).join(','), ...csvLines].join('\r\n')}\r\n`;
+
+  return {
+    filename,
+    csv,
+    rowCount: csvLines.length,
+    truncated: summary.truncated,
+  };
+}
+
+export const projectWorkloadExportCsv = defineQuery({
+  name: 'projects.workload.export_csv',
+  input: zProjectWorkloadExportCsvInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectWorkloadExportCsvResult> => {
+    const summary = await computeWorkloadSummaryData(ctx, input);
+    return buildWorkloadCsv(summary);
+  },
+});
+
+const WORKLOAD_ASSIST_MEMBERS_LIMIT = 30;
+const WORKLOAD_ASSIST_SEATS_LIMIT = 50;
+const WORKLOAD_ASSIST_TASKS_LIMIT = 40;
+
+export interface ProjectWorkloadRebalanceAssistSource {
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  today: string;
+  window: {
+    startDate: string;
+    endDate: string;
+    weeks: ReadonlyArray<{ weekStart: string; weekEnd: string; isoWeek: number }>;
+  };
+  members: Array<{
+    userId: string;
+    label: string;
+    weeklyMinutes: number;
+    maxActiveTasks: number | null;
+    overdueCount: number;
+    weeks: Array<{
+      weekStart: string;
+      weekEnd: string;
+      isoWeek: number;
+      openTasks: number;
+      estimatedMinutes: number;
+      remainingMinutes: number;
+      overloaded: boolean;
+    }>;
+  }>;
+  seats: Array<{
+    positionId: string;
+    userId: string;
+    label: string;
+    remainingMinutes: number;
+  }>;
+  tasks: Array<{
+    taskId: string;
+    projectId: string;
+    projectName: string;
+    title: string;
+    tainted: boolean;
+    status: string;
+    assigneePositionId: string | null;
+    assigneeUserId: string | null;
+    dueDate: string | null;
+    estimatedMinutes: number | null;
+    openBlockerCount: number;
+    isOverdue: boolean;
+    revision: number;
+  }>;
+}
+
+export const projectWorkloadRebalanceAssistSource = defineQuery({
+  name: 'projects.workload.rebalance_assist_source',
+  input: zProjectWorkloadSummaryInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectWorkloadRebalanceAssistSource> => {
+    const [summary, meta] = await Promise.all([
+      computeWorkloadSummaryData(ctx, input),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    const archivedProjects = new Set(summary.projects.filter((p) => p.status === 'archived').map((p) => p.id));
+    const memberByUserId = new Map(summary.members.map((m) => [m.userId, m]));
+
+    const members = summary.members.slice(0, WORKLOAD_ASSIST_MEMBERS_LIMIT).map((m) => ({
+      userId: m.userId,
+      label: (m.displayName ?? m.email ?? m.userId).slice(0, 120),
+      weeklyMinutes: m.capacity.weeklyMinutes,
+      maxActiveTasks: m.capacity.maxActiveTasks,
+      overdueCount: m.overdue.openTasks,
+      weeks: summary.window.weeks.map((wk, idx) => {
+        const cell = m.weeks[idx] ?? makeEmptyMemberCell(wk.weekStart);
+        return {
+          weekStart: wk.weekStart,
+          weekEnd: wk.weekEnd,
+          isoWeek: wk.isoWeek,
+          openTasks: cell.openTasks,
+          estimatedMinutes: cell.estimatedMinutes,
+          remainingMinutes: Math.max(0, m.capacity.weeklyMinutes - cell.estimatedMinutes),
+          overloaded: cell.overloaded,
+        };
+      }),
+    }));
+
+    const seats = summary.seats
+      .filter((s) => s.status !== 'archived' && s.holder?.type === 'user')
+      .slice(0, WORKLOAD_ASSIST_SEATS_LIMIT)
+      .map((s) => {
+        const holder = s.holder as Extract<ProjectSeatHolder, { type: 'user' }>;
+        const m = memberByUserId.get(holder.userId);
+        const holderLabel = holder.displayName ?? holder.email ?? holder.userId;
+        const weekRemaining =
+          m && m.weeks.length > 0
+            ? Math.max(...m.weeks.map((w) => Math.max(0, m.capacity.weeklyMinutes - w.estimatedMinutes)))
+            : PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES;
+        return {
+          positionId: s.id,
+          userId: holder.userId,
+          label: `${s.title} (${holderLabel})`.slice(0, 120),
+          remainingMinutes: weekRemaining,
+        };
+      });
+
+    const candidateMap = new Map<string, ProjectWorkloadTaskItem>();
+    const pushCandidate = (task: ProjectWorkloadTaskItem) => {
+      if (candidateMap.size >= WORKLOAD_ASSIST_TASKS_LIMIT) return;
+      if (archivedProjects.has(task.projectId)) return;
+      if (task.checkedOut) return;
+      if (!candidateMap.has(task.id)) candidateMap.set(task.id, task);
+    };
+
+    for (const m of summary.members) {
+      for (const cell of m.weeks) {
+        if (cell.overloaded) {
+          for (const task of cell.tasks) pushCandidate(task);
+        }
+      }
+    }
+    for (const m of summary.members) {
+      for (const task of m.overdue.tasks) pushCandidate(task);
+    }
+    for (const task of summary.unassigned.tasks) pushCandidate(task);
+    for (const m of summary.members) {
+      for (const cell of m.weeks) {
+        for (const task of cell.tasks) pushCandidate(task);
+      }
+      for (const task of m.unscheduledTasks) pushCandidate(task);
+    }
+
+    return {
+      aiAllowed: ctx.role !== 'viewer',
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+      today: summary.today,
+      window: {
+        startDate: summary.window.startDate,
+        endDate: summary.window.endDate,
+        weeks: summary.window.weeks.map((w) => ({
+          weekStart: w.weekStart,
+          weekEnd: w.weekEnd,
+          isoWeek: w.isoWeek,
+        })),
+      },
+      members,
+      seats,
+      tasks: [...candidateMap.values()].map((t) => ({
+        taskId: t.id,
+        projectId: t.projectId,
+        projectName: t.projectName.slice(0, 120),
+        title: t.title.slice(0, 200),
+        tainted: t.tainted,
+        status: t.status,
+        assigneePositionId: t.assigneePositionId,
+        assigneeUserId: t.assigneeUserId,
+        dueDate: t.dueDate,
+        estimatedMinutes: t.estimatedMinutes,
+        openBlockerCount: t.openBlockerCount,
+        isOverdue: t.isOverdue,
+        revision: t.revision,
+      })),
+    };
   },
 });
 
@@ -820,4 +1151,8 @@ export const projectsWorkloadCommands = [
   projectWorkloadRebalance,
 ];
 
-export const projectsWorkloadQueries = [projectWorkloadSummary];
+export const projectsWorkloadQueries = [
+  projectWorkloadSummary,
+  projectWorkloadExportCsv,
+  projectWorkloadRebalanceAssistSource,
+];

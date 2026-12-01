@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ProjectWorkloadSummary } from '@ludy/kernel-contract';
+import type { ProjectWorkloadRebalanceAssistResult, ProjectWorkloadSummary } from '@ludy/kernel-contract';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,6 +12,7 @@ import {
   parseMaxActiveTasks,
   parseTaskEstimateMinutes,
   parseWeeklyHoursToMinutes,
+  removeWorkloadProposal,
   shiftWorkloadAnchor,
   workloadUsagePct,
 } from '../src/lib/projects-workload.ts';
@@ -428,5 +429,103 @@ describe('projects workload UI & helpers (#5461)', () => {
     expect(enHtml).toContain('Team workload');
     expect(enHtml).toContain('Overloaded');
     expect(enHtml).toContain('AI agent seat workload (read-only)');
+    expect(viHtml).toContain('workload-ai-propose');
+    expect(viHtml).toContain('Đề xuất');
+    expect(viHtml).toContain('workload-export-csv');
+    expect(viHtml).toContain('Xuất CSV');
+    expect(enHtml).toContain('Suggest');
+    expect(enHtml).toContain('Export CSV');
+  });
+
+  it('renders transient Vy proposal cards with Apply/Dismiss buttons and handles AI-off and viewer states (#5462)', () => {
+    const summary = makeSummary();
+    const proposalState: ProjectWorkloadRebalanceAssistResult = {
+      ai: 'used',
+      proposals: [
+        {
+          proposalId: '50000000-0000-4000-8000-000000000001',
+          taskId: '50000000-0000-4000-8000-000000000001',
+          projectId: '20000000-0000-4000-8000-000000000001',
+          projectName: 'Triển khai Pilot',
+          taskTitle: 'Đối soát sổ phụ ngân hàng',
+          taskTainted: false,
+          revision: 1,
+          currentAssigneePositionId: '30000000-0000-4000-8000-000000000001',
+          currentDueDate: '2026-12-04',
+          estimatedMinutes: 2700,
+          moveKind: 'both',
+          targetAssigneePositionId: '30000000-0000-4000-8000-000000000009',
+          targetUserId: '10000000-0000-4000-8000-000000000002',
+          targetAssigneeLabel: 'Chuyên viên thuế (Trần Lan)',
+          proposedDue: '2026-12-09',
+          reason: 'Chuyển cho Trần Lan trong tuần 50 vì Nguyễn Minh đang quá tải.',
+          tainted: true,
+        },
+      ],
+    };
+
+    const viHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectWorkloadView
+          slug="demo-org"
+          summary={summary}
+          horizon="2w"
+          selectedProjectId=""
+          onHorizonChange={() => {}}
+          onNavigateWeek={() => {}}
+          onResetToday={() => {}}
+          onProjectChange={() => {}}
+          initialAssistState={proposalState}
+        />,
+      ),
+    );
+    expect(viHtml).toContain('workload-assist-panel');
+    expect(viHtml).toContain('border-proposal');
+    expect(viHtml).toContain('workload-assist-apply-50000000-0000-4000-8000-000000000001');
+    expect(viHtml).toContain('Áp dụng');
+    expect(viHtml).toContain('workload-assist-dismiss-50000000-0000-4000-8000-000000000001');
+    expect(viHtml).toContain('Bỏ qua');
+    expect(viHtml).toContain('Chuyên viên thuế (Trần Lan)');
+    expect(viHtml).toContain('09/12');
+
+    const offHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectWorkloadView
+          slug="demo-org"
+          summary={summary}
+          horizon="2w"
+          selectedProjectId=""
+          onHorizonChange={() => {}}
+          onNavigateWeek={() => {}}
+          onResetToday={() => {}}
+          onProjectChange={() => {}}
+          initialAssistState={{ ai: 'off', proposals: [] }}
+        />,
+      ),
+    );
+    expect(offHtml).toContain('workload-assist-unavailable-off');
+
+    const viewerHtml = renderToStaticMarkup(
+      wrap(
+        'en',
+        <ProjectWorkloadView
+          slug="demo-org"
+          summary={{ ...summary, canWriteTasks: false }}
+          horizon="2w"
+          selectedProjectId=""
+          onHorizonChange={() => {}}
+          onNavigateWeek={() => {}}
+          onResetToday={() => {}}
+          onProjectChange={() => {}}
+          initialAssistState={{ ai: 'forbidden', proposals: [] }}
+        />,
+      ),
+    );
+    expect(viewerHtml).toContain('workload-assist-unavailable-forbidden');
+    expect(viewerHtml).not.toContain('workload-assist-apply-');
+
+    expect(removeWorkloadProposal(proposalState.proposals, '50000000-0000-4000-8000-000000000001')).toEqual([]);
   });
 });

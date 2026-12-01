@@ -17,6 +17,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
+import { InboxReader } from '@ludy/agent';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   Note,
@@ -25,6 +26,7 @@ import type {
   ProjectCandidateTask,
   ProjectListResult,
   ProjectTaskProjectEntry,
+  ProjectWorkloadExportCsvResult,
   ProjectWorkloadSummary,
   TodayItem,
 } from '@ludy/kernel-contract';
@@ -32,8 +34,10 @@ import { contentGeneration, fileKey, Runtime, sha256Hex, type AgentActor, type U
 import { dealCommands } from '@ludy/mod-crm';
 import { financeCommands } from '@ludy/mod-finance';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
-import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { projectsCommands, projectsQueries, type ProjectWorkloadRebalanceAssistSource } from '@ludy/mod-projects';
 import { signCommands, signQueries } from '@ludy/mod-sign';
+import { DraftBudget } from '../../src/ai-draft-limit.ts';
+import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from '../../src/project-workload-ai.ts';
 import { aiRunFeature } from './fixtures/ai-run-feature.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -1958,6 +1962,76 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       expect(
         await attemptSql(agentActor, `SELECT id FROM ludy_projects.member_capacity WHERE org_id = $1`, [orgId]),
       ).toEqual({ ok: true, rowCount: 0 });
+    }
+  });
+
+  it('enforces #2604 private-project isolation across workload CSV export and Vy rebalance assist (#5462)', async () => {
+    const invitedCsv = await appRt.query<ProjectWorkloadExportCsvResult>(
+      'projects.workload.export_csv',
+      { horizon: '1w' },
+      { actor: asUser(users.invitedMember), orgId },
+    );
+    expect(invitedCsv.csv.startsWith('\uFEFF')).toBe(true);
+    expect(invitedCsv.csv).toContain('Đàm phán điều khoản mật');
+
+    for (const nonMember of [users.nonMemberMember, users.nonMemberViewer]) {
+      const nonMemberCsv = await appRt.query<ProjectWorkloadExportCsvResult>(
+        'projects.workload.export_csv',
+        { horizon: '1w' },
+        { actor: asUser(nonMember), orgId },
+      );
+      expect(nonMemberCsv.csv).not.toContain('Đàm phán điều khoản mật');
+
+      await expect(
+        appRt.query('projects.workload.export_csv', { projectId: privateProjectId }, { actor: asUser(nonMember), orgId }),
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+
+      await expect(
+        appRt.query(
+          'projects.workload.rebalance_assist_source',
+          { projectId: privateProjectId },
+          { actor: asUser(nonMember), orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+
+      const assistSource = await appRt.query<ProjectWorkloadRebalanceAssistSource>(
+        'projects.workload.rebalance_assist_source',
+        { horizon: '1w' },
+        { actor: asUser(nonMember), orgId },
+      );
+      expect(assistSource.tasks.map((t) => t.taskId)).not.toContain(privateTaskId);
+      expect(assistSource.tasks.map((t) => t.taskId)).not.toContain(agentPrivateTaskId);
+
+      if (nonMember === users.nonMemberMember) {
+        const leakAttemptReader = new InboxReader(
+          { baseURL: 'http://127.0.0.1:0', model: 'mock', apiKey: null },
+          {
+            projectWorkloadRebalanceAssist: async () => ({
+              output: {
+                moves: [
+                  {
+                    taskId: privateTaskId,
+                    moveKind: 'shift_due',
+                    targetAssigneePositionId: null,
+                    targetUserId: null,
+                    proposedDue: assistSource.window.endDate,
+                    reason: 'Rò rỉ công việc dự án mật.',
+                  },
+                ],
+              },
+              usage: { inputTokens: 50, outputTokens: 20 },
+            }),
+          },
+        );
+        const res = await prepareProjectWorkloadRebalanceAssist(
+          projectWorkloadAi(leakAttemptReader, new DraftBudget()),
+          orgId,
+          nonMember,
+          assistSource,
+          'vi',
+        );
+        expect(res).toEqual({ ai: 'refused', proposals: [] });
+      }
     }
   });
 });

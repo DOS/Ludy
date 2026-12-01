@@ -84,6 +84,10 @@ import {
   zProjectTaskSetPointsResult,
   zProjectCapacityUpsertInput,
   zProjectCapacityUpsertResult,
+  zProjectWorkloadExportCsvInput,
+  zProjectWorkloadExportCsvResult,
+  zProjectWorkloadRebalanceAssistInput,
+  zProjectWorkloadRebalanceAssistResult,
   zProjectWorkloadRebalanceFields,
   zProjectWorkloadRebalanceResult,
   zProjectWorkloadSummary,
@@ -615,6 +619,8 @@ export const projectsContract = {
   rebalanceTask: oc
     .input(zProjectWorkloadRebalanceFields.extend({ idempotencyKey: zId }).refine(validWorkloadRebalanceInput, PROJECT_WORKLOAD_REBALANCE_ISSUE))
     .output(zProjectWorkloadRebalanceResult),
+  workloadRebalanceAssist: oc.input(zProjectWorkloadRebalanceAssistInput).output(zProjectWorkloadRebalanceAssistResult),
+  exportWorkloadCsv: oc.input(zProjectWorkloadExportCsvInput).output(zProjectWorkloadExportCsvResult),
   roadmap: {
     boards: oc.input(z.strictObject({})).output(zRoadmapBoardListResult),
     boardDetail: oc.input(zRoadmapBoardDetailInput).output(zRoadmapBoardDetailResult),

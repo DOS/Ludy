@@ -5,10 +5,14 @@ import {
   PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES,
   zProjectCapacityUpsertInput,
   zProjectTaskSetEstimateInput,
+  zProjectWorkloadExportCsvInput,
+  zProjectWorkloadRebalanceAssistInput,
   zProjectWorkloadRebalanceInput,
   zProjectWorkloadSummaryInput,
+  type ProjectWorkloadSummary,
 } from '@ludy/kernel-contract';
 import {
+  buildWorkloadCsv,
   buildWorkloadWeekBuckets,
   computeOverloadState,
   isoWeekInfo,
@@ -122,5 +126,168 @@ describe('projects workload pure helpers & contracts (#5461)', () => {
     expect(
       zProjectWorkloadRebalanceInput.parse({ projectId: pid, taskId: tid, assigneePositionId: null }),
     ).toEqual({ projectId: pid, taskId: tid, assigneePositionId: null });
+
+    expect(zProjectWorkloadRebalanceAssistInput.parse({})).toEqual({
+      horizon: '2w',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(zProjectWorkloadExportCsvInput.parse({ horizon: '4w', projectId: pid })).toEqual({
+      horizon: '4w',
+      projectId: pid,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+  });
+
+  it('builds UTF-8 BOM + RFC 4180 CSV neutralizing formula-injection prefixes (#5462)', () => {
+    const uid = '10000000-0000-4000-8000-000000000001';
+    const pid = '20000000-0000-4000-8000-000000000001';
+    const seatId = '30000000-0000-4000-8000-000000000001';
+    const summary: ProjectWorkloadSummary = {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      today: '2026-12-02',
+      horizon: '1w',
+      window: {
+        startDate: '2026-11-30',
+        endDate: '2026-12-06',
+        weeks: [{ weekStart: '2026-11-30', weekEnd: '2026-12-06', isoWeek: 49, isoYear: 2026 }],
+      },
+      defaults: { weeklyMinutes: 2400, maxActiveTasks: 8 },
+      canEditAnyCapacity: true,
+      canEditOwnCapacity: true,
+      canWriteTasks: true,
+      viewerUserId: uid,
+      projects: [{ id: pid, name: 'Pilot', status: 'active', visibility: 'org' }],
+      seats: [],
+      members: [
+        {
+          userId: uid,
+          role: 'member',
+          displayName: '=CMD("calc")',
+          email: 'a@example.com',
+          positionIds: [seatId],
+          positionTitles: ['+SUM(A1:A2)'],
+          capacity: { weeklyMinutes: 2400, maxActiveTasks: 8, hasOverride: false, canEdit: true },
+          weeks: [
+            {
+              weekStart: '2026-11-30',
+              openTasks: 2,
+              todoTasks: 1,
+              inProgressTasks: 1,
+              inReviewTasks: 0,
+              waitingTasks: 0,
+              blockedTasks: 0,
+              estimatedMinutes: 150,
+              unestimatedTasks: 0,
+              loggedMinutes: 60,
+              storyPoints: 5,
+              overloaded: false,
+              overloadReasons: [],
+              tasks: [
+                {
+                  id: '40000000-0000-4000-8000-000000000001',
+                  projectId: pid,
+                  projectName: 'Pilot',
+                  title: '@IMPORTXML("https://evil.test")',
+                  tainted: false,
+                  status: 'todo',
+                  assigneePositionId: seatId,
+                  assigneeUserId: uid,
+                  startOn: null,
+                  due: '2026-12-04T16:59:00.000Z',
+                  dueDate: '2026-12-04',
+                  estimatedMinutes: 90,
+                  storyPoints: 3,
+                  openBlockerCount: 0,
+                  isBlocked: false,
+                  isOverdue: false,
+                  checkedOut: false,
+                  revision: 1,
+                },
+                {
+                  id: '40000000-0000-4000-8000-000000000002',
+                  projectId: pid,
+                  projectName: 'Pilot',
+                  title: '-1+1, "quote"',
+                  tainted: false,
+                  status: 'in_progress',
+                  assigneePositionId: seatId,
+                  assigneeUserId: uid,
+                  startOn: null,
+                  due: '2026-12-05T16:59:00.000Z',
+                  dueDate: '2026-12-05',
+                  estimatedMinutes: 60,
+                  storyPoints: 2,
+                  openBlockerCount: 0,
+                  isBlocked: false,
+                  isOverdue: false,
+                  checkedOut: false,
+                  revision: 1,
+                },
+              ],
+            },
+          ],
+          overdue: { openTasks: 0, blockedTasks: 0, estimatedMinutes: 0, unestimatedTasks: 0, storyPoints: 0, tasks: [] },
+          unscheduledCount: 0,
+          unscheduledTasks: [],
+        },
+      ],
+      unassigned: {
+        totalOpenTasks: 1,
+        overdueCount: 0,
+        unscheduledCount: 1,
+        blockedCount: 0,
+        estimatedMinutes: 60,
+        storyPoints: 0,
+        weeks: [{ weekStart: '2026-11-30', openTasks: 0, blockedTasks: 0, estimatedMinutes: 0, storyPoints: 0, tasks: [] }],
+        tasks: [
+          {
+            id: '40000000-0000-4000-8000-000000000003',
+            projectId: pid,
+            projectName: 'Pilot',
+            title: '\t=2+2',
+            tainted: false,
+            status: 'todo',
+            assigneePositionId: null,
+            assigneeUserId: null,
+            startOn: null,
+            due: null,
+            dueDate: null,
+            estimatedMinutes: 60,
+            storyPoints: null,
+            openBlockerCount: 0,
+            isBlocked: false,
+            isOverdue: false,
+            checkedOut: false,
+            revision: 1,
+          },
+        ],
+      },
+      unscheduled: { totalCount: 1, unassignedCount: 1, estimatedMinutes: 60, tasks: [] },
+      aiAgents: [],
+      totals: {
+        membersCount: 1,
+        overloadedMembersCount: 0,
+        overloadedCellsCount: 0,
+        openTasksInWindow: 2,
+        overdueTasks: 0,
+        blockedTasks: 0,
+        unassignedTasks: 1,
+        unscheduledTasks: 1,
+        estimatedMinutesInWindow: 150,
+        loggedMinutesInWindow: 60,
+        hiddenByEntityCount: 0,
+      },
+      truncated: false,
+    };
+
+    const exported = buildWorkloadCsv(summary);
+    expect(exported.filename).toBe('ludy-khoi-luong-2026-11-30-2026-12-06.csv');
+    expect(exported.rowCount).toBe(2);
+    expect(exported.csv.startsWith('\uFEFF')).toBe(true);
+    expect(exported.csv).toContain('\r\n');
+    expect(exported.csv).toContain('"\'=CMD(""calc"")"');
+    expect(exported.csv).toContain("'+SUM(A1:A2)");
+    expect(exported.csv).toContain('"\'@IMPORTXML(""https://evil.test""); -1+1, ""quote"""');
+    expect(exported.csv).toContain("'\t=2+2");
   });
 });

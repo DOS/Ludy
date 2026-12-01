@@ -12,13 +12,15 @@ import {
   type ProjectWorkloadCell,
   type ProjectWorkloadHorizon,
   type ProjectWorkloadMemberRow,
+  type ProjectWorkloadRebalanceAssistResult,
+  type ProjectWorkloadRebalanceProposal,
   type ProjectWorkloadSummary,
   type ProjectWorkloadTaskItem,
 } from '@ludy/kernel-contract';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -34,6 +36,7 @@ import {
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import {
   Table,
@@ -46,17 +49,21 @@ import {
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { memberLabel, refreshProjectQueries, seatOptionLabel } from './project-task-dialog.tsx';
+import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { Empty, ErrorText, FieldError, ListSkeleton, fieldControl } from './ui.tsx';
 import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { addLocalDateDays } from '../lib/project-timeline.ts';
+import { saveTimeCsvFile } from '../lib/projects-time.ts';
 import {
   formatShortDayMonth,
   formatWorkloadHours,
   parseMaxActiveTasks,
   parseTaskEstimateMinutes,
   parseWeeklyHoursToMinutes,
+  removeWorkloadProposal,
   shiftWorkloadAnchor,
   workloadUsagePct,
 } from '../lib/projects-workload.ts';
@@ -576,6 +583,142 @@ function WorkloadCellSummary({
   );
 }
 
+function WorkloadAssistSection({
+  assistState,
+  canWriteTasks,
+  applyingProposalId,
+  applyError,
+  onApply,
+  onDismiss,
+  onClose,
+}: {
+  assistState: ProjectWorkloadRebalanceAssistResult;
+  canWriteTasks: boolean;
+  applyingProposalId: string | null;
+  applyError: unknown;
+  onApply: (proposal: ProjectWorkloadRebalanceProposal) => void;
+  onDismiss: (proposalId: string) => void;
+  onClose: () => void;
+}) {
+  const t = useTranslations('projects');
+  const coworkerNames = useCoworkerNames();
+  const hasProposals = assistState.ai === 'used' && assistState.proposals.length > 0;
+  const unavailableKey = assistState.ai === 'used' ? 'empty' : assistState.ai;
+
+  return (
+    <ProposalSurface
+      as="section"
+      proposed={hasProposals}
+      aria-label={t('workload.assistTitle', { gm: coworkerNames.gm })}
+      className="space-y-3"
+      data-testid="workload-assist-panel"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <CoworkerAttribution
+          coworker="gm"
+          title={t('workload.assistTitle', { gm: coworkerNames.gm })}
+          titleAs="h3"
+          badgeLabel={hasProposals ? t('workload.assistProposalBadge') : undefined}
+          badgeVariant="proposal"
+          badgeTestId="workload-assist-badge"
+          source={hasProposals ? t('workload.assistSubtitle') : null}
+          tag={hasProposals ? 'ai' : null}
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="min-h-11 shrink-0"
+          onClick={onClose}
+          data-testid="workload-assist-close"
+        >
+          <ProjectIcon name="remove" />
+          {t('workload.assistClose')}
+        </Button>
+      </div>
+
+      {applyError ? <ErrorText>{errorMessage(applyError)}</ErrorText> : null}
+
+      {!hasProposals ? (
+        <Alert>
+          <AlertDescription data-testid={`workload-assist-unavailable-${unavailableKey}`}>
+            {t(`workload.assistUnavailable.${unavailableKey}` as never, { gm: coworkerNames.gm })}
+          </AlertDescription>
+        </Alert>
+      ) : (
+        <ul className="space-y-2.5">
+          {assistState.proposals.map((proposal) => {
+            const title = taskTitleText({ title: proposal.taskTitle, tainted: proposal.taskTainted });
+            const hidden = taskTitleHidden({ title: proposal.taskTitle, tainted: proposal.taskTainted });
+            const isApplying = applyingProposalId === proposal.proposalId;
+            return (
+              <li
+                key={proposal.proposalId}
+                className="flex flex-col gap-3 rounded-lg border border-dashed border-proposal/60 bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
+                data-testid={`workload-assist-proposal-${proposal.taskId}`}
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="proposal">{t('workload.assistProposalBadge')}</Badge>
+                    <Badge variant="outline">{t(`workload.assistMoveKind.${proposal.moveKind}` as never)}</Badge>
+                    <span className="text-xs text-muted-foreground">{proposal.projectName}</span>
+                  </div>
+                  <p className="font-medium text-foreground">
+                    {title}
+                    {hidden && (
+                      <span className="ml-1 text-xs font-normal text-warning">
+                        ({hidden})
+                      </span>
+                    )}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground tabular-nums">
+                    {proposal.targetAssigneeLabel && (
+                      <span>{t('workload.assistMoveAssignee', { seat: proposal.targetAssigneeLabel })}</span>
+                    )}
+                    {proposal.proposedDue && (
+                      <span>{t('workload.assistShiftDue', { date: formatShortDayMonth(proposal.proposedDue) })}</span>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">{proposal.reason}</p>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {canWriteTasks && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="min-h-11"
+                      disabled={applyingProposalId !== null}
+                      loading={isApplying}
+                      onClick={() => onApply(proposal)}
+                      data-testid={`workload-assist-apply-${proposal.taskId}`}
+                    >
+                      <ProjectIcon name="check" />
+                      {isApplying ? t('workload.assistApplying') : t('workload.assistApply')}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    disabled={applyingProposalId !== null}
+                    onClick={() => onDismiss(proposal.proposalId)}
+                    data-testid={`workload-assist-dismiss-${proposal.taskId}`}
+                  >
+                    <ProjectIcon name="remove" />
+                    {t('workload.assistDismiss')}
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </ProposalSurface>
+  );
+}
+
 export function ProjectWorkloadView({
   slug,
   summary,
@@ -585,6 +728,7 @@ export function ProjectWorkloadView({
   onNavigateWeek,
   onResetToday,
   onProjectChange,
+  initialAssistState = null,
 }: {
   slug: string;
   summary: ProjectWorkloadSummary;
@@ -594,11 +738,97 @@ export function ProjectWorkloadView({
   onNavigateWeek: (direction: -1 | 1) => void;
   onResetToday: () => void;
   onProjectChange: (projectId: string) => void;
+  initialAssistState?: ProjectWorkloadRebalanceAssistResult | null;
 }) {
   const t = useTranslations('projects');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [unscheduledOpen, setUnscheduledOpen] = useState(false);
   const [editingCapacityFor, setEditingCapacityFor] = useState<ProjectWorkloadMemberRow | null>(null);
   const [rebalancingTask, setRebalancingTask] = useState<ProjectWorkloadTaskItem | null>(null);
+  const [assistState, setAssistState] = useState<ProjectWorkloadRebalanceAssistResult | null>(initialAssistState);
+  const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
+  const [assistNotice, setAssistNotice] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<{ count: number; truncated: boolean } | null>(null);
+
+  const filterInput = {
+    horizon,
+    weekStart: summary.window.startDate,
+    ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
+    timeZone: summary.timeZone,
+  };
+
+  const assistMutation = useMutation(
+    orpc.projects.workloadRebalanceAssist.mutationOptions({
+      onSuccess: (res) => {
+        setAssistNotice(null);
+        setAssistState(res);
+      },
+    }),
+  );
+
+  const applyProposalMutation = useMutation(
+    orpc.projects.rebalanceTask.mutationOptions({
+      onSuccess: async (_res, vars) => {
+        setAssistState((prev) => {
+          if (!prev) return prev;
+          const remaining = removeWorkloadProposal(prev.proposals, vars.taskId);
+          return remaining.length === 0 ? null : { ...prev, proposals: remaining };
+        });
+        setAssistNotice(t('workload.assistAppliedNotice'));
+        await refreshProjectQueries();
+      },
+      onSettled: () => {
+        setApplyingProposalId(null);
+      },
+    }),
+  );
+
+  const exportCsvMutation = useMutation(
+    orpc.projects.exportWorkloadCsv.mutationOptions({
+      onSuccess: (file) => {
+        saveTimeCsvFile(file.filename, file.csv);
+        setExportStatus({ count: file.rowCount, truncated: file.truncated });
+      },
+    }),
+  );
+
+  const clearTransientOverlays = () => {
+    setAssistState(null);
+    setAssistNotice(null);
+    setExportStatus(null);
+  };
+
+  const handleRequestAssist = () => {
+    if (!summary.canWriteTasks) {
+      setAssistState({ ai: 'forbidden', proposals: [] });
+      return;
+    }
+    if (assistMutation.isPending) return;
+    assistMutation.mutate({ ...filterInput, language: locale });
+  };
+
+  const handleApplyProposal = (proposal: ProjectWorkloadRebalanceProposal) => {
+    if (!summary.canWriteTasks || applyingProposalId !== null) return;
+    setApplyingProposalId(proposal.proposalId);
+    applyProposalMutation.mutate({
+      projectId: proposal.projectId,
+      taskId: proposal.taskId,
+      ...(proposal.targetAssigneePositionId !== null
+        ? { assigneePositionId: proposal.targetAssigneePositionId }
+        : {}),
+      ...(proposal.proposedDue !== null ? { due: taskDueFromDay(proposal.proposedDue, summary.timeZone) } : {}),
+      expectedRevision: proposal.revision,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  const handleDismissProposal = (proposalId: string) => {
+    setAssistState((prev) => {
+      if (!prev) return prev;
+      const remaining = removeWorkloadProposal(prev.proposals, proposalId);
+      return remaining.length === 0 ? null : { ...prev, proposals: remaining };
+    });
+  };
 
   return (
     <div className="space-y-4" data-testid="project-workload-panel">
@@ -618,7 +848,10 @@ export function ProjectWorkloadView({
                 variant={horizon === h ? 'secondary' : 'ghost'}
                 className="min-h-11 px-3"
                 aria-pressed={horizon === h}
-                onClick={() => onHorizonChange(h)}
+                onClick={() => {
+                  clearTransientOverlays();
+                  onHorizonChange(h);
+                }}
                 data-testid={`workload-horizon-${h}`}
               >
                 {t(`workload.horizon${h}` as never)}
@@ -633,7 +866,10 @@ export function ProjectWorkloadView({
               variant="outline"
               className="min-h-11 px-3"
               aria-label={t('workload.prevPeriod')}
-              onClick={() => onNavigateWeek(-1)}
+              onClick={() => {
+                clearTransientOverlays();
+                onNavigateWeek(-1);
+              }}
               data-testid="workload-prev-week"
             >
               <ProjectIcon name="back" />
@@ -643,7 +879,10 @@ export function ProjectWorkloadView({
               size="sm"
               variant="outline"
               className="min-h-11 px-3"
-              onClick={onResetToday}
+              onClick={() => {
+                clearTransientOverlays();
+                onResetToday();
+              }}
               data-testid="workload-today"
             >
               {t('workload.today')}
@@ -654,7 +893,10 @@ export function ProjectWorkloadView({
               variant="outline"
               className="min-h-11 px-3"
               aria-label={t('workload.nextPeriod')}
-              onClick={() => onNavigateWeek(1)}
+              onClick={() => {
+                clearTransientOverlays();
+                onNavigateWeek(1);
+              }}
               data-testid="workload-next-week"
             >
               <ProjectIcon name="back" className="rotate-180" />
@@ -665,7 +907,10 @@ export function ProjectWorkloadView({
             aria-label={t('workload.projectFilterLabel')}
             className="w-full sm:w-56 [&>select]:min-h-11"
             value={selectedProjectId}
-            onChange={(e) => onProjectChange(e.target.value)}
+            onChange={(e) => {
+              clearTransientOverlays();
+              onProjectChange(e.target.value);
+            }}
             data-testid="workload-project-filter"
           >
             <NativeSelectOption value="">{t('workload.allProjects')}</NativeSelectOption>
@@ -688,8 +933,65 @@ export function ProjectWorkloadView({
             <ProjectIcon name="calendar" />
             {t('workload.unscheduledToggle', { count: String(summary.unscheduled.totalCount) })}
           </Button>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 border-proposal/50 text-proposal hover:bg-proposal/10"
+            loading={assistMutation.isPending}
+            disabled={assistMutation.isPending}
+            onClick={handleRequestAssist}
+            data-testid="workload-ai-propose"
+          >
+            <NavIcon name="appAi" className="size-4 text-proposal" />
+            {assistMutation.isPending ? t('workload.assistProposing') : t('workload.assistPropose')}
+          </Button>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            loading={exportCsvMutation.isPending}
+            disabled={exportCsvMutation.isPending}
+            onClick={() => {
+              if (exportCsvMutation.isPending) return;
+              exportCsvMutation.mutate(filterInput);
+            }}
+            data-testid="workload-export-csv"
+          >
+            <ProjectIcon name="download" />
+            {exportCsvMutation.isPending ? t('workload.exportingCsv') : t('workload.exportCsv')}
+          </Button>
         </div>
       </div>
+
+      {assistMutation.error ? <ErrorText>{errorMessage(assistMutation.error)}</ErrorText> : null}
+      {exportCsvMutation.error ? <ErrorText>{errorMessage(exportCsvMutation.error)}</ErrorText> : null}
+      {assistNotice ? (
+        <Alert className="border-success/40 bg-success/10">
+          <AlertDescription data-testid="workload-assist-applied-notice">{assistNotice}</AlertDescription>
+        </Alert>
+      ) : null}
+      {exportStatus ? (
+        <p className="text-xs text-muted-foreground tabular-nums" data-testid="workload-export-status">
+          {exportStatus.truncated
+            ? t('workload.exportCsvTruncated', { count: String(exportStatus.count) })
+            : t('workload.exportCsvDone', { count: String(exportStatus.count) })}
+        </p>
+      ) : null}
+      {assistState ? (
+        <WorkloadAssistSection
+          assistState={assistState}
+          canWriteTasks={summary.canWriteTasks}
+          applyingProposalId={applyingProposalId}
+          applyError={applyProposalMutation.error}
+          onApply={handleApplyProposal}
+          onDismiss={handleDismissProposal}
+          onClose={() => setAssistState(null)}
+        />
+      ) : null}
 
       {summary.totals.hiddenByEntityCount > 0 && (
         <Alert>

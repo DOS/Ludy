@@ -187,6 +187,8 @@ export const AI_FEATURES = {
   'projects.tasks_from_note': 'projects',
   // Member-scoped Vy proposing project tasks from a note, meeting, or conversation (#2608, ADR-0049): one call over caller-readable source text and project members' active seats; nothing is created until explicit human confirmation.
   'projects.tasks_from_source': 'projects',
+  // Vy's transient weekly workload rebalance proposals (#2602, #5462, ADR-0061): zero tools, <<< >>> fenced titles, allowlisted IDs only; human clicks Apply.
+  'projects.workload_rebalance_assist': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized monthly attendance anomaly narration (#4447 Stage 5C): reads E1..En aliases and deterministic anomaly counts/flags only; detection and payroll rollup stay 100% deterministic.

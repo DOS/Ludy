@@ -42,27 +42,37 @@ import {
   projectTimeUpdate,
 } from './time.ts';
 import {
+  PROJECT_WORKLOAD_CSV_HEADERS,
+  buildWorkloadCsv,
   buildWorkloadWeekBuckets,
   computeOverloadState,
   isoWeekInfo,
   isoWeekStart,
   projectCapacityUpsert,
   projectTaskSetEstimate,
+  projectWorkloadExportCsv,
   projectWorkloadRebalance,
+  projectWorkloadRebalanceAssistSource,
   projectWorkloadSummary,
   projectsWorkloadCommands,
   projectsWorkloadQueries,
+  type ProjectWorkloadRebalanceAssistSource,
 } from './workload.ts';
 
 export {
+  PROJECT_WORKLOAD_CSV_HEADERS,
+  buildWorkloadCsv,
   buildWorkloadWeekBuckets,
   computeOverloadState,
   isoWeekInfo,
   isoWeekStart,
   projectCapacityUpsert,
   projectTaskSetEstimate,
+  projectWorkloadExportCsv,
   projectWorkloadRebalance,
+  projectWorkloadRebalanceAssistSource,
   projectWorkloadSummary,
+  type ProjectWorkloadRebalanceAssistSource,
 };
 
 export { hasDependencyPath, projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
