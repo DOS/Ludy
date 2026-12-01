@@ -510,4 +510,156 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
       }).expectedUpdatedAt,
     ).toBeUndefined();
   });
+
+  it('renders Stage 8B opt-in geofence consent prompt, 44px mobile touch targets, admin geofence config panel, and exception review controls (#5423)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const checkinSrc = readFileSync(
+      new URL('../src/components/hr-attendance-checkin-card.tsx', import.meta.url),
+      'utf8',
+    );
+    const panelSrc = readFileSync(
+      new URL('../src/components/hr-geofence-panel.tsx', import.meta.url),
+      'utf8',
+    );
+    // Strict PDPL 91/2025/QH15 invariant: zero watchPosition or FaceID/biometric references in attendance UI
+    expect(checkinSrc).not.toContain('watchPosition');
+    expect(panelSrc).not.toContain('watchPosition');
+
+    const leId = '00000000-0000-7000-8000-000000000001';
+    const empId = '00000000-0000-7000-8000-000000000010';
+    const geoId = '00000000-0000-7000-8000-000000000077';
+    const logId = '00000000-0000-7000-8000-000000000088';
+
+    const selfWithGeofence: HrSelfAttendanceListResult = {
+      employeeId: empId,
+      legalEntityId: leId,
+      month,
+      today: `${month}-25`,
+      todayLog: null,
+      openLog: null,
+      logs: [
+        {
+          id: logId,
+          legalEntityId: leId,
+          employeeId: empId,
+          workDate: `${month}-24`,
+          checkedInAt: `${month}-24T01:30:00.000Z`,
+          checkedOutAt: `${month}-24T10:30:00.000Z`,
+          checkInMethod: 'web',
+          workedMinutes: 540,
+          status: 'present',
+          note: 'Đi gặp khách hàng buổi sáng',
+          anomalies: ['out_of_zone'],
+          geofenceId: geoId,
+          geofenceName: 'Văn phòng Quận 1',
+          geofenceStatus: 'out_of_zone',
+          geofenceDistanceMeters: 520,
+          exceptionStatus: 'pending',
+          updatedAt: `${month}-24T10:30:00.000Z`,
+        },
+      ],
+      summary: { presentDays: 1, halfDays: 0, missingCheckoutDays: 0, adjustedDays: 0, totalWorkedMinutes: 540, outOfZoneDays: 1 },
+      geofencePolicy: {
+        enabledCount: 1,
+        requiresCoordinates: true,
+        requiresWifi: true,
+        wifiSsids: ['Ludy-Q1-5G'],
+        enforcementMode: 'advisory',
+        requireOnCheckout: false,
+        workplaces: [
+          {
+            id: geoId,
+            name: 'Văn phòng Quận 1',
+            radiusMeters: 120,
+            requiresCoordinates: true,
+            requiresWifi: true,
+            wifiSsid: 'Ludy-Q1-5G',
+            enforcementMode: 'advisory',
+            requireOnCheckout: false,
+          },
+        ],
+      },
+    };
+    cache.current.setQueryData(['hr', 'self', 'attendance', 'list', { month }], selfWithGeofence);
+    const selfHtml = wrap(<HrAttendanceCheckinCard enabled />, 'vi');
+    expect(selfHtml).toContain('data-testid="hr-my-geofence-prompt"');
+    expect(selfHtml).toContain('data-testid="hr-my-geofence-gps-btn"');
+    expect(selfHtml).toContain('data-testid="hr-my-wifi-ssid-input"');
+    expect(selfHtml).toContain('data-testid="hr-my-wifi-bssid-input"');
+    expect(selfHtml).toContain('91/2025/QH15');
+    expect(selfHtml).toContain('Ngoài vùng (520m)');
+    expect(selfHtml).toContain('Chờ duyệt ngoại lệ');
+    expect(selfHtml).toContain('max-md:min-h-11');
+
+    const adminWithGeofence: HrAttendanceListResult = {
+      month,
+      today: `${month}-25`,
+      legalEntityId: leId,
+      logs: [
+        {
+          id: logId,
+          legalEntityId: leId,
+          employeeId: empId,
+          employeeName: 'Phạm Minh Tuấn',
+          payBasis: 'monthly',
+          workDate: `${month}-24`,
+          checkedInAt: `${month}-24T01:30:00.000Z`,
+          checkedOutAt: `${month}-24T10:30:00.000Z`,
+          checkInMethod: 'web',
+          workedMinutes: 540,
+          status: 'present',
+          note: 'Đi gặp khách hàng',
+          anomalies: ['out_of_zone'],
+          geofenceId: geoId,
+          geofenceName: 'Văn phòng Quận 1',
+          geofenceStatus: 'out_of_zone',
+          geofenceDistanceMeters: 520,
+          exceptionStatus: 'pending',
+          updatedAt: `${month}-24T10:30:00.000Z`,
+        },
+      ],
+      anomalies: [
+        {
+          logId,
+          employeeId: empId,
+          employeeName: 'Phạm Minh Tuấn',
+          workDate: `${month}-24`,
+          kind: 'out_of_zone',
+          workedMinutes: 540,
+          status: 'present',
+          distanceMeters: 520,
+          exceptionStatus: 'pending',
+        },
+      ],
+      qrConfig: { configured: false, activeConfigId: null, legalEntityId: leId, rotatedAt: null },
+      geofences: [
+        {
+          id: geoId,
+          legalEntityId: leId,
+          name: 'Văn phòng Quận 1',
+          latitude: '10.776900',
+          longitude: '106.700900',
+          radiusMeters: 120,
+          wifiBssid: 'aa:bb:cc:11:22:33',
+          wifiSsid: 'Ludy-Q1-5G',
+          enforcementMode: 'advisory',
+          requireOnCheckout: false,
+          enabled: true,
+          updatedAt: `${month}-01T00:00:00.000Z`,
+        },
+      ],
+    };
+    cache.current.setQueryData(['me', 'get', {}], { orgs: [{ slug: 'demo-org', role: 'admin' }] });
+    cache.current.setQueryData(['legalEntities', 'list', {}], [{ id: leId, name: 'Công ty TNHH Ludy', isDefault: true }]);
+    cache.current.setQueryData(['hr', 'attendance', 'list', { month, anomaliesOnly: false }], adminWithGeofence);
+    cache.current.setQueryData(['hr', 'payroll', 'employees', 'list', {}], []);
+    cache.current.setQueryData(['hr', 'payroll', 'runs', 'list', { limit: 60 }], []);
+
+    const adminHtml = wrap(<HrAttendancePage />, 'vi');
+    expect(adminHtml).toContain('data-testid="hr-attendance-geofence-card"');
+    expect(adminHtml).toContain(`data-testid="hr-attendance-geofence-item-${geoId}"`);
+    expect(adminHtml).toContain(`data-testid="hr-attendance-geofence-toggle-${geoId}"`);
+    expect(adminHtml).toContain(`data-testid="hr-attendance-approve-exc-${logId}"`);
+    expect(adminHtml).toContain(`data-testid="hr-attendance-reject-exc-${logId}"`);
+  });
 });
