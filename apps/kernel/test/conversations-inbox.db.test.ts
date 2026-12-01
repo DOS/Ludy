@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { zTodayItems, type Availability, type ConversationDetail, type ConversationEvent, type ConversationListed, type TodayItem } from '@ludy/kernel-contract';
+import { CONVERSATION_OTHER_PREVIEW_CHARS, zConversationOther, zTodayItems, type Availability, type ConversationDetail, type ConversationEvent, type ConversationListed, type TodayItem } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -344,7 +344,7 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       expect((await list(o, o.lan, { q: 'gia ao thun' })).conversations).toEqual([]);
     });
 
-    it('lists the customer’s other threads that the reader may read, with no text', async () => {
+    it('lists the customer’s other threads that the reader may read, with the words of none they may not read', async () => {
       const o = await org();
       // One customer writes in a comment thread and in a private message.
       await ingest(o, [event('comment_thread', 'x1', 'Bình luận dưới bài', 'Lê Văn A', 'same-customer'), event('direct', 'x2', 'Nhắn riêng', 'Lê Văn A', 'same-customer')]);
@@ -352,9 +352,75 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       const othersOf = async (user: string, id: string) => (await query<ConversationDetail>(o, user, 'kernel.conversation.get', { conversationId: id })).others;
       expect((await othersOf(o.owner, x2)).map((t) => [t.id, t.kind, t.status])).toEqual([[x1, 'comment_thread', 'new']]);
       expect((await othersOf(o.owner, x1)).map((t) => t.id)).toEqual([x2]);
-      // A member without the desk role reads the comment thread, and the private one is not among its others.
+      // The owner reads both, so the other thread's first words come along (#3722).
+      expect((await othersOf(o.owner, x2))[0]).toMatchObject({ preview: 'Bình luận dưới bài', subject: null, unread: true });
+      // A member without the desk role reads the comment thread, and the private one is not among its others: neither its row nor its words.
       expect(await othersOf(o.lan, x1)).toEqual([]);
-      expect(JSON.stringify(await othersOf(o.owner, x2))).not.toContain('Bình luận');
+      expect(JSON.stringify(await query<ConversationDetail>(o, o.lan, 'kernel.conversation.get', { conversationId: x1 }))).not.toContain('Nhắn riêng');
+    });
+
+    it('tells two threads of the same customer on the same channel apart by their last words, flags the unread one per reader, and lists no thread of a channel the reader may not use (#3722)', async () => {
+      const o = await org();
+      const long = 'Cho mình hỏi   giá áo thun cotton\nsize L còn hàng không shop ơi, mình cần gấp lắm';
+      await ingest(o, [
+        event('direct', 'y1', long, 'Đỗ Thị B', 'two-threads'),
+        event('direct', 'y2', 'Đơn hôm qua chưa tới', 'Đỗ Thị B', 'two-threads'),
+        event('direct', 'y3', 'Thread đang mở', 'Đỗ Thị B', 'two-threads'),
+      ]);
+      // The same customer on another channel of the org, which the desk member is not given.
+      const elsewhere = randomUUID();
+      await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh khác', $4)", [o.orgId, elsewhere, `acct-${randomUUID().slice(0, 8)}`, o.owner]);
+      await ingest(o, [event('direct', 'z1', 'Tin ở kênh khác bí mật', 'Đỗ Thị B', 'two-threads')], elsewhere);
+      await rows('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)', [o.orgId, o.desk, o.connectionId, o.owner]);
+      const [y1, y2, y3, z1] = [await threadOf(o, 'y1'), await threadOf(o, 'y2'), await threadOf(o, 'y3'), await threadOf(o, 'z1')];
+      const othersOf = async (user: string) => (await query<ConversationDetail>(o, user, 'kernel.conversation.get', { conversationId: y3 })).others;
+
+      const flat = long.replace(/\s+/g, ' ').trim();
+      const owner = await othersOf(o.owner);
+      expect(zConversationOther.array().safeParse(owner).success).toBe(true);
+      expect(owner.map((t) => t.id)).toEqual([z1, y2, y1]);
+      const [, two, one] = owner;
+      // Same channel, same kind, same customer: the words tell them apart, cut to the panel's length by the list's rule.
+      expect(one).toMatchObject({ channel: { connectionId: o.connectionId }, kind: 'direct', preview: `${flat.slice(0, CONVERSATION_OTHER_PREVIEW_CHARS - 1)}…`, subject: null, unread: true });
+      expect(two).toMatchObject({ channel: { connectionId: o.connectionId }, kind: 'direct', preview: 'Đơn hôm qua chưa tới', subject: null, unread: true });
+      expect(one?.preview).toHaveLength(CONVERSATION_OTHER_PREVIEW_CHARS);
+
+      // Read marks are each person's own: the owner reads y1, and only the owner's row for it stops being unread.
+      await exec(o, o.owner, 'kernel.conversation.mark_read', { conversationId: y1, seq: 1 });
+      expect((await othersOf(o.owner)).map((t) => [t.id, t.unread])).toEqual([
+        [z1, true],
+        [y2, true],
+        [y1, false],
+      ]);
+      const desk = await othersOf(o.desk);
+      // The desk member reads only the channel they were given: the thread elsewhere is not listed, and none of its words reach them.
+      expect(desk.map((t) => [t.id, t.unread])).toEqual([
+        [y2, true],
+        [y1, true],
+      ]);
+      expect(JSON.stringify(desk)).not.toContain('bí mật');
+      // A member without the desk role reads no private message, so the open thread itself is not theirs.
+      await expect(othersOf(o.lan)).rejects.toMatchObject({ status: 404 });
+
+      // Email threads of the same customer carry their subject when present, and fall back to the preview when absent.
+      await worker.execute(
+        'kernel.conversation.email_ingest',
+        {
+          events: [
+            { ...event('email', '<e1@khach.test>', 'Chào anh, em gửi báo giá', 'Trần Mail', 'khach@example.test'), messageId: '<e1@khach.test>', subject: 'Báo giá tháng 12' },
+            { ...event('email', '<e2@khach.test>', 'Thư không có tiêu đề gửi shop', 'Trần Mail', 'khach@example.test'), messageId: '<e2@khach.test>' },
+            { ...event('email', '<e3@khach.test>', 'Thư đang mở', 'Trần Mail', 'khach@example.test'), messageId: '<e3@khach.test>', subject: 'Đang mở' },
+          ],
+        },
+        { actor: SYSTEM, orgId: o.orgId },
+      );
+      const [e1, e2, e3] = [await threadOf(o, '<e1@khach.test>'), await threadOf(o, '<e2@khach.test>'), await threadOf(o, '<e3@khach.test>')];
+      const mailOthers = (await query<ConversationDetail>(o, o.owner, 'kernel.conversation.get', { conversationId: e3 })).others;
+      expect(zConversationOther.array().safeParse(mailOthers).success).toBe(true);
+      expect(mailOthers.map((t) => t.id)).toEqual([e2, e1]);
+      expect(mailOthers[0]).toMatchObject({ kind: 'email', subject: null, preview: 'Thư không có tiêu đề gửi shop', unread: true });
+      expect(mailOthers[1]).toMatchObject({ kind: 'email', subject: 'Báo giá tháng 12', preview: 'Chào anh, em gửi báo giá', unread: true });
+      await expect(query<ConversationDetail>(o, o.lan, 'kernel.conversation.get', { conversationId: e3 })).rejects.toMatchObject({ status: 404 });
     });
 
     it('answers Home the conversations that wait for the member by their own rule: no text, no name, nothing of a thread they may not read', async () => {
