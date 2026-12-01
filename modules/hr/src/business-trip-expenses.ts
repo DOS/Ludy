@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR Stage 8A (#5420, B1): post-trip business expense reimbursement (`ludy_hr.business_trip_expense`)
 // extending Stage 6B `ludy_hr.business_trip_request`, with receipt OCR authorization/audit hooks and
-// decimal-exact settlement via draft payroll (`retroPay`) or finance cash/bank voucher proposal.
+// decimal-exact settlement via draft payroll (`expenseReimbursement`, non-taxable) or finance cash/bank voucher proposal.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -841,8 +841,8 @@ export const businessTripExpenseApprove = defineCommand({
         targetMonth,
         existing.employee_id,
       );
-      const skippedByManualOverride = syncRes.skippedFields.includes('retroPay');
-      const payrollSynced = !skippedByManualOverride && syncRes.syncedFields.includes('retroPay');
+      const skippedByManualOverride = syncRes.skippedFields.includes('expenseReimbursement');
+      const payrollSynced = !skippedByManualOverride && syncRes.syncedFields.includes('expenseReimbursement');
 
       ctx.audit({
         expenseId: input.expenseId,

@@ -158,6 +158,7 @@ function calculationOf(person: Person, inputs: HrPayrollInputs, month: string, w
     overtime: inputs.overtime,
     nightHours: inputs.nightHours,
     bonus: toMoney(money(inputs.bonus).plus(inputs.retroPay)),
+    expenseReimbursement: inputs.expenseReimbursement,
     dependents: Array.from({ length: person.dependents }, () => ({ ownMonthlyIncome: '0' })),
     voluntaryPension: inputs.voluntaryPension,
     deductions,
@@ -482,6 +483,7 @@ export interface Stage6bApprovedSummary {
   advanceIds: string[];
   retroPay: string;
   retroIds: string[];
+  expenseReimbursement: string;
   tripExpenseIds: string[];
   offsetDeduction: string;
   offsetIds: string[];
@@ -509,6 +511,7 @@ export async function loadApprovedStage6bByEmployee(
         advanceIds: [],
         retroPay: '0',
         retroIds: [],
+        expenseReimbursement: '0',
         tripExpenseIds: [],
         offsetDeduction: '0',
         offsetIds: [],
@@ -562,7 +565,7 @@ export async function loadApprovedStage6bByEmployee(
     .execute();
   for (const row of expRows) {
     const entry = ensure(row.employee_id);
-    entry.retroPay = formatStage6bAmount(money(entry.retroPay).plus(row.amount));
+    entry.expenseReimbursement = formatStage6bAmount(money(entry.expenseReimbursement).plus(row.amount));
     entry.tripExpenseIds.push(row.id);
   }
   return result;
@@ -616,9 +619,7 @@ export function syncStage6bPatch(
     });
   }
 
-  const hasApprovedRetro = Boolean(
-    approved && (approved.retroIds.length > 0 || approved.tripExpenseIds.length > 0),
-  );
+  const hasApprovedRetro = Boolean(approved && approved.retroIds.length > 0);
   const targetRetro = approved?.retroPay ?? '0';
   if (shouldSyncLineFlag(parsed.retroPayFromAdjustments, parsed.retroPay) || (reset && hasApprovedRetro)) {
     const nextFrom: boolean | null = hasApprovedRetro ? true : null;
@@ -629,7 +630,6 @@ export function syncStage6bPatch(
     }
     if (approved && hasApprovedRetro) {
       adjustmentIds.push(...approved.retroIds);
-      tripExpenseIds.push(...approved.tripExpenseIds);
       syncedFields.push('retroPay');
     }
   } else if (hasApprovedRetro) {
@@ -638,6 +638,34 @@ export function syncStage6bPatch(
       field: 'retroPay',
       lineAmount: formatStage6bAmount(money(parsed.retroPay)),
       approvedAmount: targetRetro,
+    });
+  }
+
+  const hasApprovedReimb = Boolean(approved && approved.tripExpenseIds.length > 0);
+  const targetReimb = approved?.expenseReimbursement ?? '0';
+  if (
+    shouldSyncLineFlag(parsed.expenseReimbursementFromExpenses, parsed.expenseReimbursement) ||
+    (reset && hasApprovedReimb)
+  ) {
+    const nextFrom: boolean | null = hasApprovedReimb ? true : null;
+    if (
+      !money(parsed.expenseReimbursement).equals(targetReimb) ||
+      parsed.expenseReimbursementFromExpenses !== nextFrom
+    ) {
+      patch.expenseReimbursement = targetReimb;
+      patch.expenseReimbursementFromExpenses = nextFrom;
+      changed = true;
+    }
+    if (approved && hasApprovedReimb) {
+      tripExpenseIds.push(...approved.tripExpenseIds);
+      syncedFields.push('expenseReimbursement');
+    }
+  } else if (hasApprovedReimb) {
+    skippedManualOverrideFields.push('expenseReimbursement');
+    manualOverrides.push({
+      field: 'expenseReimbursement',
+      lineAmount: formatStage6bAmount(money(parsed.expenseReimbursement)),
+      approvedAmount: targetReimb,
     });
   }
 
@@ -719,7 +747,11 @@ async function unlinkStage6bRunForEmployees(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
   runId: string,
   employeeIds: readonly string[],
-  options: { clearAdvances: boolean; adjustmentKinds: readonly ('retro_pay' | 'offset_deduction')[] },
+  options: {
+    clearAdvances: boolean;
+    adjustmentKinds: readonly ('retro_pay' | 'offset_deduction')[];
+    clearTripExpenses?: boolean;
+  },
 ): Promise<void> {
   if (employeeIds.length === 0) return;
   if (options.clearAdvances) {
@@ -740,16 +772,16 @@ async function unlinkStage6bRunForEmployees(
       .where('employee_id', 'in', [...employeeIds])
       .where('kind', 'in', [...options.adjustmentKinds])
       .execute();
-    if (options.adjustmentKinds.includes('retro_pay')) {
-      await ctx.trx
-        .updateTable('ludy_hr.business_trip_expense')
-        .set({ payroll_run_id: null, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('payroll_run_id', '=', runId)
-        .where('employee_id', 'in', [...employeeIds])
-        .where('settlement_mode', '=', 'payroll')
-        .execute();
-    }
+  }
+  if (options.clearTripExpenses) {
+    await ctx.trx
+      .updateTable('ludy_hr.business_trip_expense')
+      .set({ payroll_run_id: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('payroll_run_id', '=', runId)
+      .where('employee_id', 'in', [...employeeIds])
+      .where('settlement_mode', '=', 'payroll')
+      .execute();
   }
 }
 
@@ -762,9 +794,8 @@ export function initialInputsFor(
 ): HrPayrollInputs {
   const base = previous === undefined ? parseInputs({}) : recurringOf(previous.inputs);
   const overtimeList = overtime ? [...overtime] : [];
-  const hasStage6bRetro = Boolean(
-    stage6b && (stage6b.retroIds.length > 0 || stage6b.tripExpenseIds.length > 0),
-  );
+  const hasStage6bRetro = Boolean(stage6b && stage6b.retroIds.length > 0);
+  const hasStage8aReimb = Boolean(stage6b && stage6b.tripExpenseIds.length > 0);
   const inputs: HrPayrollInputs = {
     ...base,
     unpaidLeaveFromLedger: false,
@@ -778,6 +809,8 @@ export function initialInputsFor(
     advanceFromRequests: stage6b && stage6b.advanceIds.length > 0 ? true : null,
     retroPay: stage6b?.retroPay ?? '0',
     retroPayFromAdjustments: hasStage6bRetro ? true : null,
+    expenseReimbursement: stage6b?.expenseReimbursement ?? '0',
+    expenseReimbursementFromExpenses: hasStage8aReimb ? true : null,
     offsetDeduction: stage6b?.offsetDeduction ?? '0',
     offsetFromAdjustments: stage6b && stage6b.offsetIds.length > 0 ? true : null,
   };
@@ -1052,7 +1085,7 @@ export const runRecalculate = defineCommand({
         ctx,
         run.id,
         [...new Set(gone.map((l) => l.employee_id))],
-        { clearAdvances: true, adjustmentKinds: ['retro_pay', 'offset_deduction'] },
+        { clearAdvances: true, adjustmentKinds: ['retro_pay', 'offset_deduction'], clearTripExpenses: true },
       );
     }
     ctx.audit({
@@ -1169,6 +1202,13 @@ export const lineInputsSet = defineCommand({
       input.inputs.retroPay === undefined || money(input.inputs.retroPay).equals(existing.retroPay)
         ? existing.retroPayFromAdjustments
         : false;
+    const expenseReimbursement =
+      input.inputs.expenseReimbursement === undefined ? existing.expenseReimbursement : input.inputs.expenseReimbursement;
+    const expenseReimbursementFromExpenses =
+      input.inputs.expenseReimbursement === undefined ||
+      money(input.inputs.expenseReimbursement).equals(existing.expenseReimbursement)
+        ? existing.expenseReimbursementFromExpenses
+        : false;
     const offsetDeduction = input.inputs.offsetDeduction === undefined ? existing.offsetDeduction : input.inputs.offsetDeduction;
     const offsetFromAdjustments =
       input.inputs.offsetDeduction === undefined || money(input.inputs.offsetDeduction).equals(existing.offsetDeduction)
@@ -1192,6 +1232,8 @@ export const lineInputsSet = defineCommand({
       advanceFromRequests,
       retroPay,
       retroPayFromAdjustments,
+      expenseReimbursement,
+      expenseReimbursementFromExpenses,
       offsetDeduction,
       offsetFromAdjustments,
     });
@@ -1200,10 +1242,15 @@ export const lineInputsSet = defineCommand({
     const adjustmentKindsToClear: ('retro_pay' | 'offset_deduction')[] = [];
     if (retroPayFromAdjustments === false) adjustmentKindsToClear.push('retro_pay');
     if (offsetFromAdjustments === false) adjustmentKindsToClear.push('offset_deduction');
-    if (advanceFromRequests === false || adjustmentKindsToClear.length > 0) {
+    if (
+      advanceFromRequests === false ||
+      adjustmentKindsToClear.length > 0 ||
+      expenseReimbursementFromExpenses === false
+    ) {
       await unlinkStage6bRunForEmployees(ctx, run.id, [line.employee_id], {
         clearAdvances: advanceFromRequests === false,
         adjustmentKinds: adjustmentKindsToClear,
+        clearTripExpenses: expenseReimbursementFromExpenses === false,
       });
     }
     ctx.audit({ runId: run.id, lineId: line.id, inputKeys: auditValue(LINE, 'inputs', Object.keys(input.inputs).length), refused: f.status === 'refused' });

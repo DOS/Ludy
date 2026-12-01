@@ -3,7 +3,7 @@
 // 1. Approved-trip gate, draft/submit/cancel lifecycle, and decimal-exact totals
 // 2. Sandboxed memory-only receipt OCR via real @ludy/extract + metered Ly refinement + AI-off parity
 // 3. Four-eyes enforcement (multi-admin vs sole-owner OPC)
-// 4. Payroll settlement (`retroPay` sync into draft payroll, locked-month refusal) & Finance cash/bank voucher proposal settlement
+// 4. Payroll settlement (`expenseReimbursement` non-taxable decimal.js sync into draft payroll, locked-month refusal) & Finance cash/bank voucher proposal settlement
 // 5. Cross-org, `le_scope`, and `is_self_employee` RLS isolation
 // 6. PDPL `hr.payroll.employee.erase` PII scrubbing and `ludy_kernel.org_purge` cleanup
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -158,6 +158,7 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
       displayName: string;
       legalEntityId?: string;
       baseWage?: string;
+      contractType?: 'indefinite' | 'none';
     },
   ): Promise<string> {
     const leId = params.legalEntityId ?? o.legalEntityId;
@@ -165,7 +166,7 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
       legalEntityId: leId,
       displayName: params.displayName,
       employment: {
-        contractType: 'indefinite',
+        contractType: params.contractType ?? 'indefinite',
         effectiveFrom: '2026-01-01',
         region: 'I',
         baseWage: params.baseWage ?? '15000000',
@@ -512,14 +513,21 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
     expect(opcApproved.status).toBe('approved');
   });
 
-  it('settles reimbursements accurately via draft payroll (`retroPay` decimal.js) and Finance cash/bank voucher proposals', async () => {
+  it('settles reimbursements as non-taxable expenseReimbursement on draft payroll (leaving gross, PIT & 2M casual threshold unchanged) and via Finance voucher proposals', async () => {
     const o = await seedOrg();
     const empId = await addLinkedEmployee(o, {
       userId: o.member1,
       displayName: 'Phạm Hoàng Nam',
-      baseWage: '15000000',
+      baseWage: '22000000',
+    });
+    const casualEmpId = await addLinkedEmployee(o, {
+      userId: o.member2,
+      displayName: 'Trần Thu Hà',
+      baseWage: '1500000',
+      contractType: 'none',
     });
     const tripId = await createApprovedTrip(o, o.member1, o.owner, 'TP. Hồ Chí Minh');
+    const casualTripId = await createApprovedTrip(o, o.member2, o.owner, 'Vũng Tàu');
 
     // Open a draft payroll run for 2026-10
     const openedRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
@@ -529,9 +537,12 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
     const beforeSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
       runId: openedRun.runId,
     });
-    const baseNet = beforeSheet.lines.find((l) => l.employeeId === empId)!.figures!.net;
+    const baseFigures = beforeSheet.lines.find((l) => l.employeeId === empId)!.figures!;
+    const casualBeforeFigures = beforeSheet.lines.find((l) => l.employeeId === casualEmpId)!.figures!;
+    expect(casualBeforeFigures.gross).toBe('1500000');
+    expect(casualBeforeFigures.pit).toBe('0');
 
-    // 1. Expense settled via payroll (`1450000` VND non-taxable reimbursement -> retroPay = 1450000, net increases)
+    // 1a. Progressive employee expense settled via payroll (`3000000` VND non-taxable reimbursement -> expenseReimbursement = 3000000, gross/PIT unchanged, net +3000000)
     const expPayroll = await o.exec<HrTripExpenseActionResult>(
       o.member1,
       'hr.self.business_trip_expense.submit',
@@ -539,7 +550,7 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
         tripRequestId: tripId,
         category: 'lodging',
         expenseOn: '2026-10-11',
-        amount: '1450000',
+        amount: '3000000',
         vendorName: 'Khách sạn Rex',
         invoiceNumber: 'REX001',
       },
@@ -560,13 +571,50 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
       payrollSynced: true,
     });
 
+    // 1b. Casual worker (< 2M wage) claiming 3,000,000 VND hotel reimbursement settled via payroll -> PIT stays 0!
+    const casualExp = await o.exec<HrTripExpenseActionResult>(
+      o.member2,
+      'hr.self.business_trip_expense.submit',
+      {
+        tripRequestId: casualTripId,
+        category: 'lodging',
+        expenseOn: '2026-10-11',
+        amount: '3000000',
+        vendorName: 'Khách sạn Imperial',
+        invoiceNumber: 'IMP002',
+      },
+    );
+    await o.exec<HrTripExpenseActionResult>(o.owner, 'hr.business_trip_expense.approve', {
+      expenseId: casualExp.expenseId,
+      settlementMode: 'payroll',
+      settlementMonth: '2026-10',
+    });
+
     const afterSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
       runId: openedRun.runId,
     });
     const syncedLine = afterSheet.lines.find((l) => l.employeeId === empId)!;
-    expect(syncedLine.inputs.retroPay).toBe('1450000');
-    expect(syncedLine.inputs.retroPayFromAdjustments).toBe(true);
-    expect(money(syncedLine.figures!.net).gt(money(baseNet))).toBe(true);
+    expect(syncedLine.inputs.retroPay).toBe('0');
+    expect(syncedLine.inputs.retroPayFromAdjustments).toBeNull();
+    expect(syncedLine.inputs.expenseReimbursement).toBe('3000000');
+    expect(syncedLine.inputs.expenseReimbursementFromExpenses).toBe(true);
+    expect(syncedLine.figures!.gross).toBe(baseFigures.gross);
+    expect(syncedLine.figures!.taxableIncome).toBe(baseFigures.taxableIncome);
+    expect(syncedLine.figures!.pit).toBe(baseFigures.pit);
+    expect(syncedLine.figures!.net).toBe(money(baseFigures.net).plus('3000000').toFixed());
+    expect(
+      (syncedLine.breakdown as { pay: { expenseReimbursement?: string; retroPay?: string } }).pay,
+    ).toMatchObject({ expenseReimbursement: '3000000' });
+    expect(
+      (syncedLine.breakdown as { pay: { retroPay?: string } }).pay.retroPay,
+    ).toBeUndefined();
+
+    const casualSynced = afterSheet.lines.find((l) => l.employeeId === casualEmpId)!;
+    expect(casualSynced.inputs.expenseReimbursement).toBe('3000000');
+    expect(casualSynced.figures!.gross).toBe('1500000');
+    expect(casualSynced.figures!.taxableIncome).toBe('1500000');
+    expect(casualSynced.figures!.pit).toBe('0');
+    expect(casualSynced.figures!.net).toBe('4500000');
 
     // 2. Expense settled via Finance payment voucher proposal (`settlementMode: 'voucher'`)
     const expVoucher = await o.exec<HrTripExpenseActionResult>(
@@ -618,15 +666,15 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
       'hr.self.business_trip_expense.list',
       {},
     );
-    expect(selfList.totals.approvedTotal).toBe('2100000');
-    expect(selfList.approvedTrips[0]?.reimbursedApprovedTotal).toBe('2100000');
+    expect(selfList.totals.approvedTotal).toBe('3650000');
+    expect(selfList.approvedTrips[0]?.reimbursedApprovedTotal).toBe('3650000');
 
     const mgrList = await o.query<HrTripExpenseListResult>(
       o.owner,
       'hr.business_trip_expense.list',
       {},
     );
-    expect(mgrList.totals.approvedTotal).toBe('2100000');
+    expect(mgrList.totals.approvedTotal).toBe('6650000');
   });
 
   it('enforces cross-org, `le_scope`, and `is_self_employee` RLS isolation, PDPL employee erasure, and `org_purge`', async () => {

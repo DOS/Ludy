@@ -207,7 +207,7 @@ export function sanitizeReceiptTextForPrompt(
   const lower = bounded.toLowerCase();
   for (const name of normalizedForbidden) {
     if (lower.includes(name.toLowerCase())) {
-      throw new PayrollPromptLeakError('Forbidden employee name remained in receipt prompt');
+      throw new PayrollPromptLeakError();
     }
   }
 

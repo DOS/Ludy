@@ -2,7 +2,7 @@
 // Contracts for HR Stage 8A (#5420, B1):
 // 1. Post-trip expense reimbursement (`ludy_hr.business_trip_expense`) linked to Stage 6B `business_trip_request`
 // 2. Sandboxed receipt/invoice OCR draft suggestions by `Ly` (`tainted: true`, manual entry works 100% with AI off)
-// 3. Decimal-exact reimbursement approval & settlement via payroll (`retroPay`) or finance cash/bank voucher proposal
+// 3. Decimal-exact reimbursement approval & settlement via payroll (`expenseReimbursement`, non-taxable) or finance cash/bank voucher proposal
 import { z } from 'zod';
 import { zHrMonth } from './hr-payroll.ts';
 import { zAccountCode, zId, zLocalDate } from './schemas.ts';
