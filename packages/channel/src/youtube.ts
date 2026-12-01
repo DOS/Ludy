@@ -372,7 +372,7 @@ export class YouTubePublisher implements Publisher {
   readonly conversations: YouTubeConversations;
   private readonly client: GoogleClient;
 
-  constructor(app: GoogleAppConfig, fetchImpl?: Fetch) {
+  constructor(app: GoogleAppConfig, fetchImpl?: Fetch, now: () => Date = () => new Date()) {
     this.client = new GoogleClient(app, fetchImpl);
     this.conversations = new YouTubeConversations({
       call: async (method, url, token, options) => {
@@ -381,7 +381,8 @@ export class YouTubePublisher implements Publisher {
       },
       refusal: (error) => (error instanceof YouTubeError ? { status: error.status, reason: error.reason } : null),
       token: (secret) => youtubeSecretOf(secret)?.accessToken ?? null,
-      quotaResetAt: () => youtubeQuotaResetAt(),
+      quotaResetAt: () => youtubeQuotaResetAt(now().getTime()),
+      now,
     });
   }
 
