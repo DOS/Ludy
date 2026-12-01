@@ -2,6 +2,7 @@
 import type { Ref } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
+import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { brandName } from '../i18n/brand.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
@@ -17,6 +18,9 @@ export function PhoneHeader({
   attention,
   onOpenMenu,
   onOpenPalette,
+  onOpenVy,
+  vyOpen = false,
+  gmName,
   quickCreateItems,
   onOpenQuickCapture,
 }: {
@@ -27,11 +31,15 @@ export function PhoneHeader({
   attention: boolean;
   onOpenMenu: () => void;
   onOpenPalette: () => void;
+  onOpenVy?: (() => void) | undefined;
+  vyOpen?: boolean | undefined;
+  gmName?: string | undefined;
   quickCreateItems?: readonly QuickCreateItem[] | undefined;
   onOpenQuickCapture?: (() => void) | undefined;
 }) {
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
+  const vyLabel = t('vyDrawer.trigger', { name: gmName ?? COWORKER_ROSTER.gm });
   return (
     <header ref={headerRef} className="flex items-center gap-1.5 border-b bg-sidebar px-2.5 py-2 md:hidden print:hidden">
       <button
@@ -58,6 +66,19 @@ export function PhoneHeader({
       <span data-testid="phone-org-name" className="line-clamp-2 min-w-0 flex-1 text-sm leading-tight font-medium [overflow-wrap:anywhere]" title={orgName}>
         {orgName ?? (slug ? brandName() : <Logo />)}
       </span>
+      {slug && onOpenVy && (
+        <button
+          type="button"
+          onClick={onOpenVy}
+          aria-expanded={vyOpen}
+          aria-label={vyLabel}
+          title={vyLabel}
+          data-testid="phone-vy-btn"
+          className="grid size-11 shrink-0 place-items-center rounded-lg border text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          <NavIcon name="appAi" className="size-5 text-proposal" />
+        </button>
+      )}
       {slug && quickCreateItems && (
         <QuickCreateMenu
           slug={slug}
