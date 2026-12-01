@@ -1800,6 +1800,8 @@ export const SIGN_SOURCE_KINDS = [
   'meeting_minutes',
 ] as const;
 export type SignSourceKind = (typeof SIGN_SOURCE_KINDS)[number];
+export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
+export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
 export const SIGN_SEAL_STATUSES = ['pending', 'sealed', 'failed'] as const;
@@ -1917,6 +1919,7 @@ export type SignEnvelopeTable = Refine<
     source_kind: Generated<SignSourceKind>;
     inspect_status: Generated<SignInspectStatus>;
     seal_status: SignSealStatus | null;
+    relationship_kind: SignRelationshipKind | null;
   }
 >;
 

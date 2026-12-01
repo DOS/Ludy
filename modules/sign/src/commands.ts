@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   SIGN_DELIVERY_MODES,
   SIGN_FIELD_TYPES,
+  SIGN_RELATIONSHIP_KINDS,
   SIGN_ROUTING_MODES,
   SIGN_SIGNER_ROLES,
   SIGN_SOURCE_KINDS,
@@ -278,6 +279,255 @@ export const envelopeCreate = defineCommand({
       routingMode: input.routingMode,
       sourceKind: input.sourceKind,
       ...(input.sourceDocxSha256 ? { sourceDocxSha256: input.sourceDocxSha256 } : {}),
+    });
+    return {
+      envelopeId: row.id,
+      status: row.status,
+      inspectStatus: row.inspect_status,
+      version: row.version,
+    };
+  },
+});
+
+const zEnvelopeCreateFollowup = z.strictObject({
+  parentEnvelopeId: zId,
+  relationshipKind: z.enum(SIGN_RELATIONSHIP_KINDS),
+  title: z.string().trim().min(1).max(300),
+  subject: z.string().trim().min(1).max(300).nullable().optional(),
+  message: z.string().trim().max(5000).nullable().optional(),
+  sourceFileId: zId,
+  sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  copySigners: z.boolean().default(true),
+  routingMode: z.enum(SIGN_ROUTING_MODES).optional(),
+  allowDelegation: z.boolean().optional(),
+  autoRemindBeforeExpiry: z.boolean().optional(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+
+export const envelopeCreateFollowup = defineCommand({
+  name: 'sign.envelope.create_followup',
+  input: zEnvelopeCreateFollowup,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
+      'org_id',
+      'title',
+      'subject',
+      'message',
+      'status',
+      'routing_mode',
+      'allow_delegation',
+      'source_kind',
+      'source_id',
+      'parent_envelope_id',
+      'relationship_kind',
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'inspect_status',
+      'expires_at',
+      'auto_remind_before_expiry',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'signer', [
+      'org_id',
+      'envelope_id',
+      'role_key',
+      'routing_order',
+      'signer_role',
+      'role_label',
+      'name',
+      'email',
+      'phone',
+      'delivery_mode',
+      'require_email_otp',
+      'status',
+      'created_at',
+      'updated_at',
+    ]),
+    SIGNING_EVENT_WRITE,
+  ],
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx);
+    const parent = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'routing_mode',
+        'allow_delegation',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.parentEnvelopeId)
+      .executeTakeFirst();
+    if (!parent) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Parent envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, parent, 'Parent envelope not found');
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, parent, 'Parent envelope not found');
+
+    if (parent.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_INVALID_PARENT',
+        422,
+        'Meeting minutes envelopes cannot have contract follow-ups',
+      );
+    }
+    if (parent.status !== 'completed') {
+      throw new DomainError(
+        'SIGN_INVALID_PARENT',
+        409,
+        'Follow-up envelopes can only be created from a completed envelope',
+      );
+    }
+
+    const childSourceKind = parent.source_kind === 'hr_contract' ? 'hr_contract' : 'standalone';
+    const childSourceId = parent.source_kind === 'hr_contract' ? parent.source_id : null;
+    assertCanCreateEnvelopeForSource(ctx, childSourceKind);
+
+    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+    assertValidEnvelopeExpiry(expiresAt, ctx.now);
+
+    const file = await requireSignSourceFile(ctx, input.sourceFileId);
+    await assertSignSourceFileConfidentiality(ctx, {
+      fileId: file.id,
+      storageKey: file.storage_key,
+      sourceKind: childSourceKind,
+      sourceId: childSourceId,
+      envelopeCreatedAt: ctx.now,
+      allowTemplate: false,
+    });
+
+    if (input.sourceDocxSha256) {
+      await verifySourceDocxProvenance(ctx, input.sourceDocxSha256, file.sha256);
+    }
+
+    const childRoutingMode = input.routingMode ?? parent.routing_mode;
+    const childAllowDelegation = input.allowDelegation ?? parent.allow_delegation;
+
+    const row = await ctx.trx
+      .insertInto('ludy_sign.envelope')
+      .values({
+        org_id: ctx.orgId,
+        title: input.title,
+        subject: input.subject ?? null,
+        message: input.message ?? null,
+        status: 'draft',
+        routing_mode: childRoutingMode,
+        allow_delegation: childAllowDelegation,
+        source_kind: childSourceKind,
+        source_id: childSourceId,
+        source_revision: null,
+        parent_envelope_id: parent.id,
+        relationship_kind: input.relationshipKind,
+        source_file_id: file.id,
+        source_storage_key: file.storage_key,
+        source_generation: file.generation,
+        source_sha256: file.sha256,
+        inspect_status: 'pending',
+        expires_at: expiresAt,
+        auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? true,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'status', 'inspect_status', 'version'])
+      .executeTakeFirstOrThrow();
+
+    let copiedSignersCount = 0;
+    if (input.copySigners) {
+      const parentSigners = await ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select([
+          'role_key',
+          'routing_order',
+          'signer_role',
+          'role_label',
+          'name',
+          'email',
+          'phone',
+          'delivery_mode',
+          'require_email_otp',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', parent.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute();
+
+      if (parentSigners.length > EXTRACT_LIMITS.maxPdfSealSigners) {
+        throw new DomainError(
+          'SIGN_SIGNER_LIMIT',
+          409,
+          `An envelope can have at most ${EXTRACT_LIMITS.maxPdfSealSigners} signers`,
+        );
+      }
+
+      if (parentSigners.length > 0) {
+        await ctx.trx
+          .insertInto('ludy_sign.signer')
+          .values(
+            parentSigners.map((s) => ({
+              org_id: ctx.orgId,
+              envelope_id: row.id,
+              role_key: s.role_key,
+              routing_order: s.routing_order,
+              signer_role: s.signer_role,
+              role_label: s.role_label,
+              name: s.name,
+              email: s.email,
+              phone: s.phone,
+              delivery_mode: s.delivery_mode,
+              require_email_otp: s.require_email_otp,
+              status: 'waiting' as const,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })),
+          )
+          .execute();
+        copiedSignersCount = parentSigners.length;
+      }
+    }
+
+    await appendSigningEvent(ctx.trx, {
+      orgId: ctx.orgId,
+      envelopeId: row.id,
+      eventType: 'envelope_created',
+      actorType: 'user',
+      actorId: userId,
+      actorLabel: actorLabelOf(ctx),
+      documentSha256: file.sha256,
+      payloadJson: {
+        routingMode: childRoutingMode,
+        sourceKind: childSourceKind,
+        parent_envelope_id: parent.id,
+        relationship_kind: input.relationshipKind,
+        copiedSignersCount,
+        ...(input.sourceDocxSha256 ? { sourceDocxSha256: input.sourceDocxSha256 } : {}),
+      },
+      occurredAt: ctx.now,
+    });
+
+    await ctx.emit('sign.envelope.inspect_queued', { envelopeId: row.id });
+    ctx.audit({
+      envelopeId: row.id,
+      parentEnvelopeId: parent.id,
+      relationshipKind: input.relationshipKind,
+      sourceFileId: file.id,
+      routingMode: childRoutingMode,
+      sourceKind: childSourceKind,
+      copiedSignersCount,
     });
     return {
       envelopeId: row.id,
@@ -1826,6 +2076,11 @@ export const envelopeSealComplete = defineCommand({
       'version',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_obligation', [
+      'superseded_by_envelope_id',
+      'superseded_at',
+      'updated_at',
+    ]),
     SIGNING_EVENT_WRITE,
     MAIL_MESSAGE_WRITE,
     WEBHOOK_DELIVERY_ENQUEUE_WRITE,
@@ -1923,6 +2178,23 @@ export const envelopeSealComplete = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.id)
       .execute();
+
+    if (
+      row.parent_envelope_id !== null &&
+      (row.relationship_kind === 'renewal' || row.relationship_kind === 'termination')
+    ) {
+      await ctx.trx
+        .updateTable('ludy_sign.envelope_obligation')
+        .set({
+          superseded_by_envelope_id: row.id,
+          superseded_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.parent_envelope_id)
+        .where('superseded_by_envelope_id', 'is', null)
+        .execute();
+    }
 
     await appendSigningEvent(ctx.trx, {
       orgId: ctx.orgId,
@@ -2238,6 +2510,7 @@ export const envelopeSharedSummarySet = defineCommand({
 
 export const signCommands = [
   envelopeCreate,
+  envelopeCreateFollowup,
   envelopeInspectComplete,
   envelopeUpdate,
   envelopeSharedSummarySet,

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Post-signature agreement terms, renewal notice windows, Vy grounded proposals, and milestone obligations (#3821).
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -24,10 +26,12 @@ import { ErrorText } from '../ui.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 
 export interface EnvelopeObligationsCardProps {
+  slug?: string;
   envelopeId: string;
   sourceFileId: string;
   pdfBytes: Uint8Array | null;
   onJumpToPage: (pageNumber: number) => void;
+  onOpenFollowup?: () => void;
 }
 
 interface DraftObligationRow {
@@ -92,12 +96,15 @@ export function resolveProposalLoadIntoForm(
 }
 
 export function EnvelopeObligationsCard({
+  slug = '',
   envelopeId,
   sourceFileId,
   pdfBytes,
   onJumpToPage,
+  onOpenFollowup,
 }: EnvelopeObligationsCardProps) {
   const t = useTranslations('sign.obligations');
+  const tFollowup = useTranslations('sign.followup');
   const f = useFormat();
 
   const [counterpartyName, setCounterpartyName] = useState('');
@@ -381,6 +388,41 @@ export function EnvelopeObligationsCard({
           <p className="rounded-md border bg-muted/40 p-2.5 text-muted-foreground" data-testid="sign-obligation-ai-notice">
             {t(aiNoticeKey)}
           </p>
+        ) : null}
+
+        {record?.supersededByEnvelopeId ? (
+          <Alert data-testid="sign-obligation-superseded-banner">
+            <AlertDescription className="space-y-1 text-xs">
+              <p>
+                {t('supersededBanner', {
+                  title: record.supersededByTitle ?? record.supersededByEnvelopeId,
+                })}
+              </p>
+              {slug ? (
+                <Link
+                  to="/o/$slug/sign/envelopes/$id"
+                  params={{ slug, id: record.supersededByEnvelopeId }}
+                  className="inline-flex max-md:min-h-11 items-center font-medium text-link hover:underline"
+                  data-testid="sign-obligation-superseded-link"
+                >
+                  {t('supersededOpenLink')}
+                </Link>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {canEdit && onOpenFollowup ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="w-full max-md:min-h-11"
+            onClick={onOpenFollowup}
+            data-testid="sign-obligation-followup-btn"
+          >
+            {tFollowup('openButton')}
+          </Button>
         ) : null}
 
         {canEdit ? (

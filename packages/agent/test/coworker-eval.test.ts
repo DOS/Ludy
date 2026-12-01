@@ -633,6 +633,20 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      addendumDraft: async () => ({
+        output: {
+          suggestedTitle: 'Gia han Hop dong dich vu bao tri 2026',
+          suggestedEffectiveDate: '2027-01-01',
+          suggestedExpiryDate: '2027-12-31',
+          clauses: [
+            {
+              heading: 'Dieu 1. Thoi han gia han',
+              body: 'Hai ben thong nhat gia han hop dong den het ngay 2027-12-31 voi gia tri 10.000.000 VND.',
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

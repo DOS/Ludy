@@ -154,6 +154,7 @@ import {
   proposeEnvelopeKycCheck,
   proposeEnvelopeObligations,
   proposeSignContractDraftClauses,
+  proposeSignFollowupDraft,
   signAi,
   type SignAi,
 } from './sign-ai.ts';
@@ -6632,8 +6633,10 @@ export function createRpcHandler(
         ),
         events: os.sign.envelope.events.handler(signQuery('sign.envelope.events')),
         by_source: os.sign.envelope.by_source.handler(signQuery('sign.envelope.by_source')),
+        lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
+        create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
         update: os.sign.envelope.update.handler(signCommand('sign.envelope.update')),
         shared_summary_set: os.sign.envelope.shared_summary_set.handler(signCommand('sign.envelope.shared_summary_set')),
         send: os.sign.envelope.send.handler(signNoIdempotencyCommand('sign.envelope.send')),
@@ -6737,6 +6740,20 @@ export function createRpcHandler(
           ),
         ),
         renderPdf: os.sign.drafter.renderPdf.handler(signQuery('sign.drafter.render_pdf')),
+        renderFollowupPdf: os.sign.drafter.renderFollowupPdf.handler(signQuery('sign.drafter.render_followup_pdf')),
+        proposeFollowup: os.sign.drafter.proposeFollowup.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            proposeSignFollowupDraft({
+              ai: signDrafterCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       template: {
         list: os.sign.template.list.handler(signQuery('sign.template.list')),

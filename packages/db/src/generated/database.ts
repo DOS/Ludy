@@ -4937,6 +4937,8 @@ export interface SignEnvelopeObligationTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   next_pending_due_date: string | null;
+  superseded_by_envelope_id: string | null;
+  superseded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_sign.envelope */
@@ -4992,6 +4994,8 @@ export interface SignEnvelopeTable {
   retained_reader_ids: string[] | null;
   source_revision: string | null;
   pending_merge_values_json: ColumnType<unknown, string | null | undefined, string | null>;
+  parent_envelope_id: string | null;
+  relationship_kind: string | null;
 }
 
 /** ludy_sign.field */
