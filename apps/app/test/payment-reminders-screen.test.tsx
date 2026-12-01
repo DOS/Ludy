@@ -3,12 +3,14 @@
 // editable/clearable by owners, admins and members with accessible labels and 44px mobile targets, read-only for viewers,
 // hidden when empty, and surfacing query errors cleanly.
 import { QueryClientProvider } from '@tanstack/react-query';
+import { act, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CustomerCollectionList } from '@ludy/kernel-contract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CustomerCollectionList, PaymentReminderDraft } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -33,8 +35,16 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+// Install scoped DOM with `oninput`/`onchange` before loading react-dom/client so React 19 enables event tracking on FakeDomNode.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
-const { CustomerTermsSection } = await import('../src/routes/payment-reminders.tsx');
+const { CustomerTermsSection, DraftCard } = await import('../src/routes/payment-reminders.tsx');
 
 const KEY = ['paymentReminders', 'customer', 'list'] as const;
 
@@ -128,5 +138,250 @@ describe('CustomerTermsSection (#2544)', () => {
     for (const value of [...Object.values(viMessages.paymentReminders.customTerms), ...Object.values(en.paymentReminders.customTerms)]) {
       expect(value).not.toMatch(/[\u2013\u2014]/);
     }
+  });
+});
+
+const PARTY_ID = '0195a1b2-c3d4-7000-8000-000000000001';
+const CARD_ID = `reminder-${PARTY_ID}`;
+const LEAD_ID = `${CARD_ID}-lead`;
+const CLOSING_ID = `${CARD_ID}-closing`;
+const ERROR_ID = `${CARD_ID}-error`;
+
+function sampleDraft(): PaymentReminderDraft {
+  return {
+    partyId: PARTY_ID,
+    name: 'Công ty An Khang',
+    email: 'ketoan@example.com',
+    currency: 'VND',
+    org: 'Công ty Mẫu',
+    termsDays: 30,
+    orgTermsDays: 30,
+    ownTermsDays: null,
+    invoiceKey: 'a'.repeat(64),
+    level: 1,
+    lang: 'vi',
+    invoices: [
+      {
+        id: '0195a1b2-c3d4-7000-8000-000000000011',
+        series: '1C26T',
+        number: '0000001',
+        date: '2026-01-01',
+        dueDate: '2026-01-31',
+        daysOverdue: 10,
+        amountDue: '1000000',
+        currency: 'VND',
+        foreignTotal: null,
+        foreignAmountDue: null,
+      },
+    ],
+    total: '1000000',
+    foreignTotals: [],
+    hasForeignCurrency: false,
+    allForeignAmounts: false,
+    other: '0',
+    lastReminder: null,
+    words: {
+      subject: 'Nhắc thanh toán',
+      greeting: 'Kính gửi Quý khách,',
+      lead: 'Mở đầu mặc định.',
+      closing: 'Trân trọng.',
+    },
+    payTo: [{ id: '0195a1b2-c3d4-7000-8000-000000000021', bank: 'VCB', number: '0123456789', holder: 'Công ty Mẫu' }],
+  };
+}
+
+type DraftCardProps = ComponentProps<typeof DraftCard>;
+
+function draftProps(overrides: Partial<DraftCardProps> = {}): DraftCardProps {
+  return {
+    draft: sampleDraft(),
+    legalEntityId: undefined,
+    edit: {},
+    approved: true,
+    outcome: undefined,
+    busy: false,
+    onEdit: () => undefined,
+    onApprove: () => undefined,
+    onAsking: () => undefined,
+    onRefresh: () => undefined,
+    onResend: () => undefined,
+    ...overrides,
+  };
+}
+
+function renderDraft(overrides: Partial<DraftCardProps> = {}, locale: 'vi' | 'en' = 'vi'): string {
+  setActiveLocale(locale);
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client.current}>
+        <I18nProvider>
+          <DraftCard {...draftProps(overrides)} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+  } finally {
+    setActiveLocale('vi');
+  }
+}
+
+function textareaTag(html: string, id: string): string {
+  const match = html.match(new RegExp(`<textarea\\b[^>]*\\bid="${id}"[^>]*>`));
+  if (!match) throw new Error(`Textarea #${id} not found`);
+  return match[0];
+}
+
+function aiTextInvalidError(message = 'Invalid AI wording'): Error & { code: string } {
+  return Object.assign(new Error(message), { code: 'REMINDER_AI_TEXT_INVALID' });
+}
+
+describe('DraftCard (#2491)', () => {
+  beforeEach(() => {
+    client.current.clear();
+    client.current.setDefaultOptions({});
+  });
+
+  it('links both lead and closing textareas to the alert error when REMINDER_AI_TEXT_INVALID occurs with both AI flags or no flags', () => {
+    const error = aiTextInvalidError('AI wording has numbers');
+    for (const edit of [{ aiLead: true, aiClosing: true }, {}]) {
+      const html = renderDraft({ edit, outcome: { state: 'error', error, repeat: false } });
+      expect(html).toMatch(new RegExp(`<div\\b[^>]*\\brole="alert"[^>]*\\bid="${ERROR_ID}"|<div\\b[^>]*\\bid="${ERROR_ID}"[^>]*\\brole="alert"`));
+      expect(html).toContain('AI wording has numbers');
+
+      const lead = textareaTag(html, LEAD_ID);
+      expect(lead).toContain('aria-invalid="true"');
+      expect(lead).toContain(`aria-describedby="${ERROR_ID}"`);
+
+      const closing = textareaTag(html, CLOSING_ID);
+      expect(closing).toContain('aria-invalid="true"');
+      expect(closing).toContain(`aria-describedby="${ERROR_ID}"`);
+    }
+  });
+
+  it('marks only the AI-flagged textarea invalid when only lead or only closing is AI-drafted', () => {
+    const error = aiTextInvalidError();
+
+    const leadOnlyHtml = renderDraft({ edit: { aiLead: true, aiClosing: false }, outcome: { state: 'error', error, repeat: false } });
+    const leadOnlyLead = textareaTag(leadOnlyHtml, LEAD_ID);
+    const leadOnlyClosing = textareaTag(leadOnlyHtml, CLOSING_ID);
+    expect(leadOnlyLead).toContain('aria-invalid="true"');
+    expect(leadOnlyLead).toContain(`aria-describedby="${ERROR_ID}"`);
+    expect(leadOnlyClosing).not.toContain('aria-invalid');
+    expect(leadOnlyClosing).not.toContain('aria-describedby');
+
+    const closingOnlyHtml = renderDraft({ edit: { aiLead: false, aiClosing: true }, outcome: { state: 'error', error, repeat: false } });
+    const closingOnlyLead = textareaTag(closingOnlyHtml, LEAD_ID);
+    const closingOnlyClosing = textareaTag(closingOnlyHtml, CLOSING_ID);
+    expect(closingOnlyLead).not.toContain('aria-invalid');
+    expect(closingOnlyLead).not.toContain('aria-describedby');
+    expect(closingOnlyClosing).toContain('aria-invalid="true"');
+    expect(closingOnlyClosing).toContain(`aria-describedby="${ERROR_ID}"`);
+  });
+
+  it('omits aria-invalid, aria-describedby, and the error id when outcome is null or another error code', () => {
+    const cleanHtml = renderDraft({ edit: { aiLead: true, aiClosing: true }, outcome: undefined });
+    expect(cleanHtml).not.toContain(`id="${ERROR_ID}"`);
+    expect(cleanHtml).not.toContain('role="alert"');
+    for (const id of [LEAD_ID, CLOSING_ID]) {
+      const tag = textareaTag(cleanHtml, id);
+      expect(tag).not.toContain('aria-invalid');
+      expect(tag).not.toContain('aria-describedby');
+    }
+
+    const otherError = Object.assign(new Error('Stale reminder'), { code: 'STALE_REMINDER' });
+    const otherHtml = renderDraft({ edit: { aiLead: true, aiClosing: true }, outcome: { state: 'error', error: otherError, repeat: false } });
+    expect(otherHtml).toContain('role="alert"');
+    expect(otherHtml).toContain('Stale reminder');
+    expect(otherHtml).not.toContain(`id="${ERROR_ID}"`);
+    for (const id of [LEAD_ID, CLOSING_ID]) {
+      const tag = textareaTag(otherHtml, id);
+      expect(tag).not.toContain('aria-invalid');
+      expect(tag).not.toContain('aria-describedby');
+    }
+  });
+});
+
+describe('DraftCard focus management (#2491)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    client.current.clear();
+    client.current.setDefaultOptions({});
+  });
+
+  afterEach(async () => {
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
+  });
+
+  function mountDraft() {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const render = async (overrides: Partial<DraftCardProps>) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client.current}>
+            <I18nProvider>
+              <DraftCard {...draftProps(overrides)} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        await Promise.resolve();
+      });
+    };
+
+    const activeElement = () => (globalThis.document as unknown as { activeElement: unknown }).activeElement;
+
+    return { container, render, activeElement };
+  }
+
+  it('focuses the first invalid textarea on REMINDER_AI_TEXT_INVALID and does not steal focus while typing', async () => {
+    const { container, render, activeElement } = mountDraft();
+    await render({ edit: { aiLead: true, aiClosing: true }, outcome: undefined });
+
+    const leadEl = container.querySelector(`#${LEAD_ID}`);
+    const closingEl = container.querySelector(`#${CLOSING_ID}`);
+    expect(leadEl).not.toBeNull();
+    expect(closingEl).not.toBeNull();
+    expect(activeElement()).not.toBe(leadEl);
+
+    const firstError = aiTextInvalidError('First invalid');
+    await render({ edit: { aiLead: true, aiClosing: true }, outcome: { state: 'error', error: firstError, repeat: false } });
+    expect(activeElement()).toBe(leadEl);
+
+    // Move focus to closing and simulate typing in lead (same error reference): focus must not jump back or steal.
+    closingEl!.focus();
+    expect(activeElement()).toBe(closingEl);
+    await render({ edit: { lead: 'User typed text', aiLead: false, aiClosing: true }, outcome: { state: 'error', error: firstError, repeat: false } });
+    expect(activeElement()).toBe(closingEl);
+
+    // Move focus away, then trigger a new REMINDER_AI_TEXT_INVALID error with only closing AI-flagged: closing gets focus.
+    leadEl!.focus();
+    expect(activeElement()).toBe(leadEl);
+    const secondError = aiTextInvalidError('Second invalid');
+    await render({ edit: { lead: 'User typed text', aiLead: false, aiClosing: true }, outcome: { state: 'error', error: secondError, repeat: false } });
+    expect(activeElement()).toBe(closingEl);
+  });
+
+  it('waits until busy becomes false before focusing the invalid textarea and ignores other error codes', async () => {
+    const { container, render, activeElement } = mountDraft();
+    const error = aiTextInvalidError();
+
+    await render({ busy: true, edit: { aiLead: true, aiClosing: false }, outcome: { state: 'error', error, repeat: false } });
+    const leadEl = container.querySelector(`#${LEAD_ID}`);
+    expect(leadEl).not.toBeNull();
+    expect(activeElement()).not.toBe(leadEl);
+
+    await render({ busy: false, edit: { aiLead: true, aiClosing: false }, outcome: { state: 'error', error, repeat: false } });
+    expect(activeElement()).toBe(leadEl);
+
+    const closingEl = container.querySelector(`#${CLOSING_ID}`);
+    closingEl!.focus();
+    const staleError = Object.assign(new Error('Stale'), { code: 'STALE_REMINDER' });
+    await render({ busy: false, edit: { aiLead: true, aiClosing: false }, outcome: { state: 'error', error: staleError, repeat: false } });
+    expect(activeElement()).toBe(closingEl);
   });
 });
