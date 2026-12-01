@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The screens of the mobile client: sign in, unlock, and home workspace with Approvals and Conversations tabs (issues #4880, #4881, #4882).
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -165,6 +165,7 @@ export function HomeScreen(props: {
   const [pendingMeetingId, setPendingMeetingId] = useState<string | null>(
     props.initialMeetingId ?? null,
   );
+  const handleInitialMeetingConsumed = useCallback(() => setPendingMeetingId(null), []);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
@@ -734,7 +735,7 @@ export function HomeScreen(props: {
             isActiveTab={!accountOpen && activeTab === 'meetings'}
             isReadOnly={isReadOnly}
             locale={locale}
-            onInitialMeetingConsumed={() => setPendingMeetingId(null)}
+            onInitialMeetingConsumed={handleInitialMeetingConsumed}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgName={activeWorkspace.orgName}
             orgSlug={activeWorkspace.orgSlug}

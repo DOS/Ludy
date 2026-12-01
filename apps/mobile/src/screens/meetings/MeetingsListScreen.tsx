@@ -116,10 +116,6 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     debouncerRef.current.cancel();
     setRawQuery('');
     setDebouncedQuery('');
-    if (!isValidUuid(initialMeetingId)) {
-      setSelectedMeetingId(null);
-      setSelectedMeetingSummary(null);
-    }
     setCachedSnapshot(null);
     setCacheLoaded(false);
     setWebFeedback(null);
@@ -149,7 +145,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [serverUrl, orgSlug, userId, initialMeetingId]);
+  }, [serverUrl, orgSlug, userId]);
 
   function handleQueryChange(next: string) {
     setRawQuery(next);
@@ -299,6 +295,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   const errorReason = meetingsQuery.isError ? (meetingsQuery.error.reason ?? null) : null;
   const isModuleDisabled = errorReason === 'module-disabled';
+  const isForbidden = errorReason === 'auth';
   const isOffline = isReadOnly || errorReason === 'offline';
 
   const liveItems = meetingsQuery.data ? mergeMeetingPages(meetingsQuery.data.pages) : [];
@@ -315,7 +312,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <FlatList
-        data={isModuleDisabled ? [] : displayedItems}
+        data={isModuleDisabled || isForbidden ? [] : displayedItems}
         keyExtractor={(item) => item.id}
         ItemSeparatorComponent={RowSeparator}
         contentContainerStyle={styles.scrollContent}
@@ -387,6 +384,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               <Banner tone="warn">
                 <Body tone="warning">{t('meetings.offlineNoCache')}</Body>
               </Banner>
+            ) : isForbidden ? (
+              <Banner tone="warn">
+                <Body tone="warning">{t('meetings.error.forbidden')}</Body>
+              </Banner>
             ) : meetingsQuery.isError && !isModuleDisabled ? (
               <Banner tone="danger">
                 <Body tone="danger">{t('meetings.error.generic')}</Body>
@@ -395,12 +396,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           </View>
         }
         ListEmptyComponent={
-          !isModuleDisabled && meetingsQuery.isPending && !isReadOnly ? (
+          !isModuleDisabled && !isForbidden && meetingsQuery.isPending && !isReadOnly ? (
             <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.loading')} />
               <Body tone="muted">{t('meetings.loading')}</Body>
             </View>
-          ) : !isModuleDisabled && !isOffline && !meetingsQuery.isError ? (
+          ) : !isModuleDisabled && !isForbidden && !isOffline && !meetingsQuery.isError ? (
             <Banner tone="info">
               <Body tone="muted">
                 {debouncedQuery
@@ -408,10 +409,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                   : t('meetings.empty')}
               </Body>
             </Banner>
-          ) : null
+          ) : undefined
         }
         ListFooterComponent={
-          !isOffline && !isModuleDisabled && meetingsQuery.hasNextPage ? (
+          !isOffline && !isModuleDisabled && !isForbidden && meetingsQuery.hasNextPage ? (
             <View style={{ marginTop: 12 }}>
               <SecondaryButton
                 label={meetingsQuery.isFetchingNextPage ? t('meetings.loadingMore') : t('meetings.loadMore')}
@@ -419,7 +420,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 onPress={() => void meetingsQuery.fetchNextPage()}
               />
             </View>
-          ) : null
+          ) : undefined
         }
         renderItem={({ item }) => {
           const dateLabel = formatMeetingDateTime(item, locale);

@@ -232,6 +232,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const acceptingItemRef = useRef<string | null>(null);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
 
@@ -244,6 +245,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   useEffect(() => {
     let cancelled = false;
+    acceptingItemRef.current = null;
     setCachedDetail(null);
     setCacheLoaded(false);
     setAcceptingItemId(null);
@@ -378,9 +380,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   async function handleAcceptItem(item: MeetingActionItem, positionId: string | null) {
-    if (acceptingItemId) return;
+    if (acceptingItemRef.current !== null) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    acceptingItemRef.current = item.id;
     setAcceptingItemId(item.id);
     setItemFeedback((prev) => {
       const next = { ...prev };
@@ -450,8 +453,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
       await qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope) {
-        setAcceptingItemId(null);
+      if (acceptingItemRef.current === item.id) {
+        acceptingItemRef.current = null;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setAcceptingItemId(null);
+        }
       }
     }
   }
@@ -460,11 +466,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const errorReason = detailQuery.isError ? (detailQuery.error.reason ?? null) : null;
   const isModuleDisabled = errorReason === 'module-disabled';
   const isNotFound = errorReason === 'not-found';
+  const isAuthError = errorReason === 'auth';
   const isOffline = isReadOnly || errorReason === 'offline';
 
-  const meeting: MeetingDetail | MeetingListItem | null =
-    liveData?.meeting ?? cachedDetail?.meeting ?? initialMeeting ?? null;
-  const results: MeetingResults | null = liveData?.results ?? cachedDetail?.results ?? null;
+  const meeting: MeetingDetail | MeetingListItem | null = isAuthError
+    ? null
+    : (liveData?.meeting ?? cachedDetail?.meeting ?? initialMeeting ?? null);
+  const results: MeetingResults | null = liveData ? liveData.results : (cachedDetail?.results ?? null);
   const resultsRestricted = liveData?.resultsRestricted ?? false;
   const chartPositions = liveData?.chartPositions ?? [];
   const effectiveReadOnly = isReadOnly || isOffline;
@@ -524,9 +532,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         <Banner tone="danger">
           <Body tone="danger">{t('meetings.detail.notFound')}</Body>
         </Banner>
-      ) : detailQuery.isError && !isOffline && !meeting ? (
+      ) : detailQuery.isError && !isOffline ? (
         <Banner tone="danger">
-          <Body tone="danger">{t('meetings.detail.loadError')}</Body>
+          <Body tone="danger">
+            {errorReason === 'auth' ||
+            errorReason === 'kernel-step-up' ||
+            errorReason === 'rate-limited' ||
+            errorReason === 'refused'
+              ? t(safeMeetingErrorKey(errorReason))
+              : t('meetings.detail.loadError')}
+          </Body>
         </Banner>
       ) : null}
 
@@ -547,7 +562,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         </View>
       ) : null}
 
-      {!isModuleDisabled && !isNotFound && meeting ? (
+      {!isModuleDisabled && !isNotFound && !isAuthError && meeting ? (
         <>
           <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
             <Title>{meeting.title}</Title>
@@ -670,7 +685,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 )}
               </View>
             </>
-          ) : !detailQuery.isPending ? (
+          ) : !detailQuery.isPending && !detailQuery.isError && !isOffline ? (
             <Banner tone="info">
               <Body tone="muted">{t('meetings.detail.unpublishedNotice')}</Body>
             </Banner>

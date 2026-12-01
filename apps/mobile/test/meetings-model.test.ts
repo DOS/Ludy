@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildMeetingListInput,
@@ -268,7 +270,38 @@ describe('error classification and safe error keys', () => {
     );
     expect(isMeetingForbiddenError(Object.assign(new Error('Forbidden'), { code: 'FORBIDDEN', status: 403 }))).toBe(true);
     expect(safeMeetingErrorKey('offline')).toBe('meetings.detail.offlineReadOnly');
+    expect(safeMeetingErrorKey('viewer')).toBe('meetings.detail.viewerReadOnly');
+    expect(safeMeetingErrorKey('module-disabled')).toBe('meetings.moduleDisabled');
+    expect(safeMeetingErrorKey('not-found')).toBe('meetings.detail.error.notFound');
     expect(safeMeetingErrorKey('already-accepted')).toBe('meetings.detail.alreadyAccepted');
+    expect(safeMeetingErrorKey('invalid-input')).toBe('meetings.detail.error.invalidInput');
+    expect(safeMeetingErrorKey('rate-limited')).toBe('meetings.detail.error.rateLimited');
+    expect(safeMeetingErrorKey('kernel-step-up')).toBe('stepUp.kernel');
+    expect(safeMeetingErrorKey('auth')).toBe('meetings.detail.error.forbidden');
     expect(safeMeetingErrorKey('refused')).toBe('meetings.detail.error.refused');
+  });
+});
+
+describe('meetings screens wiring and regression guards', () => {
+  const mobileRoot = join(import.meta.dirname, '..');
+  const listSource = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'MeetingsListScreen.tsx'), 'utf8');
+  const detailSource = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'MeetingDetailScreen.tsx'), 'utf8');
+  const screensSource = readFileSync(join(mobileRoot, 'src', 'ui', 'screens.tsx'), 'utf8');
+
+  it('uses undefined (never null) for FlatList ListEmptyComponent/ListFooterComponent and preserves deep-link selection', () => {
+    expect(listSource).not.toMatch(/ListEmptyComponent=\{[\s\S]*?:\s*null\s*\}/);
+    expect(listSource).not.toMatch(/ListFooterComponent=\{[\s\S]*?:\s*null\s*\}/);
+    expect(listSource).toContain('}, [serverUrl, orgSlug, userId]);');
+    expect(listSource).not.toContain('}, [serverUrl, orgSlug, userId, initialMeetingId]);');
+    expect(listSource).toContain("t('meetings.error.forbidden')");
+    expect(screensSource).toContain('handleInitialMeetingConsumed = useCallback');
+  });
+
+  it('guards action-item acceptance with a synchronous ref lock and handles auth/results/error states safely', () => {
+    expect(detailSource).toContain('acceptingItemRef = useRef<string | null>(null)');
+    expect(detailSource).toContain('if (acceptingItemRef.current !== null) return;');
+    expect(detailSource).toContain('liveData ? liveData.results : (cachedDetail?.results ?? null)');
+    expect(detailSource).toContain('!detailQuery.isPending && !detailQuery.isError && !isOffline');
+    expect(detailSource).toContain('isAuthError');
   });
 });
