@@ -91,6 +91,7 @@ import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
+import { coworkerChatCommands } from './coworker-chat.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
 // The command that records an invoice proposal (a purchase or a sale).
@@ -1292,6 +1293,7 @@ const otherKernelCommands = [
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
+  ...coworkerChatCommands,
 ];
 
 // The kernel's commands; options.orgCreateLimits sets the org creation limits (default DEFAULT_ORG_CREATE_LIMITS),
