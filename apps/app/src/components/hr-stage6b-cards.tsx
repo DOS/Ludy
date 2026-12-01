@@ -22,6 +22,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { HrApprovalPeekSheet } from './hr-approval-peek.tsx';
+import { HrManagerTripExpensesCard, HrSelfTripExpensesCard } from './hr-stage8a-trip-expenses.tsx';
 import { HrTeammateOverlapAlert } from './hr-team-directory-panel.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -811,6 +812,7 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
           </div>
         )}
       </Card>
+      <HrSelfTripExpensesCard />
     </div>
   );
 }
@@ -1255,6 +1257,7 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
         ) : null}
       </Card>
       </div>
+      <HrManagerTripExpensesCard legalEntityId={legalEntityId || undefined} />
     </div>
   );
 }
