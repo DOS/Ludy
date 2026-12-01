@@ -66,13 +66,14 @@ describe('what would be sent to MISA AMIS on the screen (#3901)', () => {
     const labels = [...html.matchAll(/<label\b([^>]*)>/g)];
     expect(labels).toHaveLength(5);
     const seenFor = new Set<string>();
-    for (const [, attrs] of labels) {
+    for (const match of labels) {
+      const attrs = match[1] ?? '';
       expect(attrs).toContain('data-slot="label"');
       expect(attrs).toContain('font-normal');
-      const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1];
+      const forId = /\bfor="([^"]+)"/.exec(attrs)?.[1] ?? '';
       expect(forId).toBeTruthy();
-      expect(seenFor.has(forId!)).toBe(false);
-      seenFor.add(forId!);
+      expect(seenFor.has(forId)).toBe(false);
+      seenFor.add(forId);
       expect(html).toContain(`id="${forId}"`);
     }
     const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
