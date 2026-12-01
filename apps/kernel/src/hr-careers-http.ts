@@ -57,16 +57,16 @@ type SqlApplyRow =
 
 export interface CareersCvUploadInput {
   filename: string;
-  declaredMimeType?: string | null;
+  declaredMimeType?: string | null | undefined;
   bytes: Uint8Array;
 }
 
 export interface CareersApplyRawInput {
   body: unknown;
-  cv?: CareersCvUploadInput | null;
-  oversizeCv?: boolean;
-  invalidEncoding?: boolean;
-  unsupportedMediaType?: boolean;
+  cv?: CareersCvUploadInput | null | undefined;
+  oversizeCv?: boolean | undefined;
+  invalidEncoding?: boolean | undefined;
+  unsupportedMediaType?: boolean | undefined;
 }
 
 const stripNulAndEmDash = (value: string): string =>
