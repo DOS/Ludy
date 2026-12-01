@@ -286,9 +286,12 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
         );
         expect(directRows.rowCount, `direct SELECT for ${who}`).toBe(0);
         await expect(
-          client.query(`DELETE FROM ludy_hr.workplace_geofence WHERE org_id = $1`, [o1.orgId]),
+          client.query(`UPDATE ludy_hr.workplace_geofence SET updated_at = updated_at WHERE org_id = $1`, [o1.orgId]),
         ).resolves.toMatchObject({ rowCount: 0 });
-        await client.query('COMMIT');
+        await expect(
+          client.query(`DELETE FROM ludy_hr.workplace_geofence WHERE org_id = $1`, [o1.orgId]),
+        ).rejects.toMatchObject({ code: '42501' });
+        await client.query('ROLLBACK');
       } finally {
         client.release();
       }
