@@ -24,7 +24,7 @@ import type {
   TodayItem,
   zSignEnvelopeDetail,
 } from '@ludy/kernel-contract';
-import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, mintContextToken, sha256Hex } from '@ludy/kernel-runtime';
 import type { z } from 'zod';
 import {
   generateCertificateCode,
@@ -59,6 +59,33 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asSystem = (component: string) => ({ type: 'system' as const, component });
+
+  async function expectTenantSqlRejects(
+    orgId: string,
+    userId: string,
+    sqlText: string,
+    params: unknown[],
+    pattern: RegExp,
+  ): Promise<void> {
+    const client = await appPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgId,
+        mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+          userId,
+          orgId,
+          sessionId: null,
+          aal: 'aal1',
+          mfaAt: null,
+        }),
+      ]);
+      await expect(client.query(sqlText, params)).rejects.toThrow(pattern);
+    } finally {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+    }
+  }
 
   async function ingestPdf(
     actorUserId: string,
@@ -157,12 +184,13 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
       { envelopeId },
       { actor: asUser(actorUserId), orgId },
     );
+    expect(sent.links.length).toBeGreaterThan(0);
 
     const valid1x1Png =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
     for (const link of sent.links) {
       const targetField = fieldSet.fieldIds[0]!;
-      const res = await appPool!.query<{ result: { status: string } }>(
+      const res = await appPool!.query<{ result: { status: string; completed?: boolean; envelopeStatus?: string } }>(
         `SELECT ludy_sign.public_submit($1, true, 'type', 'Signer', $2::jsonb, $3, 'TestAgent/1.0', 'ludy.test') AS result`,
         [
           hashSigningToken(link.token),
@@ -176,7 +204,11 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
           sha256Hex(Uint8Array.from(Buffer.from('203.0.113.10', 'utf8'))),
         ],
       );
-      expect(res.rows[0]?.result.status).toBe('ok');
+      expect(res.rows[0]?.result).toMatchObject({
+        status: 'ok',
+        completed: true,
+        envelopeStatus: 'completed',
+      });
     }
 
     const sealedPdf = await ingestPdf(actorUserId, orgId, `${tag}-sealed`, 'sign_sealed');
@@ -239,8 +271,8 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
         name: 'Cong ty Minh Anh',
         email: 'minhanh@example.com',
         phone: '0901234567',
-        deliveryMode: 'email',
-        requireEmailOtp: true,
+        deliveryMode: 'link',
+        requireEmailOtp: false,
       },
       { actor: asUser(actorUserId), orgId },
     );
@@ -330,27 +362,22 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
     ).rejects.toThrow();
 
     // Direct SQL insert on non-completed parent rejected by envelope_guard()
-    await expect(
-      appPool!.query(
-        `WITH ctx AS (
-           SELECT ludy_kernel.enter_user_context($1::uuid, $2::uuid, 'aal1')
-         )
-         INSERT INTO ludy_sign.envelope (
-           org_id, title, status, routing_mode, source_kind, parent_envelope_id, relationship_kind,
-           source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by
-         )
-         SELECT $1::uuid, 'Guard Reject', 'draft', 'parallel', 'standalone', $3::uuid, 'renewal',
-                $4::uuid, $5, $6, $7, 'pending', $2::uuid
-         FROM ctx`,
-        [orgA, ownerA, draftEnv.envelopeId, childSrc1.fileId, childSrc1.storageKey, childSrc1.generation, childSrc1.sha256],
-      ),
-    ).rejects.toThrow(/SIGN_INVALID_PARENT/);
+    await expectTenantSqlRejects(
+      orgA,
+      ownerA,
+      `INSERT INTO ludy_sign.envelope (
+         org_id, title, status, routing_mode, source_kind, parent_envelope_id, relationship_kind,
+         source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by
+       ) VALUES ($1::uuid, 'Guard Reject', 'draft', 'parallel', 'standalone', $2::uuid, 'renewal', $3::uuid, $4, $5, $6, 'pending', $7::uuid)`,
+      [orgA, draftEnv.envelopeId, childSrc1.fileId, childSrc1.storageKey, childSrc1.generation, childSrc1.sha256, ownerA],
+      /SIGN_INVALID_PARENT/,
+    );
 
     // Completed meeting_minutes parent rejected by both command and envelope_guard()
     const mmParent = await createCompletedParent(orgA, ownerA, 'mm-parent');
     await adminPool!.query(
-      "UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $3::uuid WHERE org_id = $1::uuid AND id = $2::uuid",
-      [orgA, mmParent.envelopeId, randomUUID()],
+      "UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $3::uuid, retained_org_visible = true, retained_reader_ids = ARRAY[$4::uuid] WHERE org_id = $1::uuid AND id = $2::uuid",
+      [orgA, mmParent.envelopeId, randomUUID(), ownerA],
     );
     await expect(
       runtime.execute(
@@ -363,22 +390,17 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
         },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toThrow(/SIGN_INVALID_PARENT|minutes/i);
-    await expect(
-      appPool!.query(
-        `WITH ctx AS (
-           SELECT ludy_kernel.enter_user_context($1::uuid, $2::uuid, 'aal1')
-         )
-         INSERT INTO ludy_sign.envelope (
-           org_id, title, status, routing_mode, source_kind, parent_envelope_id, relationship_kind,
-           source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by
-         )
-         SELECT $1::uuid, 'Guard Minutes Reject', 'draft', 'parallel', 'standalone', $3::uuid, 'addendum',
-                $4::uuid, $5, $6, $7, 'pending', $2::uuid
-         FROM ctx`,
-        [orgA, ownerA, mmParent.envelopeId, childSrc1.fileId, childSrc1.storageKey, childSrc1.generation, childSrc1.sha256],
-      ),
-    ).rejects.toThrow(/SIGN_INVALID_PARENT/);
+    ).rejects.toMatchObject({ code: 'SIGN_INVALID_PARENT', status: 422 });
+    await expectTenantSqlRejects(
+      orgA,
+      ownerA,
+      `INSERT INTO ludy_sign.envelope (
+         org_id, title, status, routing_mode, source_kind, parent_envelope_id, relationship_kind,
+         source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by
+       ) VALUES ($1::uuid, 'Guard Minutes Reject', 'draft', 'parallel', 'standalone', $2::uuid, 'addendum', $3::uuid, $4, $5, $6, 'pending', $7::uuid)`,
+      [orgA, mmParent.envelopeId, childSrc1.fileId, childSrc1.storageKey, childSrc1.generation, childSrc1.sha256, ownerA],
+      /SIGN_INVALID_PARENT/,
+    );
 
     // Completed standalone parent -> create addendum (copySigners: true) and renewal (copySigners: false)
     const parent = await createCompletedParent(orgA, ownerA, 'root-1');
@@ -405,23 +427,19 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
     expect(addendumDetail.envelope.routingMode).toBe('sequential');
     expect(addendumDetail.signers).toHaveLength(1);
     expect(addendumDetail.signers[0]?.email).toBe('minhanh@example.com');
-    expect(addendumDetail.signers[0]?.requireEmailOtp).toBe(true);
+    expect(addendumDetail.signers[0]?.deliveryMode).toBe('link');
+    expect(addendumDetail.signers[0]?.requireEmailOtp).toBe(false);
     expect(addendumDetail.signers[0]?.status).toBe('waiting');
     expect(addendumDetail.signers[0]?.signedAt).toBeNull();
 
     // Update lineage columns blocked by envelope_guard()
-    await expect(
-      appPool!.query(
-        `WITH ctx AS (
-           SELECT ludy_kernel.enter_user_context($1::uuid, $2::uuid, 'aal1')
-         )
-         UPDATE ludy_sign.envelope
-         SET relationship_kind = 'termination'
-         FROM ctx
-         WHERE org_id = $1::uuid AND id = $3::uuid`,
-        [orgA, ownerA, addendum.envelopeId],
-      ),
-    ).rejects.toThrow(/ENVELOPE_IMMUTABLE/);
+    await expectTenantSqlRejects(
+      orgA,
+      ownerA,
+      `UPDATE ludy_sign.envelope SET relationship_kind = 'termination' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, addendum.envelopeId],
+      /ENVELOPE_IMMUTABLE/,
+    );
 
     const verifyAddendum = await runtime.query<{ chainValid: boolean }>(
       'sign.envelope.verify',
