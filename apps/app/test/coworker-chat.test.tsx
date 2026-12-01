@@ -545,13 +545,35 @@ describe('coworker-chat i18n & ADR-0018 source invariants (#5683)', () => {
 describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', () => {
   const domHarness = createScopedDomHarness();
   const originalFetch = globalThis.fetch;
+  let activeRoot: ReturnType<typeof createRoot> | null = null;
+
+  function mountIntoBody(container: FakeDomNode): ReturnType<typeof createRoot> {
+    const root = createRoot(container as unknown as Element);
+    activeRoot = root;
+    domHarness.setMountedRoot(root);
+    return root;
+  }
 
   beforeEach(() => {
     setActiveLocale('vi');
     apiState.queryClient.clear();
+    activeRoot = null;
   });
 
   afterEach(async () => {
+    if (activeRoot) {
+      const rootToUnmount = activeRoot;
+      activeRoot = null;
+      domHarness.setMountedRoot(null);
+      await act(async () => {
+        rootToUnmount.unmount();
+      });
+    }
+    await apiState.queryClient.cancelQueries();
+    apiState.queryClient.clear();
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    });
     globalThis.fetch = originalFetch;
     await domHarness.teardownScopedDom();
   });
@@ -642,8 +664,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
+    const root = mountIntoBody(container);
 
     await act(async () => {
       root.render(
@@ -752,8 +773,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
+    const root = mountIntoBody(container);
 
     await act(async () => {
       root.render(
@@ -806,8 +826,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
+    const root = mountIntoBody(container);
 
     const focusSpy = vi.fn();
 
@@ -907,8 +926,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
+    const root = mountIntoBody(container);
 
     await act(async () => {
       root.render(
@@ -986,8 +1004,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
+    const root = mountIntoBody(container);
 
     await act(async () => {
       root.render(
@@ -1068,8 +1085,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
+    const root = mountIntoBody(container);
 
     let setHostOrg!: (next: string) => void;
     function Host() {
@@ -1147,5 +1163,6 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-empty')), 'org B stays clean');
     expect(findByTestId(container, `coworker-thread-${THREAD_GM_ID}`)).toBeUndefined();
     expect(findByTestId(container, 'coworker-message-user')).toBeUndefined();
+    await waitUntil(() => apiState.queryClient.isFetching() === 0, 'org B queries settled');
   });
 });
