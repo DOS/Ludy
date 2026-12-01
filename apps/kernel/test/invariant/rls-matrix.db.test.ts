@@ -143,6 +143,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.workplace_geofence',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #5460 Step 0 / #5461 Slice 1 (Projects Workload, ADR-0061): per-member weekly capacity overrides (apply_tenant_rls, user/system-scoped SELECT, RBAC writes, briefing_sealed_closed).
+  'ludy_projects.member_capacity',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -299,6 +301,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
+  ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
@@ -4547,6 +4550,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // Projects Workload & Capacity (#5460 Step 0 / #5461 Slice 1, ADR-0061): optional per-member weekly capacity overrides (one row per org member, UNIQUE (org_id, user_id));
+  // read in user context by org members and in system context for org export, written by owner/admin (any member), member (own user_id), or system, never by viewer or agent contexts.
+  'ludy_projects.member_capacity': {
+    noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); owner/admin/self upsert is tested in projects-workload.db.test.ts',
+    update: { set: 'weekly_minutes = weekly_minutes' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        weekly_minutes: 2400,
+        max_active_tasks: 8,
+        updated_by: o.owner,
+      },
+    }),
   },
   // Projects and task board (ADR-0048, docs/plan/projects.md section 4.1 and 6, #2586): org-visible under apply_tenant_rls.
   'ludy_projects.project': {
