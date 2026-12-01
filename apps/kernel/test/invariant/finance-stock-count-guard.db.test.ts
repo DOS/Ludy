@@ -57,7 +57,6 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
   let adminUrl = '';
   let workerUrl = '';
   let dbIds: DbIdentifiers;
-  let adminClient: pg.Client;
   let appPool: pg.Pool;
   let runtimePool: pg.Pool;
   let db: Db;
@@ -235,8 +234,11 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
   beforeAll(async () => {
     const rootClient = new pg.Client({ connectionString: ADMIN });
     await rootClient.connect();
-    await rootClient.query(`CREATE DATABASE ${dbName}`);
-    await rootClient.end();
+    try {
+      await rootClient.query(`CREATE DATABASE ${dbName}`);
+    } finally {
+      await rootClient.end().catch(() => undefined);
+    }
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -253,8 +255,6 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
 
-    adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
-    await adminClient.connect();
     appPool = createRawPool({ connectionString: app.toString(), max: 4 }, dbIds);
     runtimePool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds);
 
@@ -269,12 +269,14 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
   afterAll(async () => {
     await appPool?.end().catch(() => undefined);
     await runtimePool?.end().catch(() => undefined);
-    await adminClient?.end().catch(() => undefined);
     if (!ADMIN) return;
     const rootClient = new pg.Client({ connectionString: ADMIN });
     await rootClient.connect();
-    await rootClient.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootClient.end();
+    try {
+      await rootClient.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    } finally {
+      await rootClient.end().catch(() => undefined);
+    }
   });
 
   it('refuses raw ludy_tenant confirm-spoofs, forged confirmed_by, voucherless differences, 0-line counts, and revoked updates (#2682 N2/N3)', async () => {
@@ -302,7 +304,7 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
       ),
     ).rejects.toMatchObject({ code: '23514', message: 'STOCK_COUNT_STATE' });
 
-    // Viewer role is refused by RLS on both INSERT and UPDATE.
+    // Viewer role is refused by RLS on INSERT (WITH CHECK -> 42501) and updates 0 rows on UPDATE (USING filters out rows).
     await expect(
       asTenantTx(o.orgId, o.viewer, (c) =>
         c.query("INSERT INTO ludy_finance.stock_count (org_id, legal_entity_id, count_date, created_by) VALUES ($1, $2, '2026-09-10', $3)", [
@@ -312,15 +314,19 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
         ]),
       ),
     ).rejects.toMatchObject({ code: '42501' });
-    await expect(
-      asTenantTx(o.orgId, o.viewer, (c) =>
-        c.query("UPDATE ludy_finance.stock_count SET status = 'confirmed', confirmed_by = $3, confirmed_at = now() WHERE org_id = $1 AND id = $2", [
-          o.orgId,
-          zeroCount,
-          o.viewer,
-        ]),
-      ),
-    ).rejects.toMatchObject({ code: '42501' });
+    const viewerUpdateRows = await asTenantTx(o.orgId, o.viewer, async (c) => {
+      const res = await c.query(
+        "UPDATE ludy_finance.stock_count SET status = 'confirmed', confirmed_by = $3, confirmed_at = now() WHERE org_id = $1 AND id = $2",
+        [o.orgId, zeroCount, o.viewer],
+      );
+      return res.rowCount ?? 0;
+    });
+    expect(viewerUpdateRows).toBe(0);
+    const afterViewerRows = await rows<{ status: string }>('SELECT status FROM ludy_finance.stock_count WHERE org_id = $1 AND id = $2', [
+      o.orgId,
+      zeroCount,
+    ]);
+    expect(afterViewerRows[0]?.status).toBe('draft');
 
     // Forging confirmed_by as another member or leaving it null fails immediately.
     await expect(
@@ -467,7 +473,7 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
           ]),
         { commit: false },
       ),
-    ).resolves.toBeDefined();
+    ).resolves.toMatchObject({ rowCount: 1 });
     await expect(
       asTenantTx(
         o.orgId,
@@ -479,7 +485,7 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
           ]),
         { commit: false },
       ),
-    ).resolves.toBeDefined();
+    ).resolves.toMatchObject({ rowCount: 1 });
 
     // A count adjustment move whose move_date does not match its confirmed count's count_date is refused with STOCK_COUNT_MOVE.
     const lineRows = await rows<{ id: string }>('SELECT id FROM ludy_finance.stock_count_line WHERE org_id = $1 AND count_id = $2', [
@@ -616,7 +622,8 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
     const branchItem = await makeItem(o, 'ISOB', branchEntity);
     await move(o, mainItem, '2026-09-01', '5');
 
-    const zeroMainCount = await count(o, '2026-09-10', [{ itemId: mainItem, countedQuantity: '5' }], { legalEntityId: mainEntity });
+    // Non-overlapping zero-difference count on otherMainItem so READ COMMITTED positive control does not hit STOCK_COUNT_ORDER.
+    const zeroMainCount = await count(o, '2026-09-10', [{ itemId: otherMainItem, countedQuantity: '0' }], { legalEntityId: mainEntity });
     const draftMainCount = await count(o, '2026-09-11', [{ itemId: mainItem, countedQuantity: '5' }], { legalEntityId: mainEntity });
     const confirmedMainCount = await count(o, '2026-09-12', [{ itemId: mainItem, countedQuantity: '7', unitCost: '100' }], {
       legalEntityId: mainEntity,
@@ -684,7 +691,7 @@ describe.skipIf(!ADMIN)('stock count database guards (#2682, #5160)', () => {
           ]),
         { isolation: 'READ COMMITTED' },
       ),
-    ).resolves.toBeDefined();
+    ).resolves.toMatchObject({ rowCount: 1 });
 
     // 2. Cross-legal-entity isolation inside the same org.
     await expect(
