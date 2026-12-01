@@ -477,7 +477,7 @@ suite('channel token refresh on PostgreSQL (S6.4)', () => {
     expect(await secretOf(o.orgId, zalo)).toBe(JSON.stringify({ accessToken: 'a-1', refreshToken: 'r-1' }));
   });
 
-  it('backs off exponentially after 3 consecutive failures with the same code, logs once cleanly, and resets on success (#4251)', async () => {
+  it('backs off exponentially after 3 consecutive failures across codes, logs once cleanly, and resets on success (#4251, #5094)', async () => {
     const o = await org();
     const id = await connect(o, HOUR);
     const initialUpdatedAt = (await row(id))?.updated_at.getTime();
@@ -541,17 +541,19 @@ suite('channel token refresh on PostgreSQL (S6.4)', () => {
       }
       expect(warnSpy).toHaveBeenCalledTimes(1);
 
-      // Changing failure code resets the consecutive streak to 1 and clears backoff.
-      await expireBackoff();
+      // Switching failure code continues the consecutive streak, keeps 24h backoff, and avoids duplicate log spam.
       code = 'NETWORK';
-      expect(await sweep()).toMatchObject({ failed: 1 });
-      expect(await row(id)).toMatchObject({ refresh_failures: 1, refresh_last_error: 'NETWORK', refresh_next_at: null });
-
-      // Two more with NETWORK -> backs off again and logs once for the new streak.
-      expect(await sweep()).toMatchObject({ failed: 1 });
-      expect(await sweep()).toMatchObject({ failed: 1 });
-      expect(await row(id)).toMatchObject({ refresh_failures: 3, refresh_last_error: 'NETWORK' });
-      expect(warnSpy).toHaveBeenCalledTimes(2);
+      for (const expectedFailures of [7, 8, 9] as const) {
+        await expireBackoff();
+        const t = Date.now();
+        expect(await sweep()).toMatchObject({ failed: 1 });
+        const rn = await row(id);
+        expect(rn).toMatchObject({ refresh_failures: expectedFailures, refresh_last_error: 'NETWORK' });
+        const delayMs = (rn?.refresh_next_at?.getTime() ?? 0) - t;
+        expect(delayMs).toBeGreaterThanOrEqual((24 * 3600 - 120) * 1000);
+        expect(delayMs).toBeLessThanOrEqual((24 * 3600 + 120) * 1000);
+      }
+      expect(warnSpy).toHaveBeenCalledTimes(1);
 
       // A successful refresh after backoff elapses resets counter, error code, and backoff.
       await expireBackoff();
@@ -639,7 +641,7 @@ suite('channel token refresh on PostgreSQL (S6.4)', () => {
       expect((await row(threadsLast15))?.refresh_next_at).not.toBeNull();
       expect(warnSpy.mock.calls.length).toBe(warnsBeforeLast15 + 1);
 
-      // Known Lazada & Shopee codes are preserved distinctly rather than collapsed to UNKNOWN.
+      // Known Lazada & Shopee codes are preserved distinctly rather than collapsed to UNKNOWN, and accumulate across codes.
       let namedCode = 'InvalidParameter';
       const lazadaNamedFailer: Refresher = {
         provider: 'marketplace_lazada',
@@ -647,16 +649,60 @@ suite('channel token refresh on PostgreSQL (S6.4)', () => {
       };
       const lazadaConn = await connect(o, 2 * HOUR, JSON.stringify({ accessToken: 'l-1' }), 'marketplace_lazada');
       expect(await refreshChannels({ runtime: worker, broker: vault, workerDb, refreshers: { marketplace_lazada: lazadaNamedFailer } })).toMatchObject({ failed: 1 });
-      expect(await row(lazadaConn)).toMatchObject({ refresh_failures: 1, refresh_last_error: 'InvalidParameter' });
+      expect(await row(lazadaConn)).toMatchObject({ refresh_failures: 1, refresh_last_error: 'InvalidParameter', refresh_next_at: null });
       namedCode = 'AppKeyNotFound';
       expect(await refreshChannels({ runtime: worker, broker: vault, workerDb, refreshers: { marketplace_lazada: lazadaNamedFailer } })).toMatchObject({ failed: 1 });
-      expect(await row(lazadaConn)).toMatchObject({ refresh_failures: 1, refresh_last_error: 'AppKeyNotFound' });
+      expect(await row(lazadaConn)).toMatchObject({ refresh_failures: 2, refresh_last_error: 'AppKeyNotFound', refresh_next_at: null });
       namedCode = 'common.error_auth';
       expect(await refreshChannels({ runtime: worker, broker: vault, workerDb, refreshers: { marketplace_lazada: lazadaNamedFailer } })).toMatchObject({ failed: 1 });
-      expect(await row(lazadaConn)).toMatchObject({ refresh_failures: 1, refresh_last_error: 'common.error_auth' });
+      expect(await row(lazadaConn)).toMatchObject({ refresh_failures: 3, refresh_last_error: 'common.error_auth' });
+      expect((await row(lazadaConn))?.refresh_next_at).not.toBeNull();
+      await admin((c) => c.query("UPDATE ludy_kernel.channel_connection SET refresh_next_at = now() - interval '1 second' WHERE id = $1", [lazadaConn]));
       namedCode = 'error_permission';
       expect(await refreshChannels({ runtime: worker, broker: vault, workerDb, refreshers: { marketplace_lazada: lazadaNamedFailer } })).toMatchObject({ failed: 1 });
-      expect(await row(lazadaConn)).toMatchObject({ refresh_failures: 1, refresh_last_error: 'error_permission' });
+      expect(await row(lazadaConn)).toMatchObject({ refresh_failures: 4, refresh_last_error: 'error_permission' });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('accumulates consecutive failures across alternating transient error codes and enters 1h backoff on the 3rd (#5094)', async () => {
+    const o = await org();
+    const id = await connect(o, HOUR, JSON.stringify({ accessToken: 'y-1', refreshToken: 'yr-1' }), 'youtube');
+    const codes = ['503', 'NETWORK', '503'] as const;
+    let attempt = 0;
+    const refresher: Refresher = {
+      provider: 'youtube',
+      refresh: async () => {
+        const code = codes[attempt] ?? '503';
+        attempt += 1;
+        return { failed: code };
+      },
+    };
+    const sweep = () => refreshChannels({ runtime: worker, broker: vault, workerDb, refreshers: { youtube: refresher } });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(await sweep()).toMatchObject({ refreshed: 0, expired: 0, failed: 1 });
+      expect(await row(id)).toMatchObject({ status: 'active', refresh_failures: 1, refresh_last_error: '503', refresh_next_at: null });
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      expect(await sweep()).toMatchObject({ refreshed: 0, expired: 0, failed: 1 });
+      expect(await row(id)).toMatchObject({ status: 'active', refresh_failures: 2, refresh_last_error: 'NETWORK', refresh_next_at: null });
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      const before3 = Date.now();
+      expect(await sweep()).toMatchObject({ refreshed: 0, expired: 0, failed: 1 });
+      const r3 = await row(id);
+      expect(r3).toMatchObject({ status: 'active', refresh_failures: 3, refresh_last_error: '503' });
+      expect(r3?.refresh_next_at).not.toBeNull();
+      const delay3 = (r3?.refresh_next_at?.getTime() ?? 0) - before3;
+      expect(delay3).toBeGreaterThanOrEqual(3500_000);
+      expect(delay3).toBeLessThanOrEqual(3700_000);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain(`connection=${id}`);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('code=503');
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('failures=3');
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('backoff_seconds=3600');
     } finally {
       warnSpy.mockRestore();
     }
