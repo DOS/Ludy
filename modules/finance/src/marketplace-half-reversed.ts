@@ -61,7 +61,7 @@ export function settlementVoucherStateCte(
 export function settlementSlotStateCte(orgId: string, options: { carryMetadata?: boolean } = {}): RawBuilder<unknown> {
   const metadataCols = options.carryMetadata ? sql`vs.legal_entity_id, vs.platform, vs.period_start, vs.period_end,` : sql``;
   const metadataGroup = options.carryMetadata ? sql`, vs.legal_entity_id, vs.platform, vs.period_start, vs.period_end` : sql``;
-  return sql`${settlementVoucherStateCte(orgId, { carryMetadata: options.carryMetadata })},
+  return sql`${settlementVoucherStateCte(orgId, options.carryMetadata ? { carryMetadata: true } : {})},
   slot_state AS (
     SELECT vs.settlement_id,
            ${metadataCols}
