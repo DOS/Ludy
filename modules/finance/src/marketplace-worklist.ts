@@ -30,7 +30,7 @@ import { halfReversedSettlements } from './marketplace-half-reversed.ts';
 import { postingsOf, settlementMonthsFor, settlementPosted } from './marketplace-settlement-months.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { platformPartyName } from './marketplace-settlement-record.ts';
-import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
+import { offeredMonths } from './marketplace-settlement-vat.ts';
 import { booksOn } from './payroll-posting.ts';
 import { databaseToday } from './period-lock.ts';
 import { reversedSource } from './source-entry.ts';
@@ -121,11 +121,25 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       const settlements: MarketplaceWorklist['settlements'] = [];
       // The VAT rate of each delivery day, asked of the rate table once per entity and day for the whole list.
       const vatMemo = new Map<string, SettlementVatRate | null>();
+      const booksCache = new Map<string, Promise<BooksRow[]>>();
+      const readRegime = async (entityId: string, date: string) => {
+        let p = booksCache.get(entityId);
+        if (!p) {
+          p = entityBooksRows(ctx, entityId);
+          booksCache.set(entityId, p);
+        }
+        return booksFromRows(await p, date).regime;
+      };
+      const separateReturnAt = async (entityId: string, date: string) => {
+        const regime = await readRegime(entityId, date);
+        const map = Object.hasOwn(maps, regime) ? maps[regime] : undefined;
+        return map ? map.salesReturn.code !== map.revenue.code : false;
+      };
       for (const s of standingRows) {
         const stored = monthsOf.get(s.id) ?? { months: [], waiting: 0 };
         // The months with something to post, known with the VAT rates (a month of pieces at different rates can net to zero while 33311 is not); a settlement whose sales have a delivery day but no VAT rate row for
         // it waits too (#4303 S3b): the months it waits for, nothing to ask for.
-        const offered = stored.waiting > 0 ? { months: [], gaps: [] } : await offeredMonths(ctx, s.legal_entity_id, stored.months, await separateReturnOn(ctx, s.legal_entity_id, s.period_end, maps), vatMemo);
+        const offered = stored.waiting > 0 ? { months: [], gaps: [] } : await offeredMonths(ctx, s.legal_entity_id, stored.months, await separateReturnAt(s.legal_entity_id, s.period_end), vatMemo);
         const m = { months: offered.months, waiting: stored.waiting };
         const vatGaps = offered.gaps;
         if (m.months.length === 0 && m.waiting === 0) continue;
@@ -156,6 +170,15 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
               SELECT 1 FROM ludy_finance.journal_voucher v
               WHERE v.org_id = s.org_id AND v.settlement_id = s.id AND NOT ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
             )
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_finance.journal_voucher j
+              WHERE j.org_id = s.org_id AND j.settlement_id = s.id AND j.settlement_month IS NOT NULL
+                AND ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)}
+                AND NOT EXISTS (
+                  SELECT 1 FROM ludy_finance.journal_voucher v2
+                  WHERE v2.org_id = j.org_id AND v2.settlement_id = j.settlement_id
+                    AND (v2.settlement_month = j.settlement_month OR v2.settlement_month IS NULL)
+                    AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)}))
             AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_voucher p WHERE p.org_id = s.org_id AND p.payout_settlement_id = s.id)
           GROUP BY s.id, s.legal_entity_id, s.platform, s.period_start, s.period_end
           ORDER BY s.period_end DESC, s.id LIMIT ${MAX_SETTLEMENTS * 4}`.execute(ctx.trx)
@@ -221,15 +244,6 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
       const invoices: MarketplaceWorklist['invoices'] = [];
       const awaitingCodes = [...new Set(Object.values(maps).map((m) => m.feeAwaitingInvoice.code))];
       if (awaitingCodes.length === 0) awaitingCodes.push(MARKETPLACE_POSTING_MAPS.tt133?.feeAwaitingInvoice.code ?? '1388');
-      const booksCache = new Map<string, Promise<BooksRow[]>>();
-      const readRegime = async (entityId: string, date: string) => {
-        let p = booksCache.get(entityId);
-        if (!p) {
-          p = entityBooksRows(ctx, entityId);
-          booksCache.set(entityId, p);
-        }
-        return booksFromRows(await p, date).regime;
-      };
       for (const link of options.feeClearing === true ? await links.orderBy('m.platform').execute() : []) {
         const balances = new Map<string, Promise<{ balance: string; lastDate: string | null }>>();
         const readBalance = (code: string) => {
