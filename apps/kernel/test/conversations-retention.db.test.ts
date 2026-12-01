@@ -633,11 +633,15 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       expect(await rows('SELECT 1 FROM ludy_kernel.conversation_deletion_request_hash WHERE user_hash = $1', [fullHash])).toEqual([]);
       await workerPool.query('SELECT ludy_kernel.conversation_deletion_complete($1, 0)', [fullConvCode]);
 
-      // Grants and table isolation for the 3-arg conversations enqueue and hash table.
+      // Grants and table isolation for the 3-arg and 4-arg conversations enqueue definers and hash table.
       const can = async (role: string, signature: string) =>
         (await rows<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
-      const convEnqueue = 'ludy_kernel.conversation_deletion_enqueue(text, text, text)';
-      expect([await can('ludy_app', convEnqueue), await can('ludy_worker', convEnqueue), await can('ludy_tenant', convEnqueue), await can('public', convEnqueue)]).toEqual([true, false, false, false]);
+      for (const convEnqueue of [
+        'ludy_kernel.conversation_deletion_enqueue(text, text, text)',
+        'ludy_kernel.conversation_deletion_enqueue(text, text, text, text)',
+      ]) {
+        expect([await can('ludy_app', convEnqueue), await can('ludy_worker', convEnqueue), await can('ludy_tenant', convEnqueue), await can('public', convEnqueue)]).toEqual([true, false, false, false]);
+      }
       await expect(pool.query('SELECT * FROM ludy_kernel.conversation_deletion_request_hash')).rejects.toMatchObject({ code: '42501' });
       await expect(workerPool.query('SELECT * FROM ludy_kernel.conversation_deletion_request_hash')).rejects.toMatchObject({ code: '42501' });
     });

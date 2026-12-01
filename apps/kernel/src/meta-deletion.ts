@@ -56,32 +56,39 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
   }
   if (targets.length === 0) return { status: 401, code: 'DELETION_SIGNATURE' };
   const fresh = randomBytes(16).toString('hex');
+  const adsTarget = targets.find((t) => t.side === 'ads');
+  const convTarget = targets.find((t) => t.side === 'conversations');
   try {
-    // Enqueue both sides and link differing sibling codes inside one transaction so a failed link rolls back both
-    // replay-hash writes and notifications instead of trapping Meta retries in a 24-hour 503 loop (#5508).
-    const code = await runtime.orgless((db) =>
-      db.transaction().execute(async (trx) => {
-        const out: string[] = [];
-        for (const t of targets) {
-          const hash = platformUserHash(t.secret, t.userId);
-          const { rows } =
-            t.side === 'ads'
-              ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}, ${signedRequestHash(signed, t.secret)}) AS code`.execute(trx)
-              : await sql<{ code: string }>`SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${hash}, ${conversationSignedRequestHash(signed, t.secret)}) AS code`.execute(trx);
-          if (rows[0]?.code) out.push(rows[0].code);
-        }
-        const [first, second] = out;
-        if (!first) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-        // Two sides with two codes (the person's earlier request is still open on one of them): the answer is the Ads side's code and the
-        // conversations side's request is linked to it, so the status page of either code waits for both sides before it says "done".
-        if (second && second !== first) {
-          const { rows } = await sql<{ linked: boolean }>`SELECT ludy_kernel.conversation_deletion_link(${second}, ${first}) AS linked`.execute(trx);
-          // Not linked (the request closed meanwhile, or too many codes hang on it): roll back and answer 503 so Meta retries cleanly.
-          if (rows[0]?.linked !== true) throw new DomainError('OVERLOADED', 503, 'Hệ thống đang bận');
-        }
-        return first;
-      }),
-    );
+    // When one Meta app serves both Ads and conversations, enqueue both sides and link differing sibling codes inside
+    // one SQL statement so PostgreSQL's implicit statement transaction rolls back both replay-hash writes and
+    // notifications cleanly if linking fails, avoiding a 24-hour 503 retry loop without opening a manual transaction (#5508).
+    const code = await runtime.orgless(async (db) => {
+      if (adsTarget && convTarget) {
+        const { rows } = await sql<{ ads_code: string | null; conv_code: string | null }>`
+          WITH ads AS MATERIALIZED (
+            SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${platformUserHash(adsTarget.secret, adsTarget.userId)}, ${signedRequestHash(signed, adsTarget.secret)}) AS code
+          )
+          SELECT ads.code AS ads_code,
+                 ludy_kernel.conversation_deletion_enqueue(${fresh}, ${platformUserHash(convTarget.secret, convTarget.userId)}, ${conversationSignedRequestHash(signed, convTarget.secret)}, ads.code) AS conv_code
+          FROM ads`.execute(db);
+        const row = rows[0];
+        if (!row?.ads_code || !row?.conv_code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+        return row.ads_code;
+      }
+      if (adsTarget) {
+        const { rows } = await sql<{ code: string }>`
+          SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${platformUserHash(adsTarget.secret, adsTarget.userId)}, ${signedRequestHash(signed, adsTarget.secret)}) AS code`.execute(db);
+        if (!rows[0]?.code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+        return rows[0].code;
+      }
+      if (convTarget) {
+        const { rows } = await sql<{ code: string }>`
+          SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${platformUserHash(convTarget.secret, convTarget.userId)}, ${conversationSignedRequestHash(signed, convTarget.secret)}) AS code`.execute(db);
+        if (!rows[0]?.code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+        return rows[0].code;
+      }
+      throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+    });
     return { status: 200, code };
   } catch (error) {
     // The API login is not trusted with volume: past a table's limit its definer raises configuration_limit_exceeded, which the

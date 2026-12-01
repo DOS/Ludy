@@ -103,6 +103,26 @@ BEGIN
   RETURN v_code;
 END $$;
 
+-- Records a verified request and atomically links a differing Ads-side sibling code in the same statement (API login
+-- only). When linking fails (the open request closed concurrently or already holds 20 siblings), raises 53400 so the
+-- caller's statement rolls back both sides' replay-hash writes and notifications cleanly.
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_deletion_enqueue(p_code text, p_user_hash text, p_request_hash text, p_sibling_code text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_code text;
+BEGIN
+  IF p_sibling_code IS NOT NULL AND p_sibling_code !~ '^[0-9a-f]{32}$' THEN
+    RAISE EXCEPTION 'CONVERSATION_DELETION_INVALID' USING ERRCODE = '22P02';
+  END IF;
+  v_code := ludy_kernel.conversation_deletion_enqueue(p_code, p_user_hash, p_request_hash);
+  IF p_sibling_code IS NOT NULL AND v_code IS NOT NULL AND p_sibling_code <> v_code THEN
+    IF NOT ludy_kernel.conversation_deletion_link(v_code, p_sibling_code) THEN
+      RAISE EXCEPTION 'CONVERSATION_DELETION_BACKLOG' USING ERRCODE = '53400';
+    END IF;
+  END IF;
+  RETURN v_code;
+END $$;
+
 -- Marks a request completed (worker login only), and prunes expired replay hashes and completed requests older than 90 days.
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_deletion_complete(p_code text, p_connections integer)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -117,7 +137,11 @@ END $$;
 
 REVOKE ALL ON FUNCTION
   ludy_kernel.conversation_deletion_enqueue(text, text, text),
+  ludy_kernel.conversation_deletion_enqueue(text, text, text, text),
   ludy_kernel.conversation_deletion_complete(text, integer)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_deletion_enqueue(text, text, text) TO ludy_app;
+GRANT EXECUTE ON FUNCTION
+  ludy_kernel.conversation_deletion_enqueue(text, text, text),
+  ludy_kernel.conversation_deletion_enqueue(text, text, text, text)
+  TO ludy_app;
 GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_deletion_complete(text, integer) TO ludy_worker;
