@@ -7,7 +7,21 @@ import type { Server } from 'node:http';
 import { configureUploadTimeouts } from './upload-timeouts.ts';
 import { memberMeter } from './ai-meter.ts';
 import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
-import { AdsCampaignWriter, ConversationWriter, InboxReader, InvoiceExtractor, SchedulingReader, SignAiReader, SocialWriter, TodayWriter, WeeklyWriter, type InvoiceReader } from '@ludy/agent';
+import {
+  AdsCampaignWriter,
+  ConversationWriter,
+  InboxReader,
+  InvoiceExtractor,
+  NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  SchedulingReader,
+  SignAiReader,
+  SocialWriter,
+  TodayWriter,
+  WeeklyWriter,
+  createExternalAgentHttpClient,
+  type ExternalAgentChatPort,
+  type InvoiceReader,
+} from '@ludy/agent';
 import {
   BlueskyPublisher,
   TELEGRAM_HOOK_KEY_INFO,
@@ -249,6 +263,8 @@ export interface KernelAdapters {
   nativePush?: NativePushSender | null;
   // Pluggable enterprise tax-code lookup for parties (#4988, TC1); unset resolves from TAX_LOOKUP_PROVIDER (default off).
   partyTaxLookup?: PartyTaxLookupOptions | null;
+  // External AI coworker chat port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentChat?: ExternalAgentChatPort | null;
 }
 
 export type ResolvedAdapters = Required<KernelAdapters>;
@@ -968,6 +984,9 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         console.warn(`[tax-lookup] WARNING org=${orgId} provider=${provider} quotaUsedPercent=${usedPercent}`);
       },
     },
+    externalAgentChat:
+      adapters.externalAgentChat ??
+      (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT),
   };
 
   function buildRuntime(
@@ -1139,6 +1158,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           ...(config.GITHUB_APP_WEBHOOK_SECRET ? { githubWebhook: { appWebhookSecret: config.GITHUB_APP_WEBHOOK_SECRET, appWebhookSecretPrevious: config.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS } } : {}),
           channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}) },
           ...(stream ? { stream } : {}),
+          ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
           // own worker, so it has none to wait for.
           workerBuildCheck: role === 'api',
@@ -1147,7 +1167,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         // A 2 GB meeting upload needs more than Node's default 300 s to arrive (#2780); every request body is guarded against a stall.
         configureUploadTimeouts(server as unknown as Server, { requestTimeoutSeconds: config.MEDIA_UPLOAD_REQUEST_TIMEOUT_S });
         console.log(`[api] listening on ${config.HOST}:${config.PORT}`);
-        stops.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+        stops.push(async () => {
+          await resolved.externalAgentChat?.close?.();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        });
         // Stopped before the server (stops run in reverse): open streams would keep server.close() waiting.
         const hub = stream?.hub;
         if (hub) {
@@ -1416,6 +1439,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     mail: createMailer(config),
     // crove-local: the vault keyed by CREDENTIAL_KEY or CREDENTIAL_KEY_FILE; none without a key (ADR-0025).
     broker: createCredentialBroker(config),
+    externalAgentChat: config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT,
   };
 }
 
