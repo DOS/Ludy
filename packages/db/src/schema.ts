@@ -1155,6 +1155,8 @@ export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as 
 // A visitor's ask from a manage link (#1319), and the worker's answer to it.
 export const BOOKING_MANAGE_ACTIONS = ['cancel', 'move'] as const;
 export const BOOKING_MANAGE_OUTCOMES = ['cancelled', 'moved', 'taken', 'unavailable'] as const;
+// How a booking got its deal link (#3116): via the public booking page (?deal=) or manually by a member.
+export const BOOKING_DEAL_LINK_SOURCES = ['page', 'manual'] as const;
 export type CrmBookingTable = Refine<
   G.CrmBookingTable,
   {
@@ -1163,6 +1165,7 @@ export type CrmBookingTable = Refine<
     meeting_state: Generated<(typeof BOOKING_MEETING_STATES)[number]>;
     manage_action: (typeof BOOKING_MANAGE_ACTIONS)[number] | null;
     manage_outcome: (typeof BOOKING_MANAGE_OUTCOMES)[number] | null;
+    deal_link_source: (typeof BOOKING_DEAL_LINK_SOURCES)[number] | null;
   }
 >;
 

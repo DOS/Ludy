@@ -141,7 +141,7 @@ suite('a booking linked to a deal on PostgreSQL (#3103)', () => {
 
     expect(await o.exec<BookingDealChanged>(o.host, 'crm.booking.link_deal', { bookingId: booking, dealId: first.id })).toEqual({ bookingId: booking, dealId: first.id });
     expect(await o.dealOf(booking)).toBe(first.id);
-    expect((await o.item(o.host, booking)).deal).toMatchObject({ id: first.id, title: 'Gói kế toán năm', status: 'open' });
+    expect((await o.item(o.host, booking)).deal).toMatchObject({ id: first.id, title: 'Gói kế toán năm', status: 'open', source: 'manual' });
 
     // The same link again changes nothing, and says so in its audit row; a link to another deal moves it and names the one it left.
     await o.exec(o.host, 'crm.booking.link_deal', { bookingId: booking, dealId: first.id });
@@ -288,7 +288,7 @@ suite('a booking linked to a deal on PostgreSQL (#3103)', () => {
 
     const withDeal = await o.book(day, 540, { dealId: mine.id });
     expect(await o.dealOf(withDeal)).toBe(mine.id);
-    expect((await o.item(o.host, withDeal)).deal?.id).toBe(mine.id);
+    expect((await o.item(o.host, withDeal)).deal).toMatchObject({ id: mine.id, source: 'page' });
     // Another org's deal, and an id that names nothing: the request goes through as any other, with no link and no different answer.
     const foreign = await o.book(day, 600, { dealId: theirs.id });
     const made = await o.book(day, 660, { dealId: randomUUID() });
@@ -297,6 +297,36 @@ suite('a booking linked to a deal on PostgreSQL (#3103)', () => {
     expect(await o.dealOf(made)).toBeNull();
     expect(await o.dealOf(plain)).toBeNull();
     expect(await p.dealOf(withDeal).catch(() => 'not found')).toBe('not found');
+    // The worker's confirm audit records the deal id when the booking came through ?deal=, and omits it otherwise (#3116).
+    const confirmAudit = async (bookingId: string) =>
+      (
+        await admin((c) =>
+          c.query<{ detail: Record<string, unknown> }>(
+            "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.confirm' AND detail ->> 'bookingId' = $2 ORDER BY occurred_at, id",
+            [o.orgId, bookingId],
+          ),
+        )
+      ).rows[0]?.detail;
+    const confirmedWithDeal = await confirmAudit(withDeal);
+    expect(confirmedWithDeal).toMatchObject({ bookingId: withDeal, status: 'confirmed', dealId: mine.id });
+    expect(JSON.stringify(confirmedWithDeal)).not.toMatch(/Khách|khach@|0901234567|Gói/);
+    for (const id of [foreign, made, plain]) {
+      expect(await confirmAudit(id)).not.toHaveProperty('dealId');
+    }
+    // A refused page-linked request (taken slot) still records dealId in its confirm audit row (#3116).
+    const colliding = await bookingRequest(app, o.slug, 'tu-van', { startsAt: at(day, 540), name: 'Khách trùng giờ', email: 'trung@example.test', phone: null, note: null, timeZone: VN, dealId: mine.id });
+    expect(colliding).not.toBeNull();
+    const refusedId = (await admin((c) => c.query<{ id: string }>("SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND status = 'pending' ORDER BY created_at DESC, id DESC LIMIT 1", [o.orgId]))).rows[0]!.id;
+    expect(await worker.execute<{ status: string; refusal?: string }>('crm.booking.confirm', { bookingId: refusedId }, { actor: SYSTEM, orgId: o.orgId })).toMatchObject({ status: 'refused', refusal: 'taken' });
+    expect(await confirmAudit(refusedId)).toMatchObject({ bookingId: refusedId, status: 'refused', refusal: 'taken', dealId: mine.id });
+    // Moving a page-linked booking to another deal flips its link source to 'manual'; unlinking clears both.
+    const otherDeal = await o.deal(await o.party('Khách hai'), 'Gói mới');
+    await o.exec(o.host, 'crm.booking.link_deal', { bookingId: withDeal, dealId: otherDeal.id });
+    expect((await o.item(o.host, withDeal)).deal).toMatchObject({ id: otherDeal.id, source: 'manual' });
+    await o.exec(o.host, 'crm.booking.unlink_deal', { bookingId: withDeal });
+    expect(
+      (await admin((c) => c.query<{ deal_id: string | null; deal_link_source: string | null }>('SELECT deal_id, deal_link_source FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, withDeal]))).rows[0],
+    ).toEqual({ deal_id: null, deal_link_source: null });
     // The page's body is checked: an id that is not an id is refused.
     await expect(bookingRequest(app, o.slug, 'tu-van', { startsAt: at(day, 780), name: 'Khách', email: 'x@example.test', timeZone: VN, dealId: 'not-an-id' })).rejects.toMatchObject({ code: 'VALIDATION' });
   });

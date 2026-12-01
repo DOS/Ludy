@@ -41,6 +41,8 @@ export interface PngOptions {
   interlace?: number;
   // The filter of row y is filters[y % filters.length]; default none.
   filters?: number[];
+  // Optional extra chunks inserted before IEND (e.g. ancillary tEXt).
+  extraChunks?: ReadonlyArray<{ type: string; body: Uint8Array }>;
 }
 
 export const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
@@ -76,6 +78,7 @@ export function png(o: PngOptions): Buffer {
     ...(o.palette ? [chunk('PLTE', o.palette)] : []),
     ...(o.transparency ? [chunk('tRNS', o.transparency)] : []),
     chunk('IDAT', deflateSync(Buffer.concat(rows))),
+    ...(o.extraChunks ?? []).map((c) => chunk(c.type, c.body)),
     chunk('IEND', Buffer.alloc(0)),
   ]);
 }
@@ -88,9 +91,55 @@ export function pngWithIdat(o: Omit<PngOptions, 'samples'>, idat: Uint8Array): B
   return Buffer.concat([base.subarray(0, at), chunk('IDAT', idat), base.subarray(at + 12 + length)]);
 }
 
-// A JPEG that is only its markers: SOI, an APP0, the frame header of the given kind, an SOS and EOI. Readers of the frame header see what a picture would show; there is no picture.
-export function jpeg(o: { marker?: number; width: number; height: number; components?: number; precision?: number }): Buffer {
+// Builds an APP1 EXIF segment carrying a single IFD0 Orientation tag (0x0112) in little-endian (II) or big-endian (MM) byte order.
+export function exifOrientationApp1(orientation: number, endian: 'II' | 'MM' = 'MM'): Buffer {
+  const little = endian === 'II';
+  // "Exif\0\0" (6) + TIFF header (8) + IFD0 count (2) + 1 entry (12) + next IFD offset (4) = 32 bytes.
+  const payload = Buffer.alloc(32);
+  payload.write('Exif\0\0', 0, 'latin1');
+  payload.write(endian, 6, 'latin1');
+  const writeU16 = (offset: number, value: number) => (little ? payload.writeUInt16LE(value, offset) : payload.writeUInt16BE(value, offset));
+  const writeU32 = (offset: number, value: number) => (little ? payload.writeUInt32LE(value, offset) : payload.writeUInt32BE(value, offset));
+  writeU16(8, 42); // TIFF magic
+  writeU32(10, 8); // IFD0 offset from TIFF start
+  writeU16(14, 1); // 1 directory entry
+  writeU16(16, 0x0112); // Orientation tag
+  writeU16(18, 3); // SHORT
+  writeU32(20, 1); // count = 1
+  writeU16(24, orientation); // left-aligned SHORT value
+  writeU32(28, 0); // no next IFD
+  const header = Buffer.alloc(4);
+  header[0] = 0xff;
+  header[1] = 0xe1;
+  header.writeUInt16BE(payload.length + 2, 2);
+  return Buffer.concat([header, payload]);
+}
+
+export interface JpegOptions {
+  marker?: number;
+  width: number;
+  height: number;
+  components?: number;
+  precision?: number;
+  exifOrientation?: number;
+  exifEndian?: 'II' | 'MM';
+  extraApp1?: Uint8Array;
+  omitDqt?: boolean;
+  omitDht?: boolean;
+  omitSos?: boolean;
+  omitEoi?: boolean;
+  scanBytes?: Uint8Array;
+}
+
+// A genuine minimal JPEG (baseline by default, decodable as solid mid-gray 128 by standard JPEG decoders):
+// SOI, APP0 (JFIF), optional APP1 (EXIF/XMP), DQT (table 0), SOF, DHT (DC0 + AC0), SOS, Huffman-coded MCUs, EOI.
+export function jpeg(o: JpegOptions): Buffer {
+  const marker = o.marker ?? 0xc0;
   const components = o.components ?? 3;
+  const app0 = Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
+  // 8-bit quantization table 0: all 1s.
+  const dqt = Buffer.concat([Buffer.from([0xff, 0xdb, 0x00, 0x43, 0x00]), Buffer.alloc(64, 1)]);
+  // Frame header: 8 + components * 3 bytes (H=1, V=1, quantization table 0 for every component).
   const frame = Buffer.alloc(8 + components * 3);
   frame.writeUInt16BE(frame.length, 0);
   frame[2] = o.precision ?? 8;
@@ -98,8 +147,45 @@ export function jpeg(o: { marker?: number; width: number; height: number; compon
   frame.writeUInt16BE(o.width, 5);
   frame[7] = components;
   for (let i = 0; i < components; i++) frame.set([i + 1, 0x11, 0], 8 + i * 3);
-  const app0 = Buffer.from([0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
-  return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), app0, Buffer.from([0xff, o.marker ?? 0xc0]), frame, Buffer.from([0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])]);
+  // Minimal canonical DC table 0 (code '0' -> category 0, code '10' -> category 1) and AC table 0 (code '0' -> EOB, code '10' -> ZRL).
+  const dhtDc = Buffer.from([0xff, 0xc4, 0x00, 0x15, 0x00, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x01]);
+  const dhtAc = Buffer.from([0xff, 0xc4, 0x00, 0x15, 0x10, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0xf0]);
+  // Start of Scan header covering all frame components with DC0/AC0.
+  const sos = Buffer.alloc(2 + 6 + components * 2);
+  sos[0] = 0xff;
+  sos[1] = 0xda;
+  sos.writeUInt16BE(6 + components * 2, 2);
+  sos[4] = components;
+  for (let i = 0; i < components; i++) {
+    sos[5 + i * 2] = i + 1;
+    sos[6 + i * 2] = 0x00;
+  }
+  const spectralAt = 5 + components * 2;
+  sos[spectralAt] = 0; // Ss
+  sos[spectralAt + 1] = marker === 0xc2 ? 0 : 63; // Se (DC-only scan for progressive, full 0..63 for sequential)
+  sos[spectralAt + 2] = 0; // Ah/Al
+  // Entropy-coded data for solid mid-gray (level-shifted 0): 2 zero bits per block (DC cat 0 + AC EOB) for sequential, 1 zero bit per block for progressive DC scan.
+  let scanData: Uint8Array;
+  if (o.scanBytes !== undefined) {
+    scanData = o.scanBytes;
+  } else {
+    const mcus = Math.max(1, Math.ceil(o.width / 8) * Math.ceil(o.height / 8));
+    const totalBits = mcus * Math.max(1, components) * (marker === 0xc2 ? 1 : 2);
+    const fullBytes = Math.floor(totalBits / 8);
+    const rem = totalBits % 8;
+    const out = Buffer.alloc(fullBytes + (rem > 0 ? 1 : 0));
+    if (rem > 0) out[fullBytes] = 0xff >>> rem;
+    scanData = out;
+  }
+  const parts: Uint8Array[] = [Buffer.from([0xff, 0xd8]), app0];
+  if (o.extraApp1) parts.push(o.extraApp1);
+  if (o.exifOrientation !== undefined) parts.push(exifOrientationApp1(o.exifOrientation, o.exifEndian ?? 'MM'));
+  if (!o.omitDqt) parts.push(dqt);
+  parts.push(Buffer.from([0xff, marker]), frame);
+  if (!o.omitDht) parts.push(dhtDc, dhtAc);
+  if (!o.omitSos) parts.push(sos, scanData);
+  if (!o.omitEoi) parts.push(Buffer.from([0xff, 0xd9]));
+  return Buffer.concat(parts);
 }
 
 // A colour that is easy to tell apart per pixel: a gradient over x and y, in `channels` samples.

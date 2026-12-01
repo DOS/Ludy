@@ -771,4 +771,273 @@ suite('Facebook Page conversations on PostgreSQL (#2307)', () => {
       message: { text: 'Shop gửi hình màu trắng qua tin nhắn riêng cho bạn nhé!' },
     });
   });
+
+  it('enforces private-reply deadline, scopes echo reconciliation by recipient, links customer DM answers, blocks outbound-only DM sends, and repairs Messenger-only subscriptions (#2658)', async () => {
+    const owner = await person('owner-2658');
+    const { orgId } = await createOrg(rt, asUser(owner), `Org 2658 ${randomUUID().slice(0, 6)}`);
+    const app = buildApp();
+    const pageId = '300400500600700';
+    const postId = `${pageId}_900100200300400`;
+    const commentA = '900100200300400_101';
+    const commentB = '900100200300400_102';
+    const psidA = '700100200300401';
+    const psidB = '700100200300402';
+    const psidC = '700100200300403';
+    const pageSecret = JSON.stringify({ accessToken: 'page-token-2658' });
+    const sealed = broker.seal(pageSecret, { orgId, provider: 'facebook_page', externalAccountId: pageId });
+
+    // Connect a Messenger-only Page (pages_messaging + pages_manage_metadata, no pages_read_user_content) first to test subscription repair.
+    const sealedMessengerOnly = broker.seal(pageSecret, { orgId, provider: 'facebook_page', externalAccountId: '300400500600701' });
+    const { connectionId: messengerOnlyConnId } = await rt.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      {
+        provider: 'facebook_page',
+        externalAccountId: '300400500600701',
+        displayName: 'Messenger Only Page',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_manage_metadata', 'pages_messaging'],
+        expiresAt: null,
+        credential: {
+          keyId: sealedMessengerOnly.keyId,
+          envelope: sealedMessengerOnly.envelope.toString('base64'),
+        },
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const repairCalls: Array<{ path: string; body: string }> = [];
+    const repairFetch: Fetch = async (input, init) => {
+      const url = new URL(input);
+      repairCalls.push({ path: url.pathname, body: String(init?.body ?? '') });
+      if (init?.method === 'POST' && url.pathname === '/v24.0/300400500600701/subscribed_apps') {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      throw new Error(`unexpected repair call ${url.pathname}`);
+    };
+    const repairPublisher = new FacebookPagePublisher({ appSecret: APP_SECRET }, repairFetch);
+    expect(
+      await runConversationSync(
+        { runtime: worker, broker, adapter: (p) => (p === 'facebook_page' ? repairPublisher.conversations : undefined) },
+        { action: 'history', orgId, connectionId: messengerOnlyConnId },
+      ),
+    ).toBe('complete');
+    expect(repairCalls).toEqual([{ path: '/v24.0/300400500600701/subscribed_apps', body: 'subscribed_fields=messages%2Cmessage_echoes' }]);
+
+    // Connect main Facebook Page with full comment + Messenger scopes.
+    const { connectionId } = await rt.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      {
+        provider: 'facebook_page',
+        externalAccountId: pageId,
+        displayName: 'Tiệm Bánh 2658',
+        scopes: [
+          'pages_show_list',
+          'pages_manage_posts',
+          'pages_read_engagement',
+          'pages_manage_engagement',
+          'pages_read_user_content',
+          'pages_manage_metadata',
+          'pages_messaging',
+        ],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const nowMs = nowSec * 1000;
+    const postWebhook = async (payload: unknown) => {
+      const body = JSON.stringify(payload);
+      const res = await app.request(FACEBOOK_WEBHOOK_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [FACEBOOK_SIGNATURE_HEADER]: signHub(body) },
+        body,
+      });
+      expect(res.status).toBe(200);
+      await runConversationIntake({ workerDb, runtime: worker });
+    };
+
+    // 1. Ingest comment A (with PSID) and comment B (without from.id, simulating missing commenter id).
+    await postWebhook({
+      object: 'page',
+      entry: [
+        {
+          id: pageId,
+          time: nowSec,
+          changes: [
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: commentA,
+                post_id: postId,
+                parent_id: postId,
+                created_time: nowSec - 120,
+                message: 'Cho mình xin báo giá mẫu A',
+                from: { id: psidA, name: 'Khách A' },
+              },
+            },
+            {
+              field: 'feed',
+              value: {
+                item: 'comment',
+                verb: 'add',
+                comment_id: commentB,
+                post_id: postId,
+                parent_id: postId,
+                created_time: nowSec - 60,
+                message: 'Cho mình xin báo giá mẫu B',
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const comments = await rt.query<ConversationListed>('kernel.conversation.list', { kind: 'comment_thread' }, { actor: asUser(owner), orgId });
+    expect(comments.conversations).toHaveLength(2);
+    const convA = comments.conversations.find((c) => c.preview.includes('mẫu A'))!;
+    const convB = comments.conversations.find((c) => c.preview.includes('mẫu B'))!;
+    const msgA = (await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convA.id }, { actor: asUser(owner), orgId })).messages[0]!;
+    const msgB = (await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convB.id }, { actor: asUser(owner), orgId })).messages[0]!;
+
+    // 2. Send private reply to comment A, simulate network drop (`unknown`), verify reply_window_until is set to comment.sent_at + 7d.
+    const sentBodies: Record<string, unknown>[] = [];
+    let dropNext = true;
+    const fetchImpl: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${pageId}/messages`) {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        sentBodies.push(parsed);
+        if (dropNext) {
+          dropNext = false;
+          throw new Error('connection reset');
+        }
+        const recipient = parsed.recipient as { comment_id?: string; id?: string };
+        return new Response(
+          JSON.stringify({ recipient_id: recipient.comment_id === commentB ? psidB : (recipient.id ?? psidA), message_id: `m_2658_${sentBodies.length}` }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    };
+    const publisher = new FacebookPagePublisher({ appSecret: APP_SECRET }, fetchImpl);
+    const sendDeps = { runtime: worker, broker, adapter: (p: string) => (p === 'facebook_page' ? publisher.conversations : undefined) };
+
+    const privA = await rt.execute<{ conversationId: string; messageId: string }>(
+      'kernel.conversation.reply_privately',
+      { messageId: msgA.id, body: 'Chào bạn, tiệm gửi bảng giá ngay nhé!' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(await runConversationJob(sendDeps, { orgId, connectionId, messageId: privA.messageId, action: 'reply' })).toBe('unknown');
+
+    const privADetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: privA.conversationId }, { actor: asUser(owner), orgId });
+    expect(privADetail.conversation.replyWindowUntil).not.toBeNull();
+    // Moving reply_window_until into the past blocks retrying the unknown private reply past the 7-day comment deadline.
+    await admin((c) =>
+      c.query("UPDATE ludy_kernel.conversation SET reply_window_until = now() - interval '1 minute' WHERE org_id = $1 AND id = $2", [orgId, privA.conversationId]),
+    );
+    await expect(
+      rt.execute('kernel.conversation.reply_settle', { messageId: privA.messageId, action: 'retry' }, { actor: asUser(owner), orgId }),
+    ).rejects.toMatchObject({ code: 'REPLY_WINDOW_CLOSED' });
+
+    // 3. Outbound echo to a DIFFERENT customer (psidC) with identical text must NOT mark Customer A's private reply as sent,
+    // and must be stored in psidC's own outbound-only thread (which blocks replies as window_closed).
+    await postWebhook({
+      object: 'page',
+      entry: [
+        {
+          id: pageId,
+          time: nowMs + 1_000,
+          messaging: [
+            {
+              sender: { id: pageId },
+              recipient: { id: psidC },
+              timestamp: nowMs + 1_000,
+              message: { mid: 'm_echo_other_c', is_echo: true, text: 'Chào bạn, tiệm gửi bảng giá ngay nhé!' },
+            },
+          ],
+        },
+      ],
+    });
+    const privAAfterOtherEcho = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: privA.conversationId }, { actor: asUser(owner), orgId });
+    expect(privAAfterOtherEcho.messages[0]?.sendState).toBe('unknown');
+
+    const directThreads = await rt.query<ConversationListed>('kernel.conversation.list', { kind: 'direct' }, { actor: asUser(owner), orgId });
+    const convC = directThreads.conversations.find((c) => c.id !== privA.conversationId)!;
+    expect(convC).toBeDefined();
+    const convCDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convC.id }, { actor: asUser(owner), orgId });
+    expect(convCDetail.conversation.lastInboundAt).toBeNull();
+    expect(convCDetail.reply).toEqual({ allowed: false, reason: 'window_closed' });
+    await expect(
+      rt.execute('kernel.conversation.reply', { conversationId: convC.id, body: 'Thử gửi ngoài cửa sổ', lastSeenSeq: 1 }, { actor: asUser(owner), orgId }),
+    ).rejects.toMatchObject({ code: 'REPLY_WINDOW_CLOSED' });
+
+    // An echo to Customer A DOES reconcile Customer A's private reply to `sent`.
+    await postWebhook({
+      object: 'page',
+      entry: [
+        {
+          id: pageId,
+          time: nowMs + 2_000,
+          messaging: [
+            {
+              sender: { id: pageId },
+              recipient: { id: psidA },
+              timestamp: nowMs + 2_000,
+              message: { mid: 'm_echo_priv_a', is_echo: true, text: 'Chào bạn, tiệm gửi bảng giá ngay nhé!' },
+            },
+          ],
+        },
+      ],
+    });
+    const privAReconciled = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: privA.conversationId }, { actor: asUser(owner), orgId });
+    expect(privAReconciled.messages[0]?.sendState).toBe('sent');
+
+    // 4. Send private reply to comment B (whose comment had no from.id); Graph returns recipient_id = psidB.
+    // When Customer B answers from psidB, the answer links directly into privB's conversation, keeping parentId & assignee,
+    // enabling follow-up replies, and sending the follow-up to recipient.id = psidB.
+    const privB = await rt.execute<{ conversationId: string; messageId: string }>(
+      'kernel.conversation.reply_privately',
+      { messageId: msgB.id, body: 'Tiệm gửi bảng giá mẫu B cho bạn ạ!' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(await runConversationJob(sendDeps, { orgId, connectionId, messageId: privB.messageId, action: 'reply' })).toBe('accepted');
+
+    await postWebhook({
+      object: 'page',
+      entry: [
+        {
+          id: pageId,
+          time: nowMs + 3_000,
+          messaging: [
+            {
+              sender: { id: psidB },
+              recipient: { id: pageId },
+              timestamp: nowMs + 3_000,
+              message: { mid: 'm_customer_b_answer', text: 'Mình đặt 2 hộp mẫu B nhé!' },
+            },
+          ],
+        },
+      ],
+    });
+
+    const privBDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: privB.conversationId }, { actor: asUser(owner), orgId });
+    expect(privBDetail.parentId).toBe(convB.id);
+    expect(privBDetail.conversation.assigneeUserId).toBe(owner);
+    expect(privBDetail.messages.map((m) => m.body)).toEqual(['Tiệm gửi bảng giá mẫu B cho bạn ạ!', 'Mình đặt 2 hộp mẫu B nhé!']);
+    expect(privBDetail.reply).toEqual({ allowed: true, reason: null });
+
+    const followUp = await rt.execute<{ messageId: string }>(
+      'kernel.conversation.reply',
+      { conversationId: privB.conversationId, body: 'Dạ tiệm xác nhận đơn 2 hộp mẫu B ạ!', lastSeenSeq: 2 },
+      { actor: asUser(owner), orgId },
+    );
+    expect(await runConversationJob(sendDeps, { orgId, connectionId, messageId: followUp.messageId, action: 'reply' })).toBe('accepted');
+    expect(sentBodies.at(-1)).toEqual({
+      recipient: { id: psidB },
+      messaging_type: 'RESPONSE',
+      message: { text: 'Dạ tiệm xác nhận đơn 2 hộp mẫu B ạ!' },
+    });
+  });
 });
