@@ -1618,7 +1618,6 @@ export const raiseApplyCommand = defineCommand({
       .where('employee_id', '=', employee.id)
       .orderBy('effective_from', 'desc')
       .limit(1)
-      .forUpdate()
       .executeTakeFirst();
 
     if (!newest) {
