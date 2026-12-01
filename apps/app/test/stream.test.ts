@@ -252,9 +252,9 @@ describe('invalidateHint', () => {
     ] as const;
     for (const { hint, list, attention } of cases) {
       const qc = new QueryClient();
-      const todayList = orpc.today.list.queryKey();
-      const contactAttention = orpc.today.contactAttention.queryKey();
-      const me = orpc.me.get.queryKey();
+      const todayList: QueryKey = orpc.today.list.queryKey();
+      const contactAttention: QueryKey = orpc.today.contactAttention.queryKey();
+      const me: QueryKey = orpc.me.get.queryKey();
       for (const key of [todayList, contactAttention, me]) qc.setQueryData(key, {});
       await invalidateHint(qc, hint);
       expect(qc.getQueryState(todayList)?.isInvalidated, `${hint.type} today.list`).toBe(list);
