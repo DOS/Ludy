@@ -1783,6 +1783,8 @@ export const en = {
       reexport: 'Confirm a second file',
       reexportHint: 'The second file is written to the audit log.',
       stepUp: 'download the supplier bank file',
+      accountErased: 'Account number erased',
+      accountEnding: 'Account number ending in {last4}',
     },
     bank: {
       open: 'Bank',
@@ -1812,6 +1814,8 @@ export const en = {
       erase: "Erase the supplier's bank data",
       eraseHint: 'For a supplier who is a person asking to be erased: the accounts stop being used, and the account numbers and holder names can never be read again. It cannot be undone.',
       eraseConfirm: 'Erase bank data',
+      accountErased: 'Account number erased',
+      accountEnding: 'Account number ending in {last4}',
     },
     columns: {
       name: 'Name',
