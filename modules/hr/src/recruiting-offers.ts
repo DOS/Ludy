@@ -39,7 +39,7 @@ import {
   type HrScorecardWritten,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { sanitizeNoEmDash as sanitizeBaseNoEmDash } from './contract-pdf.ts';
 import { MANAGERS, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
@@ -203,7 +203,7 @@ export function aggregateScorecardsDeterministically(
 
   const byCriterion = new Map<
     string,
-    { key: string; label: string; sum: Decimal; min: number; max: number; count: number }
+    { key: string; label: string; sum: DecimalValue; min: number; max: number; count: number }
   >();
   let totalScoreSum = new Decimal(0);
   let totalScoreCount = 0;

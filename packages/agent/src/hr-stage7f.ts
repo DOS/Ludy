@@ -8,7 +8,7 @@
 //    hire, reject, or offer terms.
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { classifyAiError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
@@ -84,25 +84,26 @@ const ATTACHED_AMOUNT_UNIT_RE =
 function hasOutputMonetaryAmount(raw: string): boolean {
   const s = raw.normalize('NFKC').toLowerCase();
   if (CURRENCY_SYMBOL_DIGIT_RE.test(s)) return true;
-  const tokens = s.match(/[\p{L}\p{N}]+/gu);
+  const tokens: string[] | null = s.match(/[\p{L}\p{N}]+/gu);
   if (!tokens || tokens.length === 0) return false;
   for (let i = 0; i < tokens.length; i += 1) {
-    const tok = tokens[i]!;
+    const tok: string = tokens[i] ?? '';
     if (ATTACHED_AMOUNT_UNIT_RE.test(tok)) return true;
     if (/^\d+$/u.test(tok)) {
-      const next = tokens[i + 1];
+      const next: string | undefined = tokens[i + 1];
       if (next && CURRENCY_UNITS.has(next)) return true;
-      const afterScale = tokens[i + 2];
+      const afterScale: string | undefined = tokens[i + 2];
       if (next && SCALE_LETTERS.has(next) && afterScale && CURRENCY_UNITS.has(afterScale)) return true;
     }
-    const isTwoWordWage =
-      (tok === 'mức' && tokens[i + 1] === 'lương') ||
-      (tok === 'thu' && tokens[i + 1] === 'nhập') ||
-      (tok === 'ngân' && tokens[i + 1] === 'sách');
+    const nextWord: string | undefined = tokens[i + 1];
+    const isTwoWordWage: boolean =
+      (tok === 'mức' && nextWord === 'lương') ||
+      (tok === 'thu' && nextWord === 'nhập') ||
+      (tok === 'ngân' && nextWord === 'sách');
     if (SINGLE_WAGE_KEYWORDS.has(tok) || isTwoWordWage) {
-      const afterIdx = isTwoWordWage ? i + 2 : i + 1;
-      const t1 = tokens[afterIdx];
-      const t2 = tokens[afterIdx + 1];
+      const afterIdx: number = isTwoWordWage ? i + 2 : i + 1;
+      const t1: string | undefined = tokens[afterIdx];
+      const t2: string | undefined = tokens[afterIdx + 1];
       if (t1 && /^\d/u.test(t1)) return true;
       if (t1 && WAGE_CONNECTORS.has(t1) && t2 && /^\d/u.test(t2)) return true;
     }
@@ -354,7 +355,7 @@ function verifyJdTextItem(
   if (sentencesIn(cleaned) > maxSentences) return null;
   if (ANY_FENCE_TAG_RE.test(cleaned) || hasPromptMarkupLeak(rawItem) || hasPromptMarkupLeak(cleaned)) return null;
   if (hasRecruitingAddress(cleaned) || hasObfuscatedContactOrLink(cleaned)) return null;
-  if (hasOutputMonetaryAmount(cleaned) || hasUngroundedMoneyOrScaleWords(cleaned, allowedNumberFacts)) return null;
+  if (hasOutputMonetaryAmount(cleaned) || hasUngroundedMoneyOrScaleWords(cleaned)) return null;
   if (statedFiguresProblem(cleaned, allowedNumberFacts) !== null) return null;
   if (JD_ALREADY_PUBLISHED_RE.test(cleaned.normalize('NFKC')) || hasAutonomousActionDirective(cleaned)) return null;
   if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
@@ -619,7 +620,7 @@ export function aggregateScorecards(scorecards: readonly HrScorecardRawEntry[]):
 
   const byCriterion = new Map<
     string,
-    { key: string; label: string; sum: Decimal; min: number; max: number; count: number }
+    { key: string; label: string; sum: DecimalValue; min: number; max: number; count: number }
   >();
   let totalScoreSum = new Decimal(0);
   let totalScoreCount = 0;
@@ -858,7 +859,7 @@ function verifyScorecardTextItem(
   if (hasUnexpectedScorecardAlias(cleaned, trustedAliasSource)) return null;
   const bare = withoutCandidateAlias(cleaned);
   if (hasRecruitingAddress(bare) || hasObfuscatedContactOrLink(bare)) return null;
-  if (hasOutputMonetaryAmount(bare) || hasUngroundedMoneyOrScaleWords(bare, allowedNumberFacts)) return null;
+  if (hasOutputMonetaryAmount(bare) || hasUngroundedMoneyOrScaleWords(bare)) return null;
   if (statedFiguresProblem(bare, allowedNumberFacts) !== null) return null;
   const normalized = cleaned.normalize('NFKC');
   if (

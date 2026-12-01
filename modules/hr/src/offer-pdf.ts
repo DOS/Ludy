@@ -11,7 +11,7 @@ import {
   wrapLines,
 } from './contract-pdf.ts';
 import { contractFonts, type FontSet } from './pdf/fonts.ts';
-import { A4_HEIGHT, A4_WIDTH, PdfDocument, type Rgb, type TextStyle } from './pdf/writer.ts';
+import { A4_HEIGHT, A4_WIDTH, PdfDocument, type PdfPage, type Rgb, type TextStyle } from './pdf/writer.ts';
 
 const sanitizeNoEmDash = (value: string): string =>
   sanitizeBaseNoEmDash(value).replace(/[\u2013\u2014]/gu, '-');
@@ -89,7 +89,7 @@ function contractTypeLabelVi(contractType: HrContractType): string {
 class OfferWriter {
   private readonly pdf: PdfDocument;
   private readonly fonts: FontSet;
-  private page;
+  private page: PdfPage;
   private y: number;
 
   constructor(pdf: PdfDocument, fonts: FontSet) {

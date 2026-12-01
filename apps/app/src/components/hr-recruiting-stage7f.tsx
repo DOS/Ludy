@@ -63,8 +63,9 @@ export function slugifyCriterionKey(label: string, index: number): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
+    .split(/[^a-z0-9]+/u)
+    .filter(Boolean)
+    .join('_')
     .slice(0, 48);
   return ascii ? `${ascii}_${index + 1}` : `criterion_${index + 1}`;
 }

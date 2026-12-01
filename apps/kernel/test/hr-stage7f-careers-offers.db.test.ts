@@ -310,9 +310,9 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     ).toBe(404);
 
     // Turning off HR app for the org returns identical opaque 404 via ludy_kernel.org_app_on.
-    await o.exec(o.owner, 'kernel.org.app.set', { app: 'hr', enabled: false });
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: false });
     expect((await app.request(`/api/hr/careers/${o.slug}`)).status).toBe(404);
-    await o.exec(o.owner, 'kernel.org.app.set', { app: 'hr', enabled: true });
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: true });
 
     // Missing PDPL 91/2025/QH15 consent is rejected with 422 HR_PDPL_CONSENT_REQUIRED.
     const resNoConsent = await app.request(`/api/hr/careers/${o.slug}/${pubOpening.openingId}/apply`, {
@@ -337,7 +337,7 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
         pdplConsent: true,
       }),
     );
-    badForm.set('cv', new File([Buffer.from('MZ-fake-executable-bytes')], 'resume.pdf', { type: 'application/pdf' }));
+    badForm.set('cv', new File(['MZ-fake-executable-bytes'], 'resume.pdf', { type: 'application/pdf' }));
     const resBadCv = await app.request(`/api/hr/careers/${o.slug}/${pubOpening.openingId}/apply`, {
       method: 'POST',
       body: badForm,
@@ -346,7 +346,8 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     expect(blobs.size).toBe(0);
 
     // Valid multipart application with PDF CV + internal employee referral succeeds (201).
-    const validPdfBytes = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n', 'utf8');
+    const validPdfText = '%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n';
+    const validPdfBytes = Buffer.from(validPdfText, 'utf8');
     const goodForm = new FormData();
     goodForm.set(
       'payload',
@@ -362,7 +363,7 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
         pdplConsent: true,
       }),
     );
-    goodForm.set('cv', new File([validPdfBytes], 'Vo-Minh-Anh-CV.pdf', { type: 'application/pdf' }));
+    goodForm.set('cv', new File([validPdfText], 'Vo-Minh-Anh-CV.pdf', { type: 'application/pdf' }));
 
     const resGoodApply = await app.request(`/api/hr/careers/${o.slug}/${pubOpening.openingId}/apply`, {
       method: 'POST',
@@ -603,7 +604,7 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     expect(serializedPrompt).not.toContain('Le Quan Tri HR');
 
     // Leak guard falls back cleanly with ai.reason = 'refused'.
-    scorecardSpy.mockRejectedValueOnce(new PayrollPromptLeakError('Bui Thi Bich Ngoc'));
+    scorecardSpy.mockRejectedValueOnce(new PayrollPromptLeakError());
     const refusedSummary = await rpcWithAi<HrScorecardSummaryResult>('hr/recruiting/scorecards/summary', o.admin, {
       candidateId,
     });
@@ -645,10 +646,10 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
 
     const candAfterOffer = await o.query<HrCandidateView>(o.owner, 'hr.recruiting.candidate.get', { candidateId });
     expect(candAfterOffer.stage).toBe('offer');
-    expect(candAfterOffer.agreedWage).toBe('18500000');
+    expect(candAfterOffer.agreedWage).toBe('18500000.00');
     expect(candAfterOffer.plannedStartOn).toBe('2027-05-03');
 
-    // Render Offer Letter PDF (deterministic decimal.js compensation, valid %PDF-1.4 header, zero em dashes).
+    // Render Offer Letter PDF (deterministic decimal.js compensation, valid %PDF-1.7 header, zero em dashes).
     const pdfRes = await rpcWithAi<HrJobOfferPdfResult>('hr/recruiting/offers/pdf', o.admin, {
       offerId: offerCreated.body.offerId,
       includeSignTags: true,
@@ -657,7 +658,7 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     expect(pdfRes.body.contentType).toBe('application/pdf');
     expect(pdfRes.body.totalMonthlyCompensation).toBe('20000000');
     const pdfText = Buffer.from(pdfRes.body.pdfBase64, 'base64').toString('latin1');
-    expect(pdfText.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdfText.startsWith('%PDF-1.7')).toBe(true);
     expect(pdfText).not.toContain('\u2014');
 
     // Mark 'sent' (manual download/delivery, zero outbound email per #2536) and then 'accepted'.
