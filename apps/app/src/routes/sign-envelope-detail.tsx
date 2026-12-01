@@ -2139,7 +2139,7 @@ export function SignEnvelopeDetailPage() {
                                     {suggestion.fieldKey}
                                   </Badge>
                                   <Badge variant="secondary" className="text-xs">
-                                    {t('vy.proposedBadge')}
+                                    {t('fields.proposedBadge')}
                                   </Badge>
                                 </div>
                                 <p className="text-muted-foreground">{suggestion.reason}</p>

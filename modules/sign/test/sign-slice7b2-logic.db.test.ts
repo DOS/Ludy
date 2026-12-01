@@ -28,6 +28,7 @@ import {
   buildPdfSealFields,
   generateRawSigningToken,
   hashSigningToken,
+  signAiQueries,
   signCommands,
   signManifest,
   signQueries,
@@ -149,11 +150,11 @@ suite('eSign Slice 7b-2 conditional fields and decimal.js formulas (#5695)', () 
 
     runtime = new Runtime(appDb, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
-      .register({ commands: signCommands, queries: signQueries });
+      .register({ commands: signCommands, queries: [...signQueries, ...signAiQueries] });
 
     workerRuntime = new Runtime(workerDb, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
-      .register({ commands: signCommands, queries: signQueries });
+      .register({ commands: signCommands, queries: [...signQueries, ...signAiQueries] });
 
     ownerA = await upsertIdentity(appDb, {
       issuer: 'sign-7b2',
@@ -386,7 +387,7 @@ suite('eSign Slice 7b-2 conditional fields and decimal.js formulas (#5695)', () 
     expect(detail3.fields.find((f) => f.fieldKey === 'tien_vat')?.formula).toEqual(vatFormula);
 
     // Path 4: ludy_sign.api_key_create_draft_from_template
-    const apiSecret = `ludy_sign_${randomUUID().replaceAll('-', '')}`;
+    const apiSecret = `ludy_sk_${randomUUID().replaceAll('-', '')}`;
     const apiKeySha = sha256Hex(apiSecret);
     await runtime.execute(
       'sign.api_key.create',

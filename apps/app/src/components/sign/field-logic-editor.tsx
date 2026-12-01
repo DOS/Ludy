@@ -21,10 +21,10 @@ import {
   type SignFieldCondition,
   type SignFieldConditionRule,
   type SignFieldFormula,
-  type SignFieldType,
   type SignFormulaCurrency,
   type SignFormulaDecimals,
 } from '@ludy/kernel-contract';
+import { type SignFieldType } from '../lib/sign-fields.ts';
 import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
