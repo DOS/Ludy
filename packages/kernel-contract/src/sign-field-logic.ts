@@ -60,20 +60,20 @@ export function isValidSignFieldKey(key: string): boolean {
   return SIGN_FIELD_KEY_PATTERN.test(key) && !isReservedSignFieldKey(key);
 }
 
-export interface SignDecimalLike {
-  plus(other: SignDecimalLike | string | number): SignDecimalLike;
-  minus(other: SignDecimalLike | string | number): SignDecimalLike;
-  times(other: SignDecimalLike | string | number): SignDecimalLike;
-  div(other: SignDecimalLike | string | number): SignDecimalLike;
-  cmp(other: SignDecimalLike | string | number): number;
-  abs(): SignDecimalLike;
+export interface SignDecimalLike<D = unknown> {
+  plus(other: D | string | number): D;
+  minus(other: D | string | number): D;
+  times(other: D | string | number): D;
+  div(other: D | string | number): D;
+  cmp(other: D | string | number): number;
+  abs(): D;
   isZero(): boolean;
   isFinite(): boolean;
-  toDecimalPlaces(dp: number): SignDecimalLike;
+  toDecimalPlaces(dp: number): D;
   toFixed(dp?: number): string;
 }
 
-export type SignDecimalCtor = new (value: string | number) => SignDecimalLike;
+export type SignDecimalCtor<D extends SignDecimalLike<D>> = new (value: string | number) => D;
 
 export const zSignFieldKey = z
   .string()
@@ -868,17 +868,17 @@ function resolveNumericString(state: ResolvedFieldRuntimeState | undefined): { o
   return { ok: true, value: trimmed };
 }
 
-function assertSignDecimalInRange(val: SignDecimalLike, maxAbs: SignDecimalLike): SignDecimalLike {
+function assertSignDecimalInRange<D extends SignDecimalLike<D>>(val: D, maxAbs: D): D {
   if (!val.isFinite() || val.abs().cmp(maxAbs) > 0) {
     throw new Error('OVERFLOW');
   }
   return val;
 }
 
-function evaluateConditionRule(
+function evaluateConditionRule<D extends SignDecimalLike<D>>(
   rule: SignFieldConditionRule,
   depState: ResolvedFieldRuntimeState | undefined,
-  Decimal: SignDecimalCtor,
+  Decimal: SignDecimalCtor<D>,
 ): boolean {
   const visible = depState?.visible ?? true;
   const filled = visible && Boolean(depState?.filled);
@@ -915,10 +915,10 @@ function evaluateConditionRule(
   }
 }
 
-function evaluateCondition(
+function evaluateCondition<D extends SignDecimalLike<D>>(
   condition: SignFieldCondition | null | undefined,
   resolvedByKey: ReadonlyMap<string, ResolvedFieldRuntimeState>,
-  Decimal: SignDecimalCtor,
+  Decimal: SignDecimalCtor<D>,
 ): boolean {
   if (!condition) return true;
   if (condition.rules.length === 0) return true;
@@ -928,12 +928,12 @@ function evaluateCondition(
   return condition.rules.some((r) => evaluateConditionRule(r, resolvedByKey.get(r.fieldKey), Decimal));
 }
 
-function evaluateFormulaAstNode(
+function evaluateFormulaAstNode<D extends SignDecimalLike<D>>(
   node: SignFormulaAstNode,
   resolvedByKey: ReadonlyMap<string, ResolvedFieldRuntimeState>,
-  Decimal: SignDecimalCtor,
-  maxAbs: SignDecimalLike,
-): SignDecimalLike {
+  Decimal: SignDecimalCtor<D>,
+  maxAbs: D,
+): D {
   switch (node.kind) {
     case 'number':
       return assertSignDecimalInRange(new Decimal(node.raw), maxAbs);
@@ -1008,7 +1008,7 @@ function evaluateFormulaAstNode(
           return maxVal;
         }
         case 'SUM': {
-          let acc: SignDecimalLike = new Decimal(0);
+          let acc: D = new Decimal(0);
           for (const arg of node.args) {
             const nextVal = evaluateFormulaAstNode(arg, resolvedByKey, Decimal, maxAbs);
             acc = assertSignDecimalInRange(acc.plus(nextVal), maxAbs);
@@ -1030,11 +1030,11 @@ function evaluateFormulaAstNode(
   }
 }
 
-export function evaluateSignFieldLogic(params: {
+export function evaluateSignFieldLogic<D extends SignDecimalLike<D>>(params: {
   fields: readonly SignEvaluatableField[];
   answers: Readonly<Record<string, SignFieldAnswerInput | undefined>>;
   dependencyValues?: Readonly<Record<string, SignDependencyFieldValue | string | null | undefined>> | undefined;
-  Decimal: SignDecimalCtor;
+  Decimal: SignDecimalCtor<D>;
 }): EvaluateSignFieldLogicResult {
   const { fields, answers, dependencyValues, Decimal } = params;
   const maxAbs = new Decimal(SIGN_FORMULA_MAX_ABS);
