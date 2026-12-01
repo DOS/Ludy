@@ -129,7 +129,7 @@ suite('the coworker on a sales e-invoice draft (#2505)', () => {
   interface Source {
     parties: Array<{ id: string; name: string; kind: string; taxCode: string | null; address: string | null; email: string | null; rates: Array<{ vatRate: string; n: number }> }>;
     orgRates: Array<{ vatRate: string; n: number }>;
-    invoice: { text: string } | null;
+    invoice: { text: string; lines?: Array<{ text: string; numbers: string[] }> } | null;
     formBuyerRates: Array<{ vatRate: string; n: number }> | null;
   }
   const source = (o: Org, text: string, user = o.owner, extra: { formBuyerPartyId?: string } = {}) => query<Source>(o, 'finance.einvoice_draft.suggest_source', { text, date: today(), ...extra }, user);
@@ -293,6 +293,9 @@ suite('the coworker on a sales e-invoice draft (#2505)', () => {
     const withInvoice = (id: string, date: string, user = o.owner) => query<Source>(o, 'finance.einvoice_draft.suggest_source', { text: 'giống lần trước', date, invoiceDraftId: id, buyerPartyId: hoa }, user);
     const now = await withInvoice(issued.id, '2026-11-05');
     expect(now.invoice?.text).toContain('Hàng A, đơn vị cái, số lượng 2, đơn giá 100000, VAT 8%');
+    expect(now.invoice?.lines).toEqual([
+      { text: '- Hàng A, đơn vị cái, số lượng 2, đơn giá 100000, VAT 8%', numbers: ['2', '100000'] },
+    ]);
     // The reduced rate is gone by 2027: the text does not state it, so the model cannot carry it over.
     const later = await withInvoice(issued.id, '2027-02-01');
     expect(later.invoice?.text).toContain('số lượng 2, đơn giá 100000');
