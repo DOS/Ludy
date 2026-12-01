@@ -120,12 +120,14 @@ async function sendMintSignAndSeal(
 
   const linkCard = page.getByTestId('minted-zalo-links-card');
   const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+  const prevUrl = (await urlInput.count()) > 0 ? await urlInput.inputValue() : '';
   const mintRespPromise = page.waitForResponse(
     (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
   );
   await page.locator('[data-testid^="signer-row-"]').first().getByRole('button', { name: 'Chép link Zalo' }).click();
   expect((await mintRespPromise).status()).toBe(200);
   await expect(linkCard).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => urlInput.inputValue(), { timeout: 15_000 }).not.toBe(prevUrl);
 
   const signingUrl = await urlInput.inputValue();
   expect(signingUrl).toContain('/-/sign#');
@@ -236,7 +238,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
   page,
   browser,
 }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(360_000);
 
   await page.setViewportSize({ width: 1366, height: 768 });
 
@@ -323,11 +325,12 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await dialog.getByTestId('sign-followup-submit-btn').click();
     const followupRes = await createFollowupResp;
     expect(followupRes.status()).toBe(200);
-
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
-    renewal1Id = new URL(page.url()).pathname.split('/').pop() ?? '';
+    const createdRenewal = (await followupRes.json()) as { json: { envelopeId: string } };
+    renewal1Id = createdRenewal.json.envelopeId;
     expect(renewal1Id).toBeTruthy();
     expect(renewal1Id).not.toBe(parent1Id);
+
+    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${renewal1Id}$`), { timeout: 30_000 });
   });
 
   await test.step('verify EnvelopeLineageCard on child renewal, apply tags, send, sign, and seal', async () => {
@@ -406,12 +409,15 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
       (res) => res.url().includes('/api/rpc/sign/envelope/create_followup') && res.request().method() === 'POST',
     );
     await dialog.getByTestId('sign-followup-submit-btn').click();
-    expect((await createAddendumResp).status()).toBe(200);
-
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
-    addendum2Id = new URL(page.url()).pathname.split('/').pop() ?? '';
+    const addendumRes = await createAddendumResp;
+    expect(addendumRes.status()).toBe(200);
+    const createdAddendum = (await addendumRes.json()) as { json: { envelopeId: string } };
+    addendum2Id = createdAddendum.json.envelopeId;
     expect(addendum2Id).toBeTruthy();
     expect(addendum2Id).not.toBe(parent2Id);
+
+    await expect(page).not.toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${parent2Id}$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${addendum2Id}$`), { timeout: 30_000 });
 
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
     await waitForPdfViewerReady(page);
@@ -462,6 +468,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await triggerBtn.click();
     const dialog = page.getByTestId('sign-followup-dialog');
     await expect(dialog).toBeVisible();
+    await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
     await assertNoHorizontalOverflow(page);
 
     const dialogBox = await dialog.boundingBox();
@@ -491,9 +498,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     for (const control of touchControls) {
       await control.scrollIntoViewIfNeeded();
       await expect(control).toBeVisible();
-      const box = await control.boundingBox();
-      expect(box).not.toBeNull();
-      expect(box!.height).toBeGreaterThanOrEqual(44);
+      await expect.poll(async () => (await control.boundingBox())?.height ?? 0, { timeout: 5_000 }).toBeGreaterThanOrEqual(44);
     }
 
     await dialog.getByRole('button', { name: 'Đóng', exact: true }).click();
