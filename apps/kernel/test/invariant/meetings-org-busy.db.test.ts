@@ -32,7 +32,7 @@ suite('ludy_meetings.org_busy_reasons (ADR-0053, C3a)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -85,7 +85,7 @@ suite('ludy_meetings.org_busy_reasons (ADR-0053, C3a)', () => {
     const app = new URL(adminUrl);
     app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: app.toString(), max: 4 }, dbIds);
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...buildKernelCommands({}), probe], queries: kernelQueries({ inboundDomain: null }) });
     for (const k of ['a', 'b', 'recorder']) people[k] = await upsertIdentity(db, { issuer: 'test', subject: `mb-${k}-${randomUUID()}`, email: `mb-${k}@example.com`, name: null });

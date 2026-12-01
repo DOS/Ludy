@@ -41,7 +41,7 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function withClient<T>(url: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -85,9 +85,9 @@ suite('security_event: refusals before membership on PostgreSQL (#1006)', () => 
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 8 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 8 }, dbIds);
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     workerDb = createDb(workerPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     owner = await user('owner');

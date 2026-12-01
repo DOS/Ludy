@@ -140,7 +140,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
   }) as CommandDef<unknown, unknown>;
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -150,7 +150,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
   }
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     clients.push(client);
     return client;
@@ -239,11 +239,11 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     const register = (runtime: Runtime) => runtime.register({ commands: [...kernelCommands, SEAL, OPEN_IN_COMMAND, SUBJECT_HASH], queries: [...kernelQueries({ inboundDomain: null }), OPEN, OPEN_PLAIN] });
     rt = register(new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, subjectVault: vaultOf(rootOld) }));
     keylessRt = register(new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }));
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault: vaultOf(rootOld) }).register({ commands: [...kernelCommands, SEAL_AS_SYSTEM, SUBJECT_HASH_AS_SYSTEM], queries: [...kernelQueries({ inboundDomain: null }), OPEN_AS_SYSTEM] });
   }, 120_000);
 
@@ -362,7 +362,6 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
         expect(f.definer, f.sig).toBe(true);
         expect(f.path, f.sig).toEqual(['search_path=pg_catalog, pg_temp']);
         const qualifiedFn = `ludy_kernel.${f.sig}`;
-        const activeFn = dbIds ? dbIds.rewriteSql(qualifiedFn) : qualifiedFn;
         // The worker has no definer: it never seals or opens a subject value (ADR-0017 section 4).
         const execAudit = await auditRoleFunctionExecute(c, dbIds, qualifiedFn, ['crove_app'], 'non_system');
         expect(execAudit.rows.length, f.sig).toBeGreaterThan(0);
@@ -378,7 +377,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
           await rawQuery<{ ok: boolean }>(
             c,
             `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`,
-            [activeFn],
+            [qualifiedFn],
           )
         ).rows[0]?.ok;
         expect(publicExec, `${f.sig} PUBLIC EXECUTE`).toBe(false);
@@ -394,7 +393,7 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
                 AND a.privilege_type = 'EXECUTE'
                 AND a.grantee <> p.proowner
               ORDER BY 1`,
-            [activeFn],
+            [qualifiedFn],
           )
         ).rows;
         expect(acl, `${f.sig} ACL`).toEqual([{ grantee: expectedAppRole, grantable: false }]);

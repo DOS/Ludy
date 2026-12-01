@@ -52,7 +52,7 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function withClient<T>(url: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -122,7 +122,7 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 8 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 8 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, refusalAudit: LIMITS }).register({
       commands: [...kernelCommands, refuse, refuseOther],
@@ -256,7 +256,7 @@ suite('refusal audit bound on PostgreSQL (#162)', () => {
         [org.orgId, key],
       ),
     );
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 1 }, dbIds);
     try {
       expect(await pruneRefusalTally(createDb(workerPool), 7)).toBeGreaterThanOrEqual(2);
     } finally {

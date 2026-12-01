@@ -114,7 +114,7 @@ suite('what the database holds of a line wake event (#3858 slice e)', () => {
   let member = '';
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -127,7 +127,7 @@ suite('what the database holds of a line wake event (#3858 slice e)', () => {
     const u = new URL(adminUrl);
     u.username = dbIds ? dbIds.roleName(login) : login;
     u.password = password;
-    const c = createDbClient({ connectionString: u.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: u.toString() }, dbIds);
     await c.connect();
     return c;
   };
@@ -178,7 +178,7 @@ suite('what the database holds of a line wake event (#3858 slice e)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });

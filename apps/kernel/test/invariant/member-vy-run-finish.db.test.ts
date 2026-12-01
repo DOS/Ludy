@@ -41,7 +41,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
   let agentId = "";
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -55,7 +55,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
     fn: (c: pg.Client) => Promise<T>,
     commit = false,
   ): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query("BEGIN");
@@ -169,7 +169,7 @@ suite("closing the run of a member's Vy (ADR-0049, #2756)", () => {
     };
     appUrl = login("ludy_app", "test-app-pw");
     workerUrl = login("ludy_worker", "test-worker-pw");
-    const pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({

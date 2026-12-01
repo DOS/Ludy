@@ -47,7 +47,7 @@ suite('personal to-dos on PostgreSQL (#1673, ADR-0037)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -58,7 +58,7 @@ suite('personal to-dos on PostgreSQL (#1673, ADR-0037)', () => {
 
   // Runs fn as a login role in a context, always rolled back.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -125,7 +125,7 @@ suite('personal to-dos on PostgreSQL (#1673, ADR-0037)', () => {
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return { db, runtime: new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries] }) };
@@ -382,8 +382,8 @@ suite('personal to-dos on PostgreSQL (#1673, ADR-0037)', () => {
   });
 
   it("completing another member's recurring to-do after source note becomes private skips lockNote(S) cleanly without blocking on author's lock (#5122, #5244)", async () => {
-    const sc5Pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
-    const sc5Gate = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const sc5Pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const sc5Gate = createDbClient({ connectionString: adminUrl }, dbIds);
     let gateClosed = false;
     const releaseGate = async () => {
       if (gateClosed) return;

@@ -34,7 +34,7 @@ suite('OAuth connect attempts on PostgreSQL (S6.1)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -64,7 +64,7 @@ suite('OAuth connect attempts on PostgreSQL (S6.1)', () => {
     const u = new URL(adminUrl);
     u.username = dbIds ? dbIds.roleName(role) : role;
     u.password = role === 'ludy_app' ? 'test-app-pw' : 'test-worker-pw';
-    const client = createDbClient({ connectionString: u.toString() }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: u.toString() }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
@@ -99,7 +99,7 @@ suite('OAuth connect attempts on PostgreSQL (S6.1)', () => {
     const u = new URL(adminUrl);
     u.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     u.password = 'test-app-pw';
-    appPool = createDbPool({ connectionString: u.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: u.toString(), max: 4 }, dbIds);
     appDb = createDb(appPool);
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   });

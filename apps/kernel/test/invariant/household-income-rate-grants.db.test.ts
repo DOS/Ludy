@@ -36,7 +36,7 @@ suite('the household income rate table and the tenant role on PostgreSQL (#5285)
     const app = new URL(adminUrl);
     app.username = dbIds.roleName('ludy_app');
     app.password = 'test-app-pw';
-    client = createDbClient({ connectionString: app.toString() }, dbIds, { canonicalizeCatalog: false });
+    client = createDbClient({ connectionString: app.toString() }, dbIds);
     await client.connect();
   }, 120_000);
 

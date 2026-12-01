@@ -32,7 +32,7 @@ suite('conversation personal-data authorization, tenancy, and zero-PII audit inv
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
 
   async function withAdmin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -132,8 +132,8 @@ suite('conversation personal-data authorization, tenancy, and zero-PII audit inv
       url.password = password;
       return url.toString();
     };
-    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     const registry = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: null })] };
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register(registry);
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);

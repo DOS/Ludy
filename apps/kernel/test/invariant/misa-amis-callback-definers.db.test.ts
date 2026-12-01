@@ -45,7 +45,7 @@ suite('the MISA AMIS callback definers (#3903)', () => {
   });
 
   async function one<T extends pg.QueryResultRow>(text: string, values: unknown[] = []): Promise<T | undefined> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return (await client.query<T>(text, values)).rows[0];

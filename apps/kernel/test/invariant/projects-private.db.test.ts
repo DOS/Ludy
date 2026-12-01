@@ -109,7 +109,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -119,7 +119,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
   }
 
   async function inContext<T>(actor: ActorHandle, fn: (c: pg.Client) => Promise<T>, commit = false): Promise<T> {
-    const c = createDbClient({ connectionString: actor.url() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: actor.url() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -218,7 +218,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     workerUrl = login('ludy_worker', 'test-worker-pw');
 
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -1740,7 +1740,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       { actor: asUser(users.owner), orgId, idempotencyKey: randomUUID() },
     );
 
-    const workerDeliveryClient = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const workerDeliveryClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await workerDeliveryClient.connect();
     try {
       await workerDeliveryClient.query('BEGIN');

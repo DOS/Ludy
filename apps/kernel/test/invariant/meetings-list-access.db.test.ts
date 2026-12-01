@@ -41,7 +41,7 @@ suite('meetings.meeting.list access invariants (#5052)', () => {
     runtime.query<MeetingListItem[]>('meetings.meeting.list', input, { actor: asUser(who), orgId: targetOrg });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -94,8 +94,8 @@ suite('meetings.meeting.list access invariants (#5052)', () => {
       url.password = password;
       return url.toString();
     };
-    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     const db = createDb(appPool);
     const registry = {

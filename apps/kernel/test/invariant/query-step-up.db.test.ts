@@ -91,7 +91,7 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
   };
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -246,7 +246,7 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
 
     const subjectVault = new SubjectVault(new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO));
     const commands = [...kernelCommands, ...hrCommands, ...financeCommands, PROBE_COMMAND];
@@ -256,7 +256,7 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
 
     url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    workerPool = createDbPool({ connectionString: url.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: url.toString(), max: 2 }, dbIds);
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32), subjectVault }).register({ commands, queries });
   }, 120_000);
 
@@ -452,7 +452,7 @@ suite('QueryDef.stepUp on PostgreSQL (#2745)', () => {
 
   it('notes STEP_UP_REQUIRED after closing the audit transaction so a single-connection pool never stalls', async () => {
     const o = await org();
-    const single = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const single = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     try {
       const alone = new Runtime(createDb(single), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32) }).register({
         commands: kernelCommands,

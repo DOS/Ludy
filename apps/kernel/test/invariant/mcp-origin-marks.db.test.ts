@@ -32,7 +32,7 @@ suite('the origin and taint marks of the sealed write contexts (#4149)', () => {
   let runtime: Runtime;
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -45,7 +45,7 @@ suite('the origin and taint marks of the sealed write contexts (#4149)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     return c;
   };
@@ -105,7 +105,7 @@ suite('the origin and taint marks of the sealed write contexts (#4149)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] });

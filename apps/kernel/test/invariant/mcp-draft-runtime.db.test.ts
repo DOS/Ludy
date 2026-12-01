@@ -44,7 +44,7 @@ suite('the MCP draft command is the only write an MCP grant has (#3227)', () => 
   const mcp = (userId: string, grantId: string, scopes: readonly string[]): UserActor => ({ type: 'user', userId, aal: 'aal1', mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes } });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -103,7 +103,7 @@ suite('the MCP draft command is the only write an MCP grant has (#3227)', () => 
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...socialCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...socialQueries] });

@@ -68,7 +68,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
   const userIds = new Map<string, string>();
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -227,7 +227,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 8 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 8 }, dbIds);
     const db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl.toString(),
@@ -304,7 +304,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
   });
 
   it('names the owner of a to-do, the author of a note and a shared note on the channel', async () => {
-    const listener = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const listener = createDbClient({ connectionString: adminUrl }, dbIds);
     await listener.connect();
     const payloads: string[] = [];
     listener.on('notification', (m) => {
@@ -446,7 +446,7 @@ suite('invariant: the hints of to-dos and notes reach only the members who may r
       const workerUrl = new URL(adminUrl);
       workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
       workerUrl.password = 'test-worker-pw';
-      const worker = createDbClient({ connectionString: workerUrl.toString() }, dbIds, { canonicalizeCatalog: false });
+      const worker = createDbClient({ connectionString: workerUrl.toString() }, dbIds);
       await worker.connect();
       try {
         await worker.query('BEGIN');

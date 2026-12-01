@@ -42,7 +42,7 @@ suite('notes purge delays on PostgreSQL (#1733, ADR-0037)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -53,7 +53,7 @@ suite('notes purge delays on PostgreSQL (#1733, ADR-0037)', () => {
 
   // Runs fn as a login role in a context, always rolled back.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -87,7 +87,7 @@ suite('notes purge delays on PostgreSQL (#1733, ADR-0037)', () => {
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     app = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...notesCommands], queries: [...kernelQueries({ inboundDomain: null }), ...notesQueries] });
@@ -146,7 +146,7 @@ suite('notes purge delays on PostgreSQL (#1733, ADR-0037)', () => {
       expect(n, cutoff).toBe('1');
     }
     // Committed as the worker would: the note put in the trash yesterday stays.
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');

@@ -99,7 +99,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -150,8 +150,8 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     pools.push(appPool, workerPool);
     db = createDb(appPool);
     worker = createDb(workerPool);
@@ -335,7 +335,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
   });
 
   it('hashes only for the org of the sealed context, in a definer no one else may call, under a key no login reads', async () => {
-    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
       await expect(app.query(`SELECT ludy_kernel.command_input_hash('user:x', 'c', '{}')`)).rejects.toThrow(/NO_CONTEXT/);
@@ -366,7 +366,7 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
       await app.end();
     }
     // The system context (the worker's alone) hashes for a system component only.
-    const worker = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const worker = createDbClient({ connectionString: workerUrl }, dbIds);
     await worker.connect();
     try {
       await worker.query('BEGIN');
@@ -558,8 +558,8 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
       ),
     );
 
-    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
-    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
+    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await app.connect();
     await workerClient.connect();
     try {

@@ -209,9 +209,9 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
       return u.toString();
     };
 
-    adminPool = createDbPool({ connectionString: adminUrl, max: 2 }, ids, { canonicalizeCatalog: false });
-    appPool = createDbPool({ connectionString: loginUrl('ludy_app', 'mtg-inv-app-pw'), max: 6 }, ids, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'mtg-inv-worker-pw'), max: 3 }, ids, { canonicalizeCatalog: false });
+    adminPool = createDbPool({ connectionString: adminUrl, max: 2 }, ids);
+    appPool = createDbPool({ connectionString: loginUrl('ludy_app', 'mtg-inv-app-pw'), max: 6 }, ids);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'mtg-inv-worker-pw'), max: 3 }, ids);
 
     const appDb = createDb(appPool);
     const workerDb = createDb(workerPool);
@@ -2461,7 +2461,7 @@ suite('eSign shared meeting minutes reader-scoped confidentiality invariants (#3
     //   b) leaving a pre-existing void_reason un-scrubbed on an already-voided envelope during cleanup,
     //   c) forcing an expired envelope's status to 'voided' during cleanup,
     //   d) reopening or re-stamping void_reason on an already-erased voided envelope.
-    const cleanupGuc = dbIds.schema('sign') === 'ludy_sign' ? 'ludy.sign_meeting_cleanup' : 'crove.sign_meeting_cleanup';
+    const cleanupGuc = 'ludy.sign_meeting_cleanup';
     const guardClient = await adminPool!.connect();
     try {
       await guardClient.query('BEGIN');

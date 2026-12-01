@@ -135,7 +135,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Dy', scopes, kind },
   });
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -190,7 +190,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -407,7 +407,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
     v: 1, org, actor: 'agent', user: null, role: 'owner', agent: grant, run: null, position: null, module: 'kernel', max_risk: 'R1', tainted: true, le_scope: ['*'], flags: [], kind: 'mcp_company_proposal', grantor: users[who], scope,
   });
   async function inContext<T>(ctx: Sealed, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -528,7 +528,7 @@ suite('what an MCP call to a proposal command does, end to end (#3858 slice d)',
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
       url.password = 'test-app-pw';
-      const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: url.toString() }, dbIds);
       await c.connect();
       try {
         await c.query(readOnly ? 'BEGIN READ ONLY' : 'BEGIN');

@@ -42,7 +42,7 @@ suite('no TRUNCATE for Crove roles', () => {
   });
 
   it('grants TRUNCATE on no table of a crove_* schema to any Crove role, directly or through a role it can act as', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       const { rows: roles } = await admin.query<{ rolname: string }>(`SELECT rolname FROM pg_catalog.pg_roles WHERE ((rolname LIKE 'crove\\_%' OR rolname LIKE 'ludy\\_%') AND rolname NOT LIKE '%\\_test\\_%' AND rolname NOT LIKE 'crove\\_test%' AND rolname NOT LIKE 'ludy\\_test%' AND rolname <> 'ludy_migrate_test') ORDER BY rolname`);

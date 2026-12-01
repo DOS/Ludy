@@ -58,7 +58,7 @@ suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272
   const accounts = new Map<Mode, Account>();
 
   async function sql(text: string, params: unknown[] = []) {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await client.query(text, params);
@@ -166,7 +166,7 @@ suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272
     // Supabase Auth starts and runs its migrations as supabase_auth_admin, the owner of the auth schema. Only the db
     // mode reads these tables; jwt and off never do.
     await sql('CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin');
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       await client.query('SET ROLE supabase_auth_admin');
@@ -194,7 +194,7 @@ suite('tokens issued to OAuth clients by Supabase Auth on PostgreSQL (issue #272
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     db = createDb(pool);
     const common = { DATABASE_URL: appUrl.toString(), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' };
     const configs: Record<Mode, ReturnType<typeof loadConfig>> = {

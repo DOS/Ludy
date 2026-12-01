@@ -85,7 +85,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
   const systemActor = { type: 'system' as const, component: 'inbound-read-inv' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -95,7 +95,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
   }
 
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -108,7 +108,7 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
   }
 
   async function asSealed<T>(ctx: Record<string, unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -166,8 +166,8 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
 
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     pools.push(appPool, workerPool);
     db = createDb(appPool);
 

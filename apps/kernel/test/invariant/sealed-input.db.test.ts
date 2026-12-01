@@ -132,7 +132,7 @@ suite('sealed input on PostgreSQL (#2666)', () => {
   ];
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -203,7 +203,7 @@ suite('sealed input on PostgreSQL (#2666)', () => {
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...COMMANDS], queries: kernelQueries({ inboundDomain: null }) });
   }, 120_000);
 

@@ -44,7 +44,7 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
   const mcp = (userId: string, grantId: string, scopes: readonly string[] = ['ludy.read'], kind: 'company' | 'member' = 'company'): UserActor => ({ ...user(userId), mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes, kind } });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -132,7 +132,7 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
   }, 120_000);

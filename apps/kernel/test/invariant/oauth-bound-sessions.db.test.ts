@@ -54,7 +54,7 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
   let account: Account;
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -181,7 +181,7 @@ suite('Supabase Auth sessions bound to an OAuth client on PostgreSQL (issue #276
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl.toString(),

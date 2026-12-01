@@ -52,7 +52,7 @@ suite('task.completed_by security invariants (#4821)', () => {
   });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -82,8 +82,8 @@ suite('task.completed_by security invariants (#4821)', () => {
     uWorker.password = 'test-worker-pw';
     workerUrl = uWorker.toString();
 
-    appPool = createDbPool({ connectionString: uApp.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: uApp.toString(), max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     pools.push(appPool, workerPool);
     db = createDb(appPool);
 
@@ -275,7 +275,7 @@ suite('task.completed_by security invariants (#4821)', () => {
       { id: tAgentGuard },
       { actor: agentActor, orgId: org.orgId, idempotencyKey: randomUUID() },
     );
-    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await workerClient.connect();
     try {
       await workerClient.query('BEGIN');

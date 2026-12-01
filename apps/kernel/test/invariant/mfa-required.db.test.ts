@@ -47,7 +47,7 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
   const orgs = new Map<string, string>();
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -165,7 +165,7 @@ suite('aal1 tokens of users with a verified MFA factor on PostgreSQL (issue #126
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl.toString(),

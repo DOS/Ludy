@@ -24,6 +24,7 @@ import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { createPreCutoverUpgradeClient, createPreCutoverUpgradePool } from './fixtures/pre-cutover-db.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
@@ -56,11 +57,13 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
   // Written before the migration.
   const legacy = { review: '', escalation: '', delegation: '', defaultReview: '', orgTask: '', general: '' };
 
+  let isUpgraded = false;
+
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = isUpgraded ? createDbClient({ connectionString: adminUrl }, dbIds) : createPreCutoverUpgradeClient({ connectionString: adminUrl });
     await c.connect();
     try {
       return await fn(c);
@@ -71,7 +74,7 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
 
   // Runs SQL as ludy_app inside a member's context, always rolled back.
   async function asMember<T>(userId: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -84,8 +87,11 @@ suite('tasks and task comments per legal entity on PostgreSQL (#1762)', () => {
   }
 
   function connect(upgraded = false) {
+    isUpgraded = upgraded;
     const runtimeFor = (url: string, sessionRole?: 'crove_app' | 'crove_worker') => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, sessionRole ? { sessionRole, canonicalizeCatalog: false } : { canonicalizeCatalog: false });
+      const pool = sessionRole
+        ? createPreCutoverUpgradePool({ connectionString: url, max: 4, sessionRole })
+        : createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       // Before the upgrade no context token key: the database is at a version before enter_user_context. After it the
       // suite's key (CROVE_CONTEXT_TOKEN_KEY, which migrate installed): #1822 step 2 revokes enter_context from ludy_app.

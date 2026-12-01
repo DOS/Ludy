@@ -110,14 +110,14 @@ suite('posting path property (#138)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 1 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: url.toString(), max: 1 }, dbIds);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'posting-prop', email: 'prop@posting.test', name: null });
     orgId = (await createOrg(runtime, { type: 'user', userId, aal: 'aal1' }, 'Posting Property')).orgId;
-    app = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    app = createDbClient({ connectionString: url.toString() }, dbIds);
     await app.connect();
-    admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
   });
 

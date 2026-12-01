@@ -47,7 +47,7 @@ suite('ledger rows naming a proposal on PostgreSQL (#1853)', () => {
   let otherOrg = '';
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -59,7 +59,7 @@ suite('ledger rows naming a proposal on PostgreSQL (#1853)', () => {
   // One transaction as the given writer (the owner, the worker's system context, or another member), always rolled
   // back.
   async function as(writer: string, fn: (c: pg.Client) => Promise<unknown>): Promise<Outcome> {
-    const c = createDbClient({ connectionString: writer === 'system' ? workerUrl : appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: writer === 'system' ? workerUrl : appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -169,7 +169,7 @@ suite('ledger rows naming a proposal on PostgreSQL (#1853)', () => {
     };
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     const db = createDb(pool);
     const rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'owner@effect-proposal.test', name: null });

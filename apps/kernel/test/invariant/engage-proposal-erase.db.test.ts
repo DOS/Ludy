@@ -66,7 +66,7 @@ suite('the erasure of an AI coworker\'s proposals keeps its guarantees (#4234)',
   let identId = '';
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -117,7 +117,7 @@ suite('the erasure of an AI coworker\'s proposals keeps its guarantees (#4234)',
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
-      const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
       pools.push(pool);
       return createDb(pool);
     };
@@ -239,7 +239,7 @@ suite('the erasure of an AI coworker\'s proposals keeps its guarantees (#4234)',
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -256,7 +256,7 @@ suite('the erasure of an AI coworker\'s proposals keeps its guarantees (#4234)',
       const url = new URL(adminUrl);
       url.username = dbIds ? dbIds.roleName(role) : role;
       url.password = password;
-      const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: url.toString() }, dbIds);
       await c.connect();
       return c;
     };

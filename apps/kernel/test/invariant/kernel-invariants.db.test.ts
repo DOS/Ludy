@@ -112,7 +112,7 @@ suite('kernel invariants on PostgreSQL', () => {
   }
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -167,10 +167,10 @@ suite('kernel invariants on PostgreSQL', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries],
       });
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
     workerDb = createDb(workerPool);
     workerRuntime = register(workerDb);
     users.owner = await upsertIdentity(db, { issuer: 'test', subject: 'owner', email: 'owner@example.com', name: 'Owner' });
@@ -219,7 +219,7 @@ suite('kernel invariants on PostgreSQL', () => {
   });
 
   it('keeps audit and outbox append-only, even for the database owner', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       await expect(admin.query('UPDATE ludy_kernel.audit_event SET outcome = $1', ['denied'])).rejects.toThrow(/append-only/);
@@ -232,7 +232,7 @@ suite('kernel invariants on PostgreSQL', () => {
   });
 
   it('refuses unbalanced journal entries at commit', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       await admin.query('BEGIN');
@@ -318,7 +318,7 @@ suite('kernel invariants on PostgreSQL', () => {
 
   it('gives the login roles no temporary schema to plant objects in', async () => {
     for (const url of [appUrl, workerUrl]) {
-      const login = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+      const login = createDbClient({ connectionString: url }, dbIds);
       await login.connect();
       try {
         await expect(login.query('CREATE TEMP TABLE text (v pg_catalog.text)')).rejects.toThrow(/permission denied to create temporary tables/);
@@ -333,7 +333,7 @@ suite('kernel invariants on PostgreSQL', () => {
     // Login roles have no TEMPORARY (previous test). Grant it back for this session so the pinned
     // search_path is tested on its own, as the layer that still holds if TEMP is ever granted.
     await withAdmin((admin) => admin.query(`GRANT TEMPORARY ON DATABASE ${dbName} TO ludy_app`));
-    const app = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
     await app.connect();
     try {
       // A temp table named "text" is also a type; casts on it run whatever the caller wrote.
@@ -368,7 +368,7 @@ suite('kernel invariants on PostgreSQL', () => {
   it('keeps recorded documents and journal entries append-only', async () => {
     // Record one document so the row triggers have rows to refuse.
     await runtime.execute('kernel.proposal.approve', await propose(variant('1250')), { actor: asMfa(users.owner), orgId: orgA });
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       const { rows } = await admin.query<{ docs: number; lines: number }>(

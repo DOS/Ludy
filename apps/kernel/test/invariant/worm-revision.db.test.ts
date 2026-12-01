@@ -62,7 +62,7 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
   let userId = '';
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -81,7 +81,7 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
   // Posts one entry in the owner's context through the posting path, committed, and returns its id.
   const post = (source: { type: string; id: string; revision: number }, lines = LINES, reverses: string | null = null) =>
     (async () => {
-      const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: appUrl }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');
@@ -128,9 +128,9 @@ suite('WORM fact stream: journal source revisions and payload hashes on PostgreS
     dbIds = await resolveDbIdentifiers(adminUrl);
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     appUrl = login('ludy_app', 'test-app-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
-    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     worker = createDb(workerPool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
     userId = await upsertIdentity(db, { issuer: 'test', subject: 'worm-revision', email: 'worm-revision@example.com', name: null });

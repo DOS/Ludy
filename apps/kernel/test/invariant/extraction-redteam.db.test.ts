@@ -182,7 +182,7 @@ suite('prompt-injection red team for document extraction (#893)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -251,10 +251,10 @@ suite('prompt-injection red team for document extraction (#893)', () => {
     };
     const register = (target: Db) =>
       new Runtime(target, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
-    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
     const db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     worker = register(createDb(workerPool));
     owner = await upsertIdentity(db, { issuer: 'test', subject: 'redteam-owner-a', email: 'owner-a@redteam.test', name: null });
     ownerB = await upsertIdentity(db, { issuer: 'test', subject: 'redteam-owner-b', email: 'owner-b@redteam.test', name: null });

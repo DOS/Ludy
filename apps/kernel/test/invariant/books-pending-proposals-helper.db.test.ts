@@ -39,7 +39,7 @@ suite('the books regime pending-proposal helper is no definer and pins its searc
   });
 
   it('is one function, not SECURITY DEFINER, with the search_path pinned to pg_catalog and pg_temp', async () => {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       const rows = (

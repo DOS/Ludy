@@ -51,7 +51,7 @@ suite('own session revoke without an org (issue #184)', () => {
   const member = account('member');
 
   async function sql(text: string, params: unknown[] = [], url = adminUrl) {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     try {
       return await client.query(text, params);
@@ -119,7 +119,7 @@ suite('own session revoke without an org (issue #184)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(pool);
     const config = loadConfig({
       DATABASE_URL: appUrl,
@@ -302,7 +302,7 @@ suite('own session revoke without an org (issue #184)', () => {
     expect(await sessionRow(owner.userId, owner.session)).toMatchObject({ status: 'active' });
 
     // Never inside an org context.
-    const client = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: appUrl }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');

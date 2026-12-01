@@ -46,7 +46,7 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
   });
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -56,7 +56,7 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
   }
 
   async function inUserContext<T>(userId: string, orgId: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -69,7 +69,7 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
   }
 
   async function inAgentContext<T>(orgId: string, actor: AgentActor, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -116,8 +116,8 @@ suite('invariant (#2606): task checklist agent guardrails, cross-org RLS and le_
     uWorker.password = 'test-worker-pw';
     workerUrl = uWorker.toString();
 
-    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
-    const workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
     pools.push(appPool, workerPool);
     db = createDb(appPool);
 

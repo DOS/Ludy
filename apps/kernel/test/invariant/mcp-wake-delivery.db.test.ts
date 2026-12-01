@@ -44,7 +44,7 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
   const mcp = (userId: string, grantId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes: ['ludy.read'] } });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -94,7 +94,7 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
     workerUrl = url.toString();
-    const pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     pools.push(pool);
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands, ...meetingsCommands],
@@ -167,8 +167,8 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
       }
     });
     // Through the real logins: the API cannot list or write a delivery, and the worker's lists carry ids, never a body or a URL.
-    const asApp = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
-    const asWorker = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const asApp = createDbClient({ connectionString: appUrl }, dbIds);
+    const asWorker = createDbClient({ connectionString: workerUrl }, dbIds);
     await asApp.connect();
     await asWorker.connect();
     try {

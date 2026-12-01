@@ -81,7 +81,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
   });
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -206,10 +206,10 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries],
       });
-    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
     db = createDb(pool);
     runtime = register(db);
-    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     workerRuntime = register(createDb(workerPool));
   });
 
@@ -535,7 +535,7 @@ suite('proposal gate follow-ups on PostgreSQL (#161)', () => {
       const demote = () => runtime.execute('kernel.member.change_role', { userId: owner, role: 'admin' }, { actor: asMfa(coOwner), orgId });
       const approve = () => approveAs(orgId, owner, id, 2);
       const settle = <T>(p: Promise<T>) => p.then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error }));
-      const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const holder = createDbClient({ connectionString: adminUrl }, dbIds);
       // A failure below must not leave the owner rows locked (the racers would hang) or crash the run when the
       // database is dropped under the holder.
       holder.on('error', () => {});

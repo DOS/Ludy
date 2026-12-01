@@ -37,7 +37,7 @@ suite('channel refresh failure secrets invariant (#4251)', () => {
   const system = { type: 'system' as const, component: 'refresh-sec-test' };
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -83,8 +83,8 @@ suite('channel refresh failure secrets invariant (#4251)', () => {
       u.password = password;
       return u.toString();
     };
-    appPool = createDbPool({ connectionString: url('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: url('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: url('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: url('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
     const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };

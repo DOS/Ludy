@@ -110,7 +110,7 @@ suite('bank feed hook security invariants (#4225)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function withAdmin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -194,8 +194,8 @@ suite('bank feed hook security invariants (#4225)', () => {
         return url.toString();
       };
       workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
-      appPool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-      workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+      appPool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+      workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
       appDb = createDb(appPool);
       workerDb = createDb(workerPool);
       const registered = {
@@ -618,7 +618,7 @@ suite('bank feed hook security invariants (#4225)', () => {
         }
         resolveHeard?.();
       });
-      const outboxChannel = dbIds?.isKernelLudy ? 'ludy_outbox' : 'ludy_outbox';
+      const outboxChannel = 'ludy_outbox';
       await listener.query(`LISTEN ${outboxChannel}`);
 
       const budget = { take: () => ({ allowed: true, retryAfterSeconds: 1 }) };
@@ -1075,8 +1075,8 @@ suite('bank feed hook security invariants (#4225)', () => {
       )
     ).rows[0]!.id;
 
-    const locker = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
-    const revoker = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const locker = createDbClient({ connectionString: adminUrl }, dbIds);
+    const revoker = createDbClient({ connectionString: adminUrl }, dbIds);
     await locker.connect();
     await revoker.connect();
     const probeStamp = vietnamStamp(new Date(), true);

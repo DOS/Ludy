@@ -268,7 +268,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
   };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -283,7 +283,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     fn: (c: pg.Client) => Promise<T>,
     opts: { commit?: boolean; readOnly?: boolean } = {},
   ): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query(opts.readOnly ? "BEGIN READ ONLY" : "BEGIN");
@@ -682,7 +682,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     workerUrl = login("ludy_worker", "test-worker-pw");
 
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -2148,7 +2148,7 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
     );
 
     // Concurrent FOR SHARE lock check: writable entry locks tenant_member so a second tx hits 55P03.
-    const holder = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const holder = createDbClient({ connectionString: workerUrl }, dbIds);
     await holder.connect();
     try {
       await holder.query("BEGIN");

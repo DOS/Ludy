@@ -135,7 +135,7 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
   };
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -308,12 +308,12 @@ suite('HR employee self-service and multi-level leave approval DB invariants (#4
     worker.password = 'test-worker-pw';
     const workerUrl = worker.toString();
 
-    appClient = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    appClient = createDbClient({ connectionString: appUrl }, dbIds);
     await appClient.connect();
-    workerClient = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await workerClient.connect();
 
-    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: kernelCommands,

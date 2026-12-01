@@ -77,7 +77,7 @@ suite('the approval gate in the database (#1793)', () => {
   const user = (id: string) => ({ type: 'user' as const, id });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -88,7 +88,7 @@ suite('the approval gate in the database (#1793)', () => {
 
   // Runs SQL in a context on a login role, always rolled back.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>) {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -141,7 +141,7 @@ suite('the approval gate in the database (#1793)', () => {
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       return new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
         commands: [...kernelCommands, ...financeCommands, prepare1793, proposal1793],
@@ -269,7 +269,7 @@ suite('the approval gate in the database (#1793)', () => {
       cases.push({ preset, command: LEDGER_COMMAND, status: 'pending', snapshot: [], authors: [] });
     }
     // One staff connection for the whole table.
-    const a = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const a = createDbClient({ connectionString: adminUrl }, dbIds);
     await a.connect();
     try {
       let checked = 0;

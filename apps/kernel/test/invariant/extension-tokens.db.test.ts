@@ -132,7 +132,7 @@ suite('extension tokens and PKCE authorization codes on PostgreSQL (#2582, ADR-0
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -143,7 +143,7 @@ suite('extension tokens and PKCE authorization codes on PostgreSQL (#2582, ADR-0
 
   // Runs fn as a login role in a context, always rolled back.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -216,7 +216,7 @@ suite('extension tokens and PKCE authorization codes on PostgreSQL (#2582, ADR-0
     workerUrl = login('ludy_worker', 'test-worker-pw');
 
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -444,7 +444,7 @@ suite('extension tokens and PKCE authorization codes on PostgreSQL (#2582, ADR-0
     });
 
     // Verify direct SELECT/INSERT from ludy_app and ludy_worker fails with 42501
-    const appClient = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const appClient = createDbClient({ connectionString: appUrl }, dbIds);
     await appClient.connect();
     try {
       await expect(appClient.query('SELECT * FROM ludy_kernel.extension_token')).rejects.toMatchObject({ code: '42501' });
@@ -467,7 +467,7 @@ suite('extension tokens and PKCE authorization codes on PostgreSQL (#2582, ADR-0
       await appClient.end();
     }
 
-    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await workerClient.connect();
     try {
       await expect(workerClient.query('SELECT * FROM ludy_kernel.extension_token')).rejects.toMatchObject({ code: '42501' });
@@ -581,7 +581,7 @@ suite('extension tokens and PKCE authorization codes on PostgreSQL (#2582, ADR-0
 
     if (hasExchangeProc) {
       // Call exchange as ludy_app (appUrl)
-      const appClient = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+      const appClient = createDbClient({ connectionString: appUrl }, dbIds);
       await appClient.connect();
       try {
         const dummyTokenHash = randomBytes(32);
@@ -926,7 +926,7 @@ suite('extension tokens and PKCE authorization codes on PostgreSQL (#2582, ADR-0
       expect(agentTokens).toEqual([]);
 
       // Probe context-requiring definers on ludy_app outside any user context (Round 2 item 2)
-      const unenteredClient = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+      const unenteredClient = createDbClient({ connectionString: appUrl }, dbIds);
       await unenteredClient.connect();
       try {
         const dummyCode = makeAuthCode();
@@ -1061,7 +1061,7 @@ suite('extension tokens and PKCE authorization codes on PostgreSQL (#2582, ADR-0
 
     if (hasVerifyProc) {
       // Must run verification as ludy_app (appUrl)
-      const appClient = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+      const appClient = createDbClient({ connectionString: appUrl }, dbIds);
       await appClient.connect();
       try {
         // Active token with matching scope succeeds

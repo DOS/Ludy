@@ -41,7 +41,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
   let runtime: Runtime;
 
   async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -118,7 +118,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
         else if (context) await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [context.user.orgId, contextToken(context.user.owner, context.user.orgId)]);
         const { rows } = await c.query<{ n: string }>('SELECT ludy_kernel.t2011_probe($1, $2, $3) AS n', [
           mark,
-          dbIds ? dbIds.rewriteSql(statement) : statement,
+          statement,
           target,
         ]);
         return `${rows[0]?.n} row(s)`;
@@ -154,7 +154,7 @@ suite('the org purge alone deletes task comments and post approvals (#1032, #201
     const app = new URL(adminUrl);
     app.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     app.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: app.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: app.toString(), max: 2 }, dbIds);
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
   }, 120_000);
 

@@ -80,7 +80,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
   const asSystem = { type: 'system' as const, component: 'sign-worker' };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -184,8 +184,8 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
     };
 
     appUrl = login('ludy_app', 'dep-sec-app-pw');
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: login('ludy_worker', 'dep-sec-worker-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'dep-sec-worker-pw'), max: 3 }, dbIds);
     db = createDb(pool);
     workerDb = createDb(workerPool);
 
@@ -298,7 +298,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
     const uploadPng = await ingestQrPng(asOwner(), 'upload', 'non-qr-upload');
     const socialPng = await ingestQrPng(asOwner(), 'social', 'non-qr-social');
 
-    const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: appUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -369,7 +369,7 @@ suite('eSign Slice 6d VietQR deposit direct-SQL & OTP security invariants (#4723
       url.password = 'dep-sec-app-pw';
       return url.toString();
     })();
-    const guardClient = createDbClient({ connectionString: tenantUrl }, dbIds, { canonicalizeCatalog: false });
+    const guardClient = createDbClient({ connectionString: tenantUrl }, dbIds);
     await guardClient.connect();
     try {
       // 1. Integer VND CHECK constraint rejects fractional amounts and allows exact integer values

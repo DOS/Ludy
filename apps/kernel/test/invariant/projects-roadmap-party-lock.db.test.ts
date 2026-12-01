@@ -53,7 +53,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -79,7 +79,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
     appUrl.username = dbIds.roleName('ludy_app');
     appUrl.password = 'test-app-pw';
 
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 6 }, dbIds);
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...crmCommands, ...projectsCommands],
@@ -207,7 +207,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
 
     // Direction 1: signal.create acquires party FOR SHARE first and waits on roadmap_item FOR SHARE;
     // personalDataErase waits on party FOR NO KEY UPDATE until commit, then erases the newly inserted signal.
-    const gate1 = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const gate1 = createDbClient({ connectionString: adminUrl }, dbIds);
     await gate1.connect();
     const d1Errors: unknown[] = [];
     const d1Started: Array<Promise<unknown>> = [];
@@ -258,7 +258,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
 
     // Direction 2: personalDataErase acquires party FOR NO KEY UPDATE first and waits on existingSig2 UPDATE;
     // concurrent signal.create waits on party FOR SHARE instead of reading the stale party name.
-    const gate2 = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const gate2 = createDbClient({ connectionString: adminUrl }, dbIds);
     await gate2.connect();
     const d2Errors: unknown[] = [];
     const d2Started: Array<Promise<unknown>> = [];
@@ -281,7 +281,7 @@ suite('projects.roadmap.signal.create vs kernel.personal_data.erase party lock o
       const erasePid2 = await waitBlocked(gate2Pid, '%update%roadmap_signal%', d2Errors);
       // Prove behaviorally (before queueing a conflicting FOR SHARE waiter on the tuple lock) that personalDataErase
       // holds FOR NO KEY UPDATE rather than FOR UPDATE: FOR KEY SHARE must succeed immediately without blocking.
-      const keyShareProbe = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+      const keyShareProbe = createDbClient({ connectionString: adminUrl }, dbIds);
       await keyShareProbe.connect();
       try {
         await keyShareProbe.query('BEGIN');

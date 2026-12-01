@@ -44,7 +44,7 @@ suite('private notes on PostgreSQL (#1671, ADR-0037)', () => {
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -55,7 +55,7 @@ suite('private notes on PostgreSQL (#1671, ADR-0037)', () => {
 
   // Runs fn as a login role in a context, always rolled back.
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -119,7 +119,7 @@ suite('private notes on PostgreSQL (#1671, ADR-0037)', () => {
     appUrl = login('ludy_app', 'test-app-pw');
     workerUrl = login('ludy_worker', 'test-worker-pw');
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return { db, runtime: new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries] }) };
@@ -941,7 +941,7 @@ suite('private notes on PostgreSQL (#1671, ADR-0037)', () => {
       expect(probeOwnerReal.ok ? '' : probeOwnerReal.code).toBe(probeOwnerFake.ok ? '' : probeOwnerFake.code);
 
       // 4) Turning sharedNb 'private' when no 'org' note references it detaches another member's private note cleanly.
-      const c = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: appUrl }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');
@@ -1001,7 +1001,7 @@ suite('private notes on PostgreSQL (#1671, ADR-0037)', () => {
     expect(await purge()).toBe('0');
     await admin((c) => c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, users.author]));
     // run() rolls back, so the purge is committed here as the worker would.
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     let purged: string | undefined;
     try {
@@ -1042,7 +1042,7 @@ suite('private notes on PostgreSQL (#1671, ADR-0037)', () => {
     );
     expect(due).toContainEqual({ org_id: orgId, user_id: users.author });
 
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     let purged: string | undefined;
     try {

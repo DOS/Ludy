@@ -43,7 +43,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
   const ranCount = (orgId: string, name: string) => ran.get(key(orgId, name)) ?? 0;
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -158,7 +158,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
     appUrl = url.toString();
-    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     const queries = [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...Object.values(QUERIES)];
     const commands = [...kernelCommands, ...financeCommands];
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32) }).register({ commands: [...commands, NESTED_COMMAND], queries });
@@ -166,7 +166,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
     // The system and agent contexts are entered by the worker's login role only.
     url.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     url.password = 'test-worker-pw';
-    workerPool = createDbPool({ connectionString: url.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: url.toString(), max: 2 }, dbIds);
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({ commands: [...commands, NESTED_COMMAND], queries });
   }, 120_000);
 
@@ -322,7 +322,7 @@ suite('sensitive queries on PostgreSQL (#2639)', () => {
   it('notes a refused read after the audit transaction is closed, so a refused caller never holds a connection while waiting for another', async () => {
     const o = await org();
     // One connection for the cell and the control plane together, as a single-cell deployment has: a refusal noted inside the audit transaction would wait for a second one for ever.
-    const single = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    const single = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     try {
       const alone = new Runtime(createDb(single), { manifests: TEST_MANIFESTS, readAuditKey: randomBytes(32) }).register({ commands: [...kernelCommands, NESTED_COMMAND], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...Object.values(QUERIES)] });
       const outcome = await Promise.race([

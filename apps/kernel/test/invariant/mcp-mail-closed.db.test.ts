@@ -116,7 +116,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
   const orgChartAgents: Record<string, string> = {};
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -153,7 +153,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
   };
 
   async function asSealed<T>(ctx: Sealed, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -184,7 +184,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds, { canonicalizeCatalog: false });
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) });
@@ -551,7 +551,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     worker.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     worker.password = 'test-worker-pw';
     const through = async (connUrl: URL, fnSql: string, params: unknown[]) => {
-      const c = createDbClient({ connectionString: connUrl.toString() }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: connUrl.toString() }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');

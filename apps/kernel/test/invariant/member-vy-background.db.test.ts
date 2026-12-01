@@ -1009,7 +1009,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   let hasSystemFeature = false;
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -1023,7 +1023,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     fn: (c: pg.Client) => Promise<T>,
     commit = false,
   ): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query("BEGIN");
@@ -1206,7 +1206,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     appUrl = login("ludy_app", "test-app-pw");
     workerUrl = login("ludy_worker", "test-worker-pw");
     const runtimeFor = (url: string) => {
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -1889,7 +1889,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
          ORDER BY 1`,
       ),
     );
-    // A function that computes the seal, reads the key or sets ludy.ctx_seal or ludy.ctx_seal could seal a member context of its own.
+    // A function that computes the seal, reads the key or sets crove.ctx_seal or ludy.ctx_seal could seal a member context of its own.
     expect(rows.map((r) => r.n)).toEqual(SEAL_TOUCHERS);
   });
 
@@ -3912,7 +3912,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
 
   it("takes FOR SHARE on the member's membership row, so a removal waits for an entering transaction (55P03)", async () => {
     const run = await liveRun("vyUser");
-    const holder = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const holder = createDbClient({ connectionString: workerUrl }, dbIds);
     await holder.connect();
     try {
       await holder.query("BEGIN");
@@ -3954,7 +3954,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
   it("enters in a READ ONLY transaction without the membership lock, reads as the member and writes nothing", async () => {
     const run = await liveRun("vyUser");
     const mine = await addResult(run.runId, users.vyUser);
-    const c = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: workerUrl }, dbIds);
     await c.connect();
     try {
       await c.query("BEGIN READ ONLY");

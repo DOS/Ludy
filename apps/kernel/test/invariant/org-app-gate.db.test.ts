@@ -73,7 +73,7 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
   const asMfa = (userId: string): Actor => ({ type: 'user', userId, aal: 'aal2', sessionId: '7e1c2b4a-5d6f-4a8b-9c0d-1e2f3a4b5c6d', mfaAt: Math.floor(Date.now() / 1000) });
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -147,7 +147,7 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds);
     const definitions = {
       commands: [...buildKernelCommands({ shippedModules: SHIPPED }), ...financeCommands, touch, sysTouch, agentTouch, nested],
       queries: [
@@ -166,7 +166,7 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     const wurl = new URL(adminUrl);
     wurl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     wurl.password = 'test-worker-pw';
-    workerPool = createDbPool({ connectionString: wurl.toString(), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    workerPool = createDbPool({ connectionString: wurl.toString(), max: 2 }, dbIds);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(definitions);
     definitionsOf = definitions;
   }, 120_000);
@@ -234,7 +234,7 @@ suite('the per-org app gate of the runtime (ADR-0053, slice b)', () => {
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     const entryId = await (async () => {
-      const c = createDbClient({ connectionString: appUrl.toString() }, dbIds, { canonicalizeCatalog: false });
+      const c = createDbClient({ connectionString: appUrl.toString() }, dbIds);
       await c.connect();
       try {
         await c.query('BEGIN');

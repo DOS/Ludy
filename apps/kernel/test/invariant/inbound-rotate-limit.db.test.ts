@@ -44,7 +44,7 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
   });
 
   async function withAdmin<T>(fn: (admin: pg.Client) => Promise<T>): Promise<T> {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       return await fn(admin);
@@ -111,7 +111,7 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 8 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 8 }, dbIds);
     db = createDb(pool);
     const queries = kernelQueries({ inboundDomain: 'in.test' });
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries });
@@ -217,8 +217,8 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
-    const waiter = createDbClient({ connectionString: appUrl.toString() }, dbIds, { canonicalizeCatalog: false });
+    const holder = createDbClient({ connectionString: adminUrl }, dbIds);
+    const waiter = createDbClient({ connectionString: appUrl.toString() }, dbIds);
     await holder.connect();
     await waiter.connect();
     try {
@@ -299,7 +299,7 @@ suite('inbound address rotation rate limit on PostgreSQL (#113)', () => {
   it('refuses with 429 inbound_rotate_busy instead of waiting past the lock timeout behind the same org', async () => {
     const org = await newOrg('busy');
     const before = await footprint(org.orgId);
-    const holder = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const holder = createDbClient({ connectionString: adminUrl }, dbIds);
     await holder.connect();
     try {
       await holder.query('BEGIN');

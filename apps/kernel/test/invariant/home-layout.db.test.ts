@@ -61,7 +61,7 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -71,7 +71,7 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
   }
 
   async function asApp<T>(orgId: string, userId: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: appUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: appUrl }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
@@ -205,8 +205,8 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     worker.password = 'test-worker-pw';
     workerUrl = worker.toString();
 
-    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
     db = createDb(pool);
 
     const config = loadConfig({
@@ -439,7 +439,7 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Direct SQL under member_vy sealed context reads 0 rows and refuses writes via agent_write_guard.
-    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds, { canonicalizeCatalog: false });
+    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await workerClient.connect();
     try {
       await workerClient.query('BEGIN');
@@ -472,7 +472,7 @@ suite('invariant: member_home_layout security, RLS, CHECK, and recipient stream 
       c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [created.orgId, bob.userId]),
     );
 
-    const listener = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const listener = createDbClient({ connectionString: adminUrl }, dbIds);
     await listener.connect();
     const channelName = dbIds?.streamChannel ?? 'ludy_stream';
     const payloads: string[] = [];

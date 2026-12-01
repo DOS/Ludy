@@ -51,7 +51,7 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -115,8 +115,8 @@ suite('activity rows of one legal entity whose record names none (#1725, #1728)'
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
-    appPool = createRawPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
-    kyselyPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createRawPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 }, dbIds);
+    kyselyPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 }, dbIds);
     const db = createDb(kyselyPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],

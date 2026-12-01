@@ -37,7 +37,7 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function connect(url: string): Promise<pg.Client> {
-    const client = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: url }, dbIds);
     await client.connect();
     clients.push(client);
     return client;
@@ -97,7 +97,7 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
     appUrl = loginUrl('ludy_app', 'test-app-pw');
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     // One connection, so every runtime transaction below reuses the same pooled backend.
-    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds, { canonicalizeCatalog: false });
+    pool = createDbPool({ connectionString: appUrl, max: 1 }, dbIds);
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
     users.owner = await upsertIdentity(db, { issuer: 'test', subject: 'ctx-owner', email: 'owner@ctx.test', name: null });
@@ -106,7 +106,7 @@ suite('context re-entry guard on PostgreSQL (§4.5 item 1, T10)', () => {
     orgA = (await createOrg(runtime, asUser(users.owner), 'Ctx A')).orgId;
     orgB = (await createOrg(runtime, asUser(users.other), 'Ctx B')).orgId;
     // owner belongs to both orgs; member belongs to org A only.
-    const seed = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const seed = createDbClient({ connectionString: adminUrl }, dbIds);
     await seed.connect();
     await seed.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($3, $4, 'member')`, [
       orgB,

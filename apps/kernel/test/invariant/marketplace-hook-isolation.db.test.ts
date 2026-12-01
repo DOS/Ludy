@@ -75,7 +75,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function withAdmin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
       return await fn(client);
@@ -140,8 +140,8 @@ suite('marketplace push hook security invariants (#4326)', () => {
       url.password = password;
       return url.toString();
     };
-    appPool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
     apiRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
@@ -476,7 +476,7 @@ suite('marketplace push hook security invariants (#4326)', () => {
     const listener = new pg.Client({ connectionString: adminUrl });
     await listener.connect();
     listener.on('notification', (message) => heard.push(String(message.payload ?? '')));
-    const outboxChannel = dbIds?.isKernelLudy ? 'ludy_outbox' : 'ludy_outbox';
+    const outboxChannel = 'ludy_outbox';
     await listener.query(`LISTEN ${outboxChannel}`);
 
     const budget = { take: () => ({ allowed: true, retryAfterSeconds: 1 }) };

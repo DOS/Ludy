@@ -92,7 +92,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -102,7 +102,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
   }
 
   async function inContext<T>(url: string, enter: (c: pg.Client) => Promise<unknown>, fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: url }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url }, dbIds);
     await c.connect();
     try {
       await c.query('BEGIN');
@@ -146,7 +146,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     const runtimeFor = (url: string) => {
       // Runtime executes schema-aware queries returning column keys such as ludy_notes.attachment.filename; keep
       // catalog strings unrewritten on returned rows so pg_catalog queries inside SQL do not rename col_key.
-      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds, { canonicalizeCatalog: false });
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       const db = createDb(pool);
       return {
@@ -274,7 +274,6 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     await admin(async (c) => {
       const tenantRole = dbIds.role('tenant');
       for (const signature of HELPERS) {
-        const activeSig = dbIds.rewriteSql(signature);
         const proc = await c.query<{
           secdef: boolean;
           volatile: string;
@@ -291,7 +290,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
                   p.proconfig AS config
              FROM pg_catalog.pg_proc p
             WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid`,
-          [activeSig],
+          [signature],
         );
         expect(proc.rows, `${signature} exists`).toHaveLength(1);
         expect(proc.rows[0]).toMatchObject({
@@ -313,14 +312,14 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
               AND a.privilege_type = 'EXECUTE'
               AND a.grantee <> p.proowner
             ORDER BY 1`,
-          [activeSig],
+          [signature],
         );
         expect(acl.rows.map((r) => [r.grantee, r.grantable]), signature).toEqual([['ludy_tenant', false]]);
 
         // Public and every non-superuser role outside ludy_tenant membership cannot execute the helper.
         const publicExec = await c.query<{ ok: boolean }>(
           `SELECT pg_catalog.has_function_privilege('public', $1::regprocedure, 'EXECUTE') AS ok`,
-          [activeSig],
+          [signature],
         );
         expect(publicExec.rows[0]?.ok, `${signature} PUBLIC execute`).toBe(false);
 
@@ -331,7 +330,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
               AND r.rolname !~ '^pg_'
               AND NOT pg_catalog.pg_has_role(r.oid, $2::name, 'MEMBER')
               AND pg_catalog.has_function_privilege(r.oid, $1::regprocedure, 'EXECUTE')`,
-          [activeSig, tenantRole],
+          [signature, tenantRole],
         );
         expect(nonTenantExec.rows, `${signature} unexpected non-tenant EXECUTE`).toEqual([]);
       }
@@ -377,7 +376,7 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
 
     // Establish each valid context first (must succeed), then assert the helper SELECT itself raises 42501 NOTES_FORBIDDEN.
     for (const signature of HELPERS) {
-      const fnCall = dbIds.rewriteSql(`SELECT ${signature}::text AS n`);
+      const fnCall = `SELECT ${signature}::text AS n`;
       for (const actor of validRefusedActors) {
         const res = await run(actor, (c) => outcome(c.query(fnCall)));
         expect(res, `${actor.name} -> ${signature}`).toMatchObject({
@@ -398,30 +397,30 @@ suite('ludy_notes private attachment count definers (#5035, #5127)', () => {
     const otherOwnerActor = userActor('other org owner', otherOrgId, users.otherOwner);
 
     const ownerPending = await run(ownerActor, (c) =>
-      c.query<{ n: string }>(dbIds.rewriteSql('SELECT ludy_notes.private_pending_attachment_count()::text AS n')),
+      c.query<{ n: string }>('SELECT ludy_notes.private_pending_attachment_count()::text AS n'),
     );
     expect(ownerPending.fields.map((f) => f.name)).toEqual(['n']);
     expect(ownerPending.rows).toEqual([{ n: '2' }]);
 
     const ownerFailed = await run(ownerActor, (c) =>
-      c.query<{ n: string }>(dbIds.rewriteSql('SELECT ludy_notes.private_failed_attachment_count()::text AS n')),
+      c.query<{ n: string }>('SELECT ludy_notes.private_failed_attachment_count()::text AS n'),
     );
     expect(ownerFailed.fields.map((f) => f.name)).toEqual(['n']);
     expect(ownerFailed.rows).toEqual([{ n: '1' }]);
 
     // Cross-org isolation: otherOwner only sees otherOrgId's counts (1 pending, 1 failed).
     const otherPending = await run(otherOwnerActor, (c) =>
-      c.query<{ n: string }>(dbIds.rewriteSql('SELECT ludy_notes.private_pending_attachment_count()::text AS n')),
+      c.query<{ n: string }>('SELECT ludy_notes.private_pending_attachment_count()::text AS n'),
     );
     const otherFailed = await run(otherOwnerActor, (c) =>
-      c.query<{ n: string }>(dbIds.rewriteSql('SELECT ludy_notes.private_failed_attachment_count()::text AS n')),
+      c.query<{ n: string }>('SELECT ludy_notes.private_failed_attachment_count()::text AS n'),
     );
     expect(otherPending.rows).toEqual([{ n: '1' }]);
     expect(otherFailed.rows).toEqual([{ n: '1' }]);
 
     // Underlying attachment RLS stays strict: owner still reads zero private attachments directly.
     const ownerVisibleAttachments = await run(ownerActor, (c) =>
-      c.query<{ filename: string }>(dbIds.rewriteSql('SELECT filename FROM ludy_notes.attachment ORDER BY filename')),
+      c.query<{ filename: string }>('SELECT filename FROM ludy_notes.attachment ORDER BY filename'),
     );
     expect(ownerVisibleAttachments.rows.map((r) => r.filename)).toEqual(['chung-failed-1.pdf', 'chung-pending-1.pdf']);
   });

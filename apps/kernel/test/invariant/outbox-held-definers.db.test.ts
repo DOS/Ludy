@@ -42,8 +42,8 @@ suite('the held-event definers (ADR-0053, C3b)', () => {
       u.password = pw;
       return u.toString();
     };
-    appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
-    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds, { canonicalizeCatalog: false });
+    appPool = createDbPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 2 }, dbIds);
+    workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
   }, 120_000);
 
   afterAll(async () => {
@@ -57,7 +57,7 @@ suite('the held-event definers (ADR-0053, C3b)', () => {
   });
 
   it('grants every function to the worker alone', async () => {
-    const admin = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
     await admin.connect();
     try {
       const { rows } = await admin.query<{ fn: string; grantees: string[] }>(

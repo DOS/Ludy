@@ -27,7 +27,7 @@ suite('the sealed context of a company MCP grant (#2975, slice 3, step 3e-1)', (
   let dbIds: DbIdentifiers | undefined;
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
-    const c = createDbClient({ connectionString: adminUrl }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
     await c.connect();
     try {
       return await fn(c);
@@ -39,7 +39,7 @@ suite('the sealed context of a company MCP grant (#2975, slice 3, step 3e-1)', (
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName(login) : login;
     url.password = password;
-    const c = createDbClient({ connectionString: url.toString() }, dbIds, { canonicalizeCatalog: false });
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
     await c.connect();
     return c;
   };
