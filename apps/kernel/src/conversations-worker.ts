@@ -928,7 +928,13 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
   if (opened.kind === 'refused') return 'refused';
   let answer: Awaited<ReturnType<NonNullable<ConversationAdapter['history']>>>;
   try {
-    answer = await adapter.history({ externalAccountId: opened.externalAccountId, secret: opened.secret, since: new Date(work.since), maxChats: HISTORY_CHATS });
+    answer = await adapter.history({
+      externalAccountId: opened.externalAccountId,
+      secret: opened.secret,
+      since: new Date(work.since),
+      maxChats: HISTORY_CHATS,
+      ...(work.scopes ? { scopes: work.scopes } : {}),
+    });
   } catch {
     answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };
   }
@@ -1223,7 +1229,13 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
   } catch {
     answer = { kind: 'unknown' as const, code: 'ADAPTER_ERROR' };
   }
-  await record(answer.kind === 'accepted' ? { kind: 'accepted', externalId: answer.externalId } : answer.kind === 'rejected' ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}) } : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) });
+  await record(
+    answer.kind === 'accepted'
+      ? { kind: 'accepted', externalId: answer.externalId, ...(answer.recipientId ? { recipientId: answer.recipientId } : {}) }
+      : answer.kind === 'rejected'
+        ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}) }
+        : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
+  );
   if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, job, 'token_expired', work.connectionVersion);
   return answer.kind;
 }
