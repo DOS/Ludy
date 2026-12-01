@@ -1861,7 +1861,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     ).positionId;
     await appRt.execute(
       'kernel.position.assign',
-      { positionId: invitedSeatId, userId: users.invitedMember },
+      { id: invitedSeatId, holder: { type: 'user', userId: users.invitedMember } },
       { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
     );
 

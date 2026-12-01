@@ -724,6 +724,7 @@ export const projectWorkloadRebalance = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_task', ['estimated_minutes'])],
   // Delegates assigneePositionId/due changes to kernel.task.update via ctx.run, preserving TASK_CHECKED_OUT,
   // POSITION_ARCHIVED, OUTSIDE_LEGAL_ENTITY, and kernel.task.assigned notifications (human-only command).
   target: projectTarget,

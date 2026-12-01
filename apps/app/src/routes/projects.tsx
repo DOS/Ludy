@@ -228,7 +228,7 @@ export function ProjectsPage() {
         onValueChange={(next) => setWorkspaceTab(next as 'projects' | 'workload' | 'triage' | 'roadmap')}
         data-testid="projects-workspace-tabs"
       >
-        <TabsList aria-label={t('workspaceTabs.label')}>
+        <TabsList aria-label={t('workspaceTabs.label')} className="flex h-auto max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto">
           <TabsTrigger value="projects" className="min-h-11">
             {t('workspaceTabs.projects')}
           </TabsTrigger>

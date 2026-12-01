@@ -22372,6 +22372,9 @@ export const vi = {
     projects: {
       board: 'Xem bảng và danh sách việc của dự án',
       board_snapshots: 'Xem tóm tắt bảng và công việc của nhiều dự án',
+      capacity: {
+        upsert: 'Đặt định mức giờ và số việc hàng tuần cho thành viên',
+      },
       column: {
         create: 'Tạo cột tùy chỉnh trên bảng dự án',
         delete: 'Xóa cột tùy chỉnh trên bảng dự án',
@@ -22464,6 +22467,7 @@ export const vi = {
         reorder: 'Đổi thứ tự công việc trong dự án',
         set_dates: 'Cập nhật ngày bắt đầu và hạn hoàn thành cho công việc dự án',
         set_cycle: 'Gán công việc vào chu kỳ hoặc danh sách chờ',
+        set_estimate: 'Đặt thời gian ước tính cho công việc dự án',
         set_points: 'Đặt điểm khối lượng cho công việc dự án',
       },
       task_projects: 'Xem dự án của các công việc',
@@ -22511,6 +22515,10 @@ export const vi = {
         share_note: 'Chia sẻ báo cáo tuần của dự án vào ghi chú chung',
       },
       weekly_status_source: 'Đọc số liệu và tên công việc trong tuần của một dự án',
+      workload: {
+        rebalance: 'Điều phối người phụ trách, hạn xử lý hoặc thời gian ước tính của công việc',
+        summary: 'Xem tổng hợp khối lượng công việc và định mức hàng tuần của nhóm',
+      },
       github: {
         ai_issue_match_source: 'Đọc thông tin công việc và danh sách kho đã gắn để Vy gợi ý issue GitHub',
         ai_pr_summary_source: 'Đọc danh sách PR và issue GitHub gắn với công việc để Vy tóm tắt',

@@ -22372,6 +22372,9 @@ export const en = {
     projects: {
       board: 'Read a project board and task list',
       board_snapshots: 'Read batched project board column and task summaries',
+      capacity: {
+        upsert: 'Set weekly task and hour capacity for a member',
+      },
       column: {
         create: 'Create a custom board column in a project',
         delete: 'Delete a custom board column in a project',
@@ -22464,6 +22467,7 @@ export const en = {
         reorder: 'Reorder a task in a project',
         set_dates: 'Update start and due dates for a project task',
         set_cycle: 'Assign a project task to a cycle or backlog',
+        set_estimate: 'Set estimated effort in minutes for a project task',
         set_points: 'Set story points on a project task',
       },
       task_projects: 'List projects for tasks',
@@ -22511,6 +22515,10 @@ export const en = {
         share_note: 'Share project weekly status as an org note',
       },
       weekly_status_source: 'Read weekly task counts and titles for one project',
+      workload: {
+        rebalance: 'Reassign seat, reschedule due date, or update estimate on a project task',
+        summary: 'Read weekly team workload and member capacity summary',
+      },
       github: {
         ai_issue_match_source: 'Read bounded project repos and task details for Vy GitHub issue matching',
         ai_pr_summary_source: 'Read bounded linked GitHub PRs and issues on a task for Vy summary',

@@ -182,8 +182,8 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
         { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
       )
     ).positionId;
-    await rt.execute('kernel.position.assign', { positionId: seatA1, userId: memberA.userId }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
-    await rt.execute('kernel.position.assign', { positionId: seatA2, userId: memberA.userId }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
+    await rt.execute('kernel.position.assign', { id: seatA1, holder: { type: 'user', userId: memberA.userId } }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
+    await rt.execute('kernel.position.assign', { id: seatA2, holder: { type: 'user', userId: memberA.userId } }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
 
     const seatB = (
       await rt.execute<{ positionId: string }>(
@@ -192,7 +192,7 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
         { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
       )
     ).positionId;
-    await rt.execute('kernel.position.assign', { positionId: seatB, userId: memberB.userId }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
+    await rt.execute('kernel.position.assign', { id: seatB, holder: { type: 'user', userId: memberB.userId } }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
 
     const vacantSeat = (
       await rt.execute<{ positionId: string }>(
@@ -492,7 +492,7 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
         { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
       )
     ).positionId;
-    await rt.execute('kernel.position.assign', { positionId: branchSeat, userId: branchMember.userId }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
+    await rt.execute('kernel.position.assign', { id: branchSeat, holder: { type: 'user', userId: branchMember.userId } }, { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() });
 
     await withAdmin(async (c) => {
       leBranch = (
@@ -540,7 +540,7 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
     // Clear live AI lease so org_purge is not blocked by active run/task pins.
     await withAdmin(async (c) => {
       await c.query(`UPDATE ludy_kernel.task SET checkout_run_id = NULL, lock_expires_at = NULL WHERE org_id = $1 AND id = $2`, [org.orgId, tAgent]);
-      await c.query(`UPDATE ludy_kernel.ai_run SET status = 'completed', ended_at = now() WHERE org_id = $1 AND id = $2`, [org.orgId, liveRunId]);
+      await c.query(`UPDATE ludy_kernel.ai_run SET status = 'completed', finished_at = now() WHERE org_id = $1 AND id = $2`, [org.orgId, liveRunId]);
     });
 
     await rt.execute('kernel.org.offboard', { confirmSlug: org.slug }, { actor: asMfa(owner.userId), orgId: org.orgId });
