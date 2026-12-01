@@ -246,7 +246,7 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
     orgId: string,
     actorUserId: string,
     tag: string,
-    sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes' = 'standalone',
+    sourceKind: 'standalone' | 'hr_contract' = 'standalone',
     sourceId: string | null = null,
   ): Promise<{ envelopeId: string; certificateCode: string }> {
     const src = await ingestPdf(actorUserId, orgId, `${tag}-src`, 'sign_document');
@@ -327,7 +327,6 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
       "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'admin'), ($1::uuid, $3::uuid, 'member')",
       [orgA, adminA, memberA],
     );
-    await adminPool.query('UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [orgA]);
   }, 120_000);
 
   afterAll(async () => {
@@ -340,7 +339,7 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
     await rootPool.end();
   });
 
-  it('rejects non-completed or meeting_minutes parents, enforces envelope_guard immutability, copies signers cleanly, and tracks multi-hop lineage', async () => {
+  it('rejects non-completed parents, enforces envelope_guard immutability, copies signers cleanly, and tracks multi-hop lineage', async () => {
     const draftSrc = await ingestPdf(ownerA, orgA, 'draft-parent', 'sign_document');
     const draftEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
@@ -371,45 +370,6 @@ suite('eSign Slice 7b-1 contract lineage, HR isolation, and auto-superseded aler
          source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by
        ) VALUES ($1::uuid, 'Guard Reject', 'draft', 'parallel', 'standalone', $2::uuid, 'renewal', $3::uuid, $4, $5, $6, 'pending', $7::uuid)`,
       [orgA, draftEnv.envelopeId, childSrc1.fileId, childSrc1.storageKey, childSrc1.generation, childSrc1.sha256, ownerA],
-      /SIGN_INVALID_PARENT/,
-    );
-
-    // Completed meeting_minutes parent rejected by both command and envelope_guard()
-    const meetingId = randomUUID();
-    await adminPool!.query(
-      `INSERT INTO ludy_meetings.meeting
-         (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status,
-          consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-       VALUES ($1::uuid, $2::uuid, 'Hop giao ban tuan', 'vi', now() - interval '1 hour', now() - interval '30 minutes', 1800, $3::uuid, 'org', 'ready',
-               'told_at_start', $3::uuid, now(), '1.0', current_date + 20, current_date + 365)`,
-      [orgA, meetingId, ownerA],
-    );
-    await adminPool!.query(
-      `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
-       VALUES ($1::uuid, $2::uuid, 'Tom tat cuoc hop', '["Thong qua bien ban"]'::jsonb, 'manual', 'published')`,
-      [orgA, meetingId],
-    );
-    const mmParent = await createCompletedParent(orgA, ownerA, 'mm-parent', 'meeting_minutes', meetingId);
-    await expect(
-      runtime.execute(
-        'sign.envelope.create_followup',
-        {
-          parentEnvelopeId: mmParent.envelopeId,
-          relationshipKind: 'addendum',
-          title: 'Invalid Minutes Followup',
-          sourceFileId: childSrc1.fileId,
-        },
-        { actor: asUser(ownerA), orgId: orgA },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_INVALID_PARENT', status: 422 });
-    await expectTenantSqlRejects(
-      orgA,
-      ownerA,
-      `INSERT INTO ludy_sign.envelope (
-         org_id, title, status, routing_mode, source_kind, parent_envelope_id, relationship_kind,
-         source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, created_by
-       ) VALUES ($1::uuid, 'Guard Minutes Reject', 'draft', 'parallel', 'standalone', $2::uuid, 'addendum', $3::uuid, $4, $5, $6, 'pending', $7::uuid)`,
-      [orgA, mmParent.envelopeId, childSrc1.fileId, childSrc1.storageKey, childSrc1.generation, childSrc1.sha256, ownerA],
       /SIGN_INVALID_PARENT/,
     );
 
