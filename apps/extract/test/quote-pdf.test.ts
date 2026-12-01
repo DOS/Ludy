@@ -411,8 +411,8 @@ describe('the letterhead logo', () => {
     return text;
   }
 
-  // The drawing operator of the image: its box, read from the page's own content stream.
-  function box(bytes: Uint8Array, name = 'Im1') {
+  // The drawing operator of the image: its 6-number PDF transformation matrix [a, b, c, d, e, f], read from the page's content stream.
+  function matrix(bytes: Uint8Array, name = 'Im1'): readonly [number, number, number, number, number, number] | null {
     const text = Buffer.from(bytes).toString('latin1');
     for (const m of text.matchAll(/stream\n/g)) {
       const from = (m.index as number) + m[0].length;
@@ -423,10 +423,17 @@ describe('the letterhead logo', () => {
       } catch {
         continue;
       }
-      const found = new RegExp(`q ([\\d.]+) 0 0 ([\\d.]+) ([\\d.]+) ([\\d.]+) cm /${name} Do Q`).exec(content);
-      if (found) return { width: Number(found[1]), height: Number(found[2]), x: Number(found[3]), y: Number(found[4]) };
+      const found = new RegExp(`q (-?[\\d.]+) (-?[\\d.]+) (-?[\\d.]+) (-?[\\d.]+) (-?[\\d.]+) (-?[\\d.]+) cm /${name} Do Q`).exec(content);
+      if (found) return [Number(found[1]), Number(found[2]), Number(found[3]), Number(found[4]), Number(found[5]), Number(found[6])];
     }
     return null;
+  }
+
+  // The drawing operator of an upright image: its box, read from the page's own content stream.
+  function box(bytes: Uint8Array, name = 'Im1') {
+    const m = matrix(bytes, name);
+    if (!m || m[1] !== 0 || m[2] !== 0) return null;
+    return { width: m[0], height: m[3], x: m[4], y: m[5] };
   }
 
   it('draws a PNG with its alpha as one image and its soft mask, at the top left of the first page, in its own proportions and inside the margins', async () => {
@@ -483,5 +490,78 @@ describe('the letterhead logo', () => {
     expect(totalPages).toBeGreaterThan(1);
     expect(await extractImages(pdf, 1)).toHaveLength(1);
     expect(await extractImages(pdf, 2)).toHaveLength(0);
+  });
+
+  it('embeds a real minimal baseline JPEG decoded back by unpdf, and applies EXIF orientations 1 to 8 in the PDF transform (#2864)', async () => {
+    // A genuine 16x8 baseline RGB JPEG (2 MCUs of solid mid-gray 128, canonical DC/AC Huffman tables and quantization table).
+    const realJpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]),
+      Buffer.from([0xff, 0xdb, 0x00, 0x43, 0x00]),
+      Buffer.alloc(64, 1),
+      Buffer.from([0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x08, 0x00, 0x10, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00]),
+      Buffer.from([0xff, 0xc4, 0x00, 0x15, 0x00, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x01]),
+      Buffer.from([0xff, 0xc4, 0x00, 0x15, 0x10, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0xf0]),
+      Buffer.from([0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x00, 0x3f, 0x00]),
+      Buffer.from([0x00, 0x0f, 0xff, 0xd9]),
+    ]);
+    const realLogo = { width: 16, height: 8, space: 'DeviceRGB' as const, colour: { kind: 'jpeg' as const, data: new Uint8Array(realJpeg) }, alpha: null, orientation: 1 as const };
+    const bytes = renderQuotePdf({ ...sample(), logo: realLogo });
+    wellFormed(bytes);
+    const { pdf } = await read(bytes);
+    const extracted = await extractImages(pdf, 1);
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0]).toMatchObject({ width: 16, height: 8 });
+    // Decoded pixels are mid-gray (128 +- 2 for YCbCr rounding).
+    const firstChannel = extracted[0]!.data[0] as number;
+    expect(firstChannel).toBeGreaterThanOrEqual(126);
+    expect(firstChannel).toBeLessThanOrEqual(130);
+
+    // EXIF orientations 1..8: raw 100x400 image swaps to 400x100 display (150 x 37.5 box) for 5..8, and stays 100x400 (13.5 x 54 box) for 1..4.
+    const top = A4_HEIGHT - 40;
+    const apply = (m: readonly [number, number, number, number, number, number], u: number, v: number): [number, number] => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
+    // Expected target corner [x, y] of raw image top-left (u=0, v=1) and top-right (u=1, v=1) for each EXIF orientation.
+    const expectedCorners = (orientation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, x: number, y: number, w: number, h: number): { tl: [number, number]; tr: [number, number] } => {
+      const TL: [number, number] = [x, y + h];
+      const TR: [number, number] = [x + w, y + h];
+      const BL: [number, number] = [x, y];
+      const BR: [number, number] = [x + w, y];
+      switch (orientation) {
+        case 1: return { tl: TL, tr: TR };
+        case 2: return { tl: TR, tr: TL };
+        case 3: return { tl: BR, tr: BL };
+        case 4: return { tl: BL, tr: BR };
+        case 5: return { tl: TL, tr: BL };
+        case 6: return { tl: TR, tr: BR };
+        case 7: return { tl: BR, tr: TR };
+        case 8: return { tl: BL, tr: TL };
+      }
+    };
+    for (const orientation of [1, 2, 3, 4, 5, 6, 7, 8] as const) {
+      const oriented = { width: 100, height: 400, space: 'DeviceRGB' as const, colour: { kind: 'jpeg' as const, data: new Uint8Array(jpegFile) }, alpha: null, orientation };
+      const pdfBytes = renderQuotePdf({ ...sample(), logo: oriented });
+      const text = wellFormed(pdfBytes);
+      // XObject dictionary always keeps the raw coded dimensions (/Width 100 /Height 400).
+      expect(text, `orientation ${orientation}`).toContain('/Width 100 /Height 400');
+      const m = matrix(pdfBytes);
+      expect(m, `orientation ${orientation}`).not.toBeNull();
+      const swapped = orientation >= 5;
+      const expectedW = swapped ? 150 : 13.5;
+      const expectedH = swapped ? 37.5 : 54;
+      const expectedY = top - expectedH;
+      const corners = [apply(m!, 0, 0), apply(m!, 1, 0), apply(m!, 0, 1), apply(m!, 1, 1)];
+      const xs = corners.map((c) => c[0]);
+      const ys = corners.map((c) => c[1]);
+      expect(Math.min(...xs), `orientation ${orientation} minX`).toBeCloseTo(40, 1);
+      expect(Math.max(...xs), `orientation ${orientation} maxX`).toBeCloseTo(40 + expectedW, 1);
+      expect(Math.min(...ys), `orientation ${orientation} minY`).toBeCloseTo(expectedY, 1);
+      expect(Math.max(...ys), `orientation ${orientation} maxY`).toBeCloseTo(top, 1);
+      const want = expectedCorners(orientation, 40, expectedY, expectedW, expectedH);
+      const gotTl = apply(m!, 0, 1);
+      const gotTr = apply(m!, 1, 1);
+      expect(gotTl[0], `orientation ${orientation} TL.x`).toBeCloseTo(want.tl[0], 1);
+      expect(gotTl[1], `orientation ${orientation} TL.y`).toBeCloseTo(want.tl[1], 1);
+      expect(gotTr[0], `orientation ${orientation} TR.x`).toBeCloseTo(want.tr[0], 1);
+      expect(gotTr[1], `orientation ${orientation} TR.y`).toBeCloseTo(want.tr[1], 1);
+    }
   });
 });
