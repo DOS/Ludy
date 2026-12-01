@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { ConversationDetail, ConversationMessage } from '@ludy/kernel-contract';
+import { CONVERSATION_DIRECT_READ_PERMISSION, type ConversationDetail, type ConversationMessage } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 vi.mock('../src/lib/api.ts', () => ({
@@ -25,7 +25,6 @@ vi.mock('@tanstack/react-query', () => ({
 }));
 
 const {
-  DIRECT_CONVERSATION_READ_PERMISSION,
   MessageRow,
   PrivateReplyForm,
   canWriteDirectConversations,
@@ -90,10 +89,10 @@ describe('Private reply permission gate and visible label (#2658)', () => {
   it('matches server-side direct-message write permission across roles', () => {
     expect(canWriteDirectConversations('owner', [])).toBe(true);
     expect(canWriteDirectConversations('admin', [])).toBe(true);
-    expect(canWriteDirectConversations('member', [DIRECT_CONVERSATION_READ_PERMISSION])).toBe(true);
+    expect(canWriteDirectConversations('member', [CONVERSATION_DIRECT_READ_PERMISSION])).toBe(true);
     expect(canWriteDirectConversations('member', [])).toBe(false);
-    expect(canWriteDirectConversations('viewer', [DIRECT_CONVERSATION_READ_PERMISSION])).toBe(false);
-    expect(canWriteDirectConversations(undefined, [DIRECT_CONVERSATION_READ_PERMISSION])).toBe(false);
+    expect(canWriteDirectConversations('viewer', [CONVERSATION_DIRECT_READ_PERMISSION])).toBe(false);
+    expect(canWriteDirectConversations(undefined, [CONVERSATION_DIRECT_READ_PERMISSION])).toBe(false);
   });
 
   it('hides the private-reply button from members who lack direct-message permission', () => {
