@@ -56,8 +56,59 @@ const ROLE_FENCE_TAG_RE = /\[\/?\s*UNTRUSTED_ROLE\s*\]/giu;
 const NOTES_FENCE_TAG_RE = /\[\/?\s*UNTRUSTED_NOTES\s*\]/giu;
 const ANY_FENCE_TAG_RE = /\[\/?\s*UNTRUSTED_(?:ROLE|NOTES)\s*\]/iu;
 
-const OUTPUT_MONETARY_AMOUNT_RE =
-  /(?<![\p{L}\p{N}])\d[\d.,]*\s*(?:[kmb]\s*)?(?:vnđ|vnd|đồng|dong|đ|usd|eur|sgd|jpy|triệu|trieu|tr|nghìn|ngàn|tỷ|tỉ|[$€£¥₫])(?![\p{L}\p{N}])|[$€£¥₫]\s*\d[\d.,]*(?:\s*[kmb])?(?![\p{L}\p{N}])|(?:salary|wage|compensation|pay|budget|offer|mức\s+lương|lương|thu\s+nhập|ngân\s+sách)\s+(?:of|is|at|là|khoảng|tầm|:)?\s*\d[\d.,]*(?:\s*[kmb])?/iu;
+const CURRENCY_SYMBOL_DIGIT_RE = /[$€£¥₫]\s?\d|\d\s?[$€£¥₫]/u;
+const CURRENCY_UNITS = new Set([
+  'vnđ',
+  'vnd',
+  'đồng',
+  'dong',
+  'đ',
+  'usd',
+  'eur',
+  'sgd',
+  'jpy',
+  'triệu',
+  'trieu',
+  'tr',
+  'nghìn',
+  'ngàn',
+  'tỷ',
+  'tỉ',
+]);
+const SCALE_LETTERS = new Set(['k', 'm', 'b']);
+const SINGLE_WAGE_KEYWORDS = new Set(['salary', 'wage', 'compensation', 'pay', 'budget', 'offer', 'lương']);
+const WAGE_CONNECTORS = new Set(['of', 'is', 'at', 'là', 'khoảng', 'tầm']);
+const ATTACHED_AMOUNT_UNIT_RE =
+  /^\d+(?:[kmb])?(?:vnđ|vnd|đồng|dong|đ|usd|eur|sgd|jpy|triệu|trieu|tr|nghìn|ngàn|tỷ|tỉ)$/u;
+
+function hasOutputMonetaryAmount(raw: string): boolean {
+  const s = raw.normalize('NFKC').toLowerCase();
+  if (CURRENCY_SYMBOL_DIGIT_RE.test(s)) return true;
+  const tokens = s.match(/[\p{L}\p{N}]+/gu);
+  if (!tokens || tokens.length === 0) return false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (ATTACHED_AMOUNT_UNIT_RE.test(tok)) return true;
+    if (/^\d+$/u.test(tok)) {
+      const next = tokens[i + 1];
+      if (next && CURRENCY_UNITS.has(next)) return true;
+      const afterScale = tokens[i + 2];
+      if (next && SCALE_LETTERS.has(next) && afterScale && CURRENCY_UNITS.has(afterScale)) return true;
+    }
+    const isTwoWordWage =
+      (tok === 'mức' && tokens[i + 1] === 'lương') ||
+      (tok === 'thu' && tokens[i + 1] === 'nhập') ||
+      (tok === 'ngân' && tokens[i + 1] === 'sách');
+    if (SINGLE_WAGE_KEYWORDS.has(tok) || isTwoWordWage) {
+      const afterIdx = isTwoWordWage ? i + 2 : i + 1;
+      const t1 = tokens[afterIdx];
+      const t2 = tokens[afterIdx + 1];
+      if (t1 && /^\d/u.test(t1)) return true;
+      if (t1 && WAGE_CONNECTORS.has(t1) && t2 && /^\d/u.test(t2)) return true;
+    }
+  }
+  return false;
+}
 
 const JD_ALREADY_PUBLISHED_RE =
   /(?<![\p{L}\p{N}])(?:(?:already|has\s+been|was)\s+(?:published|posted|opened|approved)|(?:đã|vừa)\s+(?:đăng(?:\s+tuyển)?|xuất\s+bản|công\s+khai|duyệt\s+đăng))(?![\p{L}\p{N}])/iu;
@@ -303,7 +354,7 @@ function verifyJdTextItem(
   if (sentencesIn(cleaned) > maxSentences) return null;
   if (ANY_FENCE_TAG_RE.test(cleaned) || hasPromptMarkupLeak(rawItem) || hasPromptMarkupLeak(cleaned)) return null;
   if (hasRecruitingAddress(cleaned) || hasObfuscatedContactOrLink(cleaned)) return null;
-  if (OUTPUT_MONETARY_AMOUNT_RE.test(cleaned) || hasUngroundedMoneyOrScaleWords(cleaned, allowedNumberFacts)) return null;
+  if (hasOutputMonetaryAmount(cleaned) || hasUngroundedMoneyOrScaleWords(cleaned, allowedNumberFacts)) return null;
   if (statedFiguresProblem(cleaned, allowedNumberFacts) !== null) return null;
   if (JD_ALREADY_PUBLISHED_RE.test(cleaned.normalize('NFKC')) || hasAutonomousActionDirective(cleaned)) return null;
   if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
@@ -807,7 +858,7 @@ function verifyScorecardTextItem(
   if (hasUnexpectedScorecardAlias(cleaned, trustedAliasSource)) return null;
   const bare = withoutCandidateAlias(cleaned);
   if (hasRecruitingAddress(bare) || hasObfuscatedContactOrLink(bare)) return null;
-  if (OUTPUT_MONETARY_AMOUNT_RE.test(bare) || hasUngroundedMoneyOrScaleWords(bare, allowedNumberFacts)) return null;
+  if (hasOutputMonetaryAmount(bare) || hasUngroundedMoneyOrScaleWords(bare, allowedNumberFacts)) return null;
   if (statedFiguresProblem(bare, allowedNumberFacts) !== null) return null;
   const normalized = cleaned.normalize('NFKC');
   if (
@@ -833,7 +884,12 @@ export function checkScorecardSummaryOutput(
   const cautiousSum = aggregates.recommendationCounts.neutral + aggregates.recommendationCounts.no;
   const decimalVariants = (val: string | null): string[] => {
     if (!val) return [];
-    const trimmed = val.replace(/\.?0+$/, '');
+    let end = val.length;
+    if (val.includes('.')) {
+      while (end > 0 && val[end - 1] === '0') end -= 1;
+      if (end > 0 && val[end - 1] === '.') end -= 1;
+    }
+    const trimmed = val.slice(0, end);
     const out = [val, val.replace('.', ',')];
     if (trimmed && trimmed !== val) {
       out.push(trimmed, trimmed.replace('.', ','));
