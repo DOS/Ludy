@@ -13622,6 +13622,7 @@ export const en = {
       hr_absence_coverage_summary: 'Summarizing department staffing coverage risks from leave and business trip schedules',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
+      kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
       ads_campaign_draft: 'Drafting the content of an ad campaign',
       finance_overview_explain: 'One sentence explaining the Accounting overview',
       finance_month_close_explain: 'A short note ordering the open items of the month close',

@@ -22,6 +22,7 @@ import {
   type ListExternalAgentEventsInput,
   type SendExternalAgentMessageInput,
 } from './external-agent-port.ts';
+import { stripStealthControls } from './injection-guards.ts';
 import { metered } from './meter.ts';
 
 const TOKEN_REFRESH_SKEW_MS = 30_000;
@@ -258,7 +259,11 @@ function readUsage(value: unknown): ExternalAgentUsage | undefined {
   };
 }
 
-function parseStreamEventObject(raw: unknown, fallbackEventName?: string, fallbackEventId?: string): ExternalAgentStreamEvent {
+export function parseExternalAgentStreamEvent(
+  raw: unknown,
+  fallbackEventName?: string,
+  fallbackEventId?: string,
+): ExternalAgentStreamEvent {
   if (!isRecord(raw)) {
     throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent event data must be a JSON object');
   }
@@ -283,30 +288,30 @@ function parseStreamEventObject(raw: unknown, fallbackEventName?: string, fallba
         ...(eventId !== undefined ? { eventId } : {}),
       };
     case 'agent.message_delta': {
-      const delta = typeof raw.delta === 'string' ? raw.delta : typeof raw.text === 'string' ? raw.text : undefined;
-      if (delta === undefined) {
+      const deltaRaw = typeof raw.delta === 'string' ? raw.delta : typeof raw.text === 'string' ? raw.text : undefined;
+      if (deltaRaw === undefined) {
         throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'agent.message_delta missing delta text');
       }
       const messageId = readOptionalString(raw, 'message_id', 'messageId');
       return {
         type: 'agent.message_delta',
         sessionId,
-        delta,
+        delta: stripStealthControls(deltaRaw),
         ...(messageId !== undefined ? { messageId } : {}),
         ...(runId !== undefined ? { runId } : {}),
         ...(eventId !== undefined ? { eventId } : {}),
       };
     }
     case 'agent.message_snapshot': {
-      const text = typeof raw.text === 'string' ? raw.text : undefined;
-      if (text === undefined) {
+      const textRaw = typeof raw.text === 'string' ? raw.text : undefined;
+      if (textRaw === undefined) {
         throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'agent.message_snapshot missing text');
       }
       const messageId = readOptionalString(raw, 'message_id', 'messageId');
       return {
         type: 'agent.message_snapshot',
         sessionId,
-        text,
+        text: stripStealthControls(textRaw),
         ...(messageId !== undefined ? { messageId } : {}),
         ...(runId !== undefined ? { runId } : {}),
         ...(eventId !== undefined ? { eventId } : {}),
@@ -319,8 +324,8 @@ function parseStreamEventObject(raw: unknown, fallbackEventName?: string, fallba
         throw new ExternalAgentStreamError('INVALID_PAYLOAD', `agent.message has invalid role: ${roleRaw}`);
       }
       const role = roleRaw as 'assistant' | 'user' | 'system';
-      const text = typeof raw.text === 'string' ? raw.text : typeof raw.content === 'string' ? raw.content : undefined;
-      if (text === undefined) {
+      const textRaw = typeof raw.text === 'string' ? raw.text : typeof raw.content === 'string' ? raw.content : undefined;
+      if (textRaw === undefined) {
         throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'agent.message missing text');
       }
       const createdAt = readOptionalString(raw, 'created_at', 'createdAt');
@@ -330,7 +335,7 @@ function parseStreamEventObject(raw: unknown, fallbackEventName?: string, fallba
         sessionId,
         messageId,
         role,
-        text,
+        text: stripStealthControls(textRaw),
         ...(createdAt !== undefined ? { createdAt } : {}),
         ...(runId !== undefined ? { runId } : {}),
         ...(eventId !== undefined ? { eventId } : {}),
@@ -349,7 +354,7 @@ function parseStreamEventObject(raw: unknown, fallbackEventName?: string, fallba
     }
     case 'session.error': {
       const code = readOptionalString(raw, 'code', 'error_code') ?? 'EXTERNAL_AGENT_ERROR';
-      const message = readOptionalString(raw, 'message', 'error') ?? 'External agent session failed';
+      const message = stripStealthControls(readOptionalString(raw, 'message', 'error') ?? 'External agent session failed');
       const retryable = typeof raw.retryable === 'boolean' ? raw.retryable : undefined;
       return {
         type: 'session.error',
@@ -365,6 +370,8 @@ function parseStreamEventObject(raw: unknown, fallbackEventName?: string, fallba
       throw new ExternalAgentStreamError('UNKNOWN_EVENT', `Unsupported external agent event type: ${eventType}`);
   }
 }
+
+const parseStreamEventObject = parseExternalAgentStreamEvent;
 
 function parseRetryAfterMs(headers: Headers): number | null {
   const retryAfterMsRaw = headers.get('retry-after-ms');
