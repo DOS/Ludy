@@ -392,6 +392,9 @@ export const zHrRaiseImpactAudit = z.strictObject({
 });
 export type HrRaiseImpactAudit = z.infer<typeof zHrRaiseImpactAudit>;
 
+export const zHrRaiseAiStatusAsk = z.strictObject({});
+export type HrRaiseAiStatusAsk = z.infer<typeof zHrRaiseAiStatusAsk>;
+
 export const zHrRaiseApplyInput = z.strictObject({
   employeeId: zId,
   newBaseWage: zPositiveAllowanceAmount,

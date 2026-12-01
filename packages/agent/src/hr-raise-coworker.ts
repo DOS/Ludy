@@ -20,7 +20,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
-import { AiBudgetExhaustedError, metered } from './meter.ts';
+import { AiBudgetExhaustedError, AiMeterMissingError, metered } from './meter.ts';
 import { amountText, statedFiguresProblem } from './overview.ts';
 import { PayrollPromptLeakError, promptLeaks } from './payroll-coworker.ts';
 import { hasMarkdownNoise } from './project-weekly-status.ts';
@@ -353,7 +353,13 @@ export async function generateRaiseImpactSummary(
       prompt: fullPrompt,
     });
   } catch (error: unknown) {
-    if (error instanceof PayrollPromptLeakError) throw error;
+    if (
+      error instanceof PayrollPromptLeakError ||
+      error instanceof AiMeterMissingError ||
+      (error instanceof Error && error.name === 'HrRaiseImpactAiStoppedError')
+    ) {
+      throw error;
+    }
     if (error instanceof AiBudgetExhaustedError) {
       return { tainted: true, ...fallback, ai: { ok: false, reason: 'budget' } };
     }

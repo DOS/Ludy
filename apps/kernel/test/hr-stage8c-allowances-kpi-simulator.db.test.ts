@@ -16,7 +16,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, createRaiseImpactGenerator, generateRaiseImpactSummary } from '@ludy/agent';
+import { AiBudgetExhaustedError, AiMeterMissingError, createRaiseImpactGenerator, generateRaiseImpactSummary } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -499,24 +499,67 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
     expect(empTermsAfter.rows[0]?.base_wage).toBe('20000000.00');
     expect(empTermsAfter.rows[1]?.base_wage).toBe('22000000.00');
 
-    // 5. Metered AI Coworker Ly (`hr.raise_impact_summary`): AI-off, D1..Dn anonymization, budget fallback
+    // 5. Metered AI Coworker Ly (`hr.raise_impact_summary`): AI-off, kill-switch, D1..Dn anonymization, budget fallback
     const ports: RaiseImpactPorts = {
       read: (ask) => o.query<HrRaiseImpactSource>(o.owner, 'hr.payroll.raise.impact_read', ask),
+      isAiStopped: async () => (await o.query<{ aiStopped: boolean }>(o.owner, 'hr.payroll.raise.ai_status', {})).aiStopped,
       record: async (legalEntityId, month, aiReason) => {
         await o.exec(o.owner, 'hr.payroll.raise.impact_audit', { legalEntityId, month, aiReason });
       },
+    };
+    const stubMeter = {
+      admit: async () => ({ admitId: randomUUID() }),
+      settle: async () => {},
     };
 
     const offSummary = await generateHrRaiseImpactSummary(
       { reader: null, budget: new DraftBudget() },
       ports,
+      rt,
       o.orgId,
-      o.owner,
+      asUser(o.owner),
       { month: '2026-11', defaultMode: 'percent', defaultValue: '10', lang: 'vi' },
+      stubMeter,
     );
     expect(offSummary.tainted).toBe(true);
     expect(offSummary.ai).toEqual({ ok: false, reason: 'off' });
     expect(offSummary.summary).toContain('2026-11');
+
+    // Kill switch engaged on HR module blocks AI call and preserves DraftBudget quota while returning deterministic summary.
+    const ksRes = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+       VALUES ($1, 'module', 'hr', 'test pause', $2)
+       RETURNING id`,
+      [o.orgId, o.owner],
+    );
+    const ksId = ksRes.rows[0]!.id;
+    try {
+      let calledWhileStopped = false;
+      const stoppedSummary = await generateHrRaiseImpactSummary(
+        {
+          reader: {
+            hrRaiseImpactSummary: async () => {
+              calledWhileStopped = true;
+              throw new Error('must not call reader while kill switch is active');
+            },
+          },
+          budget: new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 }),
+        },
+        ports,
+        rt,
+        o.orgId,
+        asUser(o.owner),
+        { month: '2026-11', defaultMode: 'percent', defaultValue: '10', lang: 'vi' },
+        stubMeter,
+      );
+      expect(calledWhileStopped).toBe(false);
+      expect(stoppedSummary.ai).toEqual({ ok: false, reason: 'off' });
+    } finally {
+      await adminPool.query(
+        `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND id = $3`,
+        [o.orgId, o.owner, ksId],
+      );
+    }
 
     let capturedPrompt = '';
     const liveSummary = await generateHrRaiseImpactSummary(
@@ -542,9 +585,11 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
         budget: new DraftBudget(),
       },
       ports,
+      rt,
       o.orgId,
-      o.owner,
+      asUser(o.owner),
       { month: '2026-11', defaultMode: 'percent', defaultValue: '10', lang: 'vi' },
+      stubMeter,
     );
     expect(liveSummary.ai).toEqual({ ok: true, reason: 'ok' });
     expect(capturedPrompt).not.toContain('Nguyễn Văn An');
@@ -562,11 +607,32 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
         budget: new DraftBudget(),
       },
       ports,
+      rt,
       o.orgId,
-      o.owner,
+      asUser(o.owner),
       { month: '2026-11', defaultMode: 'percent', defaultValue: '10', lang: 'vi' },
+      stubMeter,
     );
     expect(budgetSummary.ai).toEqual({ ok: false, reason: 'budget' });
+
+    await expect(
+      generateHrRaiseImpactSummary(
+        {
+          reader: {
+            hrRaiseImpactSummary: async () => {
+              throw new AiMeterMissingError();
+            },
+          },
+          budget: new DraftBudget(),
+        },
+        ports,
+        rt,
+        o.orgId,
+        asUser(o.owner),
+        { month: '2026-11', defaultMode: 'percent', defaultValue: '10', lang: 'vi' },
+        stubMeter,
+      ),
+    ).rejects.toBeInstanceOf(AiMeterMissingError);
     expect(typeof createRaiseImpactGenerator).toBe('function');
 
     // 6. Direct SQL write/delete guards + audit_event zero-money/zero-PII check
@@ -589,6 +655,39 @@ suite('HR Stage 8C recurring PIT-split allowances, KPI commissions & salary rais
           o.orgId,
           kpiDraftA.entryId,
         ]),
+      ).rejects.toMatchObject({ code: '42501' });
+      await sqlClient.query('ROLLBACK');
+
+      await sqlClient.query('BEGIN');
+      await enterUser(sqlClient, o.admin, o.orgId);
+      await expect(
+        sqlClient.query(
+          `INSERT INTO ludy_hr.kpi_commission_entry (org_id, employee_id, period_month, kind, amount, status, created_by)
+           VALUES ($1, $2, '2026-11', 'commission', 1000000, 'draft', NULL)`,
+          [o.orgId, empA],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await sqlClient.query('ROLLBACK');
+
+      await sqlClient.query('BEGIN');
+      await enterUser(sqlClient, o.admin, o.orgId);
+      await expect(
+        sqlClient.query(
+          `INSERT INTO ludy_hr.kpi_commission_entry (org_id, employee_id, period_month, kind, amount, status, decision_note)
+           VALUES ($1, $2, '2026-11', 'commission', 1000000, 'draft', 'forged')`,
+          [o.orgId, empA],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await sqlClient.query('ROLLBACK');
+
+      await sqlClient.query('BEGIN');
+      await enterUser(sqlClient, o.admin, o.orgId);
+      await expect(
+        sqlClient.query(
+          `INSERT INTO ludy_hr.recurring_allowance (org_id, employee_id, code, label, amount, tax_exempt_amount, created_by)
+           VALUES ($1, $2, 'phone', 'Phụ cấp ĐT', 500000, 500000, NULL)`,
+          [o.orgId, empA],
+        ),
       ).rejects.toMatchObject({ code: '42501' });
       await sqlClient.query('ROLLBACK');
     } finally {

@@ -1098,6 +1098,7 @@ export function createRpcHandler(
   });
   const hrRaiseImpactPorts = (orgId: string, actor: UserActor): RaiseImpactPorts => ({
     read: (input) => runtime.query<HrRaiseImpactSource>('hr.payroll.raise.impact_read', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.payroll.raise.ai_status', {}, { actor, orgId })).aiStopped,
     record: (legalEntityId, month, aiReason) =>
       runtime.execute('hr.payroll.raise.impact_audit', { legalEntityId, month, aiReason }, { actor, orgId }),
   });
@@ -1934,7 +1935,16 @@ export function createRpcHandler(
           simulate: os.hr.payroll.raiseSimulator.simulate.handler(hrQuery('hr.payroll.raise.simulate')),
           impactSummary: os.hr.payroll.raiseSimulator.impactSummary.handler(({ context, input }) =>
             inHr(context, (orgId, actor) =>
-              generateHrRaiseImpactSummary(hrRaiseImpactAi, hrRaiseImpactPorts(orgId, actor), orgId, actor.userId, input),
+              generateHrRaiseImpactSummary(
+                hrRaiseImpactAi,
+                hrRaiseImpactPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
             ),
           ),
           applyRaise: os.hr.payroll.raiseSimulator.applyRaise.handler(hrCommand('hr.payroll.raise.apply')),

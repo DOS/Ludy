@@ -33,6 +33,7 @@ import {
   zHrKpiCommissionList,
   zHrKpiCommissionRef,
   zHrKpiCommissionUpdate,
+  zHrRaiseAiStatusAsk,
   zHrRaiseApplyInput,
   zHrRaiseImpactAsk,
   zHrRaiseImpactAudit,
@@ -1546,6 +1547,28 @@ export const raiseImpactReadQuery = defineQuery({
   },
 });
 
+export const raiseAiStatusQuery = defineQuery({
+  name: 'hr.payroll.raise.ai_status',
+  input: zHrRaiseAiStatusAsk,
+  access: MANAGERS,
+  handler: async (ctx): Promise<{ aiStopped: boolean }> => {
+    userOf(ctx.actor);
+    const { rows } = await sql<{ ai_stopped: boolean }>`
+      SELECT
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+             WHERE k.org_id = ${ctx.orgId}::uuid
+               AND k.released_at IS NULL
+               AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'hr'))
+          )
+        ) AS ai_stopped
+    `.execute(ctx.trx);
+    return { aiStopped: rows[0]?.ai_stopped === true };
+  },
+});
+
 export const raiseImpactAuditCommand = defineCommand({
   name: 'hr.payroll.raise.impact_audit',
   input: zHrRaiseImpactAudit,
@@ -1799,5 +1822,6 @@ export const hrStage8cQueries = [
   kpiCommissionList,
   raiseSimulateQuery,
   raiseImpactReadQuery,
+  raiseAiStatusQuery,
   selfCompensationList,
 ];

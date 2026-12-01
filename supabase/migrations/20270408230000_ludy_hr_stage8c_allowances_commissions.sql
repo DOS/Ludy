@@ -191,7 +191,7 @@ BEGIN
     'CREATE POLICY recurring_allowance_insert ON ludy_hr.recurring_allowance AS RESTRICTIVE FOR INSERT TO ludy_tenant '
     'WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' '
     '  AND EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = recurring_allowance.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN (''owner'', ''admin'')) '
-    '  AND (created_by IS NULL OR created_by = (SELECT ludy_kernel.ctx_user_id())))';
+    '  AND created_by = (SELECT ludy_kernel.ctx_user_id()))';
 
   EXECUTE 'DROP POLICY IF EXISTS recurring_allowance_update ON ludy_hr.recurring_allowance';
   EXECUTE
@@ -390,7 +390,7 @@ BEGIN
       RAISE EXCEPTION 'HR_KPI_COMMISSION_REVIEWER_MISMATCH' USING ERRCODE = '42501';
     END IF;
     v_sole_owner := ludy_hr.is_sole_owner_org(OLD.org_id);
-    IF (v_user = v_emp_user_id OR v_user = OLD.created_by) AND NOT v_sole_owner THEN
+    IF (v_user = v_emp_user_id OR OLD.created_by IS NULL OR v_user = OLD.created_by) AND NOT v_sole_owner THEN
       RAISE EXCEPTION 'HR_KPI_COMMISSION_SELF_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     RETURN NEW;
@@ -479,10 +479,11 @@ BEGIN
     'CREATE POLICY kpi_commission_entry_insert ON ludy_hr.kpi_commission_entry AS RESTRICTIVE FOR INSERT TO ludy_tenant '
     'WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' '
     '  AND EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = kpi_commission_entry.org_id AND tm.user_id = (SELECT ludy_kernel.ctx_user_id()) AND tm.role IN (''owner'', ''admin'')) '
-    '  AND (created_by IS NULL OR created_by = (SELECT ludy_kernel.ctx_user_id())) '
+    '  AND created_by = (SELECT ludy_kernel.ctx_user_id()) '
     '  AND status = ''draft'' '
     '  AND reviewed_by IS NULL '
     '  AND reviewed_at IS NULL '
+    '  AND decision_note IS NULL '
     '  AND payroll_run_id IS NULL)';
 
   EXECUTE 'DROP POLICY IF EXISTS kpi_commission_entry_update ON ludy_hr.kpi_commission_entry';

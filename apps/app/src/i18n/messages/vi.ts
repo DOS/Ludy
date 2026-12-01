@@ -21560,6 +21560,7 @@ export const vi = {
           update: 'Cập nhật khoản thưởng KPI hoặc hoa hồng đang ở trạng thái nháp',
         },
         raise: {
+          ai_status: 'Kiểm tra trạng thái AI trước khi tóm tắt tác động điều chỉnh lương',
           apply: 'Áp dụng mức lương cơ bản mới thành dòng hợp đồng lương hiệu lực mới (cần xác thực hai bước)',
           impact_audit: 'Ghi nhận một lần Ly tóm tắt tác động điều chỉnh lương (chỉ số lượng và trạng thái AI, không lưu số tiền hay tên)',
           impact_read: 'Đọc số liệu mô phỏng tăng lương đã gộp theo mã phòng ban ẩn danh cho Ly',

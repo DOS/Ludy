@@ -21560,6 +21560,7 @@ export const en = {
           update: 'Update a draft KPI bonus or sales commission entry',
         },
         raise: {
+          ai_status: 'Check AI availability before summarizing salary raise impact',
           apply: 'Apply a simulated base salary raise as a new effective employment row (second factor)',
           impact_audit: 'Record an audited Ly salary raise impact summary run (counts and AI status only, zero money or PII)',
           impact_read: 'Read aggregated raise simulation totals and anonymized department deltas for Ly',

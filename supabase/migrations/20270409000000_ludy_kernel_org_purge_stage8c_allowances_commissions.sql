@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Include ludy_hr.kpi_commission_entry and ludy_hr.recurring_allowance in ludy_kernel.org_purge (#5424, Stage 8C).
--- Restates ludy_kernel.org_purge from 20270408200000_ludy_kernel_org_purge_stage8b_geofence.sql,
+-- Restates ludy_kernel.org_purge from 20270409000000_ludy_kernel_org_purge_stage8a_trip_expense.sql,
 -- deleting ludy_hr.kpi_commission_entry and ludy_hr.recurring_allowance inside the ludy.org_purge block
 -- ahead of ludy_hr.payroll_line, ludy_hr.payroll_run, and ludy_hr.payroll_employee.
 -- Idempotent; applied migrations stay untouched.
@@ -134,6 +134,9 @@ BEGIN
   DELETE FROM ludy_hr.payroll_adjustment_item a WHERE a.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_adjustment_item', v_n);
+  DELETE FROM ludy_hr.business_trip_expense bte WHERE bte.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_expense', v_n);
   DELETE FROM ludy_hr.kpi_commission_entry kce WHERE kce.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.kpi_commission_entry', v_n);
