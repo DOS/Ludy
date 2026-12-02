@@ -37,6 +37,7 @@ import {
 import { signApiKeyCommands } from './api-keys.ts';
 import { signDirectPublicCommands } from './direct-public.ts';
 import { signDocxConvertCommands, verifySourceDocxProvenance } from './docx-convert.ts';
+import { signDossierCommands } from './dossier.ts';
 import { signEnvelopeDocumentCommands } from './envelope-documents.ts';
 import { appendSigningEvent } from './events.ts';
 import { assertCanAccessEnvelopeRow, assertCanCreateEnvelopeForSource } from './hr-visibility.ts';
@@ -2667,4 +2668,5 @@ export const signCommands = [
   ...signDocxConvertCommands,
   ...signEnvelopeDocumentCommands,
   ...signDepositCommands,
+  ...signDossierCommands,
 ];

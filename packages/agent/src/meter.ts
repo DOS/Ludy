@@ -253,6 +253,8 @@ export const AI_FEATURES = {
   'sign.logic_suggest': 'sign',
   // Vy (the general manager) drafting a post-seal invoice description and cash-bridge handoff note on sealed non-confidential envelopes (#5964, Slice 7c-1): zero tools, <<< >>> fenced data, 100% deterministic fallback when AI is off.
   'sign.post_seal_draft': 'sign',
+  // Vy (the general manager) summarizing pre-export tax/audit readiness across caller-permitted envelopes (#5965, Slice 7c-5): zero tools, <<< >>> fenced data, grounded strictly to returned candidate IDs and deterministic counts.
+  'sign.audit_readiness': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

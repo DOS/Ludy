@@ -57,6 +57,7 @@ import {
   SignSessionMismatchError,
   canManageEnvelopeLinks,
   canVoidEnvelope,
+  downloadSignEnvelopeDossierZip,
   downloadSignFile,
   downloadSignPdfBytes,
   fetchUserScopeForSession,
@@ -1631,6 +1632,8 @@ export function SignEnvelopeDetailPage() {
     }
   };
 
+  const [downloadingDossierZip, setDownloadingDossierZip] = useState(false);
+
   const handleDownload = async (fileId: string | null, filename: string) => {
     if (!fileId) return;
     try {
@@ -1638,6 +1641,20 @@ export function SignEnvelopeDetailPage() {
       triggerDownload(blob, filename);
     } catch (err) {
       toast(errorMessage(err), 'error');
+    }
+  };
+
+  const handleDownloadDossierZip = async () => {
+    if (!envelope || downloadingDossierZip) return;
+    setDownloadingDossierZip(true);
+    try {
+      const blob = await downloadSignEnvelopeDossierZip(envelope.id, slug || undefined);
+      triggerDownload(blob, `${envelope.certificateCode ?? envelope.id}-dossier.zip`);
+      toast(t('dossier.singleDownloadToast'));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setDownloadingDossierZip(false);
     }
   };
 
@@ -2608,6 +2625,17 @@ export function SignEnvelopeDetailPage() {
                       {t('actions.downloadCertificate')}
                     </Button>
                   ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    loading={downloadingDossierZip}
+                    onClick={() => void handleDownloadDossierZip()}
+                    data-testid="sign-download-dossier-zip-btn"
+                  >
+                    {t('actions.downloadDossierZip')}
+                  </Button>
                 </div>
 
                 {isCompletedAndSealed && (activeCaConnection || latestCaRequest) ? (

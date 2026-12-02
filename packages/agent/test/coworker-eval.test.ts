@@ -764,6 +764,20 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      auditReadiness: async () => ({
+        output: {
+          summaryText: 'Co 1 ho so thieu bien ban nghiem thu/thanh ly lien ket.',
+          findings: [
+            {
+              envelopeId: '11111111-1111-4111-8111-111111111101',
+              title: 'Thieu bien ban nghiem thu/thanh ly',
+              severity: 'warn',
+              recommendation: 'Bo sung hoac lien ket bien ban nghiem thu truoc khi xuat ho so kiem toan.',
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

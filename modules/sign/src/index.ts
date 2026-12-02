@@ -326,3 +326,14 @@ export {
   trimDepositDecimalString,
   type SignDepositMatchCandidate,
 } from './deposit.ts';
+export {
+  buildDossierZipWithManifest,
+  sanitizeZipSegment,
+  type DossierZipEntryInput,
+} from './dossier-zip.ts';
+export {
+  buildAuditDossierCsv,
+  buildAuditDossierReadme,
+  buildAuditReadinessJson,
+  type SignDossierDataResult,
+} from './dossier.ts';
