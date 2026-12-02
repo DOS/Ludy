@@ -72,7 +72,7 @@ import {
   userOf,
 } from './employees.ts';
 import { computeAnnualLeaveBalance } from './leave.ts';
-import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
+import { STAFF_ROLES, resolveSelfEmployee, selfNotLinked } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { computeObjectiveProgressPct, currentVietnamQuarter } from './okr.ts';
 import {
@@ -1803,6 +1803,7 @@ export const pulseSurveyCreate = defineCommand({
       'created_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'pulse_survey_secret', ['id', 'survey_id', 'hmac_key']),
   ],
   handler: async (ctx, input): Promise<HrPulseSurveyWriteResult> => {
     const actorUserId = userOf(ctx.actor);
@@ -2001,7 +2002,9 @@ export const selfPulseSubmit = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrSelfPulseSubmitResult> => {
     const callerUserId = userOf(ctx.actor);
-    const selfEmp = await resolveSelfEmployee(ctx, callerUserId, true);
+    const selfEmp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    if (!selfEmp) throw selfNotLinked();
+    requireActive(selfEmp);
 
     await lockEmployeeErasure(ctx.trx, ctx.orgId, selfEmp.id);
 

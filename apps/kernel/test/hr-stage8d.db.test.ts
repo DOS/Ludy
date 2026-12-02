@@ -609,10 +609,10 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
       status: 'open',
     });
 
-    // Unlinked admin cannot submit a pulse response (`HR_SELF_EMPLOYEE_NOT_LINKED`).
+    // Unlinked admin cannot submit a pulse response (`HR_SELF_NOT_LINKED`).
     await expect(
       o1.exec(o1.admin, 'hr.self.pulse.submit', { surveyId: survey.surveyId, score: 10 }),
-    ).rejects.toMatchObject({ code: 'HR_SELF_EMPLOYEE_NOT_LINKED' });
+    ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED' });
 
     // Submit 4 responses (`staff1`, `staff2`, `staff3`, `staff4`): aggregate MUST stay locked (< 5)!
     await o1.exec<HrSelfPulseSubmitResult>(o1.staff1, 'hr.self.pulse.submit', {
