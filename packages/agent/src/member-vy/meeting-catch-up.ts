@@ -2,19 +2,21 @@
 // Catch-up summary for a member who missed a meeting (#5130, L33, ADR-0049): one call over the published summary, published decisions, and published action items
 // (no transcript, draft, notes, CRM, parties or other meetings). Every line returned must cite a real published decision index or published action item ID, pass
 // prompt-injection, stealth-control, contact/link and strict number-grounding checks, dedupe cleanly, and cap at 5 lines. Nothing is stored here.
+// The shared checks of meeting-grounding.ts (#5793, #5794) hold each line to the one decision or item it cites: no quotation, number in words, weekday or relative date that text does not
+// hold, and the same phone and address check as the minutes from notes. A name or a claim in plain words that holds no digit, quote or day is not checked: a line is the model's wording of a
+// cited text, labelled as Vy's and shown to the reader only.
 import { randomBytes } from 'node:crypto';
 import {
   escapePromptFences,
   hasAutonomousActionDirective,
-  hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { claimsGrounded, hasShownContact } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
-import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -118,16 +120,6 @@ function numbersGrounded(text: string, citedText: string): boolean {
   return true;
 }
 
-const GROUPED_AMOUNT_RE = /(?<![\d+.])[1-9]\d{0,2}(?:\.\d{3}){2,}(?![\d.])/g;
-
-function hasCatchUpContact(text: string): boolean {
-  const lower = text.toLowerCase();
-  if (lower.includes('http://') || lower.includes('https://') || lower.includes('www.')) return true;
-  if (hasObfuscatedContactOrLink(text)) return true;
-  const withoutAmounts = text.replace(GROUPED_AMOUNT_RE, ' ');
-  return contactsIn(withoutAmounts).size > 0;
-}
-
 function stripJsonFence(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return trimmed;
@@ -216,14 +208,15 @@ export function checkCatchUp(
     const citedHasMoneyScale = hasUngroundedMoneyOrScaleWords(citedText) || hasUngroundedMoneyOrScaleWords(normCited);
     const lineHasMoneyScale = hasUngroundedMoneyOrScaleWords(text) || hasUngroundedMoneyOrScaleWords(normText);
     if (
-      hasCatchUpContact(text) ||
-      hasCatchUpContact(normText) ||
+      hasShownContact(text) ||
+      hasShownContact(normText) ||
       hasAutonomousActionDirective(text) ||
       hasAutonomousActionDirective(normText) ||
       hasPromptMarkupLeak(text) ||
       hasPromptMarkupLeak(normText) ||
       (!citedHasMoneyScale && lineHasMoneyScale) ||
-      !numbersGrounded(text, citedText)
+      !numbersGrounded(text, citedText) ||
+      !claimsGrounded(text, citedText)
     ) {
       dropped += 1;
       continue;

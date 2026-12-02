@@ -80,7 +80,7 @@ export class AskError extends Error {
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 // Case, width and spacing never decide whether a quoted phrase is in a line: NFKC, lower case, one space between words. Linear (a split on whitespace, no backtracking pattern).
-const squashSpaces = (text: string): string => text.normalize('NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
+export const squashSpaces = (text: string): string => text.normalize('NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
 
 // Curly double and single quotes and guillemets; a straight double quote opens and closes too. A straight single quote is an apostrophe and quotes nothing.
 const OPENING = new Set(['“', '«', '„', '‘']);

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The shared sentence checks of the meeting features (#5791, #5793, #5794): contact masking, quotations, numbers in words, weekdays and relative dates.
+import { describe, expect, it } from 'vitest';
+import {
+  claimsGrounded,
+  dayWordsGrounded,
+  dayWordsIn,
+  hasShownContact,
+  numberWordsGrounded,
+  quotesGrounded,
+} from '../src/member-vy/meeting-grounding.ts';
+
+describe('meeting grounding checks', () => {
+  it('flags phone numbers and links but keeps an amount written with its currency', () => {
+    for (const phone of ['Goi 0901234567 ngay.', 'Goi 090.123.4567 ngay.', 'Goi +84 901 234 567 ngay.', 'So 84901234567 de xac nhan.', 'Goi 84.901.234.567 ngay.', 'Goi 090 123.456.789 ngay.', 'Goi +84 901.234.567 đ ngay.', 'Xem https://example.com.', 'Gui an@example.com ngay.']) {
+      expect(hasShownContact(phone), phone).toBe(true);
+    }
+    for (const amount of ['Ngan sach 15.000.000 đ cho quy 4.', 'Du phong 150.000.000 ₫.', 'Chot 15.000.000.000 đồng.']) {
+      expect(hasShownContact(amount), amount).toBe(false);
+    }
+  });
+
+  it('accepts a quotation only when a cited text holds it, ignoring case, width and spacing', () => {
+    expect(quotesGrounded('Khach noi "giu lich  giao hang".', ['Khach: Giu lich giao hang'])).toBe(true);
+    expect(quotesGrounded('Khach noi "toi se nghi viec".', ['Khach noi giu lich giao hang'])).toBe(false);
+    expect(quotesGrounded('Khong co trich dan nao.', ['bat ky'])).toBe(true);
+    // An unclosed mark quotes nothing.
+    expect(quotesGrounded('Khach noi "giu lich', ['khac'])).toBe(true);
+  });
+
+  it('accepts a number in words only when the cited text writes the same one', () => {
+    expect(numberWordsGrounded('Hoàn thành trong hai ngày.', 'Hẹn hai ngày nữa.')).toBe(true);
+    expect(numberWordsGrounded('Hoàn thành trong hai ngày.', 'Hẹn ba ngày nữa.')).toBe(false);
+    expect(numberWordsGrounded('Hoàn thành trong hai ngày.', 'Hẹn 2 ngày nữa.')).toBe(false);
+    expect(numberWordsGrounded('It will take twenty days.', 'It will take twenty days.')).toBe(true);
+    expect(numberWordsGrounded('It will take twenty days.', 'It will take 20 days.')).toBe(false);
+    expect(numberWordsGrounded('Khong co so nao.', 'bat ky')).toBe(true);
+  });
+
+  it('reads weekdays and relative dates by their letters, with or without accents, and leaves other words alone', () => {
+    expect(dayWordsIn('Gửi trước thứ Sáu hoặc thu sau, không muộn hơn tuần tới.')).toEqual(['thu sau', 'thu sau', 'tuan toi']);
+    expect(dayWordsIn('Chốt hôm nay, họp lại ngày mai và cuối tuần.')).toEqual(['hom nay', 'ngay mai', 'cuoi tuan']);
+    expect(dayWordsIn('Send it by Friday, next week or tomorrow.')).toEqual(['friday', 'next week', 'tomorrow']);
+    // "thứ tự" (an order) is not "thứ tư" (Wednesday); a plain "tuần" or "tháng 12" says no day.
+    expect(dayWordsIn('Theo thứ tự ưu tiên của tuần và tháng 12.')).toEqual([]);
+    expect(dayWordsGrounded('Gui truoc thứ Sáu.', 'Viec nay han thu sau.')).toBe(true);
+    expect(dayWordsGrounded('Gui truoc thu nam.', 'Viec nay han thu sau.')).toBe(false);
+    expect(dayWordsGrounded('Hop lai ngay mai.', 'Viec nay han thu sau.')).toBe(false);
+    expect(dayWordsGrounded('Khong noi ngay nao.', 'bat ky')).toBe(true);
+  });
+
+  it('claimsGrounded needs all three to hold', () => {
+    const cited = 'Khach noi "giu lich" va hen hai ngày, han thu Sau.';
+    expect(claimsGrounded('Khach noi "giu lich", han thu Sau, hai ngày.', cited)).toBe(true);
+    expect(claimsGrounded('Khach noi "doi lich".', cited)).toBe(false);
+    expect(claimsGrounded('Han thu Hai.', cited)).toBe(false);
+    expect(claimsGrounded('Han trong ba ngày.', cited)).toBe(false);
+  });
+});
