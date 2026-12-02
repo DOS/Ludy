@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { shouldAutoLock } from './auth/auto-lock.ts';
-import { approvalsCache, captureController, contactsCache, conversationsCache, queryClient, session, stepUp } from './runtime.ts';
+import { approvalsCache, captureController, contactsCache, conversationsCache, meetingsCache, queryClient, session, stepUp } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
@@ -42,6 +42,8 @@ export default function App() {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
         queryClient.removeQueries({ queryKey: ['contacts'] });
+        queryClient.removeQueries({ queryKey: ['meetings'] });
+        void meetingsCache.clear();
       }
       previousScope.current = activeScope;
     }
@@ -51,6 +53,7 @@ export default function App() {
         clearApprovalsCache: () => approvalsCache.clear(),
         clearContactsCache: () => contactsCache.clear(),
         clearConversationsCache: () => conversationsCache.clear(),
+        clearMeetingsCache: () => meetingsCache.clear(),
         clearCaptureQueue: () => captureController.clearAll(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });

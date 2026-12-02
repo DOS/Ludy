@@ -36,29 +36,45 @@ export interface BodyGuardOptions {
 export function guardBody(req: IncomingMessage, options: BodyGuardOptions): void {
   if (!hasBody(req)) return;
   const socket = req.socket;
+  if (req.complete || socket.destroyed) return;
   const media = isMediaUpload(req);
+  const tickMs = Math.max(1, Math.min(options.stallMs, Math.floor(options.stallMs / 4)));
+  let lastBytesRead = socket.bytesRead;
+  let lastProgressAt = Date.now();
+  let closed = false;
   // `complete`: the parser has the whole message. The consumer may not have taken it all (the web stream's queue, a slow handler),
   // and 'end' waits for it, but the client has done its part.
-  const stall = setTimeout(() => {
-    if (req.complete) return done();
-    // Bytes are waiting for the handler to take them: the client is not the one that is slow.
-    if (req.readableLength > 0) stall.refresh();
-    else socket.destroy();
-  }, options.stallMs);
+  // Poll socket.bytesRead instead of attaching a socket 'data' listener so Node's HTTP parser keeps handling incoming bytes in C++
+  // without invoking a JS callback per packet.
+  const stall = setInterval(() => {
+    if (req.complete || socket.destroyed) {
+      done();
+      return;
+    }
+    const currentBytes = socket.bytesRead;
+    // Bytes are waiting for the handler to take them or new wire bytes arrived: the client is not the one that is slow.
+    if (currentBytes !== lastBytesRead || req.readableLength > 0) {
+      lastBytesRead = currentBytes;
+      lastProgressAt = Date.now();
+    } else if (Date.now() - lastProgressAt >= options.stallMs) {
+      socket.destroy();
+      done();
+    }
+  }, tickMs);
   stall.unref();
   const deadline = media
     ? undefined
     : setTimeout(() => {
-        if (req.complete) return done();
+        if (req.complete || socket.destroyed) return done();
         socket.destroy();
+        done();
       }, options.deadlineMs);
   deadline?.unref();
-  const touch = () => stall.refresh();
-  socket.on('data', touch);
   function done() {
-    clearTimeout(stall);
+    if (closed) return;
+    closed = true;
+    clearInterval(stall);
     clearTimeout(deadline);
-    socket.off('data', touch);
     req.off('end', done);
     req.off('close', done);
   }

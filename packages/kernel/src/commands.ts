@@ -82,6 +82,7 @@ import { numberingCommands } from './numbering.ts';
 import { cancelMemberVyRuns, memberVyCommands } from './member-vy.ts';
 import { roleCommands } from './roles.ts';
 import { calendarCommands } from './calendar.ts';
+import { dropMemberCalendarConnections } from './calendar-connections.ts';
 import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
@@ -321,6 +322,9 @@ export const removeMember = defineCommand({
     const cancelledVyRuns = await cancelMemberVyRuns(ctx, { userId: input.userId }, 'MEMBER_REMOVED');
     // Removing the last chief accountant under the accountant preset is refused (#1402).
     await keepingChiefAccountant(() => ctx.trx.deleteFrom('ludy_kernel.tenant_member').where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute());
+    // Drop the removed member's non-disconnecting calendar connections in this org (cascades credentials, busy blocks,
+    // event links, and agenda cache) so no orphaned sealed tokens remain and a re-add never resumes on an old grant (#2135).
+    const droppedCalendarConnections = await dropMemberCalendarConnections(ctx, input.userId);
     // The removed member's pending invites go with them (they already stop working at acceptance while the inviter is
     // not a member; revoking them keeps them from coming back if the person is invited again later).
     const revokedInvites = await ctx.trx
@@ -338,6 +342,7 @@ export const removeMember = defineCommand({
       revoked_invites: revokedInvites.map((r) => r.id),
       revoked_invites_to_member: addressedInvites.map((r) => r.id),
       cancelled_vy_runs: cancelledVyRuns,
+      dropped_calendar_connections: droppedCalendarConnections,
     });
     await rerouteStrandedTasks(ctx, seats);
     await ctx.activity('kernel.member', input.userId, 'member.removed', `Xóa thành viên (${target.role})`);
