@@ -209,10 +209,11 @@ suite('the minutes link for people outside the org (#4822)', () => {
     // A revoke in a second connection, not yet committed: it holds the link row.
     const revoker = new pg.Client({ connectionString: adminUrl });
     await revoker.connect();
+    let reading: Promise<unknown> = Promise.resolve();
     try {
       await revoker.query('BEGIN');
       await revoker.query('UPDATE ludy_meetings.minutes_link SET revoked_at = now() WHERE org_id = $1 AND id = $2', [orgId, link.linkId]);
-      const reading = view(link.token);
+      reading = view(link.token);
       // The reader is blocked on that row (a lock wait of the definer's own statement), not answered from a stale read.
       let blocked = 0;
       for (let i = 0; i < 100 && blocked < 1; i++) {
@@ -228,6 +229,8 @@ suite('the minutes link for people outside the org (#4822)', () => {
     } finally {
       await revoker.query('ROLLBACK').catch(() => undefined);
       await revoker.end();
+      // Never leave the reader's promise unsettled if an assertion above failed.
+      await reading.catch(() => undefined);
     }
     const row = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>('SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId]);
     expect(row.rows[0]).toEqual({ views: 0, first_viewed_at: null });
