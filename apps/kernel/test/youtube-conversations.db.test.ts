@@ -395,7 +395,8 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     const blockedAfterLateRevoked = (await rt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner)).find((s) => s.connectionId === connectionId);
     expect(blockedAfterLateRevoked?.blockedUntil).not.toBeNull();
     const lateAttempt = (await admin((c) => c.query<{ hide_attempt: number }>('SELECT hide_attempt FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2', [orgId, messageId]))).rows[0]!.hide_attempt;
-    await worker.execute('kernel.conversation.hide_stale', { messageId, force: true, hideAttempt: lateAttempt }, { actor: SYSTEM, orgId });
+    expect(await worker.execute('kernel.conversation.hide_stale', { messageId, force: true, hideAttempt: lateAttempt }, { actor: SYSTEM, orgId })).toEqual({ settled: true });
+    expect(await message()).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true, hideRejected: false });
     await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
 
     // A grant without the comment scope (narrowed by the owner after the comments came in): no button (hideAllowed false) and the command is refused.

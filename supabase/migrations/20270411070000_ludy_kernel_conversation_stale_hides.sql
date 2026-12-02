@@ -14,11 +14,24 @@ ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS hide_active_calls text[] NOT NULL DEFAULT '{}'::text[],
   ADD COLUMN IF NOT EXISTS hide_overlap_attempt integer,
   ADD COLUMN IF NOT EXISTS hide_rejected boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS hide_call_seq integer NOT NULL DEFAULT 0 CHECK (hide_call_seq >= 0),
+  ADD COLUMN IF NOT EXISTS hide_call_seq integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS hide_contradicted boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS hide_call_started_at timestamptz;
 GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_settled_at, hide_requested_at, hide_event_id, hide_active_calls, hide_overlap_attempt, hide_rejected, hide_call_seq, hide_contradicted, hide_call_started_at)
   ON ludy_kernel.conversation_message TO ludy_tenant;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+      FROM pg_catalog.pg_constraint
+     WHERE conrelid = 'ludy_kernel.conversation_message'::pg_catalog.regclass
+       AND conname = 'conversation_message_hide_call_seq_chk'
+  ) THEN
+    ALTER TABLE ludy_kernel.conversation_message
+      ADD CONSTRAINT conversation_message_hide_call_seq_chk CHECK (hide_call_seq >= 0) NOT VALID;
+  END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
   p_limit integer,

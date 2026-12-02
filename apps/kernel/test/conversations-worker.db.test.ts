@@ -1061,5 +1061,31 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: contraAttempt + 2 })).toBe('done');
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // A pre-call webhook notice (receivedAt < hide_call_started_at) processed after hide_begin must NOT set
+    // hide_contradicted, and repeated ingest while hide_active_calls is [] must bind text[] cleanly in CAS.
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-stale-hide-3', 'Spam 3', { messageId: 'm-stale-3' })] }));
+    await intake();
+    const t3 = await threadOf(o, 'c-stale-hide-3');
+    const m3 = (await detail(o, t3)).messages[0]?.id as string;
+    const preCallWebhookTs = new Date(Date.now() - 5_000).toISOString();
+    await rt.execute('kernel.conversation.hide', { messageId: m3, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const preWebhookBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m3, hideAttempt: 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(preWebhookBegin).toMatchObject({ action: 'call' });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: preCallWebhookTs,
+      events: [event('c-stale-hide-3', 'Spam 3', { messageId: 'm-stale-3', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m3, callKey: preWebhookBegin.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'hidden' });
+    expect((await detail(o, t3)).messages[0]).toMatchObject({ hidden: true, hideRequest: null });
+    expect((await detail(o, t3)).messages[0]?.hideUncertain).toBeUndefined();
+    // Repeated sync with empty hide_active_calls ([]) verifies ::text[] CAS binding.
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 5_000).toISOString(),
+      events: [event('c-stale-hide-3', 'Spam 3', { messageId: 'm-stale-3', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t3)).messages[0]).toMatchObject({ hidden: true, hideRequest: null });
   });
 });

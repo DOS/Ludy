@@ -21,3 +21,6 @@ UPDATE ludy_kernel.conversation_message m
      (ec.state = 'ambiguous' AND m.hide_uncertain = false)
      OR (ec.state = 'started' AND NOT (ec.key = ANY(m.hide_active_calls)))
    );
+
+ALTER TABLE ludy_kernel.conversation_message
+  VALIDATE CONSTRAINT conversation_message_hide_call_seq_chk;

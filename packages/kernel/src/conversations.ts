@@ -1109,7 +1109,7 @@ async function syncObservedHideState(
             ? eb('hide_call_started_at', 'is', null)
             : eb('hide_call_started_at', '=', sql<Date>`${row.hide_call_started_at_iso}::timestamptz`),
         )
-        .where('hide_active_calls', '=', row.hide_active_calls);
+        .where(sql<boolean>`hide_active_calls = ${row.hide_active_calls}::text[]`);
       q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
       if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
       const res = await q.executeTakeFirst();
@@ -1126,7 +1126,8 @@ async function syncObservedHideState(
         const wantHidden = row.hide_request === 'hide';
         const callInFlight = row.hide_active_calls.some((k) => callKeyAttempt(row.id, k) === row.hide_attempt);
         const callStartedNanos = rowTsNanos(row.hide_call_started_at_iso, row.hide_call_started_at);
-        const duringCall = callInFlight && (observedTs === null || (callStartedNanos !== null && observedTs.nanos > callStartedNanos));
+        const compareTs = observedTs ?? receivedTs;
+        const duringCall = callInFlight && callStartedNanos !== null && (compareTs !== null ? compareTs.nanos > callStartedNanos : true);
         const contradicted = duringCall && observedHidden !== wantHidden;
         return attemptUpdate(hiddenChanged, contradicted ? { hide_contradicted: true } : {}, row.hide_request, null);
       }
@@ -3317,23 +3318,30 @@ export const conversationHideStale = defineCommand({
     const attemptKeys = [...new Set([...seqKeys, ...message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) === message.hide_attempt)])];
     const attemptCalls = await ctx.trx
       .selectFrom('ludy_kernel.external_call')
-      .select(['id', 'state', 'updated_at', 'error_code'])
+      .select(['id', 'state', 'external_ref', 'updated_at', 'error_code'])
       .where('org_id', '=', ctx.orgId)
       .where('key', 'in', attemptKeys)
       .execute();
     const openCalls = attemptCalls.filter((c) => c.state === 'started' || c.state === 'ambiguous');
+    const workerLostCalls = attemptCalls.filter((c) => c.state === 'failed' && c.external_ref === 'worker_lost');
+    const hasWorkerLostCall = workerLostCalls.length > 0;
     if (input.force) {
       if (input.hideAttempt === undefined || input.hideAttempt !== message.hide_attempt) return { settled: false };
       if (attemptCalls.some((c) => c.state === 'succeeded')) return { settled: false };
-      if (attemptCalls.length > 0 && openCalls.length === 0) return { settled: false };
+      if (attemptCalls.length > 0 && openCalls.length === 0 && !hasWorkerLostCall) return { settled: false };
     } else {
-      if (openCalls.length === 0) return { settled: false };
-      const latestOpenMs = Math.max(...openCalls.map((c) => c.updated_at.getTime()));
-      if (ctx.now.getTime() - latestOpenMs <= CONVERSATION_CALL_STALE_MS) return { settled: false };
+      if (openCalls.length === 0) {
+        if (!hasWorkerLostCall) return { settled: false };
+        const latestLostMs = Math.max(...workerLostCalls.map((c) => c.updated_at.getTime()));
+        if (ctx.now.getTime() - latestLostMs <= CONVERSATION_CALL_STALE_MS) return { settled: false };
+      } else {
+        const latestOpenMs = Math.max(...openCalls.map((c) => c.updated_at.getTime()));
+        if (ctx.now.getTime() - latestOpenMs <= CONVERSATION_CALL_STALE_MS) return { settled: false };
+      }
     }
-    const hasStarted = openCalls.some((c) => c.state === 'started');
+    const hasStarted = openCalls.some((c) => c.state === 'started') || hasWorkerLostCall;
     const errorCode = message.hide_error_code ?? (hasStarted ? 'WORKER_LOST' : openCalls.length > 0 ? 'UNKNOWN' : 'HIDE_FAILED');
-    const callStartedOrAmbiguous = openCalls.length > 0;
+    const callStartedOrAmbiguous = openCalls.length > 0 || hasWorkerLostCall;
     const nextActive = message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
