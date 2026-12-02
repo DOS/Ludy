@@ -1677,10 +1677,14 @@ export const PROJECT_WEEKLY_MAIL_SHORT_NUMBER_REASON =
   'Project weekly status mails whose text holds a number of fewer than 10 digits: such a number may as well be a date, task count or figure, and dropping a mail cannot be undone, so the erasure leaves these mails as they are; check them and tell the person, or ask for a longer value';
 export const PROJECT_WEEKLY_MAIL_DELIVERED_REASON =
   'Project weekly status mails that were already handed to their recipients (delivered, or possibly delivered) cannot be recalled: the erasure dropped the copy of the text that Ludy holds, not the copies in the recipients\' mailboxes';
-// The eSign envelopes made from the minutes of a meeting this erasure rewrote (#6110): the ones nobody had signed were voided and erased (their file and its page text hold a frozen copy of the text, and a document no one
-// has agreed to may be made again from the corrected minutes); the signed ones are records the parties hold and the law may require, so they are kept as they are, and they may still hold the value.
+// The eSign envelopes made from the minutes of a meeting this erasure rewrote (#6110). What the erasure does: an envelope no one has signed is voided, and its title, subject, message, signers, fields, signing
+// tokens, KYC and CA records, packet document rows and indexed page text are erased, and the mail copies of its invitations lose their subject and payload. What it does not do: the ORIGINAL FILE of such an
+// envelope (the minutes PDF as it was sent) stays in file storage, because the envelope row still refers to it and the envelope guard does not let that reference change; and an envelope on which a person has
+// already signed (completed, still in progress after one signer signed, or declined by a later signer) is a signed record that the parties hold and the law may require, so it is kept whole and may hold the value.
 export const MEETING_MINUTES_ENVELOPE_REASON =
-  "Signed eSign envelopes of the minutes of a meeting this erasure rewrote are kept as signed records that the parties hold and the law may require; they may still hold the value in the signed file, and the sender can decide with the parties whether to issue a corrected copy. The envelopes nobody had signed yet were voided and erased";
+  "Signed eSign envelopes of the minutes of a meeting this erasure rewrote (one a person has already signed, whether it is completed, still in progress or declined by a later signer) are kept whole as signed records that the parties hold and the law may require; they may still hold the value in the signed file, and the sender can decide with the parties whether to issue a corrected copy. The envelopes nobody had signed were voided and erased, but the original file of such an envelope still sits in file storage and was not removed";
+export const MEETING_MINUTES_ENVELOPE_FILE_REASON =
+  "The original file (the minutes PDF as it was sent) of each eSign minutes envelope this erasure voided and erased still sits in file storage: the envelope row refers to it and cannot let go of it, so the erasure could not remove it; it may hold the value. The envelope itself, its signers, fields, signing tokens and indexed text were erased";
 export const MEMBER_VY_RESULT_REASON =
   "Answers of each member's Vy (the row count is all of the organization's, not this person's) are held privately for that member and cannot be read here; they expire on their own (at most 31 days) and are never sent anywhere. Those of a meeting this erasure rewrote were dropped with it";
 // What the owner is told when a member's private meeting translations are counted, not read (#3584): a member's machine translations of meetings
@@ -2514,14 +2518,30 @@ export const personalDataErase = defineCommand({
       changedMeetings.length + changedRecorders.length === 0
         ? 0
         : Number((await sql<{ n: number }>`SELECT ludy_meetings.erase_drop_private_results(${sql.val(changedMeetings)}::uuid[], ${sql.val(changedRecorders)}::uuid[]) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
-    // The eSign minutes envelopes of those meetings (#6110): the ones nobody signed are voided and erased in the same transaction (an envelope holds a frozen copy of the text and cannot be redacted in place); the signed
-    // ones are legal records and stay, counted for the answer. The definer is the owner's, and it answers two counts and no text; a failure here rolls the whole erasure back.
-    const minutesEnvelopes =
-      changedMeetings.length === 0
-        ? { voided: 0, kept: 0 }
-        : await sql<{ voided: number; kept: number }>`SELECT voided, kept FROM ludy_meetings.erase_void_minutes_envelopes(${sql.val(changedMeetings)}::uuid[])`
-            .execute(ctx.trx)
-            .then((r) => ({ voided: Number(r.rows[0]?.voided ?? 0), kept: Number(r.rows[0]?.kept ?? 0) }));
+    // The eSign minutes envelopes of those meetings (#6110): the ones nobody signed are voided and erased in the same transaction (an envelope holds a frozen copy of the text and cannot be redacted in place);
+    // an envelope a person has signed, whatever its status says, is a legal record and stays, counted for the answer. The definer is the owner's, and it answers counts and ids and no text; a failure here rolls
+    // the whole erasure back. The mail copies of the invitations to the signers of an erased envelope (their subject and payload hold its title) are dropped here, as the follow-up mails are below: the mail guard
+    // lets only those two columns be dropped, and the tenant role holds UPDATE on exactly them.
+    let minutesEnvelopes = { voided: 0, kept: 0, erased: 0, mails: 0, delivered: 0 };
+    if (changedMeetings.length > 0) {
+      const r = (
+        await sql<{ voided: number; kept: number; envelope_ids: string[]; signer_ids: string[] }>`SELECT voided, kept, envelope_ids, signer_ids FROM ludy_meetings.erase_void_minutes_envelopes(${sql.val(changedMeetings)}::uuid[])`.execute(ctx.trx)
+      ).rows[0];
+      const ids = [...(r?.envelope_ids ?? []), ...(r?.signer_ids ?? [])];
+      const dropped =
+        ids.length === 0
+          ? []
+          : await ctx.trx
+              .updateTable('ludy_kernel.mail_message')
+              .set({ payload: null, subject: null })
+              .where('org_id', '=', ctx.orgId)
+              .where('source', 'like', 'sign.%')
+              .where('source_id', 'in', ids)
+              .where((eb) => eb.or([eb('payload', 'is not', null), eb('subject', 'is not', null)]))
+              .returning('status')
+              .execute();
+      minutesEnvelopes = { voided: Number(r?.voided ?? 0), kept: Number(r?.kept ?? 0), erased: (r?.envelope_ids ?? []).length, mails: dropped.length, delivered: dropped.filter((m) => DELIVERED_MAIL_STATUSES.includes(m.status)).length };
+    }
     // The rows the owner cannot read, counted for the answer (the finder below lists the ones they read): read only, by the same matcher, under the same timeout.
     const shortMeetingCounts = shortNumber
       ? await meetingScan(ctx.trx, async () =>
@@ -3232,6 +3252,7 @@ export const personalDataErase = defineCommand({
     const meetingCounts = (
       await sql<{ translations: string }>`SELECT COALESCE(pg_catalog.sum(translations), 0)::text AS translations FROM ludy_meetings.member_private_counts()`.execute(ctx.trx)
     ).rows[0];
+    if (minutesEnvelopes.erased > 0) kept.set('ludy_sign.envelope.source_file', { column: 'ludy_kernel.file', rows: minutesEnvelopes.erased, reason: MEETING_MINUTES_ENVELOPE_FILE_REASON });
     if (minutesEnvelopes.kept > 0) kept.set('ludy_sign.envelope.meeting_minutes', { column: 'ludy_sign.envelope', rows: minutesEnvelopes.kept, reason: MEETING_MINUTES_ENVELOPE_REASON });
     if (vyResults > 0) kept.set('ludy_kernel.member_vy_result.body', { column: 'ludy_kernel.member_vy_result.body', rows: vyResults, reason: MEMBER_VY_RESULT_REASON });
     // A member's translations of meetings (#3584): private to that member, counted per org as the results are, never read.
@@ -3332,6 +3353,8 @@ export const personalDataErase = defineCommand({
       private_vy_results_dropped: privateResultsDropped,
       minutes_envelopes_voided: minutesEnvelopes.voided,
       minutes_envelopes_kept: minutesEnvelopes.kept,
+      minutes_envelope_mails: minutesEnvelopes.mails,
+      minutes_envelopes_erased: minutesEnvelopes.erased,
       tracker_alert_mails: trackerAlertMails,
       project_weekly_mails: projectWeeklyMails,
       private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) },
