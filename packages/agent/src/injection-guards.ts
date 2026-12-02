@@ -329,6 +329,19 @@ export function hasNumberWords(text: string): boolean {
   return STRICT_NUMBER_WORD_RE.test(read) || STRICT_VI_NUMBER_BEFORE_UNIT_RE.test(read);
 }
 
+// Global copies of the two patterns, built once (matchAll works on a clone, so they hold no state between calls).
+const NUMBER_WORD_SCANS = [new RegExp(STRICT_NUMBER_WORD_RE.source, 'giu'), new RegExp(STRICT_VI_NUMBER_BEFORE_UNIT_RE.source, 'giu')];
+
+/** The numbers a text says in words (the matches of hasNumberWords), lower case with single spaces: "hai ngày", "twenty". */
+export function numberWordsIn(text: string): string[] {
+  const read = stripStealthControls(text).normalize('NFKC');
+  const out: string[] = [];
+  for (const re of NUMBER_WORD_SCANS) {
+    for (const m of read.matchAll(re)) out.push(m[0].toLowerCase().replace(/\s+/gu, ' '));
+  }
+  return out;
+}
+
 /** Whether a text reads as an address on any domain ("evil.club", "pay.example.cn", "name (at) host"). */
 export function hasAddress(text: string): boolean {
   return ADDRESS_RE.test(stripStealthControls(text).normalize('NFKC'));

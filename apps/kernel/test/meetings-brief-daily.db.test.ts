@@ -15,6 +15,7 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import {
   briefDailyFailureCode,
+  drainExpiredMorningBriefLines,
   purgeExpiredMorningBriefLines,
   runMeetingsBriefDailySweep,
   type MeetingsBriefWriter,
@@ -982,6 +983,49 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       expect(remaining.rows.map((r) => r.lines)).toContainEqual(['Con han']);
       expect(remaining.rows.every((r) => !r.lines[0]?.startsWith('Het han'))).toBe(true);
     });
+  });
+
+  it('drains more expired rows than one batch holds, keeps the live ones, and says when a run stopped at its cap (#5788)', async () => {
+    // Expired rows other tests left are cleared first, so the counts below are this test's own.
+    await drainExpiredMorningBriefLines(workerDb, { batchSize: 500, maxBatches: 20 });
+    const meetingId = await admin((c) => seedMeetingWithFacts(c, { recorderId: users.owner, title: 'Backlog', startedAt: new Date().toISOString(), decision: 'DB' }));
+    // 1200 expired rows and 3 live ones, each for another member id (user_id has no foreign key; the unique key is org, member and meeting).
+    await admin(async (c) => {
+      await c.query(`DELETE FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId]);
+      await c.query(
+        `INSERT INTO ludy_meetings.morning_brief_lines (org_id, user_id, meeting_id, lines, expires_at)
+         SELECT $1, gen_random_uuid(), $2, '["Het han"]'::jsonb, now() - interval '1 hour' FROM generate_series(1, 1200)`,
+        [orgId, meetingId],
+      );
+      await c.query(
+        `INSERT INTO ludy_meetings.morning_brief_lines (org_id, user_id, meeting_id, lines, expires_at)
+         SELECT $1, gen_random_uuid(), $2, '["Con han"]'::jsonb, now() + interval '10 hours' FROM generate_series(1, 3)`,
+        [orgId, meetingId],
+      );
+    });
+    const countRows = (expired: boolean) =>
+      admin(async (c) =>
+        Number(
+          (
+            await c.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND meeting_id = $2 AND (expires_at <= now()) = $3`,
+              [orgId, meetingId, expired],
+            )
+          ).rows[0]?.n,
+        ),
+      );
+    expect(await countRows(true)).toBe(1200);
+
+    // A run capped at two batches of 500 stops and says a backlog remains.
+    expect(await drainExpiredMorningBriefLines(workerDb, { batchSize: 500, maxBatches: 2 })).toEqual({ deleted: 1000, batches: 2, drained: false });
+    expect(await countRows(true)).toBe(200);
+
+    // The next run finishes, and the live rows are untouched.
+    expect(await drainExpiredMorningBriefLines(workerDb, { batchSize: 500, maxBatches: 10 })).toEqual({ deleted: 200, batches: 1, drained: true });
+    expect(await countRows(true)).toBe(0);
+    expect(await countRows(false)).toBe(3);
+
+    await admin((c) => c.query(`DELETE FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId]));
   });
 
   it('halts cleanly on mid-run kill switch engagement (KILL_SWITCH_ON -> AI_STOPPED) and stores zero lines', async () => {

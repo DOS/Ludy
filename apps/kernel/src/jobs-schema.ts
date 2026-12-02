@@ -243,7 +243,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.meetingsWeekly]: 'none',
   // The sweep prepares checked member-Vy prep lines over calendar events and past meeting facts via the AI brief writer (#5073).
   [QUEUES.meetingsBriefDaily]: ['provider:ai'],
-  // The sweep reads expired meetings.summary run ids through a worker-only definer and closes them via kernel.member_vy.run.finish (#2906); it reaches nothing.
+  // The sweep reads the ids of expired running member-Vy runs, of every feature, through a worker-only definer and closes them via kernel.member_vy.run.finish (#2906, #5817); it reaches nothing.
   [QUEUES.meetingsSummarySweep]: 'none',
   [QUEUES.memberVySweep]: 'none',
   // The one request to the receiver URL an org set, through the egress guard (egressFetch, https only): the delivery's only reach. The sweep reads and writes the database and hands jobs over, nothing else.

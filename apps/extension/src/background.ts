@@ -12,6 +12,20 @@ import { T } from './strings.ts';
 
 const OFFSCREEN_PATH = 'offscreen.html';
 
+// Defence in depth for the bearer token (#5854): chrome.storage.local is readable from content-script contexts by default.
+// The extension has no content scripts (manifest-policy.ts refuses them); this keeps it so even if one is added later or
+// code is injected into an extension context. Trusted extension pages (popup, offscreen document, connected page) and this
+// worker keep full access. Runs at the top level so it applies on every worker start; a failure only logs the error name
+// (never storage content) and never stops the worker.
+async function restrictStorageToTrustedContexts(): Promise<void> {
+  try {
+    await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  } catch (error) {
+    console.warn('[storage] setAccessLevel failed', { name: error instanceof Error ? error.name : typeof error });
+  }
+}
+void restrictStorageToTrustedContexts();
+
 async function closeOffscreen(): Promise<void> {
   await chrome.offscreen?.closeDocument?.().catch(() => undefined);
 }

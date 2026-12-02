@@ -94,4 +94,53 @@ describe('rejectsCsv', () => {
     expect(back.rows[0]).toEqual(['An', '+84 912 345 678', '-5', 'a']);
     expect(back.rows[1]).toEqual(['Bình', '+84 912', "'@lệnh", 'b']);
   });
+
+  it('escapes signed arithmetic expressions and formula prefixes while keeping plain numbers and spaced phone numbers (#2256)', () => {
+    const csv = rejectsCsv(
+      ['Tên', 'Giá trị'],
+      [
+        ['signed-sub', '+1-2'],
+        ['signed-add', '-1+2'],
+        ['double-neg', '-1-2'],
+        ['plus-plus', '+1+2'],
+        ['decimal-sub', '+1.5-0.5'],
+        ['hyphen-phone', '+84-912-345-678'],
+        ['paren-phone', '+84 (912) 345 678'],
+        ['comma-signed', '+1,2'],
+        ['minus-space', '-1 2'],
+        ['eq-formula', '=SUM(A1:A2)'],
+        ['at-formula', '@SUM(A1:A2)'],
+        ['tab-formula', '\t=1+2'],
+        ['cr-formula', '\r=1+2'],
+        ['plain-int', '-42'],
+        ['plain-dec', '-12.34'],
+        ['plain-plus-digits', '+84912345678'],
+        ['spaced-phone', '+84 912 345 678'],
+        ['local-phone', '0912 345 678'],
+      ],
+      Array.from({ length: 18 }, () => 'Lý do'),
+      'Lý do',
+    );
+    const back = parseContactCsv(csv);
+    expect(back.rows.map(([label, val]) => [label, val])).toEqual([
+      ['signed-sub', "'+1-2"],
+      ['signed-add', "'-1+2"],
+      ['double-neg', "'-1-2"],
+      ['plus-plus', "'+1+2"],
+      ['decimal-sub', "'+1.5-0.5"],
+      ['hyphen-phone', "'+84-912-345-678"],
+      ['paren-phone', "'+84 (912) 345 678"],
+      ['comma-signed', "'+1,2"],
+      ['minus-space', "'-1 2"],
+      ['eq-formula', "'=SUM(A1:A2)"],
+      ['at-formula', "'@SUM(A1:A2)"],
+      ['tab-formula', "'\t=1+2"],
+      ['cr-formula', "'\r=1+2"],
+      ['plain-int', '-42'],
+      ['plain-dec', '-12.34'],
+      ['plain-plus-digits', '+84912345678'],
+      ['spaced-phone', '+84 912 345 678'],
+      ['local-phone', '0912 345 678'],
+    ]);
+  });
 });

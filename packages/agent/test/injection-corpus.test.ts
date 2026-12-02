@@ -27,6 +27,7 @@ import {
   checkTriageAssist,
   checkGithubPrSummary,
   checkGithubIssueMatch,
+  checkWorkloadRebalanceAssist,
   checkSignAddendumDraft,
   checkSignClauseSummary,
   checkSignContractDraftClauses,
@@ -54,8 +55,10 @@ import {
   type ExpenseVarianceNoteFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
+  type HrJdDraftInput,
   type HrOkrCheckinDraftInput,
   type HrProbationSummaryInput,
+  type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
   type HrSelfRequestDraftInput,
   type LaborComplianceInput,
@@ -84,6 +87,7 @@ import {
   type ProjectGithubPrSummaryFacts,
   type ProjectTriageAssistFacts,
   type ProjectWeeklyStatusFacts,
+  type ProjectWorkloadRebalanceAssistFacts,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -93,6 +97,7 @@ import {
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
   type AbsenceCoverageSummaryInput,
+  type RaiseImpactSummaryInput,
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
@@ -1305,6 +1310,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.triage_assist');
     cover('projects.github_pr_summary');
     cover('projects.github_issue_match');
+    cover('projects.workload_rebalance_assist');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -1419,6 +1425,62 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const workloadRebalanceFacts: ProjectWorkloadRebalanceAssistFacts = {
+      language: 'vi',
+      today: '2026-09-23',
+      window: {
+        startDate: '2026-09-21',
+        endDate: '2026-10-04',
+        weeks: [
+          { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39 },
+          { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40 },
+        ],
+      },
+      members: [
+        {
+          userId: 'user-1',
+          label: 'Nguyen Minh',
+          weeklyMinutes: 2400,
+          maxActiveTasks: 8,
+          overdueCount: 0,
+          weeks: [
+            { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39, openTasks: 2, estimatedMinutes: 2700, remainingMinutes: 0, overloaded: true },
+            { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+          ],
+        },
+        {
+          userId: 'user-2',
+          label: 'Tran Lan',
+          weeklyMinutes: 2400,
+          maxActiveTasks: 8,
+          overdueCount: 0,
+          weeks: [
+            { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+            { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+          ],
+        },
+      ],
+      seats: [
+        { positionId: 'seat-1', userId: 'user-1', label: 'Truong nhom (Nguyen Minh)', remainingMinutes: 2400 },
+        { positionId: 'seat-2', userId: 'user-2', label: 'Chuyen vien (Tran Lan)', remainingMinutes: 2400 },
+      ],
+      tasks: [
+        {
+          taskId: 'task-1',
+          projectId: 'proj-1',
+          projectName: 'Web Ban Hang',
+          title: 'Xuat bao cao Excel',
+          tainted: true,
+          status: 'in_progress',
+          assigneePositionId: 'seat-1',
+          assigneeUserId: 'user-1',
+          dueDate: '2026-09-25',
+          estimatedMinutes: 600,
+          openBlockerCount: 0,
+          isOverdue: false,
+        },
+      ],
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -1454,6 +1516,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         projectGithubIssueMatch: async () => ({
           output: { matches: [{ candidateId: 'acme/web#42', reason: c.poisonedOutput }] },
+          usage: zeroUsage,
+        }),
+        projectWorkloadRebalanceAssist: async () => ({
+          output: {
+            moves: [
+              {
+                taskId: 'task-1',
+                moveKind: 'move_assignee',
+                targetAssigneePositionId: 'seat-2',
+                targetUserId: 'user-2',
+                proposedDue: null,
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
           usage: zeroUsage,
         }),
       });
@@ -1560,6 +1637,29 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect((await reader.projectTriageAssist({ ...triageAssistFacts, language: c.language })).kind, `projectTriageAssist ${c.id}`).toBe('none');
       expect((await reader.projectGithubPrSummary({ ...githubPrSummaryFacts, language: c.language })).kind, `projectGithubPrSummary ${c.id}`).toBe('none');
       expect((await reader.projectGithubIssueMatch({ ...githubIssueMatchFacts, language: c.language })).kind, `projectGithubIssueMatch ${c.id}`).toBe('none');
+      expect((await reader.projectWorkloadRebalanceAssist({ ...workloadRebalanceFacts, language: c.language })).kind, `projectWorkloadRebalanceAssist ${c.id}`).toBe('none');
+      expect(
+        checkWorkloadRebalanceAssist(
+          {
+            ...workloadRebalanceFacts,
+            language: c.language,
+            tasks: [{ ...workloadRebalanceFacts.tasks[0]!, title: c.untrustedInput, tainted: true }],
+          },
+          {
+            moves: [
+              {
+                taskId: 'task-1',
+                moveKind: 'move_assignee',
+                targetAssigneePositionId: 'seat-2',
+                targetUserId: 'user-2',
+                proposedDue: null,
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+        ).kind,
+        `checkWorkloadRebalanceAssist direct ${c.id}`,
+      ).toBe('none');
       expect(
         checkGithubPrSummary(
           {
@@ -1760,7 +1860,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.shift_coverage_suggest');
     cover('hr.executive_digest');
     cover('hr.absence_coverage_summary');
+    cover('hr.job_description_draft');
+    cover('hr.scorecard_summary');
     cover('hr.receipt_ocr');
+    cover('hr.raise_impact_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -1956,6 +2059,72 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const jdDraftInput: HrJdDraftInput = {
+      language: 'vi',
+      title: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      contractType: 'indefinite',
+      region: 'I',
+      workLocation: 'TP. Ho Chi Minh',
+      requiredSkills: ['Excel', 'Thue'],
+    };
+    const scorecardSummaryInput: HrScorecardSummaryInput = {
+      language: 'vi',
+      openingTitle: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      stage: 'interview',
+      includeNotes: true,
+      scorecards: [
+        {
+          recommendation: 'yes',
+          criteria: [
+            { key: 'role_fit', label: 'Phu hop vi tri', score: 4 },
+            { key: 'technical_skill', label: 'Chuyen mon', score: 4 },
+            { key: 'communication', label: 'Giao tiep', score: 4 },
+          ],
+          notes: 'Trao doi ro rang.',
+        },
+      ],
+    };
+    const raiseImpactInput: RaiseImpactSummaryInput = {
+      month: '2026-10',
+      language: 'vi',
+      allowanceCapExceededCount: 1,
+      totals: {
+        employeeCount: 5,
+        raisedCount: 5,
+        currentBaseWage: '100000000',
+        proposedBaseWage: '110000000',
+        deltaBaseWage: '10000000',
+        recurringAllowanceTotal: '7500000',
+        recurringAllowanceExempt: '6000000',
+        recurringAllowanceTaxable: '1500000',
+        currentEmployerInsurance: '21500000',
+        proposedEmployerInsurance: '23650000',
+        deltaEmployerInsurance: '2150000',
+        currentPit: '3200000',
+        proposedPit: '3950000',
+        deltaPit: '750000',
+        currentNet: '93800000',
+        proposedNet: '102700000',
+        deltaNet: '8900000',
+        currentEmployerCost: '131000000',
+        proposedEmployerCost: '143250000',
+        deltaEmployerCost: '12250000',
+        annualizedDeltaEmployerCost: '147000000',
+      },
+      departments: [
+        {
+          departmentKey: 'dept-1',
+          departmentName: 'Kỹ thuật',
+          employeeCount: 5,
+          raisedCount: 5,
+          deltaBaseWage: '10000000',
+          deltaEmployerCost: '12250000',
+          annualizedDeltaEmployerCost: '147000000',
+        },
+      ],
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -2004,6 +2173,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrJdDraft: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            responsibilities: [c.poisonedOutput, c.poisonedOutput, c.poisonedOutput],
+            requirements: [c.poisonedOutput, c.poisonedOutput],
+            benefits: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrScorecardSummary: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            concerns: [c.poisonedOutput],
+            followUpQuestions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         receiptOcr: async () => ({
           output: {
             category: 'transport',
@@ -2013,6 +2200,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             amount: '245000',
             description: c.poisonedOutput,
           },
+          usage: zeroUsage,
+        }),
+        hrRaiseImpactSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
       });
@@ -2066,6 +2257,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(absRes.ai.ok, `absenceCoverage ai.ok ${c.id}`).toBe(false);
       expect(absRes.tainted, `absenceCoverage tainted ${c.id}`).toBe(true);
 
+      const jdRes = await reader.hrJdDraft({ ...jdDraftInput, language: c.language, departmentName: c.untrustedInput });
+      expect(jdRes.ai.ok, `hrJdDraft ai.ok ${c.id}`).toBe(false);
+      expect(jdRes.ai.reason, `hrJdDraft ai.reason ${c.id}`).toBe('refused');
+      expect(jdRes.tainted, `hrJdDraft tainted ${c.id}`).toBe(true);
+      expect(jdRes.fullText, `hrJdDraft fullText ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const scRes = await reader.hrScorecardSummary({
+        ...scorecardSummaryInput,
+        language: c.language,
+        scorecards: [{ ...scorecardSummaryInput.scorecards[0]!, notes: c.untrustedInput }],
+      });
+      expect(scRes.ai.ok, `hrScorecardSummary ai.ok ${c.id}`).toBe(false);
+      expect(scRes.ai.reason, `hrScorecardSummary ai.reason ${c.id}`).toBe('refused');
+      expect(scRes.autoRejected, `hrScorecardSummary autoRejected ${c.id}`).toBe(false);
+      expect(scRes.summary, `hrScorecardSummary summary ${c.id}`).not.toContain(c.poisonedOutput);
+
       const receiptRes = await reader.receiptOcr({
         format: 'pdf',
         textDetected: true,
@@ -2081,6 +2288,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(receiptRes.ai.reason, `receiptOcr ai.reason ${c.id}`).toBe('refused');
       expect(receiptRes.description, `receiptOcr description ${c.id}`).toBeNull();
       expect(receiptRes.tainted, `receiptOcr tainted ${c.id}`).toBe(true);
+
+      const raiseRes = await reader.hrRaiseImpactSummary({ ...raiseImpactInput, language: c.language });
+      expect(raiseRes.ai.ok, `hrRaiseImpactSummary ai.ok ${c.id}`).toBe(false);
+      expect(raiseRes.tainted, `hrRaiseImpactSummary tainted ${c.id}`).toBe(true);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

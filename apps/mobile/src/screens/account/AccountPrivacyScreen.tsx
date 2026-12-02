@@ -9,13 +9,17 @@ import { resolveWebAppOrigin } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
 import {
   SERVER_POLICY,
+  activeRecordingStore,
   approvalsCache,
   captureController,
   contactsCache,
   conversationsCache,
+  meetingRecordingController,
+  meetingsCache,
   session,
   t,
 } from '../../runtime.ts';
+import { deviceAudioRecorder } from '../../platform/audio-recorder.ts';
 import {
   Badge,
   Banner,
@@ -125,11 +129,17 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
         await props.onDisconnect();
       } else {
         await disconnectDeviceAndWipe({
-          signOut: () => session.signOut(),
+          signOut: async () => {
+            activeRecordingStore.clear();
+            await deviceAudioRecorder.dispose();
+            await session.signOut();
+          },
           clearQueryCache: () => qc.clear(),
           clearApprovalsCache: () => approvalsCache.clear(),
           clearContactsCache: () => contactsCache.clear(),
           clearConversationsCache: () => conversationsCache.clear(),
+          clearMeetingsCache: () => meetingsCache.clear(),
+          clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
           clearCaptureQueue: () => captureController.clearAll(),
           clearDeploymentAi: () => clearDeploymentAiCache(),
         });

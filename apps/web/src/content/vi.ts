@@ -6,7 +6,7 @@ export type Tone = 'ok' | 'warn' | 'accent' | 'neutral';
 export const vi = {
   lang: 'vi',
   meta: {
-    title: 'Ludy: hệ điều hành doanh nghiệp trọn gói, vận hành cùng đội đồng nghiệp AI',
+    title: 'Ludy: hệ điều hành doanh nghiệp trọn gói với đội đồng nghiệp AI cho từng phòng ban',
     description:
       `${N.gm} điều phối cả đội: ${N.finance} lo kế toán, ${N.sales} lo hộp thư, khách hàng và bán hàng, ${N.marketing} lo marketing. Bạn chỉ duyệt. Dùng thử bản Cloud miễn phí hoặc tự host mã nguồn mở AGPL-3.0.`,
   },
@@ -29,12 +29,11 @@ export const vi = {
   hero: {
     eyebrow: 'Dành cho doanh nghiệp nhỏ và vừa tại Việt Nam',
     title: 'Hệ\u00a0điều\u00a0hành doanh\u00a0nghiệp trọn\u00a0gói',
-    tagline: 'Vận hành trọn bộ cùng đội đồng nghiệp AI.',
-    lead: `${N.gm} điều phối cả đội: ${N.finance} lo kế\u00a0toán, ${N.sales} lo hộp\u00a0thư, khách\u00a0hàng và bán\u00a0hàng, ${N.marketing} lo marketing. Bạn chỉ duyệt.`,
+    titlePrefix: 'Hệ\u00a0điều\u00a0hành doanh\u00a0nghiệp',
+    titleWords: ['agentic', 'AI', 'trọn\u00a0gói'],
+    tagline: 'Đội đồng nghiệp AI cho từng phòng ban, trên một nền tảng duy nhất.',
     primary: 'Dùng thử miễn phí',
     secondary: 'Khám phá 6 ứng dụng',
-    proofItems: ['Không cần thẻ tín dụng', 'Chuẩn kế toán Việt Nam và eSign'],
-    selfHostLink: 'Hoặc tự host miễn phí (AGPL-3.0)',
   },
   tour: {
     title: 'Ba bước từ chứng từ đến ghi sổ, gọn bằng bàn phím',
@@ -227,8 +226,8 @@ export const vi = {
     ],
   },
   appCards: {
-    title: 'Sáu ứng dụng trên cùng một dữ liệu',
-    lead: 'Dùng lẻ từng việc hay nối liền từ bán hàng đến sổ sách. Mọi thay đổi đều chung một nút duyệt.',
+    title: 'Thay 6 phần mềm rời rạc bằng một hệ điều hành',
+    lead: 'Không còn cảnh kế toán một nơi, hộp thư một nẻo, ký hợp đồng lại nhập tay lại. Cả sáu ứng dụng chạy chung một dữ liệu và một nút duyệt.',
     more: 'Xem chi tiết',
     agentLabel: 'Đồng nghiệp AI',
     aiControlLabel: 'Trung tâm kiểm soát đội AI',
@@ -407,8 +406,8 @@ export const vi = {
     },
     edgeLabel: 'AI đề xuất, bạn duyệt',
     team: {
-      title: 'Đội đồng nghiệp AI có sếp, ngân sách và nút dừng',
-      lead: `${N.gm} điều phối công việc liên phòng ban; mỗi đồng nghiệp AI gắn với người quản lý, hạn mức tháng và không tự ý ghi sổ.`,
+      title: 'Đồng nghiệp AI có chức danh và mô tả công việc thật sự',
+      lead: 'Không phải ô chat hỏi đáp chung chung. Mỗi đồng nghiệp AI có vai trò, bản mô tả công việc, hạn mức ngân sách và người duyệt rõ ràng trong sơ đồ tổ chức.',
       members: team('vi'),
     },
     matrix: {

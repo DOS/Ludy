@@ -80,11 +80,13 @@ export class AskError extends Error {
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 // Case, width and spacing never decide whether a quoted phrase is in a line: NFKC, lower case, one space between words. Linear (a split on whitespace, no backtracking pattern).
-const squashSpaces = (text: string): string => text.normalize('NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
+export const squashSpaces = (text: string): string => text.normalize('NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
 
-// Curly double and single quotes and guillemets; a straight double quote opens and closes too. A straight single quote is an apostrophe and quotes nothing.
-const OPENING = new Set(['“', '«', '„', '‘']);
-const CLOSING = new Set(['”', '»', '’']);
+// Curly double and single quotes, guillemets (double and single), and the corner brackets of Japanese, Chinese and Korean text (full and half width); a straight double quote and its fullwidth form
+// open and close too. A straight single quote is an apostrophe and quotes nothing. A model that writes a quotation in any of these must still show it in the cited text (#5838).
+const OPENING = new Set(['“', '«', '„', '‘', '‹', '「', '『', '｢']);
+const CLOSING = new Set(['”', '»', '’', '›', '」', '』', '｣']);
+const TOGGLING = new Set(['"', '＂']);
 const PUNCT_EDGE = new Set(['.', ',', ';', ':', '!', '?', '…', '-', ' ']);
 
 function trimPunctuation(phrase: string): string {
@@ -107,8 +109,8 @@ export function quotedPhrases(text: string): string[] {
   for (let i = 0; i < chars.length; i += 1) {
     const c = chars[i] as string;
     if (open < 0) {
-      if (OPENING.has(c) || c === '"') open = i;
-    } else if (CLOSING.has(c) || c === '"') {
+      if (OPENING.has(c) || TOGGLING.has(c)) open = i;
+    } else if (CLOSING.has(c) || TOGGLING.has(c)) {
       const phrase = trimPunctuation(chars.slice(open + 1, i).join(''));
       if (phrase !== '') out.push(phrase);
       open = -1;

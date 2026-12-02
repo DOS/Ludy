@@ -338,7 +338,7 @@ suite('saved views of the deals on PostgreSQL (CRM K3, #2227)', () => {
     expect(new Set(seen).size).toBe(seen.length);
     // And a deal deleted after a page ended on it does not turn "Load more" into an error.
     const first = await list(paged, paged.lan, { sort: { field: 'amount', dir: 'asc' }, limit: 1 });
-    await exec(paged, paged.admin, 'crm.deal.delete', { dealId: first.items[0]?.id });
+    await exec(paged, paged.admin, 'crm.deal.delete', { dealId: first.items[0]?.id, version: first.items[0]?.version });
     const next = await list(paged, paged.lan, { sort: { field: 'amount', dir: 'asc' }, limit: 2, after: { id: first.next?.id as string, value: first.next?.value ?? null } });
     expect(next.items.length).toBeGreaterThan(0);
   });

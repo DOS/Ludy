@@ -3,7 +3,7 @@
 // exact list, so a new one is a visible, reviewed addition (a change to this protected file and its security review), never a quiet one made in
 // a module. Each is a keeping duty (retention, shredding, erasure, a leaver's links, the reseal of a sealed key) or a command that only stops
 // spend, revokes a link or deletes, or a read for one, of an app; none is of kernel, which the gate never refuses.
-// The list is strict: the 11 commands that RECORD the outcome of an irreversible call a job already made (#3310; a switch-off between the call
+// The list is strict: the 13 commands that RECORD the outcome of an irreversible call a job already made (#3310; a switch-off between the call
 // and its record would lose the outcome and a later retry could do the call twice), the 2 eSign keeping commands (#3406 / #3323), and the 3
 // Social takedown commands (#3310, C3c) that are not records: a takedown stops the exposure of a post, so it still goes out while Social is off
 // (the record of an outcome is kept; the notice of a failed one runs through social.notification.dispatch_removal, #3456).
@@ -19,6 +19,7 @@ const named = (defs: readonly { name: string; runsWhenOff?: string }[]) => defs.
 describe('definitions that run while their app is off for an org (ADR-0053)', () => {
   // The commands that record the outcome of an external write already made (slice c).
   const RECORDS = [
+    'finance.einvoice.notice_mail_settle',
     'meetings.hook.record',
     'sign.hook.record',
     'social.auto_reply.record',
@@ -42,10 +43,6 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   // The notice of a failed planned takedown (#3456): while Social is off the worker runs this narrow dispatch (it handles only social.variant.remove_failed and starts no push),
   // so the owners and admins are told by mail instead of waiting for the app.
   const TAKEDOWN_NOTICE = ['social.notification.dispatch_removal'];
-
-  // Step 0 of 2 (Refs #5257, #3697, v0.3.18 promotion): commands allowed to declare runsWhenOff before main adds it.
-  // Accepted whether runsWhenOff is absent (on main) or present (on dev) so both main and dev pass cleanly.
-  const PENDING_RECORDS = ['finance.einvoice.notice_mail_settle'] as const;
 
   it('are exactly these commands', () => {
     const current = [
@@ -89,9 +86,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    const withRunsWhenOff = new Set(named(commands));
-    const pendingRecords = PENDING_RECORDS.filter((name) => withRunsWhenOff.has(name));
-    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE, ...pendingRecords].sort());
+    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });
 
   it('are exactly these queries', () => {

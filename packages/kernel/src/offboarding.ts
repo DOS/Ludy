@@ -317,6 +317,7 @@ export const EXPORT_TABLES = {
   // Each member's Vy (ADR-0049, #2822): per member how many private results and memory entries it holds (ludy_kernel.member_vy_private_counts(), a definer that answers counts only, for the
   // worker's system context). Never a body: the results and the memory are sealed to their member, and a person who leaves is purged, so an export carries only that they existed.
   'kernel.member_vy_private_count': { from: 'ludy_kernel.member_vy_private_counts()', omit: [] },
+  'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
@@ -626,10 +627,14 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
-  // Lightweight recruiting openings and candidates (#3425, #4487), readable by owners and admins only.
+  'hr.recurring_allowance': { from: 'ludy_hr.recurring_allowance', omit: [] },
+  'hr.kpi_commission_entry': { from: 'ludy_hr.kpi_commission_entry', omit: [] },
+  // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only.
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
-  'hr.candidate': { from: 'ludy_hr.candidate', omit: [] },
+  'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },
   'hr.candidate_stage_transition': { from: 'ludy_hr.candidate_stage_transition', omit: [] },
+  'hr.interview_scorecard': { from: 'ludy_hr.interview_scorecard', omit: [] },
+  'hr.job_offer': { from: 'ludy_hr.job_offer', omit: [] },
   // The glossary the org keeps for Vy's spelling (#4043): plain text an owner or admin wrote (no personal data by its rules). Its owner_admin policy shows the system actor nothing, so the snapshot would
   // export an empty table: the owner's own session reads it here.
   'meetings.glossary_term': { from: 'ludy_meetings.glossary_term', omit: [] },

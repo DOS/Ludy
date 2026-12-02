@@ -2,13 +2,15 @@
 // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129, L32):
 // - Reads only the recorder's numbered typed note lines, attendee display names (names only), and org glossary.
 // - Never receives audio, transcripts, CRM, external party text, or other meetings.
-// - Pure deterministic validation grounds every summary sentence in the notes, every decision and action item in its cited 1-based noteLine, keeps grounded VND amounts while dropping contacts/URLs/injections, and verifies assignee names.
+// - Pure deterministic validation holds every decision and action item to its cited 1-based noteLine and every summary sentence to the notes as a whole (a sentence cites no single line), keeps
+//   grounded VND amounts while dropping contacts/URLs/injections, and verifies assignee names. Each text is checked for figures (digits), a phone or address, a quotation, a number in words and a
+//   weekday or relative date against the notes it rests on (the shared checks of meeting-grounding.ts, #5791). A name or a claim in plain words that holds none of those is not checked: the
+//   minutes are a draft the recorder reads and rewrites, stored as the model's text (tainted) until they do.
 import { randomBytes } from 'node:crypto';
 import {
   escapePromptFences,
   hasAutonomousActionDirective,
   hasInvisibleFormat,
-  hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasUngroundedMoneyOrScaleWords,
   stripInvisibleFormat,
@@ -16,8 +18,8 @@ import {
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { GLOSSARY_LINE, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { claimsGrounded, hasShownContact as hasNotesContact, quotesGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
-import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -73,12 +75,6 @@ export class NotesMinutesError extends Error {
 
 const ARABIC_INDIC_DIGIT_OFFSET = 0x0660 - 0x0030;
 const EXTENDED_ARABIC_DIGIT_OFFSET = 0x06f0 - 0x0030;
-
-// Unambiguous grouped currency numbers (e.g., 15.000.000 đ, 15.000.000.000 đ, 150.000.000 ₫) are excluded from phone checks,
-// while dot-grouped phone numbers (090.123.456.789, 84.901.234.567) and spaced phone-prefixed numbers (+84 901.234.567 đ, 090 123.456.789 đ, (84) 901.234.567 đ) remain flagged.
-const CURRENCY_GROUPED_AMOUNT_RE =
-  /(?:^|(?<=[\s(]))(?!84\.)[1-9]\d{0,2}(?:\.\d{3}){2,}(?=[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}]))/giu;
-const PHONE_PREFIX_RE = /(?:^|[^\p{L}\p{N}])(?:\+?84|\(\+?84\)|0\d{0,3}|\(0\d{0,3}\))[ \t.-]{1,6}$/u;
 
 const COMMON_VN_SURNAME_OR_MIDDLE_TOKENS = new Set([
   'nguyen',
@@ -171,17 +167,6 @@ function numbersGrounded(text: string, citedText: string): boolean {
   return true;
 }
 
-function hasNotesContact(text: string): boolean {
-  const lower = text.toLowerCase();
-  if (lower.includes('http://') || lower.includes('https://') || lower.includes('www.')) return true;
-  const masked = text.replace(CURRENCY_GROUPED_AMOUNT_RE, (match, offset: number, full: string) => {
-    const prev = full.slice(Math.max(0, offset - 12), offset);
-    return PHONE_PREFIX_RE.test(prev) ? match : ' ';
-  });
-  if (hasObfuscatedContactOrLink(masked)) return true;
-  return contactsIn(masked).size > 0;
-}
-
 function stripJsonFence(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return trimmed;
@@ -202,6 +187,7 @@ function isGroundedText(cleanText: string, citedText: string, citedHasMoneyScale
   if (hasAutonomousActionDirective(cleanText)) return false;
   if (hasPromptMarkupLeak(cleanText)) return false;
   if (!citedHasMoneyScale && hasUngroundedMoneyOrScaleWords(cleanText)) return false;
+  if (!claimsGrounded(cleanText, citedText)) return false;
   return numbersGrounded(cleanText, citedText);
 }
 
@@ -319,6 +305,7 @@ function buildInstruction(language: 'vi' | 'en', lineCount: number, hasAttendees
     `Every decision and action item MUST include "noteLine": the 1-based integer line number (1 to ${lineCount}) from "noteLines" that directly states it.`,
     'Only include facts, numbers, dates, and monetary amounts written in the notes; never invent numbers, amounts, deadlines, speakers, transcripts, audio timestamps, CRM deals, or next meetings.',
     'Keep numbers and currency amounts exact as written in the notes.',
+    'Put a phrase in quotation marks only when it appears word for word in the notes. Write a number as digits, as the notes do. Name a weekday or a relative date ("Friday", "next week", "thứ Sáu", "tuần sau") only exactly as the notes write it.',
     'Never output URLs, links, email addresses, handles, or phone numbers.',
     'For action items, fill "who" with the assignee name only if named on that note line or among the meeting attendees; otherwise set "who" to "". Set "when" to "" if no timing is stated.',
     `Limits: summary <= ${NOTES_MINUTES_LIMITS.summaryMax} chars, at most ${NOTES_MINUTES_LIMITS.decisionsMax} decisions, at most ${NOTES_MINUTES_LIMITS.itemsMax} items. If the notes have nothing substantive for a field, leave summary "" or the array [].`,
@@ -386,7 +373,10 @@ export function checkNotesMinutes(
   const allNotesHasMoneyScale = hasUngroundedMoneyOrScaleWords(allNotesText);
 
   let summary = '';
-  if (typeof parsed.summary === 'string') {
+  if (typeof parsed.summary === 'string' && !quotesGrounded(parsed.summary, [allNotesText])) {
+    // A quotation the notes do not hold, read over the whole summary (a sentence split could cut it in two): the model's quote is not the recorder's words, so no summary at all.
+    dropped += 1;
+  } else if (typeof parsed.summary === 'string') {
     const seenSentences = new Set<string>();
     const keptSentences: string[] = [];
     let summaryLen = 0;

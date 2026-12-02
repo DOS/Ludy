@@ -125,7 +125,8 @@ export const kernelManifest = defineModule({
       role_permission: columns(['role_key', 'permission']),
       // An org's saved reply (#2310): its own text for a common answer, written by its members.
       saved_reply: columns(['org_id', 'id', 'title', 'body', 'keywords', 'use_count', 'created_by', 'created_at', 'updated_at']),
-      saved_view: columns(['org_id', 'id', 'user_id', 'scope', 'name', 'sort', 'shared', 'created_at', 'updated_at'], { filters: 'pii' }),
+      // Free text a member writes that may name a person (#2250); never written to audit rows.
+      saved_view: columns(['org_id', 'id', 'user_id', 'scope', 'sort', 'shared', 'created_at', 'updated_at'], { name: 'pii', filters: 'pii' }),
       security_event: columns(['id', 'window_start', 'caller', 'command', 'code', 'target_org', 'overflow', 'refusals', 'first_at', 'last_at']),
       security_signal_seen: columns(['signal', 'subject', 'alerted_at']),
       // The wrapped data key of one subject (ADR-0017, #2640): definer-only, no login role reads it. The ref names an id or a keyed hash, never a value.

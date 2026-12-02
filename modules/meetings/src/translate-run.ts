@@ -34,6 +34,7 @@ import {
   type Translations,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { sourceSegments } from './minutes-segments.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -105,14 +106,7 @@ export async function readTranslationSource(trx: Trx, orgId: string, userId: str
     .orderBy('created_at')
     .orderBy('id')
     .execute();
-  const segments: Array<{ key: string; text: string }> = [];
-  if (result) {
-    if (result.summary.trim() !== '') segments.push({ key: 'summary', text: result.summary });
-    (Array.isArray(result.decisions) ? (result.decisions as unknown[]) : []).forEach((decision, index) => {
-      if (typeof decision === 'string' && decision.trim() !== '') segments.push({ key: `decision:${index}`, text: decision });
-    });
-  }
-  for (const item of items) if (item.title.trim() !== '') segments.push({ key: `item:${item.id}`, text: item.title });
+  const segments = sourceSegments(result, items);
   if (segments.length === 0) throw new DomainError('TRANSLATION_NOTHING', 422, 'There is no summary to translate');
   const from = meeting.language as MeetingLanguage;
   return zTranslationSource.parse({ meetingId, stage, from, to: targetFor(from, requested), hash: translationHash(segments), segments });

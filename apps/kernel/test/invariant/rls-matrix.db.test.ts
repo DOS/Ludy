@@ -134,22 +134,15 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'ludy_email.dkim_key',
   'ludy_email.sender_domain',
-  // Stage 8 Group B (#5423, #5424, #5425): geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
-  // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
-  'ludy_hr.interview_scorecard',
-  'ludy_hr.job_offer',
-  'ludy_hr.kpi_commission_entry',
+  // Stage 8D (#5425): offboarding tasks, 1:1 notes, pulse surveys, and definer-only pulse participation, response, and secret machinery.
   'ludy_hr.offboarding_task',
   'ludy_hr.one_on_one_note',
   'ludy_hr.pulse_participation',
   'ludy_hr.pulse_response',
   'ludy_hr.pulse_survey',
   'ludy_hr.pulse_survey_secret',
-  'ludy_hr.recurring_allowance',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #5460 Step 0 / #5461 Slice 1 (Projects Workload, ADR-0061): per-member weekly capacity overrides (apply_tenant_rls, user/system-scoped SELECT, RBAC writes, briefing_sealed_closed).
-  'ludy_projects.member_capacity',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -443,7 +436,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_meetings.meeting_result', 'false'],
   // Meeting videos (ADR-0047 point 2): worker system context reads and writes nothing.
   ['ludy_meetings.meeting_video', 'false'],
-  // The recorder's links to the published minutes for people outside the org (#4822): written by the recorder and read by the org's members, users only; worker system context reads and writes nothing (the page's count is made by a definer).
+  // The recorder's links to the published minutes for people outside the org (#4822): written by the recorder and read by that meeting's recorder, owners and admins alone (#5782), users only; worker system context reads and writes nothing (the page's count is made by a definer).
   ['ludy_meetings.minutes_link', 'false'],
   // The recorder's published second-language version of a meeting's minutes (#4777): read by the meeting's readers, users only; worker system context reads and writes nothing.
   ['ludy_meetings.minutes_version', 'false'],

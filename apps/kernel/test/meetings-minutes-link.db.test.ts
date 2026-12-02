@@ -2,24 +2,37 @@
 // The link to the published minutes for people outside the org (#4822) on a real database: the org's switch is off until an owner turns it on; only the recorder of a meeting with published minutes
 // makes a link, at most 10 live ones; the token is shown once and only its hash is kept; the public read answers the published summary, decisions and action items and nothing else (no draft, no
 // transcript), shows a republish at once, counts the open, and gives ONE answer (null) for a malformed, unknown, revoked, expired, switched-off or unpublished link; revoking works with the switch off;
-// the audit rows hold ids and never the token; and only the API login may run the definer.
+// the audit rows hold ids and never the token; only the API login may run the definer; and the public route answers an org whose Meetings is not entitled (ADR-0053, #4903) like an unknown link,
+// before the definer runs (#5851).
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
+import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { MinutesLinkCreated, OrgMinutesLinkList } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, defineQuery, type BlobStore } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { createAuthenticator } from '../src/auth.ts';
+import { loadConfig } from '../src/config.ts';
+import { createHttpApp } from '../src/http.ts';
 import { minutesView } from '../src/minutes-link.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+
+// A probe: the link rows the caller's own row security shows, selected straight from the table (what a query of the module, or a later one, would see before its handler decides anything).
+const linkRowsProbe = defineQuery({
+  name: 'test.minutes_link_rows',
+  input: z.strictObject({}),
+  access: ['owner', 'admin', 'member', 'viewer'],
+  handler: async (ctx) => (await ctx.trx.selectFrom('ludy_meetings.minutes_link').select('id').orderBy('id').execute()).map((r) => r.id),
+});
 
 suite('the minutes link for people outside the org (#4822)', () => {
   const dbName = `ludy_test_minutes_link_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -193,16 +206,120 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect(await view(link.token)).toBeNull();
   });
 
+  it('a revoke that is still open when a reader arrives is waited for: the reader gets no page and no open is counted (#5850)', async () => {
+    await setSwitch(true);
+    const id = await published();
+    const link = await makeLink(id);
+    // A revoke in a second connection, not yet committed: it holds the link row.
+    const revoker = new pg.Client({ connectionString: adminUrl });
+    await revoker.connect();
+    let reading: Promise<unknown> = Promise.resolve();
+    try {
+      await revoker.query('BEGIN');
+      // revoked_at and revoked_by are set together (a CHECK ties them), as the revoke command does.
+      await revoker.query('UPDATE ludy_meetings.minutes_link SET revoked_at = now(), revoked_by = $3 WHERE org_id = $1 AND id = $2', [orgId, link.linkId, users['rec']]);
+      reading = view(link.token);
+      // The reader is blocked on that row (a lock wait of the definer's own statement), not answered from a stale read.
+      let blocked = 0;
+      for (let i = 0; i < 100 && blocked < 1; i++) {
+        blocked = Number(
+          (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() AND query ILIKE '%minutes_link_view%'")).rows[0]!.n,
+        );
+        if (blocked < 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(blocked).toBeGreaterThanOrEqual(1);
+      await revoker.query('COMMIT');
+      // The revoke committed first: the reader sees it. Before the fix the reader read the old row, waited on the count's update, and still returned the page.
+      expect(await reading).toBeNull();
+    } finally {
+      await revoker.query('ROLLBACK').catch(() => undefined);
+      await revoker.end();
+      // Never leave the reader's promise unsettled if an assertion above failed.
+      await reading.catch(() => undefined);
+    }
+    const row = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>('SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId]);
+    expect(row.rows[0]).toEqual({ views: 0, first_viewed_at: null });
+    // Two readers that really contend: the row is held by a third connection, both readers are seen waiting, it lets go, and both are served (views 2). Each reader locks the row once and updates it under the same
+    // lock, so they take turns; with a shared lock followed by an update they would deadlock and one would fail.
+    const second = await makeLink(id);
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let readers: Promise<unknown[]> = Promise.resolve([]);
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, second.linkId]);
+      readers = Promise.all([view(second.token), view(second.token)]);
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting < 2; i++) {
+        waiting = Number(
+          (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() AND query ILIKE '%minutes_link_view%'")).rows[0]!.n,
+        );
+        if (waiting < 2) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(waiting).toBeGreaterThanOrEqual(2);
+      await holder.query('COMMIT');
+      const pages = await readers;
+      expect(pages.every((page) => page !== null)).toBe(true);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+      await readers.catch(() => undefined);
+    }
+    expect((await sqlAdmin<{ views: number }>('SELECT views FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, second.linkId])).rows[0]?.views).toBe(2);
+  });
+
   it('revokes with the switch off, by the recorder or an owner, not by another member, and a link cannot live longer than 30 days', async () => {
     await setSwitch(true);
     const id = await published();
     const a = await makeLink(id);
     const b = await makeLink(id);
-    expect(await refuses(exec('other', 'meetings.minutes_link.revoke', { meetingId: id, linkId: a.linkId }))).toBe('FORBIDDEN');
+    // A member who is not the recorder does not see the link at all (#5782): the same answer as for a link that is not there, not a refusal that tells them it exists.
+    expect(await refuses(exec('other', 'meetings.minutes_link.revoke', { meetingId: id, linkId: a.linkId }))).toBe('MINUTES_LINK_NOT_FOUND');
     await setSwitch(false);
     expect(await exec('rec', 'meetings.minutes_link.revoke', { meetingId: id, linkId: a.linkId })).toEqual({ linkId: a.linkId, revoked: true });
     expect(await exec('owner', 'meetings.minutes_link.revoke', { meetingId: id, linkId: b.linkId })).toEqual({ linkId: b.linkId, revoked: true });
     expect(await refuses(sqlAdmin(`INSERT INTO ludy_meetings.minutes_link (org_id, meeting_id, token_sha256, expires_at, created_by, created_at) VALUES ($1, $2, $3, now() + interval '31 days', $4, now())`, [orgId, id, 'a'.repeat(64), users.rec]))).not.toBeNull();
+  });
+
+  it('shows a link row to the recorder of its meeting, an owner and an admin alone: not to another member, an attendee, a viewer or an agent or system context (#5782)', async () => {
+    await setSwitch(true);
+    for (const [key, role] of [['adm5782', 'admin'], ['plain5782', 'member'], ['viewer5782', 'viewer']] as const) {
+      users[key] = await upsertIdentity(db, { issuer: 'mlink', subject: key, email: `${key}@mlink.test`, name: key });
+      await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [orgId, users[key], role]);
+    }
+    const mine = await published('Họp của người ghi', 'rec');
+    const theirs = await published('Họp của người khác', 'other');
+    const mineLink = await makeLink(mine, 'rec');
+    const theirsLink = await makeLink(theirs, 'other');
+    // An attendee (here the viewer) reads the first meeting and still no link of it.
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), mine, users.viewer5782]);
+    const probe = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, linkRowsProbe],
+    });
+    const rows = (who: string) => probe.query<string[]>('test.minutes_link_rows', {}, { actor: asUser(who), orgId });
+    const sees = async (who: string) => {
+      const found = await rows(who);
+      return { mine: found.includes(mineLink.linkId), theirs: found.includes(theirsLink.linkId) };
+    };
+    // Each recorder reads the links of their own meeting alone (other links of the org, made by earlier cases, are no business of this one); an owner and an admin read every link, whatever the meeting.
+    expect(await sees('rec')).toEqual({ mine: true, theirs: false });
+    expect(await sees('other')).toEqual({ mine: false, theirs: true });
+    expect(await sees('owner')).toEqual({ mine: true, theirs: true });
+    expect(await sees('adm5782')).toEqual({ mine: true, theirs: true });
+    // A member who recorded nothing, and a viewer who reads the meeting, read no link at all.
+    expect(await rows('plain5782')).toEqual([]);
+    expect(await rows('viewer5782')).toEqual([]);
+    // The handlers still do what they did: an owner lists the links of a meeting they do not read, the recorder lists their own.
+    expect((await ask<{ items: Array<{ id: string }> }>('owner', 'meetings.minutes_link.list', { meetingId: theirs })).items.map((i) => i.id)).toEqual([theirsLink.linkId]);
+    expect((await ask<{ items: Array<{ id: string }> }>('rec', 'meetings.minutes_link.list', { meetingId: mine })).items.map((i) => i.id)).toEqual([mineLink.linkId]);
+    // A member who is not the recorder cannot revoke another's link by id (the row is not theirs to see, and the update policy says the same), and the link still serves; an admin ends it.
+    expect(await refuses(exec('rec', 'meetings.minutes_link.revoke', { meetingId: theirs, linkId: theirsLink.linkId }))).toBe('MINUTES_LINK_NOT_FOUND');
+    expect(await view(theirsLink.token)).not.toBeNull();
+    expect(await exec('adm5782', 'meetings.minutes_link.revoke', { meetingId: theirs, linkId: theirsLink.linkId })).toEqual({ linkId: theirsLink.linkId, revoked: true });
+    expect(await view(theirsLink.token)).toBeNull();
+    // The public page reads a link of a meeting nobody else in the org reads (the definer, not the policy).
+    expect(await view(mineLink.token)).not.toBeNull();
   });
 
   it('stops serving a meeting past its text retention date and a link whose maker left the org, and lets an owner list the links to end one', async () => {
@@ -504,5 +621,64 @@ suite('the minutes link for people outside the org (#4822)', () => {
     );
     expect(afterEntitled.rows[0]?.views).toBe(1);
     expect(afterEntitled.rows[0]?.first_viewed_at).not.toBeNull();
+  });
+
+  it('answers an org whose Meetings is not entitled with the same opaque 404 as an unknown token over HTTP, before the definer runs, and counts no view (#5851)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp kiểm tra cổng của đường dẫn công khai');
+    const link = await makeLink(id);
+    const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
+    const config = loadConfig({
+      DATABASE_URL: adminUrl,
+      AUTH_JWT_SECRET: 'test-only-jwt-secret-for-minutes-entitlement-0123456',
+      AUTH_ISSUER: 'ludy-auth',
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+      PUBLIC_URL: 'http://localhost:8080/',
+    });
+    // A runtime per entitlement answer: the runtime keeps an org's entitlements for a minute, and the port given to it is the seam the route's gate (runtime.appEntitled) reads.
+    const appFor = (entitled: readonly string[]) =>
+      createHttpApp({
+        config,
+        runtime: new Runtime(db, { manifests: TEST_MANIFESTS, entitlements: async () => entitled }).register(registry),
+        store: {} as BlobStore,
+        authenticate: createAuthenticator(config, db),
+        pool: appPool,
+        aiEnabled: false,
+      });
+    const post = async (app: ReturnType<typeof createHttpApp>, token: string) => {
+      const res = await app.request('/api/minutes/view', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+      return { status: res.status, body: await res.text(), headers: ['cache-control', 'referrer-policy', 'x-robots-tag', 'content-type'].map((h) => res.headers.get(h)) };
+    };
+    const counted = async () => (await sqlAdmin<{ views: number; first_viewed_at: Date | null }>('SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId])).rows[0];
+    const unknown = 'u'.repeat(43);
+
+    // Not entitled (the org holds other apps, its own switch and the link are all on): the live link is refused exactly as an unknown token is, and the definer, which counts the open, never ran.
+    const unentitled = appFor(['finance', 'social', 'crm']);
+    const refusedUnknown = await post(unentitled, unknown);
+    expect(refusedUnknown.status).toBe(404);
+    expect(JSON.parse(refusedUnknown.body)).toEqual({ code: 'MINUTES_LINK_INVALID', message: 'Liên kết biên bản không hợp lệ, đã bị thu hồi hoặc đã hết hạn' });
+    expect(await post(unentitled, link.token)).toEqual(refusedUnknown);
+    expect(await post(unentitled, link.token)).toEqual(refusedUnknown);
+    expect(await counted()).toEqual({ views: 0, first_viewed_at: null });
+
+    // An org that holds no key at all is refused the same way.
+    expect(await post(appFor([]), link.token)).toEqual(refusedUnknown);
+    expect(await counted()).toEqual({ views: 0, first_viewed_at: null });
+
+    // Entitled: an unknown token still gets that answer, and the same link now serves its page and counts the open.
+    const entitled = appFor(['meetings']);
+    expect(await post(entitled, unknown)).toEqual(refusedUnknown);
+    const served = await post(entitled, link.token);
+    expect(served.status).toBe(200);
+    expect(JSON.parse(served.body)).toMatchObject({ title: 'Họp kiểm tra cổng của đường dẫn công khai', orgName: 'Công ty Chia Sẻ' });
+    expect((await counted())?.views).toBe(1);
+
+    // `full` holds every app; and a runtime whose entitlement is off again refuses the link again, leaving the count where it was.
+    expect((await post(appFor(['full']), link.token)).status).toBe(200);
+    expect((await counted())?.views).toBe(2);
+    expect(await post(unentitled, link.token)).toEqual(refusedUnknown);
+    expect((await counted())?.views).toBe(2);
   });
 });
