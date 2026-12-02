@@ -2,7 +2,7 @@
 // The sealed local recording store (#5861): pieces are never on the disk in clear, the key lives only wrapped by the OS key store, a piece does not open
 // elsewhere, and with no key store nothing is written.
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -32,7 +32,7 @@ describe('sealed recording store', () => {
       await store.appendChunk('rec-1', 1, Buffer.from('second'));
       await store.appendChunk('rec-1', 0, PLAIN);
       const dir = join(root, 'recordings', 'rec-1');
-      expect(await filesOf(dir)).toEqual(['000000.bin', '000001.bin', 'key.wrap']);
+      expect(await filesOf(dir)).toEqual(['000000.bin', '000001.bin', 'count.seal', 'key.wrap']);
       for (const name of await filesOf(dir)) {
         const bytes = await readFile(join(dir, name));
         expect(bytes.includes(PLAIN), name).toBe(false);
@@ -151,5 +151,81 @@ describe('sealed recording store', () => {
     expect(() => openPiece(key, 'rec', 1, first)).toThrow();
     expect(() => openPiece(key, 'other', 0, first)).toThrow();
     expect(() => openPiece(key, 'rec', 0, first.subarray(0, 10))).toThrow('RECORDING_PIECE_INVALID');
+  });
+  it('takes a piece only under the exact name of its place: a copy under another name never joins or reorders the recording (#5862)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-n');
+      await store.appendChunk('rec-n', 0, Buffer.from('first'));
+      await store.appendChunk('rec-n', 1, Buffer.from('second'));
+      const dir = join(root, 'recordings', 'rec-n');
+      const expected = Buffer.concat([Buffer.from('first'), Buffer.from('second')]);
+      // The same sealed bytes under names that would duplicate or reorder: seven digits, a suffix, a prefix, a different case of nothing.
+      await copyFile(join(dir, '000000.bin'), join(dir, '0000000.bin'));
+      await copyFile(join(dir, '000001.bin'), join(dir, '000001.bin.tmp'));
+      await copyFile(join(dir, '000000.bin'), join(dir, 'x000000.bin'));
+      await copyFile(join(dir, '000001.bin'), join(dir, '0000001.bin'));
+      expect(Buffer.from(await store.assemble('rec-n')).equals(expected)).toBe(true);
+    });
+  });
+
+  it('refuses a recording with a piece deleted from the start, the middle or the end, or all of them, or with the count gone (#5862)', async () => {
+    await withRoot(async (root) => {
+      const make = async (id: string) => {
+        const store = createDiskRecordingStore(root, testBox());
+        await store.prepareDir(id);
+        for (const seq of [0, 1, 2]) await store.appendChunk(id, seq, Buffer.from(`piece-${String(seq)}`));
+        return { store, dir: join(root, 'recordings', id) };
+      };
+      const whole = await make('rec-whole');
+      expect(Buffer.from(await whole.store.assemble('rec-whole')).toString('utf8')).toBe('piece-0piece-1piece-2');
+      for (const [name, files] of [
+        ['the start', ['000000.bin']],
+        ['the middle', ['000001.bin']],
+        ['the end', ['000002.bin']],
+        ['the end and the middle', ['000001.bin', '000002.bin']],
+        ['every piece', ['000000.bin', '000001.bin', '000002.bin']],
+      ] as const) {
+        const { store, dir } = await make(`rec-${name.replaceAll(' ', '-')}`);
+        for (const file of files) await rm(join(dir, file));
+        await expect(store.assemble(`rec-${name.replaceAll(' ', '-')}`), name).rejects.toThrow('RECORDING_PIECES_MISSING');
+      }
+      // The sealed count is part of the recording: without it the pieces cannot be vouched for.
+      const noCount = await make('rec-nocount');
+      await rm(join(noCount.dir, 'count.seal'));
+      await expect(noCount.store.assemble('rec-nocount')).rejects.toThrow('RECORDING_PIECES_MISSING');
+    });
+  });
+
+  it('allows the count to be one behind the pieces (a crash between the piece and its count) and pieces written out of order (#5862)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-lag');
+      await store.appendChunk('rec-lag', 0, Buffer.from('a'));
+      const dir = join(root, 'recordings', 'rec-lag');
+      const oldCount = await readFile(join(dir, 'count.seal'));
+      await store.appendChunk('rec-lag', 1, Buffer.from('b'));
+      await writeFile(join(dir, 'count.seal'), oldCount);
+      expect(Buffer.from(await store.assemble('rec-lag')).toString('utf8')).toBe('ab');
+
+      await store.prepareDir('rec-order');
+      await store.appendChunk('rec-order', 1, Buffer.from('b'));
+      await store.appendChunk('rec-order', 0, Buffer.from('a'));
+      expect(Buffer.from(await store.assemble('rec-order')).toString('utf8')).toBe('ab');
+    });
+  });
+
+  it('a recording with no piece and no count is empty, and a count that is not sealed by this recording is refused (#5862)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-none');
+      expect((await store.assemble('rec-none')).byteLength).toBe(0);
+      await store.prepareDir('rec-a');
+      await store.prepareDir('rec-b');
+      await store.appendChunk('rec-a', 0, Buffer.from('a'));
+      await store.appendChunk('rec-b', 0, Buffer.from('b'));
+      await copyFile(join(root, 'recordings', 'rec-a', 'count.seal'), join(root, 'recordings', 'rec-b', 'count.seal'));
+      await expect(store.assemble('rec-b')).rejects.toThrow('RECORDING_PIECE_INVALID');
+    });
   });
 });

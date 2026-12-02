@@ -18,7 +18,10 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEY_BYTES = 32;
 const KEY_FILE = 'key.wrap';
-const PIECE_FILE = /^\d{6,}\.bin$/;
+// The sealed number of pieces written so far, rewritten after each piece: a piece deleted from the end (or the middle) is then caught, not assembled around.
+const COUNT_FILE = 'count.seal';
+const COUNT_SEQ = -1;
+const PIECE_FILE = /^(\d{6,})\.bin$/;
 
 export interface SealedStoreOptions {
   memoryLimitBytes?: number;
@@ -51,6 +54,16 @@ export function openPiece(key: Uint8Array, recordingId: string, seq: number, sea
 
 const safeName = (recordingId: string): string => recordingId.replace(/[^A-Za-z0-9_-]/g, '_');
 
+const pieceName = (seq: number): string => `${String(seq).padStart(6, '0')}.bin`;
+
+// The place of a piece file, or null when the name is not exactly the one a piece of that place is written under: a copy named another way ('0000007.bin') never joins the recording.
+function pieceSeqOf(name: string): number | null {
+  const match = PIECE_FILE.exec(name);
+  if (!match) return null;
+  const seq = Number.parseInt(match[1] ?? '', 10);
+  return Number.isSafeInteger(seq) && pieceName(seq) === name ? seq : null;
+}
+
 export function createSealedRecordingStore(baseDir: string, box: SecretBox, options: SealedStoreOptions = {}): LocalRecordingStore {
   const random = options.random ?? randomBytes;
   const memoryLimit = options.memoryLimitBytes ?? MEMORY_RECORDING_LIMIT_BYTES;
@@ -58,6 +71,8 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
   // The key of each recording of this process, and the recordings that live in memory only.
   const keys = new Map<string, Buffer>();
   const memory = new Map<string, { pieces: Map<number, Uint8Array>; bytes: number }>();
+  // How many pieces each recording of this process has written (the sealed count file holds the same number on the disk).
+  const counts = new Map<string, number>();
 
   async function keyOf(recordingId: string): Promise<Buffer> {
     const known = keys.get(recordingId);
@@ -108,24 +123,45 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
       const key = await keyOf(recordingId);
       const dir = dirFor(recordingId);
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      await writeFileAtomic(join(dir, `${String(seq).padStart(6, '0')}.bin`), sealPiece(key, recordingId, seq, bytes, random));
+      await writeFileAtomic(join(dir, pieceName(seq)), sealPiece(key, recordingId, seq, bytes, random));
+      // The count follows the piece: a crash in between leaves the count one behind, which assemble allows; never ahead.
+      const next = Math.max(counts.get(recordingId) ?? 0, seq + 1);
+      counts.set(recordingId, next);
+      await writeFileAtomic(join(dir, COUNT_FILE), sealPiece(key, recordingId, COUNT_SEQ, Buffer.from(String(next), 'utf8'), random));
     },
 
     async assemble(recordingId) {
       const held = memory.get(recordingId);
       if (held) return Buffer.concat([...held.pieces.entries()].sort((a, b) => a[0] - b[0]).map(([, piece]) => piece));
       const dir = dirFor(recordingId);
-      const files = (await readdir(dir).catch(() => [])).filter((f) => PIECE_FILE.test(f)).sort();
-      if (files.length === 0) return new Uint8Array(0);
+      // Only a folder that is not there is an empty recording: a listing that failed (a lock, too many open files) is an error, never "nothing was recorded".
+      const names = await readdir(dir).catch((error: unknown) => {
+        if ((error as { code?: unknown } | null)?.code === 'ENOENT') return [];
+        throw error;
+      });
+      const seqs = names.flatMap((name) => {
+        const seq = pieceSeqOf(name);
+        return seq === null ? [] : [seq];
+      });
+      const countBlob = await readFile(join(dir, COUNT_FILE)).catch((error: unknown) => {
+        if ((error as { code?: unknown } | null)?.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (seqs.length === 0 && countBlob === null) return new Uint8Array(0);
+      // Pieces must be 0 to N with no gap, and no fewer than the sealed count says: a piece deleted from the middle, the start or the end is an error, never a shorter recording.
+      seqs.sort((a, b) => a - b);
+      if (countBlob === null || seqs.some((seq, index) => seq !== index)) throw new Error('RECORDING_PIECES_MISSING');
       const key = await keyOf(recordingId);
-      const parts = await Promise.all(
-        files.map(async (name) => openPiece(key, recordingId, Number.parseInt(name.slice(0, -'.bin'.length), 10), await readFile(join(dir, name)))),
-      );
+      const counted = Number.parseInt(Buffer.from(openPiece(key, recordingId, COUNT_SEQ, countBlob)).toString('utf8'), 10);
+      if (!Number.isSafeInteger(counted) || counted < 0) throw new Error('RECORDING_PIECE_INVALID');
+      if (seqs.length < counted) throw new Error('RECORDING_PIECES_MISSING');
+      const parts = await Promise.all(seqs.map(async (seq) => openPiece(key, recordingId, seq, await readFile(join(dir, pieceName(seq))))));
       return Buffer.concat(parts);
     },
 
     async remove(recordingId) {
       memory.delete(recordingId);
+      counts.delete(recordingId);
       keys.get(recordingId)?.fill(0);
       keys.delete(recordingId);
       await rm(dirFor(recordingId), { recursive: true, force: true });
