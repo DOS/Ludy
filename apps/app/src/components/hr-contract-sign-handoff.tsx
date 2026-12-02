@@ -147,10 +147,16 @@ async function tryFetchServerContractPdf(
       pdfBase64: obj.pdfBase64,
     };
   }
-  const employeeNs = hrNamespace.employee as { contractPdf?: (input: { employeeId: string; termsId: string }) => Promise<unknown> } | undefined;
+  const employeeNs = hrNamespace.employee as
+    | { contractPdf?: (input: { employeeId: string; termsId: string; includeSignTags?: boolean }) => Promise<unknown> }
+    | undefined;
   const fn = employeeNs?.contractPdf;
   if (typeof fn !== 'function') return null;
-  const raw = await fn({ employeeId: source.employee.id, termsId: source.employment.id }).catch(() => null);
+  const raw = await fn({
+    employeeId: source.employee.id,
+    termsId: source.employment.id,
+    includeSignTags: true,
+  }).catch(() => null);
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.pdfBase64 !== 'string' || obj.pdfBase64.length === 0) return null;
@@ -344,7 +350,7 @@ export async function performHrContractSignHandoff({
       assertSameOrgActive(pinnedOrg);
       attemptedCreateOrSigner = true;
       const enrichedSource: HrContractSignSource =
-        attempt.prefilledEmail !== undefined && source.employee.email === undefined
+        attempt.prefilledEmail !== undefined
           ? { ...source, employee: { ...source.employee, email: attempt.prefilledEmail } }
           : source;
       const contact = await resolveHrEmployeeContact(enrichedSource, orgClient);
@@ -352,7 +358,7 @@ export async function performHrContractSignHandoff({
       if (contact.name) {
         await orgClient.sign.signer.add({
           envelopeId: attempt.envelopeId,
-          routingOrder: 1,
+          routingOrder: 2,
           signerRole: 'signer',
           roleLabel: signerRoleLabel,
           name: contact.name,

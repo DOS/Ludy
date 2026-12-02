@@ -60,6 +60,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.business_trip_expense.approve: hr.payroll.run',
       'command hr.business_trip_expense.ocr_audit: hr.payroll.run',
       'command hr.business_trip_expense.reject: hr.payroll.run',
+      'command hr.contract.renew: hr.payroll.run',
       'command hr.department.add: hr.payroll.run',
       'command hr.department.archive: hr.payroll.run',
       'command hr.department.edit: hr.payroll.run',

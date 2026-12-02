@@ -103,7 +103,7 @@ import {
 } from './attendance-coworker-ai.ts';
 import { draftProbationSummary, hrProbationAi, type HrProbationPorts } from './hr-probation-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
-import { checkAddendumDraft, hrAddendumAi, type HrAddendumPorts } from './hr-addendum-ai.ts';
+import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
 import { draftOkrCheckinSummary, hrOkrAi, type HrOkrPorts } from './hr-okr-ai.ts';
 import {
   draftOneOnOneSummary,
@@ -148,6 +148,7 @@ import type {
 import type {
   HrAddendumCheckSource,
   HrCandidateCvMeta,
+  HrContractRenewalCheckSource,
   HrExecutiveDigestSource,
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
@@ -810,8 +811,15 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const addendumAi = hrAddendumAi(
-    conversationReader?.hrAddendumCheck
-      ? { hrAddendumCheck: conversationReader.hrAddendumCheck.bind(conversationReader) }
+    conversationReader && (conversationReader.hrAddendumCheck || conversationReader.hrContractRenewalCheck)
+      ? {
+          ...(conversationReader.hrAddendumCheck
+            ? { hrAddendumCheck: conversationReader.hrAddendumCheck.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.hrContractRenewalCheck
+            ? { hrContractRenewalCheck: conversationReader.hrContractRenewalCheck.bind(conversationReader) }
+            : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -1197,6 +1205,11 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrAddendumCheckSource>('hr.addendum.check.read', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
     record: (input) => runtime.execute('hr.addendum.check.audit', input, { actor, orgId }),
+  });
+  const hrContractRenewalPorts = (orgId: string, actor: UserActor): HrContractRenewalPorts => ({
+    read: (input) => runtime.query<HrContractRenewalCheckSource>('hr.contract.renewal_check.read', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.contract.renewal_ai_status', {}, { actor, orgId })).aiStopped,
+    record: (input) => runtime.execute('hr.contract.renewal_check.audit', input, { actor, orgId }),
   });
   const hrOkrPorts = (orgId: string, actor: UserActor): HrOkrPorts => ({
     read: (input) => runtime.query<HrOkrDraftSource>('hr.okr.draft.read', input, { actor, orgId }),
@@ -1621,6 +1634,22 @@ export function createRpcHandler(
       },
       employee: {
         contractPdf: os.hr.employee.contractPdf.handler(hrQuery('hr.employee.contract_pdf')),
+      },
+      contract: {
+        renewalPreview: os.hr.contract.renewalPreview.handler(hrQuery('hr.contract.renewal_preview')),
+        renewalCheck: os.hr.contract.renewalCheck.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkContractRenewalDraft(
+              addendumAi,
+              hrContractRenewalPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+            ),
+          ),
+        ),
+        renew: os.hr.contract.renew.handler(hrCommand('hr.contract.renew')),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
