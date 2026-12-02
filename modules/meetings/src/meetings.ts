@@ -69,6 +69,7 @@ import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
 import { dropFollowupPayloads } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { followupCommands, followupQueries } from './followup.ts';
+import { followupReplyQueries } from './followup-replies.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -1334,6 +1335,7 @@ export const meetingsQueries = [
   ...chatQueries,
   ...linkQueries,
   ...followupQueries,
+  ...followupReplyQueries,
   ...dealUpdateQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,
