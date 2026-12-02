@@ -129,7 +129,8 @@ export const BRIEF_LINES_SWEEP_MAX_BATCHES = 3;
 interface BriefLinesDrain {
   deleted: number;
   batches: number;
-  // True when the last batch came back short, so no expired row was left due; false when the run stopped at its batch cap (a backlog may remain for the next run).
+  // True when the last batch came back short (the definer skips rows another transaction holds, so a short batch is not a proof that none is left: the next 5-minute sweep or the nightly run takes them);
+  // false when the run stopped at its batch cap (a backlog may remain for the next run).
   drained: boolean;
 }
 

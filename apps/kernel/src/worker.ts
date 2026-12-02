@@ -1898,7 +1898,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     }
     if (deps.runtime.installed('meetings')) {
       try {
-        // In bounded batches until none is due (#5788); a run that stops at its cap says so, and the 5-minute sweep goes on with the rest.
+        // In bounded batches until none is due (#5788); a run that stops at its cap says so, and the 5-minute sweep goes on with the rest. Where no brief writer is set the sweep does not run,
+        // nothing new is written, and this nightly run (up to 100 000 rows) clears what is left.
         const drain = await drainExpiredMorningBriefLines(deps.workerDb, { maxBatches: BRIEF_LINES_NIGHTLY_MAX_BATCHES });
         briefLinesPurged = drain.deleted;
         if (!drain.drained) console.warn(`[meetings-brief-purge] nightly run stopped at ${drain.batches} batches after deleting ${drain.deleted} expired rows: a backlog remains`);
