@@ -88,7 +88,7 @@ describe('MeetingResults save summary as note (N10)', () => {
     state.modules = ['kernel', 'meetings', 'notes'];
   });
 
-  it('shows confirm-dialog Save as shared note button for attendees-scoped meetings with a published summary', () => {
+  it('shows a Save as my private note button, with no sharing dialog, for attendees-scoped meetings with a published summary (#6108)', () => {
     const html = render(
       {
         isRecorder: false,
@@ -98,20 +98,22 @@ describe('MeetingResults save summary as note (N10)', () => {
       },
       { visibility: 'attendees' },
     );
-    expect(html).toContain('Save as shared note');
-    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).toContain('Save as my private note');
+    expect(html).not.toContain('Save as shared note');
+    expect(html).not.toContain('aria-haspopup="dialog"');
 
-    // Failing closed when visibility is not explicitly 'org'
+    // Failing closed when visibility is not explicitly 'org': the note is private.
     const fallbackHtml = render({
       isRecorder: false,
       draft: null,
       published: { summary: 'Weekly quote agreed.', decisions: [], translation: null, translatedAt: null },
       items: [],
     });
-    expect(fallbackHtml).toContain('aria-haspopup="dialog"');
+    expect(fallbackHtml).toContain('Save as my private note');
+    expect(fallbackHtml).not.toContain('Save as shared note');
   });
 
-  it('shows direct Save as shared note button without confirm dialog for org-scoped meetings', () => {
+  it('shows the Save as shared note button for org-scoped meetings', () => {
     const html = render(
       {
         isRecorder: false,
@@ -122,6 +124,7 @@ describe('MeetingResults save summary as note (N10)', () => {
       { visibility: 'org' },
     );
     expect(html).toContain('Save as shared note');
+    expect(html).not.toContain('Save as my private note');
     expect(html).not.toContain('aria-haspopup="dialog"');
   });
 
@@ -135,7 +138,7 @@ describe('MeetingResults save summary as note (N10)', () => {
       },
       { visibility: 'attendees', locale: 'vi' },
     );
-    expect(html).toContain('Lưu thành ghi chú chung');
+    expect(html).toContain('Lưu thành ghi chú riêng của tôi');
   });
 
   it('hides the button when draft is blank or unreviewed AI draft, when attendee sees no published summary, or when notes is off', () => {
@@ -148,7 +151,7 @@ describe('MeetingResults save summary as note (N10)', () => {
       },
       { visibility: 'org' },
     );
-    expect(blankDraft).not.toContain('Save as shared note');
+    expect(blankDraft).not.toContain('data-testid="save-summary-as-note"');
 
     const taintedDraft = render(
       {
@@ -159,7 +162,7 @@ describe('MeetingResults save summary as note (N10)', () => {
       },
       { visibility: 'org' },
     );
-    expect(taintedDraft).not.toContain('Save as shared note');
+    expect(taintedDraft).not.toContain('data-testid="save-summary-as-note"');
 
     const attendeeNoPublished = render(
       {
@@ -170,7 +173,7 @@ describe('MeetingResults save summary as note (N10)', () => {
       },
       { visibility: 'org' },
     );
-    expect(attendeeNoPublished).not.toContain('Save as shared note');
+    expect(attendeeNoPublished).not.toContain('data-testid="save-summary-as-note"');
 
     state.modules = ['kernel', 'meetings'];
     const notesOff = render(
@@ -182,7 +185,7 @@ describe('MeetingResults save summary as note (N10)', () => {
       },
       { visibility: 'org' },
     );
-    expect(notesOff).not.toContain('Save as shared note');
+    expect(notesOff).not.toContain('data-testid="save-summary-as-note"');
   });
 
   it('exposes Save as shared note for a non-empty untainted draft when the published row has empty summary and decisions (action-items-only publish)', () => {
@@ -196,7 +199,7 @@ describe('MeetingResults save summary as note (N10)', () => {
       },
       { visibility: 'org' },
     );
-    expect(emptyPublishedWithDraft).toContain('Save as shared note');
+    expect(emptyPublishedWithDraft).toContain('data-testid="save-summary-as-note"');
 
     const emptyPublishedWithTaintedDraft = render(
       {
@@ -207,7 +210,7 @@ describe('MeetingResults save summary as note (N10)', () => {
       },
       { visibility: 'org' },
     );
-    expect(emptyPublishedWithTaintedDraft).not.toContain('Save as shared note');
+    expect(emptyPublishedWithTaintedDraft).not.toContain('data-testid="save-summary-as-note"');
   });
 
   it('disables SaveSummaryAsNote and renders a warning linked by aria-describedby while the draft has unsaved local edits', () => {

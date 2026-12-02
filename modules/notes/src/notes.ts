@@ -445,8 +445,8 @@ const zNoteFromMeetingSummaryCommand = z.strictObject({
   body: z.string().max(NOTE_BODY_MAX),
 });
 
-// Saves a meeting's summary as a shared org note linked to the meeting (#1679, step N10). Always starts tainted until
-// the author edits its title or body. Sensitive summary text is read by the API handler via Runtime.query before calling
+// Saves a meeting's summary as a note linked to the meeting (#1679, step N10). The note is shared with the org only when the meeting itself is open to the org; the summary of a meeting for its attendees
+// only becomes the author's PRIVATE note, so saving it never widens who reads it (#6108). The author may share it later like any note. Always starts tainted until the author edits its title or body. Sensitive summary text is read by the API handler via Runtime.query before calling
 // this command, since Runtime.lookup refuses sensitive queries inside a command transaction.
 export const noteFromMeetingSummary = defineCommand({
   name: 'notes.note.from_meeting_summary',
@@ -462,12 +462,14 @@ export const noteFromMeetingSummary = defineCommand({
     }
     const title = input.title.trim().slice(0, NOTE_TITLE_MAX) || 'Tóm tắt cuộc họp';
     const body = input.body.slice(0, NOTE_BODY_MAX);
+    // The audience is the meeting's own, read here from the meeting the caller may read; nothing the caller sends can widen it.
+    const visibility: NoteVisibility = meetingRes.value.visibility === 'org' ? 'org' : 'private';
     const row = await ctx.trx
       .insertInto('ludy_notes.note')
       .values({
         org_id: ctx.orgId,
         author_user_id: userId,
-        visibility: 'org',
+        visibility,
         title,
         body,
         tags: [],
@@ -484,8 +486,8 @@ export const noteFromMeetingSummary = defineCommand({
       title: auditValue(NOTE, 'title', title),
       tainted: true,
       linkId,
-      targetType: 'meetings.meeting',
-      targetId: input.meetingId,
+      // A private note's audit row never says which record the note is about (ADR-0037 section 3).
+      ...linkTargetFact(row.visibility, 'meetings.meeting', input.meetingId),
     });
     return written(row);
   },
