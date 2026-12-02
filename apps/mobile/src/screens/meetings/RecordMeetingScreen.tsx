@@ -20,11 +20,12 @@ import {
 import {
   activeRecordingStore,
   clientFor,
+  heldRecordingStore,
   meetingRecordingController,
   meetingRecordingQueueStore,
   t,
 } from '../../runtime.ts';
-import type { ActiveRecordingStore } from './active-recording.ts';
+import type { ActiveRecordingStore, HeldRecordingStore } from './active-recording.ts';
 import {
   Badge,
   Banner,
@@ -53,6 +54,7 @@ import {
 } from './recording-model.ts';
 import {
   MAX_RECORDING_QUEUE_ITEMS,
+  queueHasRoomForRecording,
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from './recording-queue.ts';
@@ -72,6 +74,7 @@ export interface RecordMeetingScreenProps {
   recorderPort?: AudioRecorderPort;
   controller?: MeetingRecordingController;
   activeStore?: ActiveRecordingStore;
+  heldStore?: HeldRecordingStore;
 }
 
 function queueStatusBadge(
@@ -118,6 +121,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const recorder = props.recorderPort ?? deviceAudioRecorder;
   const ctrl = props.controller ?? meetingRecordingController;
   const activeStore = props.activeStore ?? activeRecordingStore;
+  const heldStore = props.heldStore ?? heldRecordingStore;
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
@@ -143,11 +147,22 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
 
   useSyncExternalStore(activeStore.subscribe, activeStore.get);
+  const heldRecording = useSyncExternalStore(heldStore.subscribe, heldStore.get);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
 
   const scope = useMemo<MeetingRecordingScope | null>(
     () => (resolvedOrgId && userId ? { serverUrl, orgId: resolvedOrgId, orgSlug, userId } : null),
     [serverUrl, resolvedOrgId, orgSlug, userId],
   );
+  const heldHere =
+    heldRecording !== null &&
+    heldRecording.meta.serverUrl === serverUrl &&
+    heldRecording.meta.orgSlug === orgSlug &&
+    heldRecording.meta.userId === userId
+      ? heldRecording
+      : null;
+  // A full queue is known before recording, never after it: Start is off, with the reason shown.
+  const queueHasRoom = loadingQueue || queueHasRoomForRecording(items);
   const scopeKey = scope ? `${scope.serverUrl}|${scope.orgId}|${scope.userId}` : '';
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
@@ -314,6 +329,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (busyAction || recorderAvailable !== true || !scope || (!isReadOnly && policyQuery.isPending)) return;
     setFeedback(null);
 
+    if (heldHere) {
+      setFeedback({ tone: 'warn', text: t('meetings.record.held.blocksStart') });
+      return;
+    }
+    if (!queueHasRoom) {
+      setFeedback({ tone: 'danger', text: t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) }) });
+      return;
+    }
+
     if (!consentCheck.ok) {
       const msgKey =
         consentCheck.reason === 'empty_title'
@@ -440,6 +464,16 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       );
 
       if (!enqueued.ok) {
+        // A refusal that may pass (a full queue, a session that was not the recording's at that moment) never costs the member the recording: the file stays, held, until it is saved or the member discards it.
+        if ((enqueued.reason === 'queue_full' || enqueued.reason === 'invalid_scope') && stopped.asset.uri) {
+          heldStore.set({ meta: activeMeta, asset: stopped.asset, reason: enqueued.reason });
+          setConfirmingDiscard(false);
+          setFeedback({
+            tone: 'danger',
+            text: t(enqueued.reason === 'queue_full' ? 'meetings.record.held.queueFull' : 'meetings.record.held.session'),
+          });
+          return;
+        }
         if (stopped.asset.uri) {
           await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
         }
@@ -464,6 +498,55 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  async function handleSaveHeld() {
+    if (busyAction || !scope || !heldHere) return;
+    setBusyAction('stopping');
+    setFeedback(null);
+    try {
+      const enqueued = await ctrl.enqueue(
+        scope,
+        {
+          title: heldHere.meta.title,
+          language: heldHere.meta.language,
+          visibility: heldHere.meta.visibility,
+          consentMethod: heldHere.meta.consentMethod,
+          consentConfirmed: true,
+          consentPolicy: heldHere.meta.consentPolicy,
+          role,
+          asset: heldHere.asset,
+        },
+        { isOffline: isReadOnly, isReadOnly, autoDrain: !isReadOnly },
+      );
+      if (enqueued.ok) {
+        heldStore.clear();
+        setConfirmingDiscard(false);
+        setFeedback({
+          tone: 'info',
+          text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
+        });
+        return;
+      }
+      // Whatever the refusal, the audio stays held: only the member's own discard (or the end of the session) deletes it.
+      setFeedback({
+        tone: 'danger',
+        text: t(enqueued.reason === 'queue_full' ? 'meetings.record.held.queueFull' : 'meetings.record.held.session'),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleDiscardHeld() {
+    if (!heldHere) return;
+    if (!confirmingDiscard) {
+      setConfirmingDiscard(true);
+      return;
+    }
+    heldStore.clear();
+    setConfirmingDiscard(false);
+    if (heldHere.asset.uri) await recorder.deleteLocalFile(heldHere.asset.uri).catch(() => undefined);
   }
 
   const isActiveRecording = recorderStatus.state === 'recording' || recorderStatus.state === 'paused';
@@ -500,6 +583,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         </Banner>
       ) : null}
 
+      {!isActiveRecording && !queueHasRoom ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) })}</Body>
+        </Banner>
+      ) : null}
+
       {!isActiveRecording && !scope ? (
         <Banner tone="info">
           <Body tone="muted">{t('meetings.record.scopeSyncing')}</Body>
@@ -518,6 +607,32 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             {feedback.text}
           </Body>
         </Banner>
+      ) : null}
+
+      {heldHere ? (
+        <View style={[styles.card, { borderColor: palette.danger, backgroundColor: palette.surface }]}>
+          <SectionHeading>{t('meetings.record.held.heading')}</SectionHeading>
+          <Body tone="danger">
+            {t(heldHere.reason === 'queue_full' ? 'meetings.record.held.queueFull' : 'meetings.record.held.session')}
+          </Body>
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {[heldHere.meta.title, formatFileSize(heldHere.asset.sizeBytes)].join(' · ')}
+          </Text>
+          {confirmingDiscard ? <Body tone="warning">{t('meetings.record.held.discardConfirm')}</Body> : null}
+          <View style={styles.actionsRow}>
+            <PrimaryButton
+              label={t('meetings.record.held.saveButton')}
+              busy={busyAction === 'stopping'}
+              disabled={busyAction !== null}
+              onPress={() => void handleSaveHeld()}
+            />
+            <SecondaryButton
+              label={t('meetings.record.held.discardButton')}
+              disabled={busyAction !== null}
+              onPress={() => void handleDiscardHeld()}
+            />
+          </View>
+        </View>
       ) : null}
 
       {isActiveRecording ? (
@@ -711,6 +826,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               recorderAvailable !== true ||
               busyAction !== null ||
               !scope ||
+              heldHere !== null ||
+              !queueHasRoom ||
               (!isReadOnly && policyQuery.isPending)
             }
             onPress={() => void handleStartRecording()}

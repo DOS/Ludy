@@ -11,6 +11,7 @@ import {
   captureController,
   contactsCache,
   conversationsCache,
+  heldRecordingStore,
   meetingRecordingController,
   meetingsCache,
   queryClient,
@@ -21,6 +22,13 @@ import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
 import { usePalette } from './ui/theme.ts';
+
+// A recording the queue refused belongs to the account that made it: when the session ends or moves to another org, its audio file goes with it (a lock does not do this).
+function releaseHeldRecording(): void {
+  const held = heldRecordingStore.get();
+  heldRecordingStore.clear();
+  if (held?.asset.uri) void deviceAudioRecorder.deleteLocalFile(held.asset.uri).catch(() => undefined);
+}
 
 export default function App() {
   const state = useSyncExternalStore(session.subscribe, session.state);
@@ -54,6 +62,7 @@ export default function App() {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
         activeRecordingStore.clear();
+        releaseHeldRecording();
         void deviceAudioRecorder.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
@@ -63,6 +72,7 @@ export default function App() {
     }
     if (state.status === 'signed-out') {
       activeRecordingStore.clear();
+      releaseHeldRecording();
       void deviceAudioRecorder.dispose();
       void wipeLocalMobileData({
         clearQueryCache: () => queryClient.clear(),

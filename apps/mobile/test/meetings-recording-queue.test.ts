@@ -2,7 +2,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMeetingRecordingQueueStore,
+  MAX_RECORDING_QUEUE_ITEMS,
   MAX_RECORDING_SCOPES,
+  queueHasRoomForRecording,
+  waitingRecordingCount,
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from '../src/screens/meetings/recording-queue.ts';
@@ -192,4 +195,41 @@ describe('meeting recording persistent queue store', () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('the recording queue limit counts only what still waits for its upload', () => {
+  it('counts queued, uploading and failed entries, not uploaded ones', () => {
+    const items = [
+      makeRecording(1, { status: 'uploaded' }),
+      makeRecording(2, { status: 'queued' }),
+      makeRecording(3, { status: 'uploading' }),
+      makeRecording(4, { status: 'failed' }),
+      makeRecording(5, { status: 'uploaded' }),
+    ];
+    expect(waitingRecordingCount(items)).toBe(3);
+    expect(queueHasRoomForRecording(items)).toBe(true);
+  });
+
+  it('has no room exactly when the limit of waiting entries is reached, however many uploaded ones sit beside them', () => {
+    const waiting = Array.from({ length: MAX_RECORDING_QUEUE_ITEMS }, (_, i) => makeRecording(i + 1));
+    expect(queueHasRoomForRecording(waiting)).toBe(false);
+    expect(queueHasRoomForRecording(waiting.slice(1))).toBe(true);
+    const uploaded = Array.from({ length: MAX_RECORDING_QUEUE_ITEMS }, (_, i) => makeRecording(i + 1, { status: 'uploaded' }));
+    expect(queueHasRoomForRecording(uploaded)).toBe(true);
+  });
+
+  it('keeps every waiting entry and drops uploaded ones first, oldest first, when a stored list is over the limit', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const waiting = Array.from({ length: MAX_RECORDING_QUEUE_ITEMS - 1 }, (_, i) => makeRecording(i + 1));
+    // The oldest entry is the waiting one: a cut by position alone would lose it.
+    const items = [waiting[0] as QueuedMeetingRecording, makeRecording(100, { status: 'uploaded' }), makeRecording(101, { status: 'uploaded' }), ...waiting.slice(1)];
+    expect(items.length).toBe(MAX_RECORDING_QUEUE_ITEMS + 1);
+    expect(await store.save(SCOPE_A, items)).toBe(true);
+    const loaded = await store.load(SCOPE_A);
+    expect(loaded.length).toBe(MAX_RECORDING_QUEUE_ITEMS);
+    expect(loaded.map((i) => i.id)).toContain('rec-1');
+    expect(loaded.map((i) => i.id)).not.toContain('rec-100');
+    expect(loaded.map((i) => i.id)).toContain('rec-101');
+    expect(waitingRecordingCount(loaded)).toBe(waiting.length);
+  });
 });
