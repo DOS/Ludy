@@ -2232,7 +2232,7 @@ export const attendanceRollupToPayroll = defineCommand({
     const compOffOtByEmp = new Map<string, Map<string, { day: number; night: number }>>();
     for (const ot of compOffOtRows) {
       const dateStr = isoDateOnly(ot.work_date);
-      const mins = Math.max(0, Math.round(Number(ot.hours) * 60));
+      const mins = Math.max(0, money(ot.hours).times(60).round().toNumber());
       if (mins === 0) continue;
       let byDate = compOffOtByEmp.get(ot.employee_id);
       if (!byDate) {

@@ -49,6 +49,25 @@ const otNotFound = () =>
 const invalidOtState = (message: string) =>
   new DomainError('HR_OVERTIME_INVALID_STATE', 409, message);
 
+async function assertUnlockedPayrollRunForCompOff(
+  ctx: { trx: QueryContext['trx']; orgId: string },
+  legalEntityId: string,
+  month: string,
+): Promise<void> {
+  const lockedRun = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('month', '=', month)
+    .where('status', 'in', ['approved', 'paid', 'closed'])
+    .limit(1)
+    .executeTakeFirst();
+  if (lockedRun) {
+    throw invalidOtState('Kỳ lương tháng này đã được duyệt hoặc chi trả, không thể quy đổi OT sang nghỉ bù');
+  }
+}
+
 async function readOvertimeRequireL1(trx: QueryContext['trx'], orgId: string): Promise<boolean> {
   const row = await trx
     .selectFrom('ludy_kernel.tenant')
@@ -731,6 +750,9 @@ export const overtimeApproveFinal = defineCommand({
         'Chỉ làm thêm vào ngày nghỉ hàng tuần hoặc ngày lễ mới quy đổi sang nghỉ bù được',
       );
     }
+    if (nextCreditToCompOff) {
+      await assertUnlockedPayrollRunForCompOff(ctx, existing.legal_entity_id, existing.month);
+    }
 
     await ctx.trx
       .updateTable('ludy_hr.overtime_request')
@@ -746,7 +768,7 @@ export const overtimeApproveFinal = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
-    if (nextCreditToCompOff) {
+    if (nextCreditToCompOff && (existing.day_type === 'weekend' || existing.day_type === 'holiday')) {
       await creditOvertimeToCompOff(ctx, {
         overtimeRequestId: existing.id,
         legalEntityId: existing.legal_entity_id,
@@ -763,6 +785,13 @@ export const overtimeApproveFinal = defineCommand({
       existing.legal_entity_id,
       existing.month,
       existing.employee_id,
+      nextCreditToCompOff && (existing.day_type === 'weekend' || existing.day_type === 'holiday')
+        ? {
+            dayType: existing.day_type,
+            isNight: existing.is_night,
+            hours: formatHoursString(money(existing.hours)),
+          }
+        : undefined,
     );
 
     const monthHoursTotal = formatHoursString(monthTotal);
@@ -957,7 +986,7 @@ export const overtimeCreditCompOff = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.overtime_request')
-      .select(['id', 'legal_entity_id', 'employee_id', 'month', 'work_date', 'hours', 'day_type', 'credit_to_comp_off', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'credit_to_comp_off', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
@@ -969,18 +998,7 @@ export const overtimeCreditCompOff = defineCommand({
     if (existing.credit_to_comp_off) {
       throw invalidOtState('Đơn làm thêm giờ này đã được quy đổi sang quỹ nghỉ bù');
     }
-    const lockedRun = await ctx.trx
-      .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', existing.legal_entity_id)
-      .where('month', '=', existing.month)
-      .where('status', 'in', ['approved', 'paid', 'closed'])
-      .limit(1)
-      .executeTakeFirst();
-    if (lockedRun) {
-      throw invalidOtState('Kỳ lương tháng này đã được duyệt hoặc chi trả, không thể quy đổi OT sang nghỉ bù');
-    }
+    await assertUnlockedPayrollRunForCompOff(ctx, existing.legal_entity_id, existing.month);
     if (existing.day_type !== 'weekend' && existing.day_type !== 'holiday') {
       throw new DomainError(
         'HR_COMP_OFF_WEEKEND_HOLIDAY_ONLY',
@@ -1011,6 +1029,11 @@ export const overtimeCreditCompOff = defineCommand({
       existing.legal_entity_id,
       existing.month,
       existing.employee_id,
+      {
+        dayType: existing.day_type,
+        isNight: existing.is_night,
+        hours: formatHoursString(money(existing.hours)),
+      },
     );
 
     ctx.audit({

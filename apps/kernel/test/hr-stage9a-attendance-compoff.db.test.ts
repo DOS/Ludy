@@ -372,6 +372,24 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     expect(logRow?.status).toBe('adjusted');
     expect(logRow?.workedMinutes).toBe(540);
 
+    // Owner/admin can also cover L1 on an employee with an active department manager (non-self), keeping 2-step L1 -> final intact.
+    const adminL1Corr = await o1.exec<HrAttendanceCorrectionActionResult>(o1.staff, 'hr.self.attendance.corrections.submit', {
+      attendanceDate: '2026-11-18',
+      kind: 'missed_checkin',
+      requestedCheckIn: '2026-11-18T08:30:00+07:00',
+      requestedCheckOut: '2026-11-18T17:30:00+07:00',
+      reason: 'Quên check-in sáng',
+    });
+    const coveredL1 = await o1.exec<HrAttendanceCorrectionActionResult>(o1.admin, 'hr.attendance.corrections.approve_l1', {
+      requestId: adminL1Corr.requestId,
+      note: 'Admin duyệt thay trưởng bộ phận',
+    });
+    expect(coveredL1.status).toBe('pending_final');
+    const coveredFinal = await o1.exec<HrAttendanceCorrectionActionResult>(o1.owner, 'hr.attendance.corrections.approve_final', {
+      requestId: adminL1Corr.requestId,
+    });
+    expect(coveredFinal.status).toBe('approved');
+
     // 2. OT compensatory leave ledger: weekend OT with creditToCompOff=true skips payroll cash OT & credits comp_off_entry.
     const sundayOt = await o1.exec<HrOvertimeActionResult>(o1.staff, 'hr.self.overtime.submit', {
       workDate: '2026-11-15',
@@ -476,7 +494,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     const syncedSheet = await o1.query<HrRunSheet>(o1.admin, 'hr.payroll.run.sheet', { runId: run.runId });
     const syncedStaffLine = syncedSheet.lines.find((l) => l.employeeId === o1.staffEmp);
     expect(syncedStaffLine?.inputs.overtime).toEqual([
-      { dayKind: 'normal_day', isNight: false, hours: '2' },
+      { dayKind: 'normal_day', night: false, hours: '2' },
     ]);
 
     // Also add Sunday attendance_log matching the comp-off Sunday OT on 2026-11-15 -> rollup excludes Sunday comp-off hours!
@@ -493,6 +511,59 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     const staffRollup = rollup.rows.find((r) => r.employeeId === o1.staffEmp);
     expect(staffRollup?.paidLeaveDays).toBe('1.00');
     expect(staffRollup?.overtimeHours).toBe('0.00');
+
+    // Double-payout check: when rollup_to_payroll has already populated Sunday cash OT (overtimeFromRequests=false),
+    // converting a Sunday OT request to comp-off still deducts those Sunday cash OT hours from the open draft pay line!
+    const sundayRollupOt = await o1.exec<HrOvertimeActionResult>(o1.staff, 'hr.self.overtime.submit', {
+      workDate: '2026-11-29',
+      hours: '4',
+      dayType: 'weekend',
+      isNight: false,
+      creditToCompOff: false,
+      reason: 'Trực Chủ nhật cuối tháng',
+    });
+    await o1.exec(o1.admin, 'hr.overtime.approve_final', { requestId: sundayRollupOt.requestId });
+    await o1.exec(o1.admin, 'hr.attendance.adjust', {
+      employeeId: o1.staffEmp,
+      workDate: '2026-11-29',
+      checkedInAt: '2026-11-29T08:00:00+07:00',
+      checkedOutAt: '2026-11-29T12:00:00+07:00',
+      method: 'manual',
+      status: 'adjusted',
+      note: 'Chấm công Chủ nhật 29/11',
+    });
+    const rollupBeforeConvert = await o1.exec<HrAttendanceRollupResult>(o1.admin, 'hr.attendance.rollup_to_payroll', { runId: run.runId });
+    expect(rollupBeforeConvert.rows.find((r) => r.employeeId === o1.staffEmp)?.overtimeHours).toBe('4.00');
+
+    await o1.exec(o1.admin, 'hr.overtime.credit_comp_off', { requestId: sundayRollupOt.requestId });
+    const sheetAfterConvert = await o1.query<HrRunSheet>(o1.admin, 'hr.payroll.run.sheet', { runId: run.runId });
+    const staffLineAfterConvert = sheetAfterConvert.lines.find((l) => l.employeeId === o1.staffEmp);
+    expect(staffLineAfterConvert?.inputs.overtime.some((e) => e.dayKind === 'weekly_rest_day')).toBe(false);
+
+    // Once a month's payroll_run is approved/paid/closed, overtime.approve_final with creditToCompOff=true is refused!
+    const lockRunPrep = await adminPool.connect();
+    try {
+      await lockRunPrep.query('BEGIN');
+      await lockRunPrep.query('SET LOCAL session_replication_role = replica');
+      await lockRunPrep.query(`UPDATE ludy_hr.payroll_run SET status = 'approved' WHERE org_id = $1 AND id = $2`, [
+        o1.orgId,
+        run.runId,
+      ]);
+      await lockRunPrep.query('COMMIT');
+    } finally {
+      lockRunPrep.release();
+    }
+    const lockedSundayOt = await o1.exec<HrOvertimeActionResult>(o1.staff, 'hr.self.overtime.submit', {
+      workDate: '2026-11-08',
+      hours: '4',
+      dayType: 'weekend',
+      isNight: false,
+      creditToCompOff: true,
+      reason: 'OT sau khi bảng lương đã duyệt',
+    });
+    await expect(
+      o1.exec(o1.admin, 'hr.overtime.approve_final', { requestId: lockedSundayOt.requestId, creditToCompOff: true }),
+    ).rejects.toMatchObject({ code: 'HR_OVERTIME_INVALID_STATE' });
 
     // Verify OT queue view exposes creditToCompOff cleanly.
     const otList = await o1.query<HrOvertimeRequestView[]>(o1.admin, 'hr.overtime.list', { month: targetMonth });

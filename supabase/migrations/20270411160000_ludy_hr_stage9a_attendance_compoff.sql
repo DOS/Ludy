@@ -223,13 +223,13 @@ BEGIN
     IF v_is_self_or_creator AND NOT v_sole_owner THEN
       RAISE EXCEPTION 'HR_ATTENDANCE_CORRECTION_SELF_APPROVAL' USING ERRCODE = '42501';
     END IF;
+    IF v_role IN ('owner', 'admin') THEN
+      RETURN NEW;
+    END IF;
     IF v_has_active_non_self_mgr THEN
       IF v_mgr_id IS DISTINCT FROM v_user THEN
         RAISE EXCEPTION 'HR_ATTENDANCE_CORRECTION_L1_MANAGER_ONLY' USING ERRCODE = '42501';
       END IF;
-      RETURN NEW;
-    END IF;
-    IF v_role IN ('owner', 'admin') THEN
       RETURN NEW;
     END IF;
     RAISE EXCEPTION 'HR_ATTENDANCE_CORRECTION_L1_FORBIDDEN' USING ERRCODE = '42501';
@@ -897,18 +897,16 @@ BEGIN
     NULL;
   ELSIF v_actor = 'user' AND v_user IS NOT NULL THEN
     IF NOT EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
+      SELECT 1
+        FROM ludy_kernel.tenant_member m
+        JOIN ludy_hr.payroll_employee e
+          ON e.org_id = v_org AND e.id = p_employee_id AND e.erased_at IS NULL
        WHERE m.org_id = v_org
          AND m.user_id = v_user
+         AND ('*' = ANY (ludy_kernel.ctx_le_scope()::text[]) OR e.legal_entity_id::text = ANY (ludy_kernel.ctx_le_scope()::text[]))
          AND (
            m.role IN ('owner', 'admin')
-           OR (
-             m.role = 'member'
-             AND EXISTS (
-               SELECT 1 FROM ludy_hr.payroll_employee e
-                WHERE e.org_id = v_org AND e.id = p_employee_id AND e.user_id = v_user
-             )
-           )
+           OR (m.role = 'member' AND e.user_id = v_user)
          )
     ) THEN
       RETURN NULL;
