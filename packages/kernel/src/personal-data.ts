@@ -508,12 +508,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "What was said in a meeting, which may name or describe a person: found where the actor reads the meeting; counted per recorder where the owner cannot; deleted with the meeting (its recorder, an owner, or the retention job)",
   },
-  // The live preview of a meeting being recorded (ADR-0052 L4a-2, issue #3110): the recorder's own Vy's transcription of the pieces sent so far. Only the recorder reads it (no
-  // finder, owner or admin can), the batch transcript replaces it, and it goes with the meeting, so a request is answered the way it is for the transcript: by deleting the meeting.
+  // The live preview of a meeting being recorded or not yet replaced by a batch transcript (ADR-0052 L4a-2, #3110, #6004):
+  // persisted up to 30 days via meeting_draft_purge and readable only by the recorder. The finder lists matching lines for
+  // the recorder (personal_row_ids kind 8) and counts unreadable matches per recorder (personal_matches); personal_erase
+  // redacts live_line.text in-place (preserving seq and created_at so active capture windows stay monotonic), either
+  // immediately for the recorder or after a 24h notice for other owners.
   'ludy_meetings.live_line.text': {
     kind: 'free_text',
     handling: 'erase',
-    reason: "A draft of what was said in a meeting being recorded, which may name or describe a person: read by its recorder alone, replaced by the transcript after the meeting, deleted with the meeting (its recorder, an owner, or the retention job), 30 days after it was made, and 30 days after its recorder was removed (the former-member purge of their Vy data)",
+    reason:
+      'What was said in a live recording preview before batch transcription replaced it, which may name or describe a person: found for its recorder, counted per recorder where the owner cannot read, redacted in place on request, and auto-purged after 30 days, on meeting deletion, or 30 days after the recorder is removed',
   },
   // Short-lived Vy daily briefing prep lines (#5080, ADR-0049): held privately for the opted-in member for at most 36 hours.
   // No finder reads them; counts per org are reported via morning_brief_lines_counts(), matching rows are erased via
@@ -1255,7 +1259,16 @@ async function meetingScan<T>(trx: QueryContext['trx'], run: () => Promise<T>): 
 }
 
 // The tables of ludy_meetings.personal_row_ids's kind codes.
-const MEETING_ROW_TABLES: Record<number, string> = { 1: 'transcript_segment', 2: 'meeting_result', 3: 'action_item', 4: 'meeting', 5: 'meeting_note', 6: 'meeting_chapter', 7: 'meeting_label' };
+const MEETING_ROW_TABLES: Record<number, string> = {
+  1: 'transcript_segment',
+  2: 'meeting_result',
+  3: 'action_item',
+  4: 'meeting',
+  5: 'meeting_note',
+  6: 'meeting_chapter',
+  7: 'meeting_label',
+  8: 'live_line',
+};
 
 // Caller-RLS meeting visibility and active text retention check for meetings.meeting roadmap signals (#4600, ADR-0047).
 function meetingSignalReadable(alias: 't' | 's'): RawBuilder<boolean> {
@@ -1673,12 +1686,10 @@ export const PROJECT_WEEKLY_MAIL_DELIVERED_REASON =
   'Project weekly status mails that were already handed to their recipients (delivered, or possibly delivered) cannot be recalled: the erasure dropped the copy of the text that Ludy holds, not the copies in the recipients\' mailboxes';
 export const MEMBER_VY_RESULT_REASON =
   "Answers of each member's Vy (the row count is all of the organization's, not this person's) are held privately for that member and cannot be read here; they expire on their own (at most 31 days) and are never sent anywhere";
-// What the owner is told when a member's private meeting rows are counted, not read (#3584): a member's machine translations of meetings and the live preview lines of the meetings they recorded
+// What the owner is told when a member's private meeting translations are counted, not read (#3584): a member's machine translations of meetings
 // are sealed to that member, so an erasure cannot read them; they go with their meeting and, once the member is removed, in the 30-day former-member purge of their Vy data.
 export const MEMBER_TRANSLATION_REASON =
   "Machine translations of meetings (the row count is all of the organization's, not this person's) are held privately for the member who asked and cannot be read here; they go with their meeting, and 30 days after that member is removed";
-export const MEMBER_LIVE_LINE_REASON =
-  "Live preview lines of meetings being recorded or not yet transcribed (the row count is all of the organization's, not this person's) are held privately for the recorder and cannot be read here; they are replaced by the transcript, expire 30 days after they were made, go with their meeting, and go 30 days after their recorder is removed";
 export const MEMBER_BRIEF_LINES_REASON =
   "Short-lived Vy daily briefing prep lines (the row count is all of the organization's, not this person's) are held privately for the opted-in member and cannot be read here; matching lines were erased, and remaining lines auto-expire within 36 hours, go with their meeting, and go when that member is removed";
 export const MEMBER_BRIEF_DRAFT_REASON =
@@ -1744,6 +1755,7 @@ const SHORT_NUMBER_MEETING_COLUMNS = new Set([
   'ludy_meetings.meeting.place',
   'ludy_meetings.transcript_segment.text',
   'ludy_meetings.transcript_segment.speaker_label',
+  'ludy_meetings.live_line.text',
   'ludy_meetings.meeting_result.summary',
   'ludy_meetings.meeting_result.decisions',
   'ludy_meetings.action_item.title',
@@ -3224,14 +3236,13 @@ export const personalDataErase = defineCommand({
       (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(results), 0)::text AS n FROM ludy_kernel.member_vy_private_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
     );
     const meetingCounts = (
-      await sql<{ translations: string; live_lines: string }>`SELECT COALESCE(pg_catalog.sum(translations), 0)::text AS translations, COALESCE(pg_catalog.sum(live_lines), 0)::text AS live_lines FROM ludy_meetings.member_private_counts()`.execute(ctx.trx)
+      await sql<{ translations: string }>`SELECT COALESCE(pg_catalog.sum(translations), 0)::text AS translations FROM ludy_meetings.member_private_counts()`.execute(ctx.trx)
     ).rows[0];
     if (vyResults > 0) kept.set('ludy_kernel.member_vy_result.body', { column: 'ludy_kernel.member_vy_result.body', rows: vyResults, reason: MEMBER_VY_RESULT_REASON });
-    // A member's translations of meetings and the preview lines of the meetings they recorded (#3584): private to that member, counted per org as the results are, never read.
+    // A member's translations of meetings (#3584): private to that member, counted per org as the results are, never read.
+    // Matching live_line rows are now scanned and redacted in-place via personal_erase (and un-notified ones reported in ludy_meetings.text).
     const vyTranslations = Number(meetingCounts?.translations ?? 0);
     if (vyTranslations > 0) kept.set('ludy_meetings.translation.body', { column: 'ludy_meetings.translation.body', rows: vyTranslations, reason: MEMBER_TRANSLATION_REASON });
-    const vyLiveLines = Number(meetingCounts?.live_lines ?? 0);
-    if (vyLiveLines > 0) kept.set('ludy_meetings.live_line.text', { column: 'ludy_meetings.live_line.text', rows: vyLiveLines, reason: MEMBER_LIVE_LINE_REASON });
     const vyBriefLines = Number(
       (await sql<{ n: string }>`SELECT COALESCE(pg_catalog.sum(brief_lines), 0)::text AS n FROM ludy_meetings.morning_brief_lines_counts()`.execute(ctx.trx)).rows[0]?.n ?? 0,
     );

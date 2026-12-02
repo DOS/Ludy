@@ -691,6 +691,22 @@ const schema = z.object({
   // Requests per minute per signed-in user on /api (429 RATE_LIMITED with Retry-After past it), per API process; see
   // rate-limit.ts. 0 turns it off, for a deployment whose edge (proxy, CDN or WAF) limits per user instead.
   API_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).max(999_999).default(600),
+  // Number of API replicas sharing traffic behind a load balancer (#6044). Scales each in-process DraftBudget
+  // per-minute AI draft cap by 1 / LUDY_API_REPLICAS (floored at 1) so per-minute limits do not multiply across
+  // replicas; the 1-in-flight lock remains per replica, and hard spend limits remain cross-replica in Postgres AiMeter.
+  LUDY_API_REPLICAS: optional.transform((value, ctx): number => {
+    if (value === undefined) return 1;
+    if (!/^\d+$/.test(value)) {
+      ctx.addIssue({ code: 'custom', message: 'must be an integer between 1 and 100' });
+      return z.NEVER;
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100) {
+      ctx.addIssue({ code: 'custom', message: 'must be an integer between 1 and 100' });
+      return z.NEVER;
+    }
+    return parsed;
+  }),
   // Realtime invalidation (issue #69, plan §9): GET /api/stream sends ids of changed records over SSE. Each API process
   // LISTENs on one dedicated connection to DATABASE_LISTEN_URL, which must be a direct or session-mode connection
   // (LISTEN does not work through a transaction-mode pooler such as PgBouncer in transaction mode or Supavisor :6543);
