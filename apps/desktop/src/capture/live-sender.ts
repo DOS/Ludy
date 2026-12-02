@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Desktop live-notes piece sender & local disk chunk store (ADR-0052 L4a & crash-safe recovery).
+// Desktop live-notes piece sender & the local recording store's interface (ADR-0052 L4a & crash-safe recovery).
 // Matches packages/meeting-recorder/src/live.ts semantics: sequential 15 s pieces, keeps header seq 0 on overflow,
 // retries transient errors (5xx/429/network), stops on permanent 4xx (400/403/404/409/413), and stores full-recording chunks cleanly on disk.
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import type { SecretBox } from '../token-store.ts';
+import { createSealedRecordingStore, type SealedStoreOptions } from './recording-store.ts';
 
 export const LIVE_MAX_SEQ = 999;
 const MAX_LENGTH_SECONDS = 120;
@@ -158,27 +158,7 @@ export interface LocalRecordingStore {
   remove(recordingId: string): Promise<void>;
 }
 
-export function createDiskRecordingStore(baseDir: string): LocalRecordingStore {
-  const dirFor = (id: string) => join(baseDir, 'recordings', id.replace(/[^A-Za-z0-9_-]/g, '_'));
-  return {
-    async prepareDir(recordingId) {
-      await mkdir(dirFor(recordingId), { recursive: true, mode: 0o700 });
-    },
-    async appendChunk(recordingId, seq, bytes) {
-      const dir = dirFor(recordingId);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      const name = `${String(seq).padStart(6, '0')}.bin`;
-      await writeFile(join(dir, name), bytes, { mode: 0o600 });
-    },
-    async assemble(recordingId) {
-      const dir = dirFor(recordingId);
-      const files = (await readdir(dir).catch(() => [])).filter((f) => f.endsWith('.bin')).sort();
-      if (files.length === 0) return new Uint8Array(0);
-      const parts = await Promise.all(files.map((f) => readFile(join(dir, f))));
-      return Buffer.concat(parts);
-    },
-    async remove(recordingId) {
-      await rm(dirFor(recordingId), { recursive: true, force: true });
-    },
-  };
+// The local copy of a recording: the pieces are sealed with a per-recording key that only the OS key store opens, or kept in memory when there is none (recording-store.ts, #5861).
+export function createDiskRecordingStore(baseDir: string, box: SecretBox, options?: SealedStoreOptions): LocalRecordingStore {
+  return createSealedRecordingStore(baseDir, box, options);
 }

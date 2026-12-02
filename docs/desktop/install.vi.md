@@ -104,6 +104,10 @@ Màu sắc biểu tượng:
 
 Mã đăng nhập chỉ được lưu dưới dạng dữ liệu đã mã hóa bởi hệ điều hành (`safeStorage`: Windows DPAPI hoặc macOS Keychain) trong tệp `session.bin` (`%APPDATA%\ludy-desktop\session.bin` trên Windows, `~/Library/Application Support/ludy-desktop/session.bin` trên macOS). Mã không bao giờ lưu dạng văn bản thường và không bao giờ ghi vào nhật ký. Nếu hệ điều hành không mã hóa được thì phiên chỉ giữ trong bộ nhớ tới khi thoát ứng dụng.
 
+## Bản ghi được giữ ở đâu khi đang ghi
+
+Trong lúc ghi cuộc họp, âm thanh được giữ thành từng đoạn trong thư mục `recordings/<id>/` ở cùng thư mục dữ liệu người dùng. Mỗi đoạn được mã hóa (AES-256-GCM) bằng một khóa ngẫu nhiên tạo riêng cho bản ghi đó, và khóa chỉ được lưu sau khi được kho khóa của hệ điều hành (`safeStorage`) bọc lại, giống mã đăng nhập, nên không đoạn nào đọc được nếu không có tài khoản hệ điều hành của bạn. Nếu kho khóa của hệ điều hành không dùng được thì không ghi gì xuống đĩa: âm thanh chỉ nằm trong bộ nhớ (tối đa khoảng sáu giờ) và mất nếu ứng dụng thoát trước khi tải lên.
+
 ### Kiểm soát kênh kiểm thử smoke trong bản phát hành
 
 Bản phát hành vẫn giữ mô-đun điều khiển kiểm thử cục bộ (`apps/desktop/src/smoke.ts`) thay vì tách bản dựng riêng, để bộ kiểm thử Windows (kể cả `--expect-signed`) chạy trực tiếp trên đúng tệp nhị phân đã ký gửi tới người dùng. Khi dùng thực tế, kênh này luôn tắt theo hai lớp chặn: chỉ bật khi **đồng thời** đặt `LUDY_DESKTOP_SMOKE_DIR` là thư mục tuyệt đối cục bộ (không phải đường dẫn mạng UNC) **và** `LUDY_URL` dùng đúng tên máy loopback (`localhost`, `127.0.0.1` hoặc `[::1]`). Ngay cả khi bật, `state.json` không bao giờ ghi mã đăng nhập hay bí mật.

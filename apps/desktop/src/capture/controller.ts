@@ -425,9 +425,21 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       if (run.liveSender) await run.liveSender.finish().catch(() => undefined);
 
       const elapsedSeconds = Math.min(24 * 3600, Math.max(1, Math.round((now() - run.startedAt) / 1000)));
-      const assembled = await deps.recordingStore.assemble(run.recordingId).catch(() => new Uint8Array(0));
+      // A copy that cannot be read (a piece that does not open, a key store that no longer unwraps the key) is not an empty one: it is kept, never deleted as if nothing had been recorded (#5861).
+      let unreadable = false;
+      const assembled = await deps.recordingStore.assemble(run.recordingId).catch(() => {
+        unreadable = true;
+        return new Uint8Array(0);
+      });
 
-      if (assembled.byteLength === 0) {
+      if (unreadable) {
+        log('local recording could not be read, kept');
+        await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
+          meetingId: run.meetingId,
+          ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),
+          lengthSeconds: elapsedSeconds,
+        }).catch(() => undefined);
+      } else if (assembled.byteLength === 0) {
         await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
         await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
           meetingId: run.meetingId,

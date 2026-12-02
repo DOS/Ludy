@@ -97,6 +97,10 @@ Icon colors: grey is signed out, green signed in, red with dot recording, blue a
 
 The sign-in token is stored only as a blob encrypted by the OS (`safeStorage`: Windows DPAPI or macOS Keychain) in `session.bin` inside the user data folder (`%APPDATA%\ludy-desktop\session.bin` on Windows, `~/Library/Application Support/ludy-desktop/session.bin` on macOS). It is never plain text and never in logs. If the OS key store is unavailable, nothing is written to disk and you sign in again after a restart.
 
+## Where a recording is kept while it is made
+
+While a meeting is recorded, the audio is kept in pieces under `recordings/<id>/` in the same user data folder. Each piece is sealed (AES-256-GCM) with a random key made for that recording, and the key is stored only wrapped by the OS key store (`safeStorage`), like the sign-in token, so no piece is readable without your OS account. If the OS key store is unavailable, nothing is written to disk: the audio stays in memory (up to about six hours) and is lost if the app quits before the upload.
+
 ### Smoke test channel control
 
 Packaged releases keep the local smoke control module (`apps/desktop/src/smoke.ts`) rather than stripping it at build time, so the Windows smoke harness (including `--expect-signed`) verifies the exact same signed binary that ships to members. In normal operation it stays off under a strict double gate: it activates only when **both** `LUDY_DESKTOP_SMOKE_DIR` is set to a local non-UNC absolute folder **and** `LUDY_URL` uses a literal loopback hostname (`localhost`, `127.0.0.1`, or `[::1]`). Even when active, `state.json` never writes tokens or secrets.
