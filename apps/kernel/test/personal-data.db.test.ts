@@ -13,7 +13,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { ACTIVITY_SHORT_NUMBER_REASON, createOrg, kernelCommands, kernelQueries, PERSONAL_DATA_COLUMNS, personalDataProbe, UNTOLD_PRIVATE_REASON, upsertIdentity, type PersonalDataColumn } from '@ludy/kernel';
+import { ACTIVITY_SHORT_NUMBER_REASON, createOrg, EXPORT_FORMAT, kernelCommands, kernelQueries, PERSONAL_DATA_COLUMNS, personalDataProbe, UNTOLD_PRIVATE_REASON, upsertIdentity, type PersonalDataColumn } from '@ludy/kernel';
 import type { PersonalDataErasure, PersonalDataNotice, PersonalDataResult } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { enterUser } from './context-token.ts';
@@ -1419,5 +1419,124 @@ suite('finding a person in the org (#923)', () => {
     ).rows[0];
     expect(eraseAudit?.detail).toMatchObject({ kind: 'digits', kept: { 'ludy_finance.einvoice_draft.buyer_identity': 1 } });
     for (const secret of [cccdPlain, '079092000222', cccdFormatted]) expect(JSON.stringify(eraseAudit)).not.toContain(secret);
+  });
+
+  it('reports unexpired sealed org exports (deduplicating rebinds) and omits expired or zero exports (#6048)', async () => {
+    const sealedOwner = await identity('sealed-export-owner');
+    const sealedOrg = await createOrg(rt, asUser(sealedOwner), `Sealed Export Org ${randomUUID().slice(0, 6)}`);
+    const otherSealedOrg = await createOrg(rt, asUser(sealedOwner), `Other Sealed Export Org ${randomUUID().slice(0, 6)}`);
+    const targetEmail = 'sealed.export.person@example.vn';
+    const eraseSealed = () =>
+      rt.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: targetEmail },
+        { actor: asMfa(sealedOwner), orgId: sealedOrg.orgId, idempotencyKey: randomUUID() },
+      );
+
+    // 1. Zero exports: sealedExports is omitted and audit detail does not set sealed_exports.
+    const zeroResult = await eraseSealed();
+    expect(zeroResult.sealedExports).toBeUndefined();
+    expect('sealedExports' in zeroResult).toBe(false);
+    const zeroAudit = (
+      await admin((c) =>
+        c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase' AND outcome = 'ok' ORDER BY id DESC LIMIT 1`,
+          [sealedOrg.orgId],
+        ),
+      )
+    ).rows[0]?.detail;
+    expect(zeroAudit?.sealed_exports).toBeUndefined();
+
+    // 2. Expired export, non-system/failed/non-v2 rows, and another org's unexpired export are all ignored.
+    const expiredAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const otherOrgFuture = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
+    const manifestExpired = `export/${sealedOrg.orgId}/manifest-expired`;
+    const manifestOtherOrg = `export/${otherSealedOrg.orgId}/manifest-other`;
+    const manifestUserActor = `export/${sealedOrg.orgId}/manifest-user`;
+    const manifestFailed = `export/${sealedOrg.orgId}/manifest-failed`;
+    const manifestV1 = `export/${sealedOrg.orgId}/manifest-v1`;
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES
+           ($1, 'system', NULL, 'kernel.org.export.record', $3, 'ok', $4, $5::jsonb),
+           ($2, 'system', NULL, 'kernel.org.export.record', $6, 'ok', $4, $7::jsonb),
+           ($1, 'user', $8, 'kernel.org.export.record', $9, 'ok', $4, $10::jsonb),
+           ($1, 'system', NULL, 'kernel.org.export.record', $11, 'failed', $4, $12::jsonb),
+           ($1, 'system', NULL, 'kernel.org.export.record', $13, 'ok', $4, $14::jsonb)`,
+        [
+          sealedOrg.orgId,
+          otherSealedOrg.orgId,
+          randomUUID(),
+          '0'.repeat(64),
+          JSON.stringify({ format: EXPORT_FORMAT, manifest_key: manifestExpired, expires_at: expiredAt }),
+          randomUUID(),
+          JSON.stringify({ format: EXPORT_FORMAT, manifest_key: manifestOtherOrg, expires_at: otherOrgFuture }),
+          sealedOwner,
+          randomUUID(),
+          JSON.stringify({ format: EXPORT_FORMAT, manifest_key: manifestUserActor, expires_at: otherOrgFuture }),
+          randomUUID(),
+          JSON.stringify({ format: EXPORT_FORMAT, manifest_key: manifestFailed, expires_at: otherOrgFuture }),
+          randomUUID(),
+          JSON.stringify({ format: 'crove.org-export.v1', manifest_key: manifestV1, expires_at: otherOrgFuture }),
+        ],
+      );
+    });
+    const onlyIgnoredResult = await eraseSealed();
+    expect(onlyIgnoredResult.sealedExports).toBeUndefined();
+    expect('sealedExports' in onlyIgnoredResult).toBe(false);
+
+    // 3. One unexpired export + a rebind with the same manifest_key deduplicate to count = 1.
+    const firstExpiresAt = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString();
+    const manifestOne = `export/${sealedOrg.orgId}/manifest-one`;
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES
+           ($1, 'system', NULL, 'kernel.org.export.record', $2, 'ok', $3, $4::jsonb),
+           ($1, 'system', NULL, 'kernel.org.export.record', $5, 'ok', $3, $6::jsonb)`,
+        [
+          sealedOrg.orgId,
+          randomUUID(),
+          '0'.repeat(64),
+          JSON.stringify({ format: EXPORT_FORMAT, manifest_key: manifestOne, expires_at: firstExpiresAt }),
+          randomUUID(),
+          JSON.stringify({ format: EXPORT_FORMAT, manifest_key: manifestOne, expires_at: firstExpiresAt, rebind: true }),
+        ],
+      );
+    });
+    const rebindResult = await eraseSealed();
+    expect(rebindResult.sealedExports).toEqual({ count: 1, latestExpiresAt: firstExpiresAt });
+
+    // 4. A second distinct unexpired export with a later expiry increments count to 2 and updates latestExpiresAt;
+    //    audit_event stores count only (sealed_exports: 2) with no manifest keys or PII.
+    const latestExpiresAt = new Date(Date.now() + 35 * 24 * 60 * 60 * 1000).toISOString();
+    const manifestTwo = `export/${sealedOrg.orgId}/manifest-two`;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, 'system', NULL, 'kernel.org.export.record', $2, 'ok', $3, $4::jsonb)`,
+        [
+          sealedOrg.orgId,
+          randomUUID(),
+          '0'.repeat(64),
+          JSON.stringify({ format: EXPORT_FORMAT, manifest_key: manifestTwo, expires_at: latestExpiresAt }),
+        ],
+      ),
+    );
+    const twoResult = await eraseSealed();
+    expect(twoResult.sealedExports).toEqual({ count: 2, latestExpiresAt });
+
+    const twoAudit = (
+      await admin((c) =>
+        c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase' AND outcome = 'ok' ORDER BY id DESC LIMIT 1`,
+          [sealedOrg.orgId],
+        ),
+      )
+    ).rows[0]?.detail;
+    expect(twoAudit).toMatchObject({ kind: 'email', sealed_exports: 2 });
+    const serializedAudit = JSON.stringify(twoAudit);
+    for (const secret of [manifestOne, manifestTwo, 'manifest_key', 'export/', targetEmail]) {
+      expect(serializedAudit).not.toContain(secret);
+    }
   });
 });

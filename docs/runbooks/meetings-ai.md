@@ -97,6 +97,19 @@ The `input_audio` part names the audio's format by the extension of its type (`w
   - Drafts and published notes stay.
   - Each member's private Vy results expire on their own within 31 days and are never shared.
 
+## After a restore
+
+A restore (nightly backup, point in time recovery) brings the database back as it was at the backup point. For meetings that means:
+
+- **Deletes are re-applied by themselves.** A meeting a recorder or the owner deleted after the backup point comes back with its keys; the worker deletes it again from its shred reference when it starts, and `restore.sh` runs `main.ts shred-replay` before the stack opens ([backup-and-restore.md](backup-and-restore.md), [worm-archive.md](worm-archive.md#shred-references-for-deleted-meetings-2579)).
+- **Redactions and personal-data erasures are not re-applied, and the app cannot list them.** A number a recorder redacted, or a person's value the owner erased, after the backup point is back in the restored text: the redaction and the erasure rewrote the rows and stored no reference to replay (the erased value is deliberately kept nowhere), and the audit rows that recorded them are rolled back with the database. The restore report (`restore-report`) counts the audit events lost per org, which tells you that something happened after the backup point, not which acts they were. The same goes for the drafts a recorder cleared, the follow-up mail payloads dropped and the live preview lines blanked by a redaction.
+- **What the owner does after a restore:**
+  1. Read the backup point and the per-org count of lost audit events in the restore report. A count of zero means no act of any kind is lost in that org.
+  2. Ask each recorder to open the meetings they redacted since the backup point (from their own record or the request that led to it) and redact again: the review dialog lists the sensitive details again.
+  3. Run the personal-data erasures made since the backup point again (`Cài đặt > Dữ liệu cá nhân`), from the owner's own record of each request (who asked, when, which value); see [personal-data-requests.md](personal-data-requests.md#5-what-the-tools-do-not-reach-yet).
+  4. Until that is done, tell anyone who asked for a redaction or an erasure that it is pending again.
+- A replay of redactions and erasures after a restore is a design the Platform line has to decide (#6042, #6051).
+
 ## Cost (fill in before the owner approves)
 
 - **Summary:** not measured yet. The tokens a summary of an hour of meeting takes are read from the AI meter during the first test runs (S3, S4) and written here; until then the cap is the budget (`AI_DEFAULT_MONTHLY_BUDGET`, or the org's own), not an estimate.

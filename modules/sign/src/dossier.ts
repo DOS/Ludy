@@ -359,7 +359,7 @@ interface ComputeDossierReadinessInput {
   readonly hasChildFollowup: boolean;
   readonly deposit: {
     readonly memoToken: string;
-    readonly amount: string;
+    readonly amount: string | null;
     readonly currency: string;
     readonly signerProofFileId: string | null;
   } | null;
@@ -859,7 +859,7 @@ async function hydrateDossierEnvelopes(
       deposit: dep
         ? {
             memoToken: dep.memo_token,
-            amount: String(dep.amount),
+            amount: dep.amount !== null && dep.amount !== undefined ? String(dep.amount) : null,
             currency: dep.currency,
             signerProofFileId: dep.signer_proof_file_id,
           }
