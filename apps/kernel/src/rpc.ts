@@ -105,6 +105,12 @@ import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } fro
 import { checkAddendumDraft, hrAddendumAi, type HrAddendumPorts } from './hr-addendum-ai.ts';
 import { draftOkrCheckinSummary, hrOkrAi, type HrOkrPorts } from './hr-okr-ai.ts';
 import {
+  draftOneOnOneSummary,
+  hrStage8dAi,
+  summarizePulseSurveyThemes,
+  type HrStage8dPorts,
+} from './hr-stage8d-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -145,7 +151,9 @@ import type {
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
   HrOkrDraftSource,
+  HrOneOnOneAiSource,
   HrProbationBriefSource,
+  HrPulseThemeAiSource,
   HrRaiseImpactSource,
   HrRecruitingBriefSnapshot,
   HrScorecardSummarySnapshot,
@@ -828,6 +836,20 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const stage8dAi = hrStage8dAi(
+    conversationReader && (conversationReader.hrOneOnOneSummary || conversationReader.hrPulseSummary)
+      ? {
+          ...(conversationReader.hrOneOnOneSummary
+            ? { hrOneOnOneSummary: conversationReader.hrOneOnOneSummary.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.hrPulseSummary
+            ? { hrPulseSummary: conversationReader.hrPulseSummary.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1179,6 +1201,13 @@ export function createRpcHandler(
   const hrScorecardSummaryPorts = (orgId: string, actor: UserActor): HrScorecardSummaryPorts => ({
     read: (input) => runtime.query<HrScorecardSummarySnapshot>('hr.recruiting.scorecard.summary_read', input, { actor, orgId }),
     record: (input) => runtime.execute('hr.recruiting.scorecard.summary_audit', input, { actor, orgId }),
+  });
+  const hrStage8dPorts = (orgId: string, actor: UserActor): HrStage8dPorts => ({
+    readOneOnOneSource: (input) => runtime.query<HrOneOnOneAiSource>('hr.one_on_one.ai_source', input, { actor, orgId }),
+    recordOneOnOneAudit: (input) => runtime.execute('hr.one_on_one.draft_audit', input, { actor, orgId }),
+    readPulseSource: (input) => runtime.query<HrPulseThemeAiSource>('hr.pulse.survey.ai_source', input, { actor, orgId }),
+    recordPulseAudit: (input) => runtime.execute('hr.pulse.survey.theme_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
     (name: string) =>
@@ -1713,6 +1742,11 @@ export function createRpcHandler(
         compensation: {
           list: os.hr.self.compensation.list.handler(hrQuery('hr.self.compensation.list')),
         },
+        pulse: {
+          list: os.hr.self.pulse.list.handler(hrQuery('hr.self.pulse.list')),
+          submit: os.hr.self.pulse.submit.handler(hrCommand('hr.self.pulse.submit')),
+          results: os.hr.self.pulse.results.handler(hrQuery('hr.pulse.survey.results')),
+        },
       },
       shifts: {
         templates: {
@@ -2035,6 +2069,54 @@ export function createRpcHandler(
         notes: os.hr.policies.notes.handler(hrQuery('hr.policy.notes.list')),
         publish: os.hr.policies.publish.handler(hrCommand('hr.policy.publish')),
         acknowledgements: os.hr.policies.acknowledgements.handler(hrQuery('hr.policy.acknowledgement.list')),
+      },
+      offboarding: {
+        checklist: os.hr.offboarding.checklist.handler(hrQuery('hr.offboarding.checklist')),
+        bootstrap: os.hr.offboarding.bootstrap.handler(hrCommand('hr.offboarding.bootstrap')),
+        addTask: os.hr.offboarding.addTask.handler(hrCommand('hr.offboarding.task.add')),
+        updateTask: os.hr.offboarding.updateTask.handler(hrCommand('hr.offboarding.task.update')),
+        revokeAccess: os.hr.offboarding.revokeAccess.handler(hrCommand('hr.offboarding.revoke_access')),
+        completeTermination: os.hr.offboarding.completeTermination.handler(hrCommand('hr.offboarding.complete_termination')),
+        pdf: os.hr.offboarding.pdf.handler(hrQuery('hr.offboarding.pdf')),
+      },
+      oneOnOne: {
+        list: os.hr.oneOnOne.list.handler(hrQuery('hr.one_on_one.list')),
+        create: os.hr.oneOnOne.create.handler(hrCommand('hr.one_on_one.create')),
+        update: os.hr.oneOnOne.update.handler(hrCommand('hr.one_on_one.update')),
+        draftSummary: os.hr.oneOnOne.draftSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            draftOneOnOneSummary(
+              stage8dAi,
+              hrStage8dPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+      },
+      pulse: {
+        list: os.hr.pulse.list.handler(hrQuery('hr.pulse.survey.list')),
+        create: os.hr.pulse.create.handler(hrCommand('hr.pulse.survey.create')),
+        updateStatus: os.hr.pulse.updateStatus.handler(hrCommand('hr.pulse.survey.set_status')),
+        results: os.hr.pulse.results.handler(hrQuery('hr.pulse.survey.results')),
+        themeSummary: os.hr.pulse.themeSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizePulseSurveyThemes(
+              stage8dAi,
+              hrStage8dPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       recruiting: {
         openings: {

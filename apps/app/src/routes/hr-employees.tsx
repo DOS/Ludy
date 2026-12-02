@@ -57,6 +57,7 @@ import { HrContractNd337Notice, HrContractSignHandoff } from '../components/hr-c
 import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
+import { HrOffboardingPanel, HrOneOnOnePanel, HrPulseAdminPanel } from '../components/hr-stage8d-panels.tsx';
 import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
 import { HrAddendumPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
@@ -1898,6 +1899,8 @@ export function Detail({
   const [addendumOpen, setAddendumOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
+  const [offboardingOpen, setOffboardingOpen] = useState(false);
+  const t8 = useTranslations('hrStage8d.offboarding');
   const run = <V,>(fn: (v: V) => Promise<unknown>, after?: () => void) => ({
     mutationFn: fn,
     onSuccess: async () => {
@@ -2310,6 +2313,15 @@ export function Detail({
             >
               {t('assets.toggle')}
             </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              onClick={() => setOffboardingOpen((v) => !v)}
+              data-testid="hr-offboarding-toggle"
+            >
+              {t8('toggle')}
+            </Button>
           </div>
           {leaveOpen && <LeaveBalancePanel employeeId={e.id} />}
           {severanceOpen && <SeveranceCalculatorPanel employeeId={e.id} employeeEndedOn={e.endedOn} />}
@@ -2332,6 +2344,7 @@ export function Detail({
           })()}
           {timelineOpen && <HrCareerTimelinePanel employeeId={e.id} />}
           {assetsOpen && <HrAssetsPanel employeeId={e.id} active={active} />}
+          {offboardingOpen && <HrOffboardingPanel employeeId={e.id} defaultEndedOn={e.endedOn} />}
         </div>
       )}
 
@@ -2843,6 +2856,8 @@ export function HrEmployeesPage() {
         <>
           <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
           <HrOkrPanel mode="manager" />
+          <HrOneOnOnePanel mode="manager" />
+          <HrPulseAdminPanel departments={activeDepartments} />
           <LeaveApprovalQueue />
           <HrOnboardingReviewQueue />
           <HrOvertimeReviewQueue />

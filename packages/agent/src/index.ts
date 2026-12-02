@@ -76,6 +76,7 @@ export * from './hr-okr.ts';
 export * from './hr-id-ocr.ts';
 export * from './hr-stage7f.ts';
 export * from './hr-receipt-ocr.ts';
+export * from './hr-stage8d.ts';
 export * from './meter.ts';
 export * from './proofread.ts';
 export * from './scheduling.ts';
