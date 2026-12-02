@@ -10,7 +10,6 @@ export interface PillViewPayload {
   eventDetached?: boolean;
 }
 
-export const PILL_DETACH_LABEL = 'Không phải cuộc họp này';
 export const PILL_DETACHED_TEXT = 'Đã gỡ sự kiện lịch';
 export const PILL_DETACH_FAILED_TEXT = 'Chưa gỡ được, thử lại';
 
