@@ -788,6 +788,10 @@ BEGIN
   END LOOP;
 END $$;
 
+SELECT ludy_kernel.agent_write_guard_install('ludy_hr.pulse_survey_secret');
+SELECT ludy_kernel.agent_write_guard_install('ludy_hr.pulse_participation');
+SELECT ludy_kernel.agent_write_guard_install('ludy_hr.pulse_response');
+
 -- Pure pg_catalog RFC 2104 HMAC-SHA256 helper over a 32-byte survey key (definer-internal, zero runtime grants).
 CREATE OR REPLACE FUNCTION ludy_hr.pulse_hmac_sha256(
   p_key bytea,

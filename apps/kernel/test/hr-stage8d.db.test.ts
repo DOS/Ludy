@@ -444,7 +444,7 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
     await o1.exec(o1.admin, 'hr.okr.kr.add', {
       objectiveId: okrObj.objectiveId,
       title: 'Hoàn thành 8/10 hạng mục tối ưu truy vấn',
-      metricType: 'numeric',
+      metricType: 'number',
       targetValue: '10',
       currentValue: '8',
       unit: 'mục',
