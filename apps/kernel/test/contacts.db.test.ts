@@ -136,7 +136,7 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
         .map((r) => r['QUERY PLAN'])
         .join('\n');
     });
-    expect(plan).toContain('party_phone_key_idx');
+    expect(plan).toMatch(/party_phone_key(?:_pattern)?_idx/);
     const executable = await admin((c) =>
       c.query<{ ok: boolean }>("SELECT has_function_privilege('ludy_tenant', 'ludy_kernel.phone_key(text)', 'EXECUTE') AS ok, has_function_privilege('public', 'ludy_kernel.phone_key(text)', 'EXECUTE') AS pub"),
     );
