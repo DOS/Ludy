@@ -317,6 +317,7 @@ export const EXPORT_TABLES = {
   // Each member's Vy (ADR-0049, #2822): per member how many private results and memory entries it holds (ludy_kernel.member_vy_private_counts(), a definer that answers counts only, for the
   // worker's system context). Never a body: the results and the memory are sealed to their member, and a person who leaves is purged, so an export carries only that they existed.
   'kernel.member_vy_private_count': { from: 'ludy_kernel.member_vy_private_counts()', omit: [] },
+  'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },

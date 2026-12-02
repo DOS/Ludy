@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-subject keys (#2640, ADR-0017, ADR-0046 point 4) on a real PostgreSQL 17: a value sealed under a person's key sits in a row that cannot change
 // (an audit fact), and shredding the person's key makes it unreadable while the row stays byte for byte as it was. No login role reads or writes
-// ludy_kernel.subject_key; its three definers refuse every context but a user's, each for the org in context only; a sealed value opens only for
+// ludy_kernel.subject_key; its four definers refuse every context but a user's, each for the org in context only; a sealed value opens only for
 // its org, subject and place; a key sealed before a rotation still opens while the old credential key is kept.
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md).
@@ -462,11 +462,30 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
     await app.query('BEGIN');
     await expect(call(app)).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
     await app.query('ROLLBACK');
+    await app.query('BEGIN');
+    await expect(app.query("SELECT * FROM ludy_kernel.subject_key_by_ref('employee:x')")).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
+    await app.query('ROLLBACK');
     await expect(inUserContext(o.viewer, o.orgId, call)).rejects.toMatchObject({ code: '42501', message: 'SUBJECT_KEY_FORBIDDEN' });
+    const grantId = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+         VALUES ($1, $2, $3, $4, 'Subject probe client', 'client.example.com', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', $3, 'company')`,
+        [o.orgId, grantId, o.owner, `subject-probe-client-${grantId}`, `subject-probe-oauth-${grantId}`],
+      ),
+    );
+    await app.query('BEGIN');
+    await app.query('SELECT ludy_kernel.enter_mcp_company_context($1::uuid, $2::uuid)', [o.orgId, grantId]);
+    await expect(app.query("SELECT * FROM ludy_kernel.subject_key_by_ref('employee:x')")).rejects.toMatchObject({ code: '42501', message: 'SUBJECT_KEY_FORBIDDEN' });
+    await app.query('ROLLBACK');
     const worker = await connect(workerUrl);
     await worker.query('BEGIN');
     await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
     await expect(call(worker)).rejects.toMatchObject({ code: '42501' });
+    await worker.query('ROLLBACK');
+    await worker.query('BEGIN');
+    await worker.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+    await expect(worker.query("SELECT * FROM ludy_kernel.subject_key_by_ref('employee:x')")).rejects.toMatchObject({ code: '42501' });
     await worker.query('ROLLBACK');
     await worker.query('BEGIN');
     await expect(worker.query('SELECT * FROM ludy_kernel.subject_key_wrapped($1::uuid[])', [[randomUUID()]])).rejects.toMatchObject({ code: '42501' });
@@ -479,11 +498,16 @@ suite('per-subject keys on PostgreSQL (#2640)', () => {
   it('answers wrapped keys for the org in context only', async () => {
     const a = await org();
     const b = await org();
-    const { sealed } = await a.seal(a.owner, `employee:${randomUUID()}`);
+    const ref = `employee:${randomUUID()}`;
+    const { sealed } = await a.seal(a.owner, ref);
     const subjectId = sealed.split(':')[2] as string;
     const ask = (o: Awaited<ReturnType<typeof org>>) => inUserContext(o.owner, o.orgId, async (c) => (await c.query('SELECT * FROM ludy_kernel.subject_key_wrapped($1::uuid[])', [[subjectId]])).rows);
     expect(await ask(a)).toHaveLength(1);
     expect(await ask(b)).toEqual([]);
+    const askByRef = (o: Awaited<ReturnType<typeof org>>) =>
+      inUserContext(o.owner, o.orgId, async (c) => (await c.query<{ id: string; key_id: string; wrapped_key: Buffer }>('SELECT * FROM ludy_kernel.subject_key_by_ref($1::text)', [ref])).rows);
+    expect(await askByRef(a)).toMatchObject([{ id: subjectId }]);
+    expect(await askByRef(b)).toEqual([]);
     // A sealed value moved to another org reads as erased there: that org has no key under the subject, and a plaintext is never answered.
     expect(await b.open(b.owner, sealed)).toEqual({ erased: true });
   });

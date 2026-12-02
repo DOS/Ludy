@@ -14,7 +14,9 @@ import {
   type contract,
   type SignApiKeyRecord,
   type SignApiKeyScope,
+  type SignAiSuggestLogicResult,
   type SignContractDraftVariables,
+  type SignDependencyFieldValue,
   type SignDepositProfileClearInput,
   type SignDepositProfileContract,
   type SignDepositProfileUpsertInput,
@@ -32,6 +34,8 @@ import {
   type SignEnvelopeLineageNode,
   type SignEnvelopeLineageResult,
   type SignEnvelopeObligationRecordContract,
+  type SignFieldCondition,
+  type SignFieldFormula,
   type SignFollowupDraftAiInput,
   type SignFollowupDraftAiResult,
   type SignFollowupRenderPdfInput,
@@ -103,7 +107,9 @@ export {
 };
 export const SIGN_PACKET_MAX_BYTES = 25 * 1024 * 1024;
 export type {
+  SignAiSuggestLogicResult,
   SignContractDraftVariables,
+  SignDependencyFieldValue,
   SignDepositProfileContract,
   SignDepositProfileUpsertInput,
   SignDiffCompareInput,
@@ -116,6 +122,8 @@ export type {
   SignEnvelopeDepositRecordContract,
   SignEnvelopeDepositSetInput,
   SignEnvelopeDocumentSummary,
+  SignFieldCondition,
+  SignFieldFormula,
   SignPacketConsistencyCheckInput,
   SignPacketConsistencyCheckResult,
   SignPublicDepositNoticeResult,
@@ -243,6 +251,7 @@ export interface SignFieldRecord {
   id: string;
   documentId?: string | null | undefined;
   signerId: string;
+  fieldKey?: string | null | undefined;
   fieldType: SignFieldType;
   pageNumber: number;
   xNorm: number;
@@ -254,6 +263,8 @@ export interface SignFieldRecord {
   proposedByAi: boolean;
   fontSizePt: number | null;
   options?: string[] | null | undefined;
+  condition?: SignFieldCondition | null | undefined;
+  formula?: SignFieldFormula | null | undefined;
   valueText: string | null;
   valueChecked: boolean | null;
   attachmentFileId?: string | null | undefined;
@@ -417,6 +428,7 @@ export interface PublicSignFieldAttachment {
 export interface PublicSignField {
   id: string;
   documentId?: string | null | undefined;
+  fieldKey?: string | null | undefined;
   fieldType: SignFieldType;
   pageNumber: number;
   xNorm: number;
@@ -428,6 +440,8 @@ export interface PublicSignField {
   fontSizePt?: number | null | undefined;
   valueText?: string | null | undefined;
   options?: readonly string[] | null | undefined;
+  condition?: SignFieldCondition | null | undefined;
+  formula?: SignFieldFormula | null | undefined;
   attachment?: PublicSignFieldAttachment | null | undefined;
 }
 
@@ -451,6 +465,7 @@ export type PublicSignViewState =
       delegatedFromName?: string | null | undefined;
       inPerson?: boolean;
       fields: readonly PublicSignField[];
+      dependencyValues?: Readonly<Record<string, SignDependencyFieldValue>> | undefined;
       sharedSummary?: SignSharedSummary | null;
     }
   | {
@@ -911,6 +926,7 @@ export const signApi = {
     fields: Array<{
       documentId?: string | null;
       signerId: string;
+      fieldKey?: string | null;
       fieldType: SignFieldType;
       pageNumber: number;
       xNorm: number;
@@ -922,8 +938,12 @@ export const signApi = {
       proposedByAi: boolean;
       fontSizePt?: number;
       options?: string[] | null;
+      condition?: SignFieldCondition | null;
+      formula?: SignFieldFormula | null;
     }>,
   ) => client.sign.field.set({ envelopeId, fields, idempotencyKey: crypto.randomUUID() }),
+  suggestAiLogic: (envelopeId: string): Promise<SignAiSuggestLogicResult> =>
+    client.sign.ai.suggest_logic({ envelopeId }),
   analyzeAi: async (
     envelopeId: string,
     pages?: ReadonlyArray<{ page: number; text: string }>,
@@ -1018,6 +1038,7 @@ export const signApi = {
       templateRoleId?: string;
       roleKey?: string;
       docIndex?: number;
+      fieldKey?: string | null;
       fieldType: SignFieldType;
       pageNumber: number;
       xNorm: number;
@@ -1028,6 +1049,8 @@ export const signApi = {
       required: boolean;
       fontSizePt?: number | null;
       options?: string[] | null;
+      condition?: SignFieldCondition | null;
+      formula?: SignFieldFormula | null;
     }>,
   ) => client.sign.template.fields_set({ templateId, fields, idempotencyKey: crypto.randomUUID() }),
   addTemplateDocument: (input: {
@@ -1472,6 +1495,7 @@ export interface SignTemplateFieldRecord {
   templateRoleId: string;
   roleKey: string;
   docIndex?: number | undefined;
+  fieldKey?: string | null | undefined;
   fieldType: SignFieldType;
   pageNumber: number;
   xNorm: number;
@@ -1482,6 +1506,8 @@ export interface SignTemplateFieldRecord {
   required: boolean;
   fontSizePt: number | null;
   options?: string[] | null | undefined;
+  condition?: SignFieldCondition | null | undefined;
+  formula?: SignFieldFormula | null | undefined;
 }
 
 export interface SignTemplateDocumentSummary {
@@ -1630,6 +1656,7 @@ function normalizePublicField(raw: Record<string, unknown>): PublicSignField {
   return {
     id: String(raw.id ?? ''),
     documentId: typeof raw.documentId === 'string' ? raw.documentId : null,
+    fieldKey: typeof raw.fieldKey === 'string' ? raw.fieldKey : null,
     fieldType: (raw.fieldType as SignFieldType) ?? 'signature',
     pageNumber: Number(raw.pageNumber ?? 1),
     xNorm: Number(raw.xNorm ?? 0),
@@ -1643,6 +1670,10 @@ function normalizePublicField(raw: Record<string, unknown>): PublicSignField {
     options: Array.isArray(raw.options)
       ? raw.options.filter((opt): opt is string => typeof opt === 'string')
       : null,
+    condition:
+      raw.condition && typeof raw.condition === 'object' ? (raw.condition as SignFieldCondition) : null,
+    formula:
+      raw.formula && typeof raw.formula === 'object' ? (raw.formula as SignFieldFormula) : null,
     attachment,
   };
 }
@@ -1753,6 +1784,9 @@ export const publicSignApi = {
           : {}),
         ...(raw.inPerson === true ? { inPerson: true } : {}),
         fields: rawFields.map(normalizePublicField),
+        ...(raw.dependencyValues && typeof raw.dependencyValues === 'object'
+          ? { dependencyValues: raw.dependencyValues as Record<string, SignDependencyFieldValue> }
+          : {}),
         ...(sharedSummary ? { sharedSummary } : {}),
       };
     }

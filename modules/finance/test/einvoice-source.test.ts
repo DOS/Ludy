@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The previous invoice written as text for the finance coworker (#2721): its lines, in a form the figure checks of packages/agent read, with a VAT rate only when the new invoice's date allows it.
 import { describe, expect, it } from 'vitest';
-import { SOURCE_LINES_MAX, invoiceSourceText, type SourceLine } from '../src/domain/einvoice-source.ts';
+import { SOURCE_LINES_MAX, invoiceSourceLines, invoiceSourceText, type SourceLine } from '../src/domain/einvoice-source.ts';
 
 const line = (patch: Partial<SourceLine> = {}): SourceLine => ({ description: 'Bánh A', unit: 'hộp', quantity: '10', unitPrice: '120000', vatRate: '10%', ...patch });
 const ALLOWED = ['0%', '5%', '10%', 'KCT', 'KKKNT'];
@@ -23,5 +23,12 @@ describe('invoiceSourceText', () => {
     expect(invoiceSourceText([], ALLOWED)).toBe('');
     const many = Array.from({ length: SOURCE_LINES_MAX + 5 }, (_, i) => line({ description: `Hàng ${i + 1}` }));
     expect(invoiceSourceText(many, ALLOWED).split('\n').length).toBe(SOURCE_LINES_MAX + 1);
+  });
+
+  it('returns per-line text paired with server-formatted quantity and unitPrice decimals', () => {
+    const rows = invoiceSourceLines([line({ description: 'Thép cuộn', unit: 'kg', quantity: '1.125', unitPrice: '200000', vatRate: '8%' })], ALLOWED);
+    expect(rows).toEqual([
+      { text: '- Thép cuộn, đơn vị kg, số lượng 1.125, đơn giá 200000', numbers: ['1.125', '200000'] },
+    ]);
   });
 });

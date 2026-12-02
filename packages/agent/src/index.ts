@@ -116,6 +116,7 @@ export * from './project-cycle-summary.ts';
 export * from './project-roadmap.ts';
 export * from './project-triage.ts';
 export * from './project-github.ts';
+export * from './project-workload.ts';
 export * from './transcribe.ts';
 export * from './transcribe-eval.ts';
 export * from './sign-ai.ts';

@@ -260,6 +260,9 @@ export const zPurchaseProposal = z.object({
     // Payment due date (YYYY-MM-DD, #4395), read from e-invoice XML or set/cleared by a revision; null or absent means
     // the forecast falls back to +30 days from issueDate as an estimate.
     dueDate: zLocalDate.nullable().optional(),
+    // Marks 'entered' when a person sets or clears dueDate via finance.purchase.revise, so later XML upgrades do not
+    // overwrite it silently (#5257).
+    dueDateSource: z.enum(['invoice', 'entered']).optional(),
     currency: z.string().max(10),
     paymentMethod: z.string().max(100).nullable(),
     taxAuthorityCode: z.string().max(100).nullable(),
