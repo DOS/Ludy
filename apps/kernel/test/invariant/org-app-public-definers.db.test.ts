@@ -91,6 +91,17 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #5894 (Slice 2 client portal feedback submit definer gated via publicPageAllowed in projects-portal.ts)',
     expires: '2026-12-16',
   },
+  {
+    fn: 'ludy_sign.public_add_comment(text,integer,integer,text,text,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6022 (Slice 7c-2 OTP-gated public clause question definer)',
+    expires: '2026-12-31',
+  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
@@ -104,6 +115,14 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     {
       reason: 'Two-step pre-registration for #5894 (Slice 2 PDPL erasure definer for MACHINERY table ludy_projects.portal_otp)',
       expires: '2026-12-16',
+    },
+  ],
+  [
+    'ludy_sign.search_vault_page_ids(text,text,integer)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6023 (Slice 7c-4 Vault full-text search index helper)',
+      expires: '2026-12-31',
     },
   ],
 ];
