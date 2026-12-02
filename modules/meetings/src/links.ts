@@ -276,6 +276,14 @@ export const meetingLinkProjectCard = defineQuery({
   input: zProjectMeetingsInput,
   access: READERS,
   handler: async (ctx: QueryContext, input): Promise<ProjectMeeting[]> => {
+    // A project the caller cannot open has no card: the answer is the same as for a project with no meetings, so the card never confirms a meeting-to-project link of a private project.
+    try {
+      const project = await ctx.query<{ id: string }>('projects.project.get', { id: input.projectId });
+      if (project.status === 'not_installed') return [];
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'PROJECT_NOT_FOUND') return [];
+      throw error;
+    }
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link as l')
       .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))

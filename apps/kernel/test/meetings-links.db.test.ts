@@ -382,7 +382,7 @@ suite('meeting links on PostgreSQL (#2587)', () => {
       }
     });
     const card = async (who: string) => query<ProjectMeeting[]>(who, 'meetings.link.project_card', { projectId: project });
-    // The recorder reads both meetings; the shared one carries its counts, newest first by day then id.
+    // The recorder reads both meetings; the shared one carries its counts, counts per meeting.
     const mine = await card('recorder');
     expect(mine.map((r) => r.title).sort()).toEqual([SECRET_TITLE, 'Họp chung của dự án'].sort());
     expect(mine.find((r) => r.meetingId === shared)).toMatchObject({ decisions: 1, openItems: 1, visibility: 'org' });
@@ -391,6 +391,12 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     const theirs = await card('other');
     expect(theirs.map((r) => r.meetingId)).toEqual([shared]);
     expect(JSON.stringify(theirs)).not.toContain('lương');
+    // A project the caller cannot open has no card, as one with no meetings (the link of a private project is not confirmed): the owner of a private project links to it, a member outside it reads [].
+    const hidden = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án kín', visibility: 'private', memberUserIds: [] })).projectId;
+    const hiddenMeeting = await meeting('other', 'Họp của dự án kín', 'org');
+    await exec('other', 'meetings.link.add', { meetingId: hiddenMeeting, kind: 'project', targetId: hidden });
+    expect((await query<ProjectMeeting[]>('other', 'meetings.link.project_card', { projectId: hidden })).map((r) => r.meetingId)).toEqual([hiddenMeeting]);
+    expect(await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: hidden })).toEqual([]);
     // A viewer and a project with no linked meeting get nothing (a viewer is refused as for every target page).
     expect(await refuses(card('viewer'))).toBe('FORBIDDEN');
     expect(await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: randomUUID() })).toEqual([]);
