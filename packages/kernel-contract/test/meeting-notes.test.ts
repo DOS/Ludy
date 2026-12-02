@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The recorder's rough notes (A5, #3163): the limit is counted in code points (#5785) and a save may carry the `updatedAt` it was loaded from (#5786).
 import { describe, expect, it } from 'vitest';
-import { NOTES_BODY_MAX, zNotesSave, zNotesSaved } from '../src/index.ts';
+import { NOTES_BODY_MAX, zNotesMinutesFacts, zNotesSave, zNotesSaved } from '../src/index.ts';
 
 const MEETING = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const EMOJI = '\u{1F600}';
@@ -40,5 +40,15 @@ describe('a save and its answer (#5786)', () => {
     expect(zNotesSaved.parse({ meetingId: MEETING, saved: true, updatedAt: '2026-12-02T03:00:00.123Z' })).toMatchObject({ saved: true, updatedAt: '2026-12-02T03:00:00.123Z' });
     expect(zNotesSaved.parse({ meetingId: MEETING, saved: false, updatedAt: null })).toMatchObject({ saved: false, updatedAt: null });
     expect(zNotesSaved.safeParse({ meetingId: MEETING, saved: true }).success).toBe(false);
+  });
+});
+
+describe('a line of the notes handed to the minutes run counts code points too (#5881)', () => {
+  const facts = (line: string) => ({ meetingId: MEETING, language: 'vi', noteLines: [line], attendees: [], glossary: [] });
+  it('accepts one line of 6000 emoji, which a save accepts, and refuses one more character', () => {
+    const full = EMOJI.repeat(NOTES_BODY_MAX);
+    expect(zNotesMinutesFacts.safeParse(facts(full)).success).toBe(true);
+    expect(zNotesMinutesFacts.safeParse(facts(`${full}${EMOJI}`)).success).toBe(false);
+    expect(zNotesMinutesFacts.safeParse(facts('a'.repeat(NOTES_BODY_MAX + 1))).success).toBe(false);
   });
 });

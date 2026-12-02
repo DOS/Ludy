@@ -14,5 +14,6 @@ export function noteLineFor(title: string, who: string): string {
 export function appendNoteLine(body: string, line: string, max: number = NOTES_BODY_MAX): string | null {
   if (body.split('\n').some((existing) => existing.trim() === line)) return body;
   const next = body.trim() === '' ? line : `${body.trimEnd()}\n${line}`;
-  return next.length > max ? null : next;
+  // Code points, as the server counts the notes (#5881): an emoji is one character, not two.
+  return Array.from(next).length > max ? null : next;
 }

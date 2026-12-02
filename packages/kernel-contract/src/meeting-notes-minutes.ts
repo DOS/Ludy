@@ -70,7 +70,8 @@ export type NotesMinutesAnswer = z.infer<typeof zNotesMinutesAnswer>;
 export const zNotesMinutesFacts = z.strictObject({
   meetingId: zId,
   language: zMeetingLanguage,
-  noteLines: z.array(z.string().min(1).max(NOTES_BODY_MAX)).min(1).max(NOTES_MINUTES_LINES_MAX),
+  // A line of the notes is capped in code points, like the notes themselves (#5785): max(2x) bounds the UTF-16 length cheaply, the refine counts the characters.
+  noteLines: z.array(z.string().min(1).max(NOTES_BODY_MAX * 2).refine((line) => [...line].length <= NOTES_BODY_MAX)).min(1).max(NOTES_MINUTES_LINES_MAX),
   attendees: z.array(z.string().min(1).max(ITEM_TEXT_MAX)).max(100),
   glossary: z.array(z.string().min(1).max(120)).max(200),
   // A fingerprint of the numbered lines the model is shown (#5884): the run stores it with its proposal and the apply refuses a proposal whose notes changed since.

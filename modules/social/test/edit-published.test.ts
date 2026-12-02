@@ -67,6 +67,21 @@ describe('editState (#1223)', () => {
     expect(editState([call('failed', at(10), 'MEDIA_URL_UNAVAILABLE')], { edit_state: 'pending', edit_requested_at: asked, edit_error_code: null }, at(EDIT_STALE_MS + 100))).toEqual({ state: 'failed', code: 'MEDIA_URL_UNAVAILABLE' });
     expect(editState([call('ambiguous', at(10), 'TIMEOUT')], { edit_state: 'unknown', edit_requested_at: asked }, at(1000))).toEqual({ state: 'unknown', code: 'TIMEOUT' });
   });
+
+  it('uses edit_requested_at cutoff for failed transient retries in the window before started_at + EDIT_STALE_MS (#5848)', () => {
+    const lateRetry = call('failed', at(EDIT_STALE_MS - 30_000), 'MEDIA_URL_UNAVAILABLE');
+    const pending = { edit_state: 'pending', edit_requested_at: asked, edit_error_code: null };
+    // Still within edit_requested_at + EDIT_STALE_MS at exact boundary.
+    expect(editState([lateRetry], pending, at(EDIT_STALE_MS))).toEqual({ state: 'pending', code: null });
+    // Past edit_requested_at + EDIT_STALE_MS, before lateRetry.started_at + EDIT_STALE_MS: failed, matching editBegin/editRecord.
+    expect(editState([lateRetry], pending, at(EDIT_STALE_MS + 1))).toEqual({ state: 'failed', code: 'MEDIA_URL_UNAVAILABLE' });
+    // Falls back to EDIT_NOT_RUN when neither variant nor call has an error code.
+    expect(editState([call('failed', at(EDIT_STALE_MS - 30_000), null)], pending, at(EDIT_STALE_MS + 1))).toEqual({ state: 'failed', code: 'EDIT_NOT_RUN' });
+    // A late retry still in-flight ('started') stays pending until its own started_at + EDIT_STALE_MS elapses.
+    const inFlightLateRetry = call('started', at(EDIT_STALE_MS - 30_000));
+    expect(editState([inFlightLateRetry], pending, at(EDIT_STALE_MS + 1))).toEqual({ state: 'pending', code: null });
+    expect(editState([inFlightLateRetry], pending, at(2 * EDIT_STALE_MS - 30_000 + 1))).toEqual({ state: 'unknown', code: 'OUTCOME_UNKNOWN' });
+  });
 });
 
 describe('callRevision (#1223)', () => {

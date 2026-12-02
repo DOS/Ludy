@@ -775,7 +775,9 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
     expect(stored.rows.map((r) => r.meeting_id).sort()).toEqual([shared, own, orgWide].sort());
 
     // #5790: the window answers two days ago, yesterday, today and tomorrow in the member's zone, and refuses any other day (a mail lives 36 hours, so a late-queued one is rendered up to two days after its day).
-    await worker.execute('meetings.morning.notice', { userId: users.other, day: now.day }, { actor: SYSTEM, orgId });
+    // The notice is due only on the member's local day, so that day is read right before the call (and the window cases below take theirs inside the call): a change of the date while the test
+    // runs can no longer move "today" between the two. The few milliseconds between the read and the call remain.
+    await worker.execute('meetings.morning.notice', { userId: users.other, day: (await localNow(ZONE)).day }, { actor: SYSTEM, orgId });
     const mail = (await mailRowsFor('other'))[0]!;
     const client = new pg.Client({ connectionString: workerConnUrl });
     await client.connect();
@@ -784,7 +786,8 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
       for (const [offset, answered] of cases) {
         await client.query('BEGIN READ ONLY');
         await client.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [orgId, users.other, mail.id]);
-        const query = client.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(($1::date + $2::int))`, [now.day, offset]);
+        // The day is worked out in the same transaction as the call (the transaction's own clock), so a change of the member's local date while the test runs cannot move "today" between the two (#5882).
+        const query = client.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(((pg_catalog.now() AT TIME ZONE $1::text)::date + $2::int))`, [ZONE, offset]);
         if (answered) expect((await query).rows).toHaveLength(1);
         else await expect(query).rejects.toMatchObject({ code: '22023' });
         await client.query('ROLLBACK');
@@ -806,7 +809,7 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
       for (const [offset, answered] of [[-2, true], [-3, false]] as Array<[number, boolean]>) {
         await agedClient.query('BEGIN READ ONLY');
         await agedClient.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [orgId, users.other, agedMailId]);
-        const query = agedClient.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(($1::date + $2::int))`, [now.day, offset]);
+        const query = agedClient.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(((pg_catalog.now() AT TIME ZONE $1::text)::date + $2::int))`, [ZONE, offset]);
         if (answered) expect((await query).rows).toHaveLength(1);
         else await expect(query).rejects.toMatchObject({ code: '22023' });
         await agedClient.query('ROLLBACK');
