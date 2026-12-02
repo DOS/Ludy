@@ -654,6 +654,9 @@ const schema = z.object({
   // (docs/runbooks/meetings-zoom.md). Needs the OAuth app above. Unset: no route; the sweep alone lists. The token it replaces is kept while Zoom may still sign with it (a rotation in the app, then here).
   ZOOM_WEBHOOK_SECRET_TOKEN: optional,
   ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS: optional,
+  // The Zoom meeting bot's doorbell (L4b, #6079, ADR-0052): 'true' lets the signed Zoom webhook above take Realtime Media Streams notices. Off by default and off in every deployment until the bot's other slices exist.
+  // It needs the secret token above; with it off the notices are answered and ignored.
+  MEETINGS_BOT_ZOOM_RTMS: optional,
   // Google Meet transcripts (Meetings C2, #3174): a Google OAuth web client of its own for the Meet connection (not the calendar's, so the calendar consent stays narrow), with the sensitive scope
   // meetings.space.readonly on its consent screen, the Google Meet REST API on in its project and the redirect URL APP_URL/meetings/oauth/google_meet/callback (docs/runbooks/meetings-google.md). Off by default:
   // with neither set there is no Google Meet adapter and no Google Meet connection. Both or neither. The value of the calendar's client may be used here if the owner decides so.
@@ -1330,6 +1333,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // 16 at least: an unsigned URL validation challenge hands anyone the HMAC of a plainToken they choose, so a short token could be guessed offline. Zoom's own are random and about 22 characters.
     if (value !== undefined && !/^\S{16,200}$/.test(value)) throw new Error(`${name} is the secret token of the Zoom app: 16 to 200 characters, no whitespace`);
   }
+  if (config.MEETINGS_BOT_ZOOM_RTMS !== undefined && config.MEETINGS_BOT_ZOOM_RTMS !== 'true' && config.MEETINGS_BOT_ZOOM_RTMS !== 'false') throw new Error('MEETINGS_BOT_ZOOM_RTMS is true or false');
+  if (config.MEETINGS_BOT_ZOOM_RTMS === 'true' && config.ZOOM_WEBHOOK_SECRET_TOKEN === undefined) throw new Error('MEETINGS_BOT_ZOOM_RTMS=true needs ZOOM_WEBHOOK_SECRET_TOKEN');
   if (config.ZOOM_WEBHOOK_SECRET_TOKEN !== undefined && !config.ZOOM_OAUTH_CLIENT_ID) throw new Error('ZOOM_WEBHOOK_SECRET_TOKEN needs ZOOM_OAUTH_CLIENT_ID and ZOOM_OAUTH_CLIENT_SECRET');
   if (config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS !== undefined && config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS === config.ZOOM_WEBHOOK_SECRET_TOKEN) throw new Error('ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS is the same as ZOOM_WEBHOOK_SECRET_TOKEN: remove it');
   if (config.CALENDAR_MICROSOFT_TENANT && !/^(?:common|organizations|consumers|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63})$/.test(config.CALENDAR_MICROSOFT_TENANT)) throw new Error('CALENDAR_MICROSOFT_TENANT is common, organizations, consumers, a directory id or a verified domain');
