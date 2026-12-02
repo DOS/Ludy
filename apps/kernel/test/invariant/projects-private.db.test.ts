@@ -2086,14 +2086,18 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           { projectId: privateProjectId, label: 'Should Fail', tokenHash: sha256Hex(randomBytes(32).toString('base64url')) },
           { actor: asUser(outsiderId), orgId },
         ),
-      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PROJECT_NOT_FOUND',
+      });
       await expect(
         appRt.execute(
           'projects.portal.task.add',
           { portalLinkId: createdByInvited.link.id, taskId: privateTaskId },
           { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
         ),
-      ).rejects.toMatchObject({ code: 'PORTAL_LINK_NOT_FOUND' });
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PORTAL_LINK_NOT_FOUND',
+      });
     }
 
     // Direct SQL RLS returns 0 rows for non-members, Vy (MEMBER_VY_READS = false), and org-chart agents.

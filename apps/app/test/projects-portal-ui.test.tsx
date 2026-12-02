@@ -232,7 +232,27 @@ describe('Projects Client Portal public & internal UI (#5893)', () => {
     expect(htmlWriter).toContain('portal-revoke-btn');
     expect(htmlWriter).toContain('min-h-11');
 
-    const viewerData: ProjectPortalLinkListResult = { ...listData, canWrite: false, canManage: false };
+    const archivedHtml = renderWithIntl(
+      'vi',
+      <ProjectPortalPanelView
+        projectId={PROJECT_1}
+        projectStatus="archived"
+        data={listData}
+        isPending={false}
+        error={null}
+        tasks={tasks}
+      />,
+    );
+    expect(archivedHtml).not.toContain('portal-create-link-btn');
+    expect(archivedHtml).not.toContain('portal-rotate-btn');
+    expect(archivedHtml).toContain('portal-revoke-btn');
+
+    const viewerData: ProjectPortalLinkListResult = {
+      ...listData,
+      canWrite: false,
+      canManage: false,
+      links: listData.links.map((l) => ({ ...l, canManage: false })),
+    };
     const htmlViewer = renderWithIntl(
       'en',
       <ProjectPortalPanelView
