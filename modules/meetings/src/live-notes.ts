@@ -265,12 +265,6 @@ export const liveNotesCopy = defineCommand({
     } catch {
       throw new DomainError('LIVE_RESULT_INVALID', 422, 'The live notes result cannot be read');
     }
-    // The notes are copied only while the text they were made from is the text there is now (#5932): the route stored a key of the previous notes and the lines it read, and the key is computed again here under
-    // the meeting and live locks, so a line or a note an erase has changed since is never copied back into the draft. A private result lives 30 days, so one with no key (stored before the key existed) is stale too,
-    // as the summary's copy reads it (#5922): the recorder asks Vy again.
-    if (notes.sourceKey === undefined || notes.sourceThrough === undefined || (await currentLiveSourceKey(ctx, input.meetingId, notes.sourceThrough)) !== notes.sourceKey) {
-      throw new DomainError('LIVE_NOTES_STALE', 409, 'The live lines changed since Vy wrote these notes; ask Vy again');
-    }
     // One copy of a run: the rows carry the run they came from (source_run_id) and the taint, so a second click is not a second copy.
     const alreadyResult = await ctx.trx
       .selectFrom('ludy_meetings.meeting_result')
@@ -285,6 +279,12 @@ export const liveNotesCopy = defineCommand({
       ? undefined
       : await ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('source_run_id', '=', input.runId).executeTakeFirst();
     if (alreadyResult || alreadyItem) throw new DomainError('LIVE_NOTES_ALREADY_COPIED', 409, 'These live notes were already copied into the draft');
+    // After the copy check above (a second click or another tab is told it was copied, though the notes it keyed are now the previous notes and the key would differ too), the notes are copied only while the text
+    // they were made from is the text there is now (#5932): the route stored a key of the previous notes and the lines it read, and the key is computed again here under the meeting and live locks, so a line or a
+    // note an erase has changed since is never copied back into the draft. A private result lives 30 days, so one with no key (stored before the key existed) is stale too, as the summary's copy reads it (#5922).
+    if (notes.sourceKey === undefined || notes.sourceThrough === undefined || (await currentLiveSourceKey(ctx, input.meetingId, notes.sourceThrough)) !== notes.sourceKey) {
+      throw new DomainError('LIVE_NOTES_STALE', 409, 'The live lines changed since Vy wrote these notes; ask Vy again');
+    }
     await replaceLiveNotes(ctx, input.meetingId, input.runId, notes, userId);
     ctx.audit({ meetingId: input.meetingId, runId: input.runId, decisionCount: notes.decisions.length, itemCount: notes.items.length, dropped: notes.dropped });
     return zLiveNotesDone.parse({ meetingId: input.meetingId, state: 'ready', runId: input.runId, errorCode: null, decisions: notes.decisions.length, items: notes.items.length });
