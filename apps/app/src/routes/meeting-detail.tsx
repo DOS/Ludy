@@ -25,6 +25,7 @@ import { MeetingCommitments } from '../components/meeting-commitments.tsx';
 import { MeetingTemplateSuggest } from '../components/meeting-template-suggest.tsx';
 import { MeetingAskThis } from '../components/meeting-ask-this.tsx';
 import { MeetingOpenPoints } from '../components/meeting-open-points.tsx';
+import { MeetingProcedure } from '../components/meeting-procedure.tsx';
 import { MeetingSalesInsight } from '../components/meeting-sales-insight.tsx';
 import { MeetingNotes } from '../components/meeting-notes.tsx';
 import {
@@ -405,7 +406,7 @@ export function MeetingDetailPage() {
       {/* The labels the recorder put on the meeting (#4955): up to five short plain texts, shown to every reader, added and removed by the recorder; no AI */}
       <MeetingLabels key={`labels-${id}`} meetingId={id} isRecorder={meeting.isRecorder} />
       {/* The recorder's own Vy offers up to three labels on a click (#5010), from the title and the labels already in use, no transcript; a click on one adds it, nothing changes before it */}
-      <MeetingLabelSuggest key={`label-suggest-${id}`} meetingId={id} isRecorder={meeting.isRecorder} />
+      <MeetingLabelSuggest key={`label-suggest-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} />
       {/* A recording that ended without the recorder's click leaves a visible line (A1, #3159): when it stopped and why, in plain words. */}
       <RecordingStoppedNote meeting={meeting} />
       {/* The recorder's own Vy offers up to three titles on a click (#3947); a pick renames the meeting, nothing changes before it */}
@@ -510,6 +511,8 @@ export function MeetingDetailPage() {
       <MeetingAskThis key={`ask-this-${id}-${redactedEpoch}`} meetingId={id} hasTranscript={hasTranscript} onJump={jumpTo} />
       {/* What the meeting left open (#4768): the recorder's own Vy on a click, questions not heard answered and decisions raised and not taken, each opens the transcript where it was said; kept in state only, so a redaction (the epoch) clears it */}
       <MeetingOpenPoints key={`open-points-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+      {/* A written procedure from the transcript (#5888): the recorder's own Vy on a click, shown first as Vy's proposal with the times of the lines each step rests on; only the recorder's save (which names the run) makes a private note; a redaction (the epoch) clears the card and drops the run's stored proposal */}
+      <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
       {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
       <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
       {/* The transcript: the recorder's draft, or what was shared with the meeting */}

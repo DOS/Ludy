@@ -19,6 +19,7 @@ import {
   zTranscriptRedacted,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { dropFollowupPayloads, lockFollowup } from './followup-erase.ts';
 import { flagsAfterEdit } from './results.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -507,6 +508,9 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       seenKeys.add(key);
     }
 
+    // The follow-up lock first (#5923), the order the meeting delete commands and the follow-up send take (that lock, then the meeting row), so a send running at the same moment either finishes first (its mail
+    // is dropped below with the others) or waits and reads the redacted rows; no two of them can wait on each other.
+    await lockFollowup(ctx, input.meetingId);
     // Lock meeting first, then child draft rows in personal_erase's order (meeting -> segments -> results -> action items -> chapters).
     const { rows: lockedMeetings } = await sql<{ id: string; title: string; version: string }>`
       SELECT id, title, pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
@@ -760,12 +764,21 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       subjectId: input.meetingId,
     });
 
+    // A procedure Vy drafted from this meeting and the recorder saved as a note (#5888) is text copied from these lines, so it goes with the redaction as the private Vy results do: the note and its
+    // versions are deleted by the recorder-only function (refused for anyone else). The recorder may write it again from the redacted transcript.
+    await sql`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid)`.execute(ctx.trx);
+
     // The recorder's live transcript preview (live_line, #4557) is not a surface they review or select from, so no candidate is listed for it, yet it is the model's transcription of the same audio and it
     // feeds the next live notes run: a number redacted from the draft would come back through it. A redaction therefore clears the text of the preview whole, as it drops the private Vy results. A line
     // is not deleted but blanked (deleted and written again as a silent piece, '' at the same seq): the preview's progress is the highest seq it holds, so the next window must still start after it
     // and not read the audio again. A silent piece is never shown and never read as text. The meeting row is held (above); a tick that copies a window of new audio at the same moment adds text of its own,
     // which is new audio and not redacted text coming back.
     const clearedLiveLines = await clearLiveLines(ctx.trx, ctx.orgId, input.meetingId);
+
+    // The follow-up mails hold a copy of the text (the shared summary, decisions and owners, or the note the recorder wrote from them; #3016): a number redacted from the draft would stay in a mail sent from it,
+    // and go out with a mail still queued. They go with the redaction, as they go with a meeting's delete and an erasure (the mail guard lets only the payload and subject be dropped; a queued mail then
+    // fails to render, rather than send the text).
+    const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
 
     if (nextMeetingTitle !== null) {
       await ctx.trx
@@ -880,6 +893,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       clearedLiveLines,
+      mailPayloads,
     });
 
     const countsByKind: RedactionCountsByKind = {

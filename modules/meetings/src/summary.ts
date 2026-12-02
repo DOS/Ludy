@@ -4,10 +4,13 @@
 // decisions, and one action item per suggestion, all marked as the model's text (tainted) until the recorder edits it. Code, not the model, then decides
 // what each item says about who and when: the "who" is matched to an attendee only when exactly one attendee answers to that name, the "when" is parsed
 // against the meeting's own date, and a link, email address or phone number in a title is flagged. Nothing is shared by this; the recorder's publish does that.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { CHAPTERS_MAX, chapterTitleProblem, zChaptersCopied, zChaptersCopy, zChaptersResult, zSummaryCopy, zSummaryCopied, zSummaryResult, zSummaryRef, zNotesPreview, zNotesPreviewInput, zSpeakerSuggestions, zSpeakerSuggestionsInput, ITEMS_PER_MEETING_MAX, parseStoredSections, sectionsToText, templateSections, type Enhanced, type MeetingSummaryTemplate, type NotesPreview, type SpeakerSuggestions, type SummaryResult, type TemplateSection } from '@ludy/kernel-contract';
+import { CHAPTERS_MAX, chapterTitleProblem, zChaptersCopied, zChaptersCopy, zChaptersResult, zSummaryCopy, zSummaryCopied, zSummaryResult, zSummaryRef, zNotesPreview, zNotesPreviewInput, zSpeakerSuggestions, zSpeakerSuggestionsInput, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesResult, procedureBody, procedureClean, procedureProblem, zProcedureResult, zProcedureSave, zProcedureSaved, ITEMS_PER_MEETING_MAX, parseStoredSections, sectionsToText, templateSections, type Enhanced, type MeetingSummaryTemplate, type NotesMinutesApplied, type NotesMinutesResult, type NotesPreview, type ProcedureResult, type ProcedureSaved, type SpeakerSuggestions, type SummaryResult, type TemplateSection } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { itemFlags } from './results.ts';
+import { itemFlags, recorderMeeting } from './results.ts';
+import { NOTES_MINUTES_FEATURE, loadNotesMinutesState, notesFingerprint } from './notes-minutes.ts';
+import { PROCEDURE_FEATURE, loadProcedureLines, procedureTranscriptHash } from './procedure.ts';
 import { plainName } from './plain-name.ts';
 import { attendeeNames, draftLabels } from './speaker.ts';
 import { vnDay } from './retention.ts';
@@ -261,7 +264,6 @@ export const speakerSuggestions = defineQuery({
   },
 });
 
-
 // The recorder's own click that copies a finished chapters run (#3844) into their DRAFT chapters: each chapter is the model's text (tainted, with the run it came from) until the recorder reads it
 // (meetings.draft.review) and only then can it be published. Code, not the model, decides what is kept: the run's result is read back strictly, every start second must still be the start of a real
 // line of the transcript as it is now (a line replaced since drops its chapter) and every title passes the same checks as one the recorder types. One copy of a run; the earlier model-written draft
@@ -317,5 +319,239 @@ export const chaptersCopyResult = defineCommand({
   },
 });
 
-export const summaryCommands = [summaryCopyResult, chaptersCopyResult];
+// The proposal a notes-minutes run stored, read strictly (the body is the model's, checked once by the agent package, and never trusted for its shape). The codes are the notes-minutes ones:
+// a run of another meeting or feature, one past its expiry, one not finished and one that is not the recorder's are the same "gone" whoever asks.
+async function readNotesMinutesResult(ctx: CommandContext, meetingId: string, runId: string, now: Date): Promise<NotesMinutesResult> {
+  let raw: string;
+  try {
+    raw = await readRunBody(ctx, meetingId, runId, now, NOTES_MINUTES_FEATURE);
+  } catch (error: unknown) {
+    if (error instanceof DomainError && (error.code === 'SUMMARY_RESULT_NOT_FOUND' || error.code === 'SUMMARY_RESULT_NOT_READY')) {
+      throw new DomainError('NOTES_MINUTES_RESULT_GONE', 404, 'The suggestion is gone or not finished; ask Vy again');
+    }
+    throw error;
+  }
+  try {
+    return zNotesMinutesResult.parse(JSON.parse(raw));
+  } catch {
+    throw new DomainError('NOTES_MINUTES_RESULT_INVALID', 422, 'The suggestion cannot be read; ask Vy again');
+  }
+}
+
+// The recorder's click that puts a finished notes-minutes run's proposal into the draft (#5787, #5789, #5884). The proposal is the run's own checked text, read from its private result
+// (sealed to the recorder) and never from the browser, so the start command's guards, the grounding checks and the run's own existence are not skippable. Every row is born tainted
+// and names its run: the recorder reads it (meetings.draft.review) or rewrites it before anything is published, the "from Vy" badge shows, and the database refuses a tainted row at
+// publish. It is one transaction (the summary and every item, or nothing), and a draft of the recorder's own is replaced only when they confirmed it (`replace`, for the version of the
+// draft they were asked about). A retry of the same proposal finds it already in the draft and writes nothing again. A proposal written from other notes than the ones now (edited,
+// redacted, a transcript recorded since) is refused.
+export const notesMinutesApply = defineCommand({
+  name: 'meetings.notes_minutes.apply',
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  input: zNotesMinutesApply,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input): Promise<NotesMinutesApplied> => {
+    await recorderMeeting(ctx, input.meetingId, 'apply minutes drafted from notes');
+    // The Vy switch and the recorder's right to work with Vy, asked again at the click as the other copies of a Vy result do (a switch turned off, or a permission taken back, since the run). Applying is no
+    // model call, so a paused module or a spent budget does not stop it (#5884 review).
+    if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the minutes by hand');
+    const vyAllowed = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS ok`.execute(ctx.trx);
+    if (vyAllowed.rows[0]?.ok !== true) throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    // The meeting row first (the order a save, a copy and a publish take), so they serialize with this apply. action_item.create and action_item.edit do not take it,
+    // and draft_review (which clears a taint) does not either, so the draft rows are locked one by one below, where they are read.
+    const row = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['summary_template', 'minutes_template_sections'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    // A meeting deleted since the check above is gone, not a server error.
+    if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    // The meeting row is locked: from here a redaction or an erase has dropped the private result or waits for this transaction. The start command's guards, asked again now: the notes
+    // may have been edited or redacted, a transcript recorded, the minutes published, since Vy was asked.
+    const state = await loadNotesMinutesState(ctx, input.meetingId, false);
+    if (state.hasTranscript) throw new DomainError('NOTES_MINUTES_HAS_TRANSCRIPT', 422, 'Meeting already has a transcript');
+    if (state.noteLines.length === 0) throw new DomainError('NOTES_MINUTES_NO_NOTES', 422, 'Add typed notes before drafting minutes');
+    if (state.redacted) throw new DomainError('NOTES_MINUTES_REDACTED', 422, 'Meeting notes contain redacted details');
+    if (state.published) throw new DomainError('NOTES_MINUTES_PUBLISHED', 409, 'The minutes of this meeting are already published');
+    const proposal = await readNotesMinutesResult(ctx, input.meetingId, input.runId, ctx.now);
+    if (proposal.notesHash !== notesFingerprint(state.noteLines)) throw new DomainError('NOTES_MINUTES_STALE', 409, 'The notes changed since Vy wrote this; ask Vy again');
+    // What the proposal brings, as text: blank decisions and untitled items dropped, each trimmed (the screen showed the same proposal from the run's answer).
+    const given = {
+      summary: proposal.summary.trim(),
+      decisions: proposal.decisions.map((d) => d.text.trim()).filter((d) => d !== ''),
+      items: proposal.items.map((i) => ({ title: i.title.trim(), who: i.who.trim(), when: i.when.trim() })).filter((i) => i.title !== ''),
+    };
+    // On a template the text goes under the first heading, as the recorder's own save does it; the headings are code's.
+    const copy = row.minutes_template_sections === null ? null : parseStoredSections(row.minutes_template_sections);
+    const defs = templateSections(row.summary_template, copy);
+    const lead = given.summary !== '' ? given.summary : (given.decisions[0] ?? '');
+    if (lead === '' && given.items.length === 0) throw new DomainError('NOTES_MINUTES_EMPTY', 422, 'There is nothing to apply');
+    const summary = lead === '' ? '' : defs.length === 0 ? lead : sectionsToText(row.summary_template, defs.map((d, i) => ({ key: d.key, text: i === 0 ? lead : '' })), copy);
+    if (lead !== '' && summary === '') throw new DomainError('SUMMARY_REQUIRED', 422, 'Write at least one section');
+    // An item the recorder drafted from a cue spoken to Vy (#4807) is not part of this and stays.
+    const items = given.items.map((i) => ({ title: i.title, who: itemFlags(i.who).length > 0 ? '' : i.who, when: itemFlags(i.when).length > 0 ? '' : i.when }));
+    // Read WITH A ROW LOCK: a concurrent edit (it renames, and clears the taint through draft_review) or a delete waits for this transaction, so what is read is what is
+    // replaced below, and the deletes name these ids. A row created after the read has another id and is left alone.
+    const draft = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_result')
+      .select(['id', 'summary', 'decisions', 'tainted', sql<string>`updated_at::text`.as('updated')])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    const drafted = await ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(['id', 'title', 'who_drafted', 'when_drafted', 'tainted', sql<string>`updated_at::text`.as('updated'), sql<boolean>`updated_at > created_at`.as('edited')])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .where('status', '=', 'suggested')
+      .where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`)
+      .orderBy('id')
+      .forNoKeyUpdate()
+      .execute();
+    // What this apply leaves in the draft. The part a proposal brings (a summary, or items) replaces the draft's, a recorder's own one only when they confirmed it; a part it does
+    // not bring leaves the recorder's own text alone, but the model's earlier unread text of that part goes, so an old suggestion never sits beside a new one.
+    // The same proposal already in the draft, untouched since (still the model's text): a retry. Nothing is written again.
+    const key = (t: string, w: string, d: string) => JSON.stringify([t, w, d]);
+    // A line is the recorder's own when they wrote it, read it (the taint is cleared) or changed any of it since it was written (updated after created): a who or a when fixed on a
+    // model line leaves its taint, but the line is theirs now and is not replaced without asking (#5884).
+    const isOwnItem = (i: { tainted: boolean; edited: boolean }) => !i.tainted || i.edited;
+    const sameDecisions = draft !== undefined && Array.isArray(draft.decisions) && draft.decisions.length === given.decisions.length && draft.decisions.every((d, i) => d === given.decisions[i]);
+    const resultDone = summary !== '' ? draft !== undefined && draft.tainted && draft.summary === summary && sameDecisions : !(draft?.tainted ?? false);
+    const wanted = items.map((i) => key(i.title, i.who, i.when)).sort();
+    const present = drafted.filter((i) => !isOwnItem(i)).map((i) => key(i.title, i.who_drafted, i.when_drafted)).sort();
+    const itemsDone = items.length > 0 ? drafted.every((i) => !isOwnItem(i)) && present.length === wanted.length && present.every((k, i) => k === wanted[i]) : present.length === 0;
+    if (resultDone && itemsDone) {
+      return zNotesMinutesApplied.parse({ meetingId: input.meetingId, decisions: summary === '' ? 0 : given.decisions.length, items: items.length, replaced: false, alreadyApplied: true });
+    }
+    // What would be lost: a summary draft or a draft item the recorder wrote or read and kept, in a part this proposal brings.
+    const ownResult = summary !== '' && draft !== undefined && !draft.tainted;
+    const ownItems = items.length > 0 && drafted.some(isOwnItem);
+    if (ownResult || ownItems) {
+      // The version of the draft the recorder would lose: which rows, and when each last changed. DRAFT_EXISTS hands it out and a replace must send it back, so a draft
+      // that changed after the recorder was asked (a line edited, one added, a summary saved) is refused, not overwritten (#5802 review).
+      const draftVersion = createHash('sha256')
+        .update(JSON.stringify([ownResult && draft ? [draft.id, draft.updated] : null, ownItems ? drafted.filter(isOwnItem).map((i) => [i.id, i.updated]) : []]))
+        .digest('hex')
+        .slice(0, 32);
+      if (!input.replace) throw new DomainError('DRAFT_EXISTS', 409, 'You already have a draft; confirm to replace it', { draftVersion });
+      if (input.draftVersion !== draftVersion) throw new DomainError('DRAFT_CHANGED', 409, 'Your draft changed since you were asked; review it and confirm again', { draftVersion });
+    }
+    // Only the rows that were read, and the model's text only while it is still the model's: the unread text always, the recorder's own only for a part the proposal
+    // brings (the replace they confirmed, for the version above). A row that was created or cleared of its taint after the read is not named here, so it stays.
+    if (draft !== undefined && summary !== '') {
+      await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('id', '=', draft.id).execute();
+    } else if (draft !== undefined && draft.tainted) {
+      await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('id', '=', draft.id).where('tainted', '=', true).execute();
+    }
+    const unread = drafted.filter((i) => !isOwnItem(i)).map((i) => i.id);
+    const own = items.length > 0 ? drafted.filter(isOwnItem).map((i) => i.id) : [];
+    const draftItems = () => ctx.trx.deleteFrom('ludy_meetings.action_item').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft');
+    if (unread.length > 0) await draftItems().where('id', 'in', unread).where('tainted', '=', true).execute();
+    if (own.length > 0) await draftItems().where('id', 'in', own).execute();
+    if (items.length > 0) {
+      const kept = await ctx.trx.selectFrom('ludy_meetings.action_item').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).executeTakeFirstOrThrow();
+      if (kept.n + items.length > ITEMS_PER_MEETING_MAX) throw new DomainError('TOO_MANY_ITEMS', 422, 'A meeting holds at most 100 action items');
+    }
+    if (summary !== '') {
+      // The result's feature column only takes 'manual', 'meetings.summary' and 'meetings.live_notes'; the taint, not the feature, is what the gate and the badge read.
+      await ctx.trx
+        .insertInto('ludy_meetings.meeting_result')
+        .values({ org_id: ctx.orgId, meeting_id: input.meetingId, summary, decisions: sql`${JSON.stringify(given.decisions)}::jsonb`, feature: 'meetings.summary', stage: 'draft', tainted: true, source_run_id: input.runId })
+        .execute();
+    }
+    // One insert for the lines (at most 20), not one round trip each.
+    if (items.length > 0) {
+      await ctx.trx
+        .insertInto('ludy_meetings.action_item')
+        .values(
+          items.map((item) => ({
+            org_id: ctx.orgId,
+            meeting_id: input.meetingId,
+            title: item.title,
+            who_drafted: item.who,
+            who_parsed: null,
+            when_drafted: item.when,
+            when_parsed: null,
+            transcript_seconds: null,
+            flags: sql`${JSON.stringify(itemFlags(item.title))}::jsonb`,
+            stage: 'draft' as const,
+            status: 'suggested' as const,
+            tainted: true,
+            source_run_id: input.runId,
+          })),
+        )
+        .execute();
+    }
+    const replaced = ownResult || ownItems;
+    // Computed before the call: a fact that reads a classified column by name (the summary's text) is refused by the audit-facts scan, and the audit holds counts only.
+    const decisionCount = lead === '' ? 0 : given.decisions.length;
+    ctx.audit({ meetingId: input.meetingId, decisionCount, itemCount: items.length, replaced });
+    return zNotesMinutesApplied.parse({ meetingId: input.meetingId, decisions: decisionCount, items: items.length, replaced, alreadyApplied: false });
+  },
+});
+
+// The proposal a procedure run stored, read strictly (the body is the model's, checked once by the agent package, and never trusted for its shape). A run of another meeting or feature, one past its expiry,
+// one not finished and one that is not the recorder's are the same "gone" whoever asks.
+async function readProcedureResult(ctx: CommandContext, meetingId: string, runId: string, now: Date): Promise<ProcedureResult> {
+  let raw: string;
+  try {
+    raw = await readRunBody(ctx, meetingId, runId, now, PROCEDURE_FEATURE);
+  } catch (error: unknown) {
+    if (error instanceof DomainError && (error.code === 'SUMMARY_RESULT_NOT_FOUND' || error.code === 'SUMMARY_RESULT_NOT_READY')) {
+      throw new DomainError('PROCEDURE_RESULT_GONE', 404, 'The procedure is gone or not finished; ask Vy again');
+    }
+    throw error;
+  }
+  try {
+    return zProcedureResult.parse(JSON.parse(raw));
+  } catch {
+    throw new DomainError('PROCEDURE_RESULT_INVALID', 422, 'The procedure cannot be read; ask Vy again');
+  }
+}
+
+// The recorder's click that keeps a finished procedure run's proposal as ONE private note (#5888). The proposal is the run's own checked text, read from its private result (sealed to the recorder) and never
+// from the browser, so the start command's guards, the checks of the agent package and the run's own existence are not skippable. The note is born tainted, names its run and its meeting (the Notes command
+// writes it: private, linked to the meeting, removed by the meeting's delete, one note a run), and the title and steps are held to the plain-text, citation and figure rules again against the lines as they are now.
+// The meeting row is locked first (the order a save, a copy and a publish take) and the lines are read FOR SHARE, so a draft purge cannot delete a line mid-save; a proposal written from other lines than the ones
+// now (a redaction, a re-transcription, a personal-data erase since the run) is refused. The save is no model call, but it is a copy of a Vy result, so the switch and the member's right to use Vy are asked again.
+export const procedureSave = defineCommand({
+  name: 'meetings.procedure.save',
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  input: zProcedureSave,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input): Promise<ProcedureSaved> => {
+    await recorderMeeting(ctx, input.meetingId, 'save a procedure from the meeting');
+    if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    const vyAllowed = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS ok`.execute(ctx.trx);
+    if (vyAllowed.rows[0]?.ok !== true) throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    // The meeting row first: from here a redaction or an erase has dropped the private result or waits for this transaction.
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const lines = await loadProcedureLines(ctx, input.meetingId, true);
+    if (lines.length === 0) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to check the procedure against');
+    const stored = await readProcedureResult(ctx, input.meetingId, input.runId, ctx.now);
+    if (stored.transcriptHash !== procedureTranscriptHash(lines)) throw new DomainError('PROCEDURE_STALE', 409, 'The transcript changed since Vy wrote this; ask Vy again');
+    const heading = procedureClean(stored.title);
+    const steps = stored.steps.map((step) => ({ text: procedureClean(step.text), who: step.who, cites: step.cites }));
+    const broken = procedureProblem(heading, steps, lines);
+    if (broken) throw new DomainError('PROCEDURE_STEP_REFUSED', 422, 'The procedure does not pass the checks against the transcript; ask Vy again', { problem: broken.problem, step: broken.step });
+    const note = procedureBody(steps);
+    const written = await ctx.run<{ noteId: string; revision: number }>('notes.note.from_meeting_procedure', { meetingId: input.meetingId, runId: input.runId, title: heading, body: note });
+    // Ids and counts only, computed before the call (a fact that reads a classified column by name is refused by the audit-facts scan). The note's id is left out so the audit never pairs a private note with the
+    // meeting it came from (the note's own audit row has it).
+    const stepCount = steps.length;
+    const noteChars = note.length;
+    ctx.audit({ meetingId: input.meetingId, sourceRunId: input.runId, tainted: true, steps: stepCount, noteChars });
+    return zProcedureSaved.parse({ meetingId: input.meetingId, noteId: written.noteId, revision: written.revision });
+  },
+});
+
+export const summaryCommands = [summaryCopyResult, chaptersCopyResult, notesMinutesApply, procedureSave];
 export const summaryQueries = [notesPreview, summaryAttendees, speakerSuggestions];
