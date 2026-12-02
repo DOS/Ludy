@@ -14,8 +14,8 @@ export const BUDGET = {
   fontFamilies: 2,
   // DESIGN.md §6.3: product visuals are HTML and SVG, so a raster image is the exception and stays small.
   imageBytes: 100 * 1024,
-  // Next's runtime, React and the interactive islands (theme toggle, phone menu, copy button, org chart, the hero's
-  // product picture; client-islands.test.ts lists them). Today: 6 files, 141 KB sent, 478 KB decoded, on both pages.
+  // Next's runtime, React and the interactive islands (theme toggle, phone menu, copy button, org chart, the rotating
+  // hero title; client-islands.test.ts lists them). Today: 6 files, 141 KB sent, 478 KB decoded, on both pages.
   scriptFiles: 8,
   scriptBytesSent: 170 * 1024,
   scriptBytes: 575 * 1024,

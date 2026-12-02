@@ -55,7 +55,8 @@ export const socialManifest = defineModule({
       review_feedback: columns(['org_id', 'id', 'link_id', 'post_id', 'verdict', 'body', 'changed', 'created_at', 'reply_body', 'replied_by', 'replied_at'], { reviewer_name: 'pii' }),
       review_link: columns(['org_id', 'id', 'post_id', 'token_sha256', 'content_key', 'created_by', 'created_at', 'expires_at', 'revoked_at', 'revoked_by', 'kind', 'plan_from', 'plan_to']),
       review_link_post: columns(['org_id', 'id', 'link_id', 'post_id', 'position', 'content_key']),
-      saved_view: columns(['org_id', 'id', 'user_id', 'name', 'filters', 'shared', 'created_at', 'updated_at']),
+      // Free text a member writes that may name a person, matching ludy_kernel.saved_view (#2250).
+      saved_view: columns(['org_id', 'id', 'user_id', 'shared', 'created_at', 'updated_at'], { name: 'pii', filters: 'pii' }),
       short_link: columns(['org_id', 'id', 'code', 'variant_id', 'revision', 'post_id', 'target_url', 'created_at']),
       short_link_click: columns(['org_id', 'id', 'short_link_id', 'day', 'clicks']),
       snippet: columns(['org_id', 'id', 'name', 'body', 'provider', 'is_template', 'created_by', 'created_at', 'updated_at']),

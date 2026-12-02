@@ -50,13 +50,19 @@ function nameWords(raw: string, stripHonorifics: boolean): string[] {
   return words;
 }
 
+// The whole name, word for word (case, accents and an honorific aside): "chị Nguyễn Thị An" is the reader "Nguyễn Thị An". A given name alone ("An", "chị An") is not the reader: another member
+// can share it, and a colleague's item must not be told to the reader as theirs (#5796). A drafted name that names an attendee is parsed to that person (who_parsed) when the recorder
+// saves it, and that is the way to an item of one's own.
 function matchesReaderName(whoDrafted: string, askerName: string): boolean {
   const askerWords = nameWords(askerName, false);
-  const whoWords = nameWords(whoDrafted, true);
-  if (askerWords.length === 0 || whoWords.length === 0) return false;
-  if (whoWords.length > askerWords.length) return false;
-  const offset = askerWords.length - whoWords.length;
-  return whoWords.every((word, idx) => askerWords[offset + idx] === word);
+  if (askerWords.length === 0) return false;
+  const same = (words: readonly string[]) => words.length === askerWords.length && words.every((word, idx) => askerWords[idx] === word);
+  // As written first (a reader whose own name starts with an honorific word, "Anh Thư"), then with the leading honorifics aside ("chị Nguyễn Thị An"); the name is folded once.
+  const whoWords = nameWords(whoDrafted, false);
+  if (same(whoWords)) return true;
+  let start = 0;
+  while (start < whoWords.length && FOLDED_HONORIFICS.has(whoWords[start] as string)) start += 1;
+  return start > 0 && same(whoWords.slice(start));
 }
 
 function matchCatchUpItem(row: CatchUpActionRow, userId: string, askerName: string): 'user_id' | 'name' | null {

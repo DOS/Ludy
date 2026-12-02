@@ -29,12 +29,11 @@ export const vi = {
   hero: {
     eyebrow: 'Dành cho doanh nghiệp nhỏ và vừa tại Việt Nam',
     title: 'Hệ\u00a0điều\u00a0hành doanh\u00a0nghiệp trọn\u00a0gói',
+    titlePrefix: 'Hệ\u00a0điều\u00a0hành doanh\u00a0nghiệp',
+    titleWords: ['agentic', 'AI', 'trọn\u00a0gói'],
     tagline: 'Vận hành trọn bộ cùng đội đồng nghiệp AI.',
-    lead: `${N.gm} điều phối cả đội: ${N.finance} lo kế\u00a0toán, ${N.sales} lo hộp\u00a0thư, khách\u00a0hàng và bán\u00a0hàng, ${N.marketing} lo marketing. Bạn chỉ duyệt.`,
     primary: 'Dùng thử miễn phí',
     secondary: 'Khám phá 6 ứng dụng',
-    proofItems: ['Không cần thẻ tín dụng', 'Chuẩn kế toán Việt Nam và eSign'],
-    selfHostLink: 'Hoặc tự host miễn phí (AGPL-3.0)',
   },
   tour: {
     title: 'Ba bước từ chứng từ đến ghi sổ, gọn bằng bàn phím',
