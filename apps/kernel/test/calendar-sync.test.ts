@@ -872,6 +872,26 @@ describe('syncCalendars', () => {
     const failing = fakeRuntime({ status: 'disconnecting', provider: 'google', expiresAt: null, updatedAt: NOW.toISOString() }, boom);
     expect(await sweep(failing.runtime, { google_calendar: adapter() })).toMatchObject({ retry: 1, disconnected: 0 });
   });
+
+  it('runs the orphan cleanup hook on every sweep and reports orphansDropped (#2135)', async () => {
+    let called = 0;
+    const active = fakeRuntime(fresh, seal(SECRET));
+    const outcome = await syncCalendars({
+      runtime: active.runtime,
+      broker: vault,
+      workerDb: null as never,
+      adapters: { google_calendar: adapter() },
+      exclusive,
+      listDue: async () => [],
+      dropOrphans: async () => {
+        called += 1;
+        return 3;
+      },
+      now: () => NOW,
+    });
+    expect(called).toBe(1);
+    expect(outcome).toMatchObject({ orphansDropped: 3, synced: 0, disconnected: 0, busy: false });
+  });
 });
 
 // A booking that asked for a Google Meet (C7, #1375): the event is written with the conference asked for, and the booking learns the outcome (the join link, or

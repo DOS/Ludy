@@ -58,11 +58,11 @@ suite('editing a party (#887)', () => {
     return { orgId, owner, ...roles };
   }
 
-  async function party(orgId: string, values: { name: string; taxCode?: string | null; address?: string | null }) {
+  async function party(orgId: string, values: { kind?: 'organization' | 'person'; name: string; taxCode?: string | null; address?: string | null }) {
     const { rows } = await admin((c) =>
       c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.party (org_id, name, tax_code, address, source_trust) VALUES ($1, $2, $3, $4, 'external') RETURNING id`,
-        [orgId, values.name, values.taxCode ?? null, values.address ?? null],
+        `INSERT INTO ludy_kernel.party (org_id, kind, name, tax_code, address, source_trust) VALUES ($1, $2, $3, $4, $5, 'external') RETURNING id`,
+        [orgId, values.kind ?? 'organization', values.name, values.taxCode ?? null, values.address ?? null],
       ),
     );
     return String(rows[0]?.id);
@@ -190,6 +190,12 @@ suite('editing a party (#887)', () => {
       details: { partyId: withCode },
     });
     await expect(edit(o, o.owner, { ...base(third), name: 'Công ty Trùng', taxCode: '12345' })).rejects.toMatchObject({ code: 'INVALID_TAX_CODE' });
+
+    // A tax code held by a person (national ID, #2255) refuses with a generic 409 without leaking partyId.
+    await party(o.orgId, { kind: 'person', name: 'Nguyễn Văn Bí Mật', taxCode: '012345678901' });
+    const personConflict = await edit(o, o.owner, { ...base(third), name: 'Công ty Trùng', taxCode: '012345678901' }).catch((e: unknown) => e);
+    expect(personConflict).toMatchObject({ code: 'PARTY_TAX_CODE_TAKEN', status: 409 });
+    expect((personConflict as { details?: unknown }).details).toBeUndefined();
   });
 
   it('refuses a blank or multi-thousand-character name, and an email or phone that is not one', async () => {
