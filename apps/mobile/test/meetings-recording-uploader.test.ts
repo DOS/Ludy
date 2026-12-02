@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { LudyClient } from '@ludy/client';
+import { describe, expect, it } from 'vitest';
+import {
+  createAudioRecorderPort,
+  type ExpoAudioModuleLike,
+} from '../src/platform/audio-recorder.ts';
+import type { ReceiptBlobPort } from '../src/platform/media.ts';
+import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
+import { DIRECT_MEETING_UPLOAD_MAX_BYTES } from '../src/screens/meetings/recording-model.ts';
+import { createMeetingRecordingQueueStore, type MeetingRecordingScope } from '../src/screens/meetings/recording-queue.ts';
+import { createMeetingRecordingController } from '../src/screens/meetings/recording-uploader.ts';
+import { SERVER, jsonResponse, memoryStore, nodeCrypto, scriptedFetch } from './helpers.ts';
+
+const SCOPE: MeetingRecordingScope = {
+  serverUrl: SERVER,
+  orgId: '11111111-1111-4111-8111-111111111111',
+  orgSlug: 'acme-vn',
+  userId: 'user-1',
+};
+
+const MEETING_ID = '00000000-0000-4000-8000-000000000701';
+const FILE_ID = '00000000-0000-4000-8000-000000000801';
+const AUDIO_BYTES = new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]);
+
+function fakeBlobPort(files: Record<string, Uint8Array> = {}): ReceiptBlobPort {
+  return {
+    async readBytes(uri) {
+      const data = files[uri];
+      if (!data) throw new Error('missing');
+      return data;
+    },
+  };
+}
+
+describe('createAudioRecorderPort', () => {
+  it('returns unavailable gracefully when native expo-audio module is not linked', async () => {
+    const port = createAudioRecorderPort({ loadModule: async () => null });
+    expect(await port.checkAvailability()).toBe(false);
+    expect(await port.requestPermission()).toBe('unavailable');
+    expect(await port.start({ enableBackgroundRecording: true })).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await port.getStatus()).toEqual({
+      state: 'unavailable',
+      durationMs: 0,
+      canPause: false,
+      backgroundEnabled: false,
+    });
+  });
+
+  it('configures background / lock-screen recording and supports start, pause, resume, stop, and dispose', async () => {
+    let nowMs = 1_000;
+    const audioModes: unknown[] = [];
+    const lockScreenCalls: unknown[] = [];
+    let stopped = false;
+
+    const fakeModule: ExpoAudioModuleLike = {
+      async requestRecordingPermissionsAsync() {
+        return { granted: true };
+      },
+      async setAudioModeAsync(mode) {
+        audioModes.push(mode);
+      },
+      createAudioRecorder() {
+        return {
+          uri: 'file:///var/mobile/rec-1.m4a',
+          async prepareToRecordAsync() {},
+          record() {},
+          pause() {},
+          async stop() {
+            stopped = true;
+          },
+          setActiveForLockScreen(active, meta) {
+            lockScreenCalls.push({ active, meta });
+          },
+        };
+      },
+    };
+
+    const port = createAudioRecorderPort({
+      loadModule: async () => fakeModule,
+      now: () => nowMs,
+      probeSizeBytes: async () => 12_345,
+    });
+
+    expect(await port.checkAvailability()).toBe(true);
+    expect(
+      await port.start({
+        enableBackgroundRecording: true,
+        lockScreenTitle: 'Họp giao ban',
+        lockScreenSubtitle: 'Acme VN',
+      }),
+    ).toEqual({ ok: true });
+
+    expect(audioModes[0]).toMatchObject({ allowsRecording: true, shouldPlayInBackground: true });
+    expect(lockScreenCalls[0]).toEqual({
+      active: true,
+      meta: { title: 'Họp giao ban', artist: 'Acme VN' },
+    });
+
+    nowMs += 10_000;
+    expect((await port.getStatus()).durationMs).toBe(10_000);
+    expect(await port.pause()).toEqual({ ok: true });
+    expect((await port.getStatus()).state).toBe('paused');
+    nowMs += 5_000; // Paused time should not accrue.
+    expect((await port.getStatus()).durationMs).toBe(10_000);
+
+    expect(await port.resume()).toEqual({ ok: true });
+    nowMs += 2_000;
+    const stopRes = await port.stop();
+    expect(stopped).toBe(true);
+    expect(stopRes).toEqual({
+      ok: true,
+      asset: {
+        uri: 'file:///var/mobile/rec-1.m4a',
+        filename: 'meeting-recording.m4a',
+        mimeType: 'audio/mp4',
+        sizeBytes: 12_345,
+        durationMs: 12_000,
+      },
+    });
+    expect(lockScreenCalls[1]).toEqual({ active: false, meta: undefined });
+  });
+
+  it('probes file size via LocalAudioFilePort or HEAD content-length without buffering, validates local URIs, and guards concurrent start vs dispose', async () => {
+    const deleted: string[] = [];
+    const headUrls: string[] = [];
+    let aborted = false;
+
+    const headPort = createAudioRecorderPort({
+      loadModule: async () => ({
+        async requestRecordingPermissionsAsync() {
+          return { granted: true };
+        },
+        createAudioRecorder() {
+          return {
+            uri: 'file:///var/mobile/head-size.m4a',
+            async prepareToRecordAsync() {},
+            record() {},
+            pause() {},
+            async stop() {},
+          };
+        },
+      }),
+      filePort: {
+        async deleteFile(uri) {
+          deleted.push(uri);
+        },
+      },
+      fetchFn: async (input, init) => {
+        headUrls.push(`${init?.method ?? 'GET'}:${String(input)}`);
+        return new Response(null, { status: 200, headers: { 'content-length': '98765' } });
+      },
+    });
+
+    expect(await headPort.start({ enableBackgroundRecording: false })).toEqual({ ok: true });
+    const stopHead = await headPort.stop();
+    expect(stopHead).toMatchObject({ ok: true, asset: { sizeBytes: 98_765 } });
+    expect(headUrls).toEqual(['HEAD:file:///var/mobile/head-size.m4a']);
+
+    await headPort.deleteLocalFile('file:///var/mobile/head-size.m4a');
+    await headPort.deleteLocalFile('file:///var/mobile/../escape.m4a');
+    await headPort.deleteLocalFile('https://evil.example/a.m4a');
+    expect(deleted).toEqual(['file:///var/mobile/head-size.m4a']);
+
+    // Concurrent start + dispose cancels cleanly without leaving an active recording.
+    let resolvePerm!: (res: { granted: boolean }) => void;
+    let notifyEnteredPerm!: () => void;
+    const enteredPerm = new Promise<void>((resolve) => {
+      notifyEnteredPerm = resolve;
+    });
+    const raceDeleted: string[] = [];
+    const racePort = createAudioRecorderPort({
+      loadModule: async () => ({
+        requestRecordingPermissionsAsync() {
+          notifyEnteredPerm();
+          return new Promise((resolve) => {
+            resolvePerm = resolve;
+          });
+        },
+        createAudioRecorder() {
+          return {
+            uri: 'file:///var/mobile/race.m4a',
+            async prepareToRecordAsync() {},
+            record() {},
+            pause() {},
+            async stop() {
+              aborted = true;
+            },
+          };
+        },
+      }),
+      filePort: {
+        async deleteFile(uri) {
+          raceDeleted.push(uri);
+        },
+      },
+    });
+
+    const startPromise = racePort.start({ enableBackgroundRecording: true });
+    await enteredPerm;
+    const disposePromise = racePort.dispose();
+    resolvePerm({ granted: true });
+    expect(await startPromise).toEqual({ ok: false, reason: 'error' });
+    await disposePromise;
+    expect(aborted).toBe(false);
+    expect(raceDeleted).toEqual([]);
+  });
+});
+
+describe('meeting recording uploader & offline drain controller', () => {
+  it('queues offline with zero network calls, creates meeting once, retries media upload idempotently, and cleans up temp file', async () => {
+    clearCaptureConfigCache();
+    let nowMs = 1_764_700_000_000;
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const deletedUris: string[] = [];
+    let createCalls = 0;
+
+    const { fn: fetchFn, calls } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [
+        new TypeError('Network dropped'),
+        jsonResponse(200, { fileId: FILE_ID }),
+      ],
+    });
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => {
+              createCalls += 1;
+              return { meetingId: MEETING_ID };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async (uri) => {
+        deletedUris.push(uri);
+      },
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => nowMs,
+    });
+
+    const enqueued = await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp tổng kết',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'in_writing',
+        consentConfirmed: true,
+        consentPolicy: 'strict',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/meeting-1.m4a',
+          filename: 'meeting-1.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 65_000,
+        },
+      },
+      { isOffline: true },
+    );
+
+    expect(enqueued.ok).toBe(true);
+    expect(createCalls).toBe(0);
+    expect(calls).toHaveLength(0);
+
+    // Attempt 1 online: meetings.create succeeds (saved immediately), media upload fails transiently.
+    const drain1 = await controller.drain(SCOPE);
+    expect(drain1.uploadedCount).toBe(0);
+    expect(createCalls).toBe(1);
+    expect(drain1.items[0]?.status).toBe('queued');
+    expect(drain1.items[0]?.serverMeetingId).toBe(MEETING_ID);
+
+    // Attempt 2 after backoff: reuses serverMeetingId (no duplicate meetings.create), uploads media, deletes temp file.
+    nowMs += 6_000;
+    const drain2 = await controller.drain(SCOPE);
+    expect(drain2.uploadedCount).toBe(1);
+    expect(createCalls).toBe(1);
+    expect(drain2.items[0]?.status).toBe('uploaded');
+    expect(drain2.items[0]?.serverFileId).toBe(FILE_ID);
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-1.m4a']);
+  });
+
+  it('supports staged presigned meeting_audio upload for large files and stops permanently on CONSENT_METHOD_NOT_ALLOWED', async () => {
+    clearCaptureConfigCache();
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const bigBytes = new Uint8Array(DIRECT_MEETING_UPLOAD_MAX_BYTES + 16);
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'presigned', aiEnabled: false })],
+      [`${SERVER}/api/files/uploads`]: [
+        jsonResponse(200, {
+          uploadId: 'upload-audio-1',
+          url: 'https://s3.example.test/bucket',
+          fields: { key: 'staging/audio-1' },
+        }),
+      ],
+      'https://s3.example.test/bucket': [new Response(null, { status: 204 })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/big.m4a': bigBytes }),
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp dài',
+        language: 'vi',
+        visibility: 'org',
+        consentMethod: 'in_invite',
+        consentConfirmed: true,
+        consentPolicy: 'strict',
+        role: 'owner',
+        asset: {
+          uri: 'file:///var/mobile/big.m4a',
+          filename: 'big.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: bigBytes.byteLength,
+          durationMs: 1_800_000,
+        },
+      },
+      { autoDrain: false },
+    );
+
+    const drainRes = await controller.drain(SCOPE);
+    expect(drainRes.uploadedCount).toBe(1);
+    expect(drainRes.items[0]?.status).toBe('uploaded');
+
+    // Permanent refusal on strict policy rejection from server.
+    const kv2 = memoryStore();
+    const store2 = createMeetingRecordingQueueStore(kv2);
+    const strictController = createMeetingRecordingController({
+      store: store2,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => {
+              throw Object.assign(new Error('Strict policy'), {
+                code: 'CONSENT_METHOD_NOT_ALLOWED',
+                status: 422,
+              });
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/small.m4a': AUDIO_BYTES }),
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    await strictController.enqueue(
+      SCOPE,
+      {
+        title: 'Họp nhanh',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/small.m4a',
+          filename: 'small.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 10_000,
+        },
+      },
+      { autoDrain: false },
+    );
+
+    const failDrain = await strictController.drain(SCOPE);
+    expect(failDrain.failedCount).toBe(1);
+    expect(failDrain.items[0]?.status).toBe('failed');
+    expect(failDrain.items[0]?.retryable).toBe(false);
+    expect(failDrain.items[0]?.lastErrorCode).toBe('CONSENT_METHOD_NOT_ALLOWED');
+  });
+
+  it('pins orgSlug on createClient, aborts cleanly on mid-flight org-switch without leaking to new org, and recovers uploading items', async () => {
+    clearCaptureConfigCache();
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    let scopeActive = true;
+    const clientCalls: Array<{ serverUrl: string; orgSlug: string; token: string }> = [];
+    let releaseCreate!: () => void;
+    let notifyEnteredCreate!: () => void;
+    const enteredCreate = new Promise<void>((resolve) => {
+      notifyEnteredCreate = resolve;
+    });
+    let mediaFetchCalls = 0;
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      isScopeActive: () => scopeActive,
+      createClient: (serverUrl, orgSlug, token) => {
+        clientCalls.push({ serverUrl, orgSlug, token });
+        return {
+          meetings: {
+            create: async () => {
+              notifyEnteredCreate();
+              await new Promise<void>((resolve) => {
+                releaseCreate = resolve;
+              });
+              return { meetingId: MEETING_ID };
+            },
+          },
+        } as unknown as LudyClient;
+      },
+      blobPort: fakeBlobPort({ 'file:///var/mobile/org-switch.m4a': AUDIO_BYTES }),
+      fetchFn: async () => {
+        mediaFetchCalls += 1;
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp đổi công ty',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'in_writing',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/org-switch.m4a',
+          filename: 'org-switch.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 30_000,
+        },
+      },
+      { autoDrain: false },
+    );
+
+    const drainPromise = controller.drain(SCOPE);
+    await enteredCreate;
+    expect(clientCalls).toEqual([{ serverUrl: SERVER, orgSlug: 'acme-vn', token: 'token-valid' }]);
+
+    // User switches org while meetings.create is in flight.
+    scopeActive = false;
+    releaseCreate();
+
+    const drainRes = await drainPromise;
+    expect(drainRes.stoppedReason).toBe('stale-session');
+    expect(mediaFetchCalls).toBe(0);
+
+    // Switching back recovers 'uploading' -> 'queued' immediately (no stuck uploading item).
+    scopeActive = true;
+    const reloaded = await controller.load(SCOPE);
+    expect(reloaded[0]?.status).toBe('queued');
+    expect(reloaded[0]?.serverMeetingId).toBeNull();
+
+    // Even if an item is left in 'uploading' status in-process, starting a single-flight drain recovers and uploads it.
+    await store.save(SCOPE, [{ ...reloaded[0]!, status: 'uploading' }]);
+    const recoveryController = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/org-switch.m4a': AUDIO_BYTES }),
+      fetchFn: scriptedFetch({
+        [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+        [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+      }).fn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_005_000,
+    });
+    const recoveredDrain = await recoveryController.drain(SCOPE);
+    expect(recoveredDrain.uploadedCount).toBe(1);
+    expect(recoveredDrain.items[0]?.status).toBe('uploaded');
+  });
+
+  it('streams file:// FormData without readBytes, treats 409 MEDIA_ALREADY_RECORDED as uploaded, and cleans local files on clearScope/clearAll', async () => {
+    clearCaptureConfigCache();
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const deletedUris: string[] = [];
+    let readBytesCalls = 0;
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [
+        jsonResponse(409, { code: 'MEDIA_ALREADY_RECORDED', detail: 'Already uploaded' }),
+      ],
+    });
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+          },
+        }) as unknown as LudyClient,
+      blobPort: {
+        async readBytes() {
+          readBytesCalls += 1;
+          return AUDIO_BYTES;
+        },
+      },
+      deleteLocalFile: async (uri) => {
+        deletedUris.push(uri);
+      },
+      streamLocalFileInFormData: true,
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp stream file',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/stream-1.m4a',
+          filename: 'stream-1.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 25_000,
+        },
+      },
+      { autoDrain: false },
+    );
+
+    const drainRes = await controller.drain(SCOPE);
+    expect(readBytesCalls).toBe(0);
+    expect(drainRes.uploadedCount).toBe(1);
+    expect(drainRes.items[0]?.status).toBe('uploaded');
+    expect(drainRes.items[0]?.serverFileId).toBeNull();
+    expect(deletedUris).toEqual(['file:///var/mobile/stream-1.m4a']);
+
+    // Queue another item offline, verify autoDrain doesn't trigger offline, then verify clearScope & clearAll delete local files.
+    await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp xoá scope',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/clear-scope.m4a',
+          filename: 'clear-scope.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 12_000,
+        },
+      },
+      { isOffline: true, autoDrain: true },
+    );
+    await controller.clearScope(SCOPE);
+    expect(deletedUris).toContain('file:///var/mobile/clear-scope.m4a');
+
+    await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp xoá tất cả',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/clear-all.m4a',
+          filename: 'clear-all.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 12_000,
+        },
+      },
+      { isOffline: true },
+    );
+    await controller.clearAll();
+    expect(deletedUris).toContain('file:///var/mobile/clear-all.m4a');
+  });
+});
