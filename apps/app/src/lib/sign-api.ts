@@ -8,6 +8,7 @@ import {
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
+  SIGN_DOSSIER_MAX_ENVELOPES,
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
   SIGN_WEBHOOK_EVENT_TYPES,
@@ -15,6 +16,8 @@ import {
   type SignApiKeyRecord,
   type SignApiKeyScope,
   type SignAiSuggestLogicResult,
+  type SignAuditReadinessAiInput,
+  type SignAuditReadinessAiResult,
   type SignContractDraftVariables,
   type SignDependencyFieldValue,
   type SignDepositProfileClearInput,
@@ -25,6 +28,8 @@ import {
   type SignDocxConvertCompletedResult,
   type SignDocxConvertHttpResponse,
   type SignDocxToPdfWarning,
+  type SignDossierEnvelopeReadiness,
+  type SignDossierFilterInput,
   type SignDrafterProposeInput,
   type SignDrafterProposeResult,
   type SignDrafterRenderPdfResult,
@@ -101,6 +106,7 @@ export {
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
+  SIGN_DOSSIER_MAX_ENVELOPES,
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
   SIGN_WEBHOOK_EVENT_TYPES,
@@ -108,6 +114,7 @@ export {
 export const SIGN_PACKET_MAX_BYTES = 25 * 1024 * 1024;
 export type {
   SignAiSuggestLogicResult,
+  SignAuditReadinessAiResult,
   SignContractDraftVariables,
   SignDependencyFieldValue,
   SignDepositProfileContract,
@@ -116,6 +123,8 @@ export type {
   SignDiffCompareResult,
   SignDocxConvertCompletedResult,
   SignDocxToPdfWarning,
+  SignDossierEnvelopeReadiness,
+  SignDossierFilterInput,
   SignDrafterProposeInput,
   SignDrafterProposeResult,
   SignDrafterRenderPdfResult,
@@ -819,6 +828,46 @@ export async function downloadSignPdfBytes(fileId: string): Promise<Uint8Array> 
   return new Uint8Array(buffer);
 }
 
+const EXPORT_BUSY_DELAYS_MS = [2_000, 2_000, 4_000] as const;
+
+export async function downloadSignEnvelopeDossierZip(
+  envelopeId: string,
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const response = await retryWhileBusy(
+    () =>
+      apiFetch(
+        `/api/sign/envelopes/${encodeURIComponent(envelopeId)}/dossier.zip`,
+        orgSlug === undefined ? {} : { orgSlug },
+      ),
+    EXPORT_BUSY_DELAYS_MS,
+    undefined,
+    ['EXPORT_BUSY'],
+  );
+  return response.blob();
+}
+
+export async function downloadSignAuditDossierZip(
+  filters: SignDossierFilterInput = {},
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const params = new URLSearchParams();
+  if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
+  if (filters.dateTo) params.set('dateTo', filters.dateTo);
+  if (filters.status) params.set('status', filters.status);
+  if (filters.search) params.set('search', filters.search);
+  if (filters.includeConfidential === true) params.set('includeConfidential', 'true');
+  const qs = params.toString();
+  const path = qs ? `/api/sign/audit-dossier.zip?${qs}` : '/api/sign/audit-dossier.zip';
+  const response = await retryWhileBusy(
+    () => apiFetch(path, orgSlug === undefined ? {} : { orgSlug }),
+    EXPORT_BUSY_DELAYS_MS,
+    undefined,
+    ['EXPORT_BUSY'],
+  );
+  return response.blob();
+}
+
 export const signApi = {
   listEnvelopes: (input: { status?: SignEnvelopeStatus; limit?: number } = {}) => client.sign.envelope.list(input),
   getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
@@ -1293,6 +1342,10 @@ export const signApi = {
     client.sign.deposit.set(input),
   clearEnvelopeDeposit: (envelopeId: string) =>
     client.sign.deposit.clear({ envelopeId }),
+  getDossierReadiness: (input: SignDossierFilterInput = {}) =>
+    client.sign.dossier.readiness(input),
+  analyzeDossierReadiness: (input: SignAuditReadinessAiInput = {}) =>
+    client.sign.dossier.ai_readiness(input),
 };
 
 export type {

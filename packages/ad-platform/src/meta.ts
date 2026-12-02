@@ -38,7 +38,13 @@ const META_CAPABILITIES: AdPlatformCapabilities = { revisionDays: META_REVISION_
 
 // The fields of the Insights read: the day's money and counts, and the actions the results come from.
 const INSIGHT_FIELDS = 'date_start,spend,impressions,clicks,reach,actions,campaign_id,campaign_name';
-const ACCOUNT_FIELDS = 'id,name,currency,timezone_name';
+export const ACCOUNT_FIELDS = 'id,name,currency,timezone_name';
+// Meta ad account tasks that allow creating or editing campaigns (`me/adaccounts` and `act_<id>?fields=...user_tasks`).
+export const META_WRITE_TASKS = ['ADVERTISE', 'MANAGE'] as const;
+
+export function hasMetaWriteTask(tasks: unknown): boolean {
+  return Array.isArray(tasks) && tasks.some((t) => typeof t === 'string' && (META_WRITE_TASKS as readonly string[]).includes(t));
+}
 export const ACT_ID = /^act_\d{1,32}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_ACCOUNTS_LISTED = 1000;
@@ -52,7 +58,7 @@ const HOURLY_DELAY_MS = 60 * 60_000;
 const D = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
 
 interface AccountsAnswer {
-  data?: Array<{ id?: unknown; name?: unknown; currency?: unknown; timezone_name?: unknown; account_status?: unknown }>;
+  data?: Array<{ id?: unknown; name?: unknown; currency?: unknown; timezone_name?: unknown; account_status?: unknown; user_tasks?: unknown }>;
   paging?: { cursors?: { after?: unknown }; next?: unknown };
 }
 interface InsightRow {
@@ -240,11 +246,11 @@ export class MetaAdsPlatform implements AdPlatform {
 
 export const accountName = (name: unknown, id: string): string => (typeof name === 'string' && name.trim() ? name.trim().slice(0, 200) : `Meta ad account ${id}`);
 
-export async function listAdAccounts(graph: Graph, token: string): Promise<NonNullable<AccountsAnswer['data']>> {
+export async function listAdAccounts(graph: Graph, token: string, fields = ACCOUNT_FIELDS): Promise<NonNullable<AccountsAnswer['data']>> {
   const out: NonNullable<AccountsAnswer['data']> = [];
   let after: string | null = null;
   while (out.length < MAX_ACCOUNTS_LISTED) {
-    const params: Record<string, string> = { fields: ACCOUNT_FIELDS, limit: '100' };
+    const params: Record<string, string> = { fields, limit: '100' };
     if (after) params.after = after;
     const page = await graph.call<AccountsAnswer>('GET', 'me/adaccounts', { token, params });
     const rows = page.data ?? [];

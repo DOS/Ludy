@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 test('enter a general journal voucher, approve it and find it numbered in the journal', async ({ page }) => {
   const email = newEmail('nvk');
@@ -14,7 +15,7 @@ test('enter a general journal voucher, approve it and find it numbered in the jo
 
   await test.step('enter the voucher on the journal screen', async () => {
     await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Bút toán' }).click();
+    await openMoreItem(page, 'Sổ sách');
     await page.getByRole('button', { name: 'Lập phiếu kế toán' }).click();
     const form = page.getByRole('form', { name: 'Phiếu kế toán khác' });
     await form.getByLabel('Ngày chứng từ').fill('2026-10-31');
@@ -43,7 +44,7 @@ test('enter a general journal voucher, approve it and find it numbered in the jo
 
   await test.step('the entry is in the journal as NVK00001', async () => {
     await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Bút toán' }).click();
+    await openMoreItem(page, 'Sổ sách');
     await expect(page.getByText('NVK00001 Trích trước lương tháng 10')).toBeVisible();
   });
 

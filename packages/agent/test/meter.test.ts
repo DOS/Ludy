@@ -2,7 +2,7 @@
 // The AI budget meter's door (#2382): what metered() asks before a call and tells after it.
 import { NoObjectGeneratedError } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, AiMeterMissingError, aiCost, metered, withAiScope, type AiCall, type AiMeter, type AiUsage } from '../src/index.ts';
+import { AiBudgetExhaustedError, AiMeterMissingError, aiCost, metered, noteModelRequest, projectedUsage, withAiScope, DEFAULT_MAX_OUTPUT_TOKENS, type AiCall, type AiMeter, type AiUsage } from '../src/index.ts';
 
 function recorder(admit?: (call: AiCall) => void) {
   const admitted: AiCall[] = [];
@@ -184,18 +184,48 @@ describe('metered', () => {
       }
     });
 
-    it('releases a cut-off call with nothing to settle at, and says so once by feature key', async () => {
+    it('releases a cut-off call on its own rule with nothing to settle at, and says so once by feature key', async () => {
       const { events, meter } = recording();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       try {
-        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(timeout())))).rejects.toHaveProperty('name', 'TimeoutError');
+        // The external agent gateway is not a call to the chat model: no projection, so a cut-off turn that said it was sent settles at nothing.
+        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('kernel.coworker_chat', sentThen(timeout())))).rejects.toHaveProperty('name', 'TimeoutError');
         expect(events).toEqual(['release:res-cut']);
         expect(warn).toHaveBeenCalledTimes(1);
-        expect(String(warn.mock.calls[0]?.[0])).toContain('social.draft');
-        // A call that passes neither never says it was sent, so it is named when it is cut off all the same.
-        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', neverSent(timeout())))).rejects.toHaveProperty('name', 'TimeoutError');
+        expect(String(warn.mock.calls[0]?.[0])).toContain('kernel.coworker_chat');
+        // The gateway call never says it was sent, so it is named when it is cut off all the same.
+        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('kernel.coworker_chat', neverSent(timeout())))).rejects.toHaveProperty('name', 'TimeoutError');
         expect(events).toEqual(['release:res-cut', 'release:res-cut']);
         expect(warn).toHaveBeenCalledTimes(2);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('settles a text call that passed neither cutOff nor expected at the input of its projection, never at zero (#5823)', async () => {
+      const { events, used, meter } = recording();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        // It said it was sent but not how big its prompt was: the default projection's input side, with no output (a cut-off call did not write it).
+        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(timeout())))).rejects.toHaveProperty('name', 'TimeoutError');
+        expect(events).toEqual(['record:res-cut']);
+        expect(used).toEqual([{ inputTokens: projectedUsage({ feature: 'social.draft' })?.inputTokens, outputTokens: 0 }]);
+        expect(used[0]?.inputTokens).toBeGreaterThan(0);
+        // The prompt the chat model reported (noteModelRequest) is the more exact figure and wins over the default.
+        await expect(
+          withAiScope({ orgId: 'org-1', meter }, () =>
+            metered('social.draft', async (sent) => {
+              sent();
+              noteModelRequest(2500);
+              throw timeout();
+            }),
+          ),
+        ).rejects.toHaveProperty('name', 'TimeoutError');
+        expect(used[1]).toEqual({ inputTokens: 2500, outputTokens: 0 });
+        // A call that never left (no request noted, nothing sent) is still released, not counted.
+        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', neverSent(timeout())))).rejects.toHaveProperty('name', 'TimeoutError');
+        expect(events).toEqual(['record:res-cut', 'record:res-cut', 'release:res-cut']);
+        expect(warn).not.toHaveBeenCalled();
       } finally {
         warn.mockRestore();
       }
@@ -208,6 +238,22 @@ describe('metered', () => {
       // And a provider failure that is not a cut-off counts nothing, even for a call that was sent.
       await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(new Error('provider 503')), undefined, expected, cutOff))).rejects.toThrow('provider 503');
       expect(events).toEqual(['release:res-cut', 'release:res-cut']);
+    });
+  });
+
+  describe('what a call is projected to use before it is made (#5823)', () => {
+    it('is what the caller expects, else the default of a text call (a typical prompt in, the default output cap out), else nothing for a call on its own rule', () => {
+      const expected = { inputTokens: 10, outputTokens: 5 };
+      expect(projectedUsage({ feature: 'social.draft', expected })).toEqual(expected);
+      expect(projectedUsage({ feature: 'finance.invoice_extract' })).toEqual({ inputTokens: 4000, outputTokens: DEFAULT_MAX_OUTPUT_TOKENS });
+      expect(projectedUsage({ feature: 'kernel.coworker_chat' })).toBeUndefined();
+      expect(projectedUsage({ feature: 'meetings.transcribe' })).toBeUndefined();
+    });
+
+    it('is priced by the same decimal arithmetic as a recorded call, with no JS number for money', () => {
+      const projection = projectedUsage({ feature: 'social.draft' }) as AiUsage;
+      expect(aiCost([projection], { inputPerMTok: '3', outputPerMTok: '15' })).toBe('0.134880');
+      expect(aiCost([projection], undefined)).toBe('0');
     });
   });
 

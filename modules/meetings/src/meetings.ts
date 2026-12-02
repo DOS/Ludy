@@ -16,6 +16,7 @@ import { titleCommands, titleQueries } from './title.ts';
 import { commitmentsCommands, commitmentsQueries } from './commitments.ts';
 import { templateSuggestCommands, templateSuggestQueries } from './template-suggest.ts';
 import { openPointsCommands, openPointsQueries } from './open-points.ts';
+import { procedureCommands, procedureQueries } from './procedure.ts';
 import { catchUpCommands, catchUpQueries } from './catch-up.ts';
 import { notesMinutesCommands, notesMinutesQueries } from './notes-minutes.ts';
 import { salesInsightCommands, salesInsightQueries } from './sales-insight.ts';
@@ -1237,6 +1238,7 @@ export const meetingsCommands = [
   ...commitmentsCommands,
   ...templateSuggestCommands,
   ...openPointsCommands,
+  ...procedureCommands,
   ...catchUpCommands,
   ...notesMinutesCommands,
   ...salesInsightCommands,
@@ -1300,6 +1302,7 @@ export const meetingsQueries = [
   ...commitmentsQueries,
   ...templateSuggestQueries,
   ...openPointsQueries,
+  ...procedureQueries,
   ...catchUpQueries,
   ...notesMinutesQueries,
   ...salesInsightQueries,

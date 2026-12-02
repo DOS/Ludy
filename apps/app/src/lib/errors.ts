@@ -101,13 +101,15 @@ export async function retryWhileBusy<T>(
   fn: () => Promise<T>,
   delaysMs: readonly number[] = UPLOAD_BUSY_DELAYS_MS,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  busyCodes: readonly string[] = ['UPLOAD_BUSY'],
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
     } catch (error) {
       const delay = delaysMs[attempt];
-      if ((error as { code?: string } | null)?.code !== 'UPLOAD_BUSY' || delay === undefined) throw error;
+      const code = (error as { code?: string } | null)?.code;
+      if (!code || !busyCodes.includes(code) || delay === undefined) throw error;
       await sleep(delay);
     }
   }
