@@ -35,8 +35,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
   let runtime: Runtime;
   let orgA = '';
   let orgB = '';
-  const users = { ownerA: '', m1: '', m2: '', m3: '', m4: '', m5: '', m6: '', ownerB: '', mB: '' };
-  const tokens = { m1: randomUUID(), m1Two: randomUUID(), m1Desktop: randomUUID(), m2: randomUUID(), m2Desktop: randomUUID(), m3: randomUUID(), m4: randomUUID(), m5: randomUUID(), m6: randomUUID() };
+  const users = { ownerA: '', m1: '', m2: '', m3: '', ownerB: '', mB: '' };
+  const tokens = { m1: randomUUID(), m1Two: randomUUID(), m1Desktop: randomUUID(), m2: randomUUID(), m2Desktop: randomUUID(), m3: randomUUID() };
 
   const app = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const ext = (userId: string, tokenId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', mfaAt: null, extension: { tokenId, scopes: ['meetings'], client: 'extension' } });
@@ -86,7 +86,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     );
   }
   // An event of the member's own calendar, with the join address the sweep would have read.
-  async function agendaEvent(orgId: string, userId: string, joinUrl: string | null, startsInMinutes = 0, hours = 1) {
+  async function agendaEvent(orgId: string, userId: string, joinUrl: string | null) {
     // A member has one calendar connection: made on the first event, used for the rest.
     const existing = await rows<{ id: string }>('SELECT id FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND user_id = $2', [orgId, userId]);
     const connection = existing[0]?.id ?? randomUUID();
@@ -100,8 +100,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     }
     await rows(
       `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, join_url)
-       VALUES ($1, $2, $3, $4, $5, 'Họp khách', now() + ($7 || ' minutes')::interval, now() + ($7 || ' minutes')::interval + ($8 || ' hours')::interval, 'Asia/Ho_Chi_Minh', $6)`,
-      [orgId, event, connection, userId, `ext-${event}`, joinUrl, String(startsInMinutes), String(hours)],
+       VALUES ($1, $2, $3, $4, $5, 'Họp khách', now(), now() + interval '1 hour', 'Asia/Ho_Chi_Minh', $6)`,
+      [orgId, event, connection, userId, `ext-${event}`, joinUrl],
     );
     return event;
   }
@@ -127,13 +127,13 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     for (const key of Object.keys(users) as Array<keyof typeof users>) users[key] = await upsertIdentity(db, { issuer: 'capture', subject: key, email: `${key}@capture.test`, name: null });
     orgA = (await createOrg(runtime, app(users.ownerA), 'Org A')).orgId;
     orgB = (await createOrg(runtime, app(users.ownerB), 'Org B')).orgId;
-    await rows(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($4, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member'), ($1, $9, 'member')`, [orgA, users.m1, users.m2, orgB, users.mB, users.m3, users.m4, users.m5, users.m6]);
+    await rows(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($4, $5, 'member'), ($1, $6, 'member')`, [orgA, users.m1, users.m2, orgB, users.mB, users.m3]);
     await insertToken(orgA, users.m1, tokens.m1);
     await insertToken(orgA, users.m1, tokens.m1Two);
     await insertToken(orgA, users.m1, tokens.m1Desktop, 'desktop');
     await insertToken(orgA, users.m2, tokens.m2);
     await insertToken(orgA, users.m2, tokens.m2Desktop, 'desktop');
-    for (const name of ['m3', 'm4', 'm5', 'm6'] as const) await insertToken(orgA, users[name], tokens[name], 'desktop');
+    await insertToken(orgA, users.m3, tokens.m3, 'desktop');
   }, 300_000);
 
   afterAll(async () => {
@@ -342,10 +342,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     expect(await meetingCount(users.m2)).toBe(before);
   });
 
-  it('a desktop capture that names nothing is the same call as the recorder\'s other live capture of the last 15 minutes: refused with its own kind and time, no meeting left, never another recorder\'s (#5825)', async () => {
+  it('a desktop capture that names nothing is refused while the same recorder has any other live capture, however long ago it began: with its own kind and time, no meeting left, never another recorder\'s (#5825)', async () => {
     await endOpen(users.m1, users.m2);
-    // Earlier tests left calendar events for these two members; none is near enough or alone to matter here, and none may be taken as the call, so they go.
-    await rows('DELETE FROM ludy_meetings.calendar_agenda WHERE user_id = ANY($1::uuid[])', [[users.m1, users.m2]]);
     const m1 = desk(users.m1, tokens.m1Desktop);
     const first = await create(m1, orgA);
     const since = (await rows<{ s: string }>('SELECT started_at AS s FROM ludy_meetings.capture_session WHERE meeting_id = $1', [first]))[0]!.s;
@@ -362,7 +360,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     // The extension and the app keep their slice 1 rule: a start that names nothing conflicts with nothing.
     const viaExtension = await create(ext(users.m1, tokens.m1), orgA);
     expect((await sessionsOf(viaExtension))[0]).toMatchObject({ kind: 'extension', ended_at: null });
-    // Not the first capture's own meeting, and not one that is over: stopped, silent for 90 seconds, or older than 15 minutes, each lets the next start through.
+    // Not a capture that is over: stopped, or silent for 90 seconds, each lets the next start through.
     await beat(m1, orgA, first, true);
     await endOpen(users.m1);
     const second = await create(m1, orgA);
@@ -370,10 +368,10 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     await silence(second);
     const third = await create(m1, orgA);
     expect((await sessionsOf(third))[0]).toMatchObject({ ended_at: null });
-    await rows("UPDATE ludy_meetings.capture_session SET started_at = now() - interval '20 minutes' WHERE meeting_id = $1", [third]);
-    const fourth = await create(m1, orgA);
-    expect((await sessionsOf(fourth))[0]).toMatchObject({ ended_at: null });
-    // It is refused against the recorder's live capture of any kind that has a call: the extension on a Meet tab, then the desktop for the same member.
+    // A long call is still one call: the live capture is refused against however old it is.
+    await rows("UPDATE ludy_meetings.capture_session SET started_at = now() - interval '3 hours' WHERE meeting_id = $1", [third]);
+    expect((await refusal(create(m1, orgA))).code).toBe('CAPTURE_ALREADY_RUNNING');
+    // It is refused against the recorder's live capture of any kind: the extension on a Meet tab, then the desktop for the same member.
     await endOpen(users.m1);
     const code = meet();
     const tab = await create(ext(users.m1, tokens.m1), orgA, { joinUrl: meetUrl(code) });
@@ -383,56 +381,77 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     expect(beside.details).toEqual({ kind: 'extension', since: new Date(tabSince).toISOString() });
   });
 
-  it('two desktop starts of one recorder that race, naming nothing, cannot both open: one meeting (#5825)', async () => {
+  it('the app restarting a few minutes into a call: refused while the first capture is still heard from, taken over once it has been silent for 90 seconds (#5825)', async () => {
+    await endOpen(users.m1);
+    const m1 = desk(users.m1, tokens.m1Desktop);
+    const started = await create(m1, orgA);
+    // 6 minutes into the call the app restarts and starts again: the first capture beat a moment ago.
+    await rows("UPDATE ludy_meetings.capture_session SET started_at = now() - interval '6 minutes' WHERE meeting_id = $1", [started]);
+    expect((await refusal(create(m1, orgA))).code).toBe('CAPTURE_ALREADY_RUNNING');
+    // The old process never beats again: after 90 seconds the new start is let through and the old capture is over.
+    await silence(started);
+    const restarted = await create(m1, orgA);
+    expect((await sessionsOf(started))[0]).toMatchObject({ ended_reason: 'lost' });
+    expect((await sessionsOf(restarted))[0]).toMatchObject({ ended_reason: null });
+  });
+
+  it('two desktop starts of one recorder that race, naming nothing, are serialized by the recorder\'s lock: exactly one opens (#5825)', async () => {
     await endOpen(users.m1);
     const m1 = desk(users.m1, tokens.m1Desktop);
     const before = await meetingCount(users.m1);
-    const results = await Promise.allSettled([create(m1, orgA), create(m1, orgA), create(m1, orgA)]);
-    const opened = results.filter((r) => r.status === 'fulfilled');
-    const refused = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-    expect(opened).toHaveLength(1);
-    for (const r of refused) expect((r.reason as DomainError).code).toBe('CAPTURE_ALREADY_RUNNING');
+    // The lock is held from a second connection, so both starts are known to be waiting on it at the same time before either may look.
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meetings.capture_open:' || $1::text || ':' || $2::text, 0))`, [orgA, users.m1]);
+      const starts = [create(m1, orgA).then(() => 'opened' as const, (e: unknown) => e as DomainError), create(m1, orgA).then(() => 'opened' as const, (e: unknown) => e as DomainError)];
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting < 2; i++) {
+        waiting = Number((await rows<{ n: string }>("SELECT count(*)::text AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))[0]!.n);
+        if (waiting < 2) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(waiting).toBe(2);
+      await holder.query('COMMIT');
+      const results = await Promise.all(starts);
+      expect(results.filter((r) => r === 'opened')).toHaveLength(1);
+      const refused = results.filter((r): r is DomainError => r !== 'opened');
+      expect(refused).toHaveLength(1);
+      expect(refused[0]!.code).toBe('CAPTURE_ALREADY_RUNNING');
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+    }
     expect(await meetingCount(users.m1)).toBe(before + 1);
-    expect(Number((await rows<{ n: string }>("SELECT count(*)::text AS n FROM ludy_meetings.capture_session WHERE recorder_user_id = $1 AND ended_at IS NULL", [users.m1]))[0]!.n)).toBe(1);
+    expect(Number((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.capture_session WHERE recorder_user_id = $1 AND ended_at IS NULL', [users.m1]))[0]!.n)).toBe(1);
   });
 
-  it('a desktop capture that names nothing is given the one calendar event of the recorder within 15 minutes, and so is the same call as that event\'s address; with none or two it is not (#5825)', async () => {
-    const code = meet();
-    // m3 has exactly one event near now: the capture takes it as its call, and its address with it.
-    const near = await agendaEvent(orgA, users.m3, meetUrl(code));
-    const first = await create(desk(users.m3, tokens.m3), orgA);
-    expect((await sessionsOf(first))[0]).toMatchObject({ kind: 'desktop', agenda_id: near, meeting_key: keyOf(orgA, code), ended_at: null });
-    // Another member whose own event is the same call and who names nothing is refused, and told the kind and the time (the event is theirs); no person, no meeting.
-    const since = (await rows<{ s: string }>('SELECT started_at AS s FROM ludy_meetings.capture_session WHERE meeting_id = $1', [first]))[0]!.s;
-    await agendaEvent(orgA, users.m4, meetUrl(code, '?authuser=2'));
-    const before = await meetingCount(users.m4);
-    const refused = await refusal(create(desk(users.m4, tokens.m4), orgA));
-    expect(refused.code).toBe('CAPTURE_ALREADY_RUNNING');
-    expect(refused.details).toEqual({ kind: 'desktop', since: new Date(since).toISOString() });
-    expect(JSON.stringify({ message: refused.message, details: refused.details })).not.toContain(users.m3);
-    expect(await meetingCount(users.m4)).toBe(before);
-    // Two events near now: nothing says which is the call, so none is taken and the capture is the recorder's own rule's (the second one is refused).
-    await agendaEvent(orgA, users.m5, meetUrl(meet()));
-    await agendaEvent(orgA, users.m5, meetUrl(meet()), 5);
-    const two = await create(desk(users.m5, tokens.m5), orgA);
-    expect((await sessionsOf(two))[0]).toMatchObject({ agenda_id: null, meeting_key: null, ended_at: null });
-    expect((await refusal(create(desk(users.m5, tokens.m5), orgA))).code).toBe('CAPTURE_ALREADY_RUNNING');
-    // An event more than 15 minutes away is not near: none is taken.
-    await agendaEvent(orgA, users.m6, meetUrl(meet()), 120);
-    // A block of more than 12 hours that is near is nobody's call either, and an event already linked to a meeting is not offered again.
-    await agendaEvent(orgA, users.m6, meetUrl(meet()), -60, 24);
-    const linked = await agendaEvent(orgA, users.m6, meetUrl(meet()));
-    await rows('UPDATE ludy_meetings.calendar_agenda SET meeting_id = $2 WHERE id = $1', [linked, await create(app(users.m6), orgA)]);
-    const far = await create(desk(users.m6, tokens.m6), orgA);
-    expect((await sessionsOf(far))[0]).toMatchObject({ agenda_id: null, meeting_key: null, ended_at: null });
-    // The extension that names nothing is still left alone: it takes no event.
-    const viaExtension = await create(ext(users.m3, tokens.m3), orgA);
-    expect((await sessionsOf(viaExtension))[0]).toMatchObject({ kind: 'extension', agenda_id: null, meeting_key: null });
-  });
-
-  it('a keyless desktop capture that went silent is ended when the recorder starts another, and its late heartbeat does not leave two open (#5825)', async () => {
+  it('a heartbeat of a keyless desktop capture waits for the recorder\'s lock, so it cannot land between a start\'s check and its sweep (#5825)', async () => {
     await endOpen(users.m1);
-    await rows('DELETE FROM ludy_meetings.calendar_agenda WHERE user_id = $1', [users.m1]);
+    const m1 = desk(users.m1, tokens.m1Desktop);
+    const live = await create(m1, orgA);
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meetings.capture_open:' || $1::text || ':' || $2::text, 0))`, [orgA, users.m1]);
+      const heartbeat = beat(m1, orgA, live);
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting < 1; i++) {
+        waiting = Number((await rows<{ n: string }>("SELECT count(*)::text AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))[0]!.n);
+        if (waiting < 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(waiting).toBe(1);
+      await holder.query('COMMIT');
+      expect(await heartbeat).toEqual({ open: true });
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+    }
+  });
+
+  it('a silent keyless desktop capture is ended when the recorder starts another, and its late heartbeat does not leave two open (#5825)', async () => {
+    await endOpen(users.m1);
     const m1 = desk(users.m1, tokens.m1Desktop);
     const lost = await create(m1, orgA);
     await silence(lost);
@@ -448,5 +467,11 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     expect(await beat(m1, orgA, current, true)).toEqual({ open: false });
     expect(await beat(m1, orgA, lost)).toEqual({ open: true });
     expect((await sessionsOf(lost))[0]).toMatchObject({ ended_at: null, ended_reason: null });
+  });
+
+  it('a desktop start that names nothing is not given a calendar event: taking one needs a person to confirm (ADR-0055 3.1 item 3, #5830)', async () => {
+    await agendaEvent(orgA, users.m3, meetUrl(meet()));
+    const meetingId = await create(desk(users.m3, tokens.m3), orgA);
+    expect((await sessionsOf(meetingId))[0]).toMatchObject({ kind: 'desktop', agenda_id: null, meeting_key: null, ended_at: null });
   });
 });
