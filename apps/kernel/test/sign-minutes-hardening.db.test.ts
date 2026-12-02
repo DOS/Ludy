@@ -1055,4 +1055,83 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
       client.release();
     }
   });
+  it('voids and erases the unsigned minutes envelopes of a meeting the erasure rewrote, keeps the signed ones and counts them, and leaves the envelopes of a meeting it did not touch (#6110)', async () => {
+    const value = 'xoa.6110@erase.test';
+    const rewritten = await createSharedMeeting({ visibility: 'org', tag: 'erase-6110-a' });
+    const untouched = await createSharedMeeting({ visibility: 'org', tag: 'erase-6110-b' });
+    // A published line that holds the value: the owner reads the meeting (org visible), so the erasure rewrites it.
+    await adminPool!.query(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 5, 9, 'Lan', $4, 'published')`,
+      [orgId, randomUUID(), rewritten, `Gửi báo giá cho ${value} trước thứ Sáu`],
+    );
+    const draft = await createUnsignedMinutesEnvelope(rewritten, 'erase-6110-draft');
+    const inFlight = await createUnsignedMinutesEnvelope(rewritten, 'erase-6110-sent', { send: true });
+    const signed = await createCompletedMinutesEnvelope(rewritten, 'erase-6110-done');
+    const other = await createUnsignedMinutesEnvelope(untouched, 'erase-6110-other');
+    // The per-page text the Vault indexed for the envelope in flight (a frozen copy of the minutes).
+    const pageClient = await adminPool!.connect();
+    try {
+      await pageClient.query(`SET session_replication_role = replica`);
+      await pageClient.query(
+        `INSERT INTO ludy_sign.envelope_page_text (org_id, envelope_id, doc_index, page_number, global_page_number, page_text) VALUES ($1, $2, 1, 1, 1, $3)`,
+        [orgId, inFlight.envelopeId, `Biên bản: gửi báo giá cho ${value}`],
+      );
+      await pageClient.query(`SET session_replication_role = DEFAULT`);
+    } finally {
+      pageClient.release();
+    }
+
+    const state = async (envelopeId: string) =>
+      (
+        await adminPool!.query<{ status: string; title: string; subject: string | null; message: string | null; void_reason: string | null; signers: string; pages: string; retained: string | null }>(
+          `SELECT e.status, e.title, e.subject, e.message, e.void_reason,
+                  (SELECT count(*) FROM ludy_sign.signer s WHERE s.org_id = e.org_id AND s.envelope_id = e.id)::text AS signers,
+                  (SELECT count(*) FROM ludy_sign.envelope_page_text p WHERE p.org_id = e.org_id AND p.envelope_id = e.id)::text AS pages,
+                  e.retained_reader_ids::text AS retained
+             FROM ludy_sign.envelope e WHERE e.org_id = $1 AND e.id = $2`,
+          [orgId, envelopeId],
+        )
+      ).rows[0]!;
+    const signedBefore = await state(signed.envelopeId);
+    expect(signedBefore.status).toBe('completed');
+
+    const out = await runtime.execute<{ erased: Array<{ column: string; rows: number }>; kept: Array<{ column: string; rows: number; reason: string }> }>(
+      'kernel.personal_data.erase',
+      { value },
+      { actor: { ...asMfa(ownerId), sessionId: randomUUID() }, orgId, idempotencyKey: randomUUID() },
+    );
+    expect(out.erased.some((e) => e.column === 'ludy_meetings.transcript_segment.text')).toBe(true);
+
+    // The envelopes nobody had signed are voided and erased, whether still a draft or already sent to a signer: no title, subject, message, signer or page text is left.
+    for (const id of [draft.envelopeId, inFlight.envelopeId]) {
+      const after = await state(id);
+      expect(after).toMatchObject({ status: 'voided', title: '[Erased meeting minutes]', subject: null, message: null, signers: '0', pages: '0' });
+    }
+    // The signed envelope is a legal record: not touched, and its readers are not frozen by the erasure.
+    expect(await state(signed.envelopeId)).toEqual(signedBefore);
+    // An envelope of a meeting the erasure did not change is left as it was.
+    expect((await state(other.envelopeId)).status).toBe('draft');
+    // The answer says what was kept and why; the audit row holds counts only.
+    const keptEnvelopes = out.kept.find((k) => k.column === 'ludy_sign.envelope');
+    expect(keptEnvelopes).toMatchObject({ rows: 1 });
+    expect(keptEnvelopes?.reason).toMatch(/signed/i);
+    const audit = await adminPool!.query<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase' ORDER BY id DESC LIMIT 1",
+      [orgId],
+    );
+    expect(audit.rows[0]?.detail).toMatchObject({ minutes_envelopes_voided: 2, minutes_envelopes_kept: 1 });
+    expect(JSON.stringify(audit.rows[0]?.detail)).not.toContain(value);
+    // The void leaves a signing event that names the erasure, on the hash chain of each envelope.
+    const events = await adminPool!.query<{ envelope_id: string; payload_json: { reason?: string } }>(
+      `SELECT envelope_id, payload_json FROM ludy_sign.signing_event WHERE org_id = $1 AND event_type = 'envelope_voided' AND envelope_id = ANY ($2::uuid[]) ORDER BY envelope_id`,
+      [orgId, [draft.envelopeId, inFlight.envelopeId]],
+    );
+    expect(events.rows).toHaveLength(2);
+    expect(events.rows.every((r) => r.payload_json.reason === 'personal_data_erased')).toBe(true);
+    // Only the owner's erasure reaches it: no member role can call the definers.
+    await expect(
+      runtime.execute('kernel.personal_data.erase', { value }, { actor: asMfa(recorderId), orgId, idempotencyKey: randomUUID() }),
+    ).rejects.toBeTruthy();
+  });
+
 });

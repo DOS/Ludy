@@ -1677,6 +1677,10 @@ export const PROJECT_WEEKLY_MAIL_SHORT_NUMBER_REASON =
   'Project weekly status mails whose text holds a number of fewer than 10 digits: such a number may as well be a date, task count or figure, and dropping a mail cannot be undone, so the erasure leaves these mails as they are; check them and tell the person, or ask for a longer value';
 export const PROJECT_WEEKLY_MAIL_DELIVERED_REASON =
   'Project weekly status mails that were already handed to their recipients (delivered, or possibly delivered) cannot be recalled: the erasure dropped the copy of the text that Ludy holds, not the copies in the recipients\' mailboxes';
+// The eSign envelopes made from the minutes of a meeting this erasure rewrote (#6110): the ones nobody had signed were voided and erased (their file and its page text hold a frozen copy of the text, and a document no one
+// has agreed to may be made again from the corrected minutes); the signed ones are records the parties hold and the law may require, so they are kept as they are, and they may still hold the value.
+export const MEETING_MINUTES_ENVELOPE_REASON =
+  "Signed eSign envelopes of the minutes of a meeting this erasure rewrote are kept as signed records that the parties hold and the law may require; they may still hold the value in the signed file, and the sender can decide with the parties whether to issue a corrected copy. The envelopes nobody had signed yet were voided and erased";
 export const MEMBER_VY_RESULT_REASON =
   "Answers of each member's Vy (the row count is all of the organization's, not this person's) are held privately for that member and cannot be read here; they expire on their own (at most 31 days) and are never sent anywhere. Those of a meeting this erasure rewrote were dropped with it";
 // What the owner is told when a member's private meeting translations are counted, not read (#3584): a member's machine translations of meetings
@@ -2510,6 +2514,14 @@ export const personalDataErase = defineCommand({
       changedMeetings.length + changedRecorders.length === 0
         ? 0
         : Number((await sql<{ n: number }>`SELECT ludy_meetings.erase_drop_private_results(${sql.val(changedMeetings)}::uuid[], ${sql.val(changedRecorders)}::uuid[]) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
+    // The eSign minutes envelopes of those meetings (#6110): the ones nobody signed are voided and erased in the same transaction (an envelope holds a frozen copy of the text and cannot be redacted in place); the signed
+    // ones are legal records and stay, counted for the answer. The definer is the owner's, and it answers two counts and no text; a failure here rolls the whole erasure back.
+    const minutesEnvelopes =
+      changedMeetings.length === 0
+        ? { voided: 0, kept: 0 }
+        : await sql<{ voided: number; kept: number }>`SELECT voided, kept FROM ludy_meetings.erase_void_minutes_envelopes(${sql.val(changedMeetings)}::uuid[])`
+            .execute(ctx.trx)
+            .then((r) => ({ voided: Number(r.rows[0]?.voided ?? 0), kept: Number(r.rows[0]?.kept ?? 0) }));
     // The rows the owner cannot read, counted for the answer (the finder below lists the ones they read): read only, by the same matcher, under the same timeout.
     const shortMeetingCounts = shortNumber
       ? await meetingScan(ctx.trx, async () =>
@@ -3220,6 +3232,7 @@ export const personalDataErase = defineCommand({
     const meetingCounts = (
       await sql<{ translations: string }>`SELECT COALESCE(pg_catalog.sum(translations), 0)::text AS translations FROM ludy_meetings.member_private_counts()`.execute(ctx.trx)
     ).rows[0];
+    if (minutesEnvelopes.kept > 0) kept.set('ludy_sign.envelope.meeting_minutes', { column: 'ludy_sign.envelope', rows: minutesEnvelopes.kept, reason: MEETING_MINUTES_ENVELOPE_REASON });
     if (vyResults > 0) kept.set('ludy_kernel.member_vy_result.body', { column: 'ludy_kernel.member_vy_result.body', rows: vyResults, reason: MEMBER_VY_RESULT_REASON });
     // A member's translations of meetings (#3584): private to that member, counted per org as the results are, never read.
     // Matching live_line rows are now scanned and redacted in-place via personal_erase (and un-notified ones reported in ludy_meetings.text).
@@ -3317,6 +3330,8 @@ export const personalDataErase = defineCommand({
       kept_parties: keptParties,
       follow_up_mails: followupMails,
       private_vy_results_dropped: privateResultsDropped,
+      minutes_envelopes_voided: minutesEnvelopes.voided,
+      minutes_envelopes_kept: minutesEnvelopes.kept,
       tracker_alert_mails: trackerAlertMails,
       project_weekly_mails: projectWeeklyMails,
       private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) },
