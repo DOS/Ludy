@@ -25,17 +25,34 @@ export function MeetingFollowupReplies({ meetingId }: { meetingId: string }) {
 
 export function FollowupRepliesPanel({ replies }: { replies: FollowupReplies }) {
   const t = useTranslations('meetings.followupReplies');
-  const { locale } = useLocaleSetting();
-  const { slug } = useParams({ strict: false }) as { slug: string };
   useModulesVersion(); // the apps of the org can change while this screen is open
-  const { recipients, unverified } = replies;
-  const replied = recipients.filter((r) => r.repliedAt !== null).length;
-  const canOpen = conversationInboxInstalled();
+  const { inboxAccess } = replies;
   return (
     <section className="space-y-1 text-sm" aria-labelledby="followup-replies-title" data-testid="followup-replies">
       <h3 id="followup-replies-title" className="text-xs font-medium text-muted-foreground">
         {t('title')}
       </h3>
+      {!inboxAccess ? (
+        // Row security hid the Inbox's email threads from this member: nothing was looked up, so "no reply" would be a made-up fact. The recipients and counts are not shown either.
+        <p className="text-xs text-muted-foreground" data-testid="followup-replies-no-access">
+          {t('noAccess')}
+        </p>
+      ) : (
+        <FollowupRepliesList replies={replies} />
+      )}
+    </section>
+  );
+}
+
+function FollowupRepliesList({ replies }: { replies: FollowupReplies }) {
+  const t = useTranslations('meetings.followupReplies');
+  const { locale } = useLocaleSetting();
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const { recipients, unverified } = replies;
+  const replied = recipients.filter((r) => r.repliedAt !== null).length;
+  const canOpen = conversationInboxInstalled();
+  return (
+    <>
       <p data-testid="followup-replies-summary">{t('summary', { replied: String(replied), total: String(recipients.length) })}</p>
       <ul className="space-y-0.5">
         {recipients.map((r) => (
@@ -64,6 +81,6 @@ export function FollowupRepliesPanel({ replies }: { replies: FollowupReplies }) 
       <p className="text-xs text-muted-foreground" data-testid="followup-replies-note">
         {replied === 0 ? t('why') : t('note')}
       </p>
-    </section>
+    </>
   );
 }

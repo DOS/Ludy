@@ -98,12 +98,12 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
   const sql = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin(async (c) => (await c.query<R>(text, params)).rows);
   const replies = (who: string, meetingId: string) => runtime.query<FollowupReplies>('meetings.followup.replies', { meetingId }, { actor: asUser(who), orgId });
 
-  async function seedMeeting(): Promise<string> {
+  async function seedMeeting(recorder = 'recorder'): Promise<string> {
     const id = randomUUID();
     await sql(
       `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
        VALUES ($1, $2, 'Họp khách', 'vi', now(), now() + interval '30 minutes', 1800, $3, 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
-      [orgId, id, users.recorder],
+      [orgId, id, users[recorder]],
     );
     return id;
   }
@@ -149,11 +149,11 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
     extract = inProcessExtract();
-    for (const key of ['owner', 'recorder', 'other']) {
+    for (const key of ['owner', 'recorder', 'other', 'plain']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'followup-replies', subject: key, email: `${key}@followup-replies.test`, name: null });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Trả lời')).orgId;
-    await sql("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')", [orgId, users.recorder, users.other]);
+    await sql("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member')", [orgId, users.recorder, users.other, users.plain]);
     await runtime.execute('kernel.conversation.address_issue', {}, { actor: asUser('owner'), orgId });
     const detail = await runtime.query<{ conversationAddress?: string | null }>('kernel.org.get', {}, { actor: asUser('owner'), orgId });
     inboxAddress = detail.conversationAddress as string;
@@ -176,6 +176,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const result = await replies('recorder', m);
     expect(result.meetingId).toBe(m);
     expect(result.unverified).toBe(0);
+    expect(result.inboxAccess).toBe(true);
     expect(result.recipients.map((r) => r.address)).toEqual(['lan@mau.test', 'minh@mau.test']);
     const lan = result.recipients[0]!;
     expect(lan.conversationId).toMatch(/^[0-9a-f-]{36}$/);
@@ -245,7 +246,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
 
   it('lists nothing for a meeting with no follow-up sent, and ignores a mail that did not go out', async () => {
     const m = await seedMeeting();
-    expect(await replies('recorder', m)).toEqual({ meetingId: m, recipients: [], unverified: 0 });
+    expect(await replies('recorder', m)).toEqual({ meetingId: m, recipients: [], unverified: 0, inboxAccess: true });
     // A queued mail has not gone out: its recipient is not listed.
     const messageId = `<fu-${randomUUID()}@ludy.test>`;
     await sql(
@@ -254,6 +255,19 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
       [orgId, m, messageId],
     );
     expect((await replies('recorder', m)).recipients).toEqual([]);
+  });
+
+  it('says so when the recorder may not read email threads in the Inbox, and lists no one as answered then', async () => {
+    // A plain member (no desk role) is hidden the Inbox's email threads by row security: the lookup would find none, so the answer carries the flag instead of a false "no reply".
+    const m = await seedMeeting('plain');
+    const a = await seedSentMail(m, 'han@mau.test');
+    await deliver(raw({ from: 'han@mau.test', to: inboxAddress, inReplyTo: a.messageId, references: a.messageId }));
+    expect(await replies('plain', m)).toEqual({ meetingId: m, recipients: [{ address: 'han@mau.test', repliedAt: null, conversationId: null }], unverified: 0, inboxAccess: false });
+    // The same reply is listed for an admin who records a meeting sent to that address.
+    const m2 = await seedMeeting();
+    const b = await seedSentMail(m2, 'han@mau.test');
+    await deliver(raw({ from: 'han@mau.test', to: inboxAddress, inReplyTo: b.messageId, references: b.messageId }));
+    expect((await replies('recorder', m2)).recipients[0]).toMatchObject({ address: 'han@mau.test', repliedAt: expect.any(String) });
   });
 
   it('is the recorder\'s alone, and the audit row names the meeting and holds no address or text', async () => {

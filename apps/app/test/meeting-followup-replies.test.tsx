@@ -55,6 +55,7 @@ const ONE_REPLY: FollowupReplies = {
     { address: 'minh@example.test', repliedAt: null, conversationId: null },
   ],
   unverified: 0,
+  inboxAccess: true,
 };
 
 function panel(replies: FollowupReplies, locale: 'en' | 'vi' = 'en') {
@@ -104,13 +105,23 @@ describe('MeetingFollowupReplies', () => {
   });
 
   it('when nobody answered it says in one line what Ludy can and cannot see, and counts replies whose sender was not verified', () => {
-    const html = panel({ meetingId: MEETING, recipients: [{ address: 'lan@example.test', repliedAt: null, conversationId: null }], unverified: 2 });
+    const html = panel({ meetingId: MEETING, recipients: [{ address: 'lan@example.test', repliedAt: null, conversationId: null }], unverified: 2, inboxAccess: true });
     expect(html).toContain('0 of 1 recipients answered.');
     expect(html).toContain('Ludy only sees replies sent to the company');
     expect(html).toContain('straight to you is not seen');
     expect(html).toContain('2 replies could not be matched to a verified sender, so they are not counted.');
     expect(html).not.toContain('/social/inbox');
     expect(html).not.toContain('Only mail from the exact address');
+  });
+
+  it('says it cannot show who answered when the recorder may not read the Inbox, and lists no recipient or count', () => {
+    for (const locale of ['en', 'vi'] as const) {
+      const html = panel({ meetingId: MEETING, recipients: [{ address: 'lan@example.test', repliedAt: null, conversationId: null }], unverified: 0, inboxAccess: false }, locale);
+      expect(html).toContain('followup-replies-no-access');
+      expect(html).not.toContain('lan@example.test');
+      expect(html).not.toContain('followup-replies-summary');
+      expect(html).not.toContain('followup-replies-note');
+    }
   });
 
   it('shows nothing before the answer is there', () => {

@@ -7130,6 +7130,7 @@ export const en = {
       notYet: 'No reply seen yet',
       open: 'Open the reply in the Inbox',
       unverified: '{count} replies could not be matched to a verified sender, so they are not counted.',
+      noAccess: 'You cannot read customer email in the Inbox, so Ludy cannot show who answered. Ask an owner or admin for access.',
       why: 'Ludy only sees replies sent to the company\'s receiving address in the Inbox. A reply a customer sends straight to you is not seen.',
       note: 'Only mail from the exact address that got the follow-up is counted. Ludy does not read the text of the replies here.',
     },
@@ -23358,6 +23359,7 @@ export const en = {
         draft: 'Open the follow-up email draft of a meeting',
         note_start: 'Ask Vy to draft a personal-note follow-up email for a meeting',
         note_status: 'See whether Vy can draft a personal-note follow-up email for a meeting',
+        replies: 'See which recipients of the follow-up email of a meeting answered it',
         send: 'Send the follow-up email of a meeting',
       },
       link: {

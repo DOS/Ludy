@@ -56,7 +56,7 @@ export const FOLLOWUP_NOTE_FEATURE = 'meetings.followup_note';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // A mail in these states went (or is going) to the person; a suppressed or failed one did not.
-export const SENT_STATES = ['queued', 'sending', 'sent', 'delivered', 'ambiguous'] as const;
+const SENT_STATES = ['queued', 'sending', 'sent', 'delivered', 'ambiguous'] as const;
 // The mail table keeps a payload of at most 64 KB; one under this goes in whole.
 const PAYLOAD_MAX_BYTES = 60_000;
 
