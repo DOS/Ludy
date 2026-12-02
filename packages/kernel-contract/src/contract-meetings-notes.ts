@@ -123,6 +123,8 @@ import {
   zMeetingOwnerList,
   zMeetingLink,
   zMeetingLinkAdd,
+  zProjectMeeting,
+  zProjectMeetingsInput,
   zMeetingLinkRemove,
   zMeetingLinkRemoved,
   zMeetingOfTarget,
@@ -492,6 +494,8 @@ export const meetingsContract = {
     remove: oc.input(zMeetingLinkRemove).output(zMeetingLinkRemoved),
     list: oc.input(zMeetingRef).output(z.array(zMeetingLink)),
     byTarget: oc.input(zMeetingsOfTargetInput).output(z.array(zMeetingOfTarget)),
+    // The meetings of a project, with the counts of its published decisions and still-open action items (#5887): only the meetings the viewer reads.
+    projectCard: oc.input(zProjectMeetingsInput).output(z.array(zProjectMeeting)),
     // Vy's tainted suggestion for the recorder (L1, #2587): contacts and deals the transcript names. Nothing is linked by it.
     suggest: oc.input(zMeetingRef).output(zMeetingLinkSuggested),
   },

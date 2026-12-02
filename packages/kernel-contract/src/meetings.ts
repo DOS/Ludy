@@ -1040,7 +1040,8 @@ export type LiveStatus = z.infer<typeof zLiveStatus>;
 
 // Links of a meeting (L1, #2587, ADR-0024): to a party, to at most one deal, and to the calendar event it came from. Set and removed by the meeting's
 // recorder; read only by the readers of the meeting.
-export const MEETING_LINK_KINDS = ['party', 'deal', 'calendar_event'] as const;
+// A project is the Projects module's (#5887): the target is checked through that module's query, like a deal through the CRM's; a meeting has at most one project.
+export const MEETING_LINK_KINDS = ['party', 'deal', 'calendar_event', 'project'] as const;
 export type MeetingLinkKind = (typeof MEETING_LINK_KINDS)[number];
 export const zMeetingLinkKind = z.enum(MEETING_LINK_KINDS);
 
@@ -1091,6 +1092,21 @@ export const zMeetingOfTarget = z.strictObject({
   recorderUserId: zId,
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
+
+// The card of a project's meetings (#5887): the meetings linked to the project that the viewer may read, newest first, with how many decisions are published and how many published action items
+// are still open. Counts and a title only: no decision and no item text reaches the card, and a meeting the viewer does not read is not a row.
+export const PROJECT_MEETINGS_MAX = 20;
+export const zProjectMeetingsInput = z.strictObject({ projectId: zId });
+export type ProjectMeetingsInput = z.infer<typeof zProjectMeetingsInput>;
+export const zProjectMeeting = z.strictObject({
+  meetingId: zId,
+  title: z.string(),
+  startedAt: z.string().nullable(),
+  visibility: zMeetingVisibility,
+  decisions: z.number().int().min(0),
+  openItems: z.number().int().min(0),
+});
+export type ProjectMeeting = z.infer<typeof zProjectMeeting>;
 
 // Vy's suggestion of what a meeting may be linked to (L1, #2587): read only, for the recorder. A suggestion is TAINTED (computed from the transcript text, which can
 // say anything): it names a contact whose name the transcript says, and a deal whose title it says, and links nothing. The recorder links with a click on links.add,

@@ -4378,6 +4378,7 @@ export interface MeetingsMeetingLinkTable {
   party_id: ColumnType<string | null, string | null, NotGranted>;
   deal_id: ColumnType<string | null, string | null, NotGranted>;
   calendar_event_id: ColumnType<string | null, string | null, NotGranted>;
+  project_id: ColumnType<string | null, string | null, NotGranted>;
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
