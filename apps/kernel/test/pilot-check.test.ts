@@ -1016,3 +1016,31 @@ describe('retired CROVE_* fallback env vars are ignored (#3972)', () => {
     expect(result).toMatchObject({ item: 'RLS matrix', status: 'manual' });
   });
 });
+
+describe('Meta app secret *_PREVIOUS checks (#2776)', () => {
+  const META_PREVIOUS = [
+    'CHANNEL_META_APP_SECRET_PREVIOUS',
+    'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS',
+    'CHANNEL_THREADS_APP_SECRET_PREVIOUS',
+    'CHANNEL_META_ADS_APP_SECRET_PREVIOUS',
+    'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS',
+  ] as const;
+
+  it('refuses sample values, emits manual rotation reminders without printing secrets, and wires compose/.env.example', () => {
+    for (const name of META_PREVIOUS) {
+      expect(failing({ ...READY, [name]: 'change-me' })).toContain(`Secrets: ${name} still has a sample value`);
+      const prevSecret = fake(`old-${name}`, 32);
+      const results = checkEnv({ ...READY, [name]: prevSecret });
+      const reminder = results.find((r) => r.item === 'Meta app secret rotation' && r.status === 'manual');
+      expect(reminder?.message, name).toContain(name);
+      for (const r of results) expect(r.message).not.toContain(prevSecret);
+    }
+
+    const compose = readFileSync(fileURLToPath(new URL('../../../docker-compose.yml', import.meta.url)), 'utf8');
+    const example = readFileSync(fileURLToPath(new URL('../../../.env.example', import.meta.url)), 'utf8');
+    for (const name of META_PREVIOUS) {
+      expect(compose, name).toContain(`${name}: \${${name}:-}`);
+      expect(example, name).toMatch(new RegExp(`^${name}=$`, 'm'));
+    }
+  });
+});
