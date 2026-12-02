@@ -5890,7 +5890,10 @@ export function createRpcHandler(
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
           if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được tài khoản quảng cáo');
           if (!channels || !Object.hasOwn(channels.adsPlatforms ?? {}, 'sandbox_ads')) throw new DomainError('ADS_SANDBOX_DISABLED', 404, 'Nền tảng quảng cáo thử nghiệm chưa được bật');
-          // The account derives from the request's key, so a retry of this call is the same account (the same connection, the same link).
+          // Sandbox-only: the external account id derives from the request's idempotency key so a retry of this call
+          // resolves to the same account (same connection, same link). A real adapter must NOT copy this: real
+          // external account ids come from the platform's own account directory during OAuth or credential exchange,
+          // never from an idempotency key.
           const login = sandboxAdPlatform().connect({ displayName: input.displayName, key: input.idempotencyKey, ...(input.currency ? { currency: input.currency } : {}) });
           const sealed = channels.broker.seal(login.secret, { orgId, provider: login.provider, externalAccountId: login.externalAccountId });
           const command: ChannelConnectInput = {

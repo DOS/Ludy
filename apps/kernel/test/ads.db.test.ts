@@ -1179,6 +1179,57 @@ suite('ads on PostgreSQL (#2217)', () => {
         expect((await reject(adminAccount, unblock)).status).toBe(200);
       });
 
+      it('refuses a cap raise when the cap was lowered and brought back to the same amount, by cap id (#2352)', async () => {
+        await open();
+        const account = await connect('Hạn mức quay lại');
+        await sync(account.connectionId);
+        const base = { change: 'cap_set', scope: 'account', adAccountId: account.adAccountId, period: 'daily', currency: 'VND' };
+        expect((await approve(adminAccount, proposalId(await ask(owner, { ...base, amount: '100' })))).status).toBe(200);
+        const staleRaise = proposalId(await ask(owner, { ...base, amount: '500' }));
+        // Lowered during an incident, then raised back to 100 directly by the owner: a new cap row with the same amount supersedes the old cap id.
+        expect((await callAs(owner, 'ads/lowerCap', { idempotencyKey: key(), scope: 'account', adAccountId: account.adAccountId, period: 'daily', amount: '50' })).status).toBe(200);
+        await inContext(
+          owner,
+          (c) =>
+            c.query(`INSERT INTO ludy_ads.ad_spend_cap (org_id, scope, ad_account_id, period, amount, currency, set_by) VALUES ($1, 'account', $2, 'daily', '100', 'VND', $3)`, [
+              orgId,
+              account.adAccountId,
+              owner.userId,
+            ]),
+          true,
+        );
+        expect(await approve(adminAccount, staleRaise)).toMatchObject({ status: 409, body: { code: 'ADS_CAP_CHANGED' } });
+        const current = (await state()).caps.find((c) => c.adAccountId === account.adAccountId && c.period === 'daily');
+        expect(current).toMatchObject({ amount: '100' });
+        expect((await reject(adminAccount, staleRaise)).status).toBe(200);
+        // A fresh request made against the newer cap id passes.
+        expect((await approve(adminAccount, proposalId(await ask(owner, { ...base, amount: '500' })))).status).toBe(200);
+        expect((await state()).caps.find((c) => c.adAccountId === account.adAccountId && c.period === 'daily')).toMatchObject({ amount: '500' });
+        // Remove the temporary account so the shared test org stays well below the 200-account list cap.
+        expect((await rpc('channels/disconnect', await tokenFor(owner), { connectionId: account.connectionId, idempotencyKey: key() })).status).toBe(200);
+        expect(await ok('ads/deleteHistory', owner, { adAccountId: account.adAccountId, idempotencyKey: key() })).toMatchObject({ removed: true });
+      });
+
+      it('refuses an account enable request made before an org-level stop, even after reopening and unblocking (#2352)', async () => {
+        await open();
+        const account = await connect('Mở lại sau tắt');
+        const staleEnable = proposalId(await ask(owner, { change: 'account_enable', adAccountId: account.adAccountId }));
+        expect((await callAs(owner, 'ads/writeDisable', { idempotencyKey: key() })).status).toBe(200);
+        // Reopen org writing and unblock launches: the pre-disable account enable request must still be refused.
+        expect((await approve(adminAccount, proposalId(await ask(owner, { change: 'write_enable' })))).status).toBe(200);
+        expect((await approve(adminAccount, proposalId(await ask(owner, { change: 'launches_unblock' })))).status).toBe(200);
+        expect(await state()).toMatchObject({ writeEnabled: true, launchesBlocked: false });
+        expect(await approve(adminAccount, staleEnable)).toMatchObject({ status: 409, body: { code: 'ADS_SWITCH_CHANGED' } });
+        expect(await view(owner, account.adAccountId)).toMatchObject({ writeEnabled: false });
+        expect((await reject(adminAccount, staleEnable)).status).toBe(200);
+        // A fresh request made after reopening and unblocking passes.
+        const freshEnable = proposalId(await ask(owner, { change: 'account_enable', adAccountId: account.adAccountId }));
+        expect((await approve(adminAccount, freshEnable)).status).toBe(200);
+        expect(await view(owner, account.adAccountId)).toMatchObject({ writeEnabled: true });
+        expect((await rpc('channels/disconnect', await tokenFor(owner), { connectionId: account.connectionId, idempotencyKey: key() })).status).toBe(200);
+        expect(await ok('ads/deleteHistory', owner, { adAccountId: account.adAccountId, idempotencyKey: key() })).toMatchObject({ removed: true });
+      });
+
       it('lowers a cap even when the database clock is behind the newest cap id, and the lowered cap is the latest', async () => {
         await open();
         const account = await connect('Đồng hồ lùi');
@@ -6563,24 +6614,36 @@ suite('ads on PostgreSQL (#2217)', () => {
       const loose = await readingConnection('act_9102', ['ads_read'], null);
       const box = await readingConnection('sbxads-clean', [], null, 'sandbox_ads');
       await box.link();
-      // Switching writing off closes both write connections and drops their tokens. The reading connections of the platform close too: with
-      // the one Meta app, a permission belongs to the app and the person, so the person's read tokens (recorded as ads_read only) can change
-      // campaigns as well, and who the person is cannot be told for sure (another one, none named, never linked): the close fails safe.
-      const off = await metaRpc('ads/writeDisable', owner, { idempotencyKey: randomUUID() });
-      // Every write connection of the org, these two and any the tests before left open.
-      expect(off.status).toBe(200);
-      expect(off.body.connectionsClosed).toBeGreaterThanOrEqual(2);
-      expect(off.body.readConnectionsClosed).toBe(5);
-      const after = await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.credential c JOIN ludy_kernel.channel_connection k ON k.org_id = c.org_id AND k.id = c.connection_id WHERE c.org_id = $1 AND k.provider IN ('metawrite_ads')`, [orgId]);
-      expect(after[0]?.n).toBe('0');
-      expect(await openReading()).toEqual([]);
-      for (const id of [other.connectionId, unknown.connectionId, loose.connectionId]) expect(await statusOf(id), id).toMatchObject({ status: 'revoked', status_reason: 'spend_scopes', scopes: ['ads_read'], sealed: '0' });
-      expect((await readStatus('meta_ads')).filter((r) => r.status === 'revoked').map((r) => [r.external_account_id, r.status_reason, r.scopes, r.sealed]).slice(0, 2)).toEqual([
-        ['act_9001', 'spend_scopes', ['ads_read'], '0'],
-        ['act_9002', 'spend_scopes', ['ads_read', 'pages_manage_posts'], '0'],
-      ]);
-      // The offline sandbox holds no permission anywhere: its reading connection stays.
-      expect(await statusOf(box.connectionId, 'sandbox_ads')).toMatchObject({ status: 'active', sealed: '1' });
+      // A Social provider ending in `_ads` that carries `business_management` must stay active when running ads is switched off (#2249).
+      const socialAdsSealed = vault.seal(JSON.stringify({ accessToken: 'social-ads-token' }), { orgId, provider: 'social_ads', externalAccountId: 'social-ads-1' });
+      const socialAds = await api.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'social_ads', externalAccountId: 'social-ads-1', displayName: 'Social Ads', scopes: ['business_management'], expiresAt: null, credential: { keyId: socialAdsSealed.keyId, envelope: socialAdsSealed.envelope.toString('base64') } },
+        { actor: asOwner(), orgId },
+      );
+      try {
+        // Switching writing off closes both write connections and drops their tokens. The reading connections of the platform close too: with
+        // the one Meta app, a permission belongs to the app and the person, so the person's read tokens (recorded as ads_read only) can change
+        // campaigns as well, and who the person is cannot be told for sure (another one, none named, never linked): the close fails safe.
+        const off = await metaRpc('ads/writeDisable', owner, { idempotencyKey: randomUUID() });
+        // Every write connection of the org, these two and any the tests before left open.
+        expect(off.status).toBe(200);
+        expect(off.body.connectionsClosed).toBeGreaterThanOrEqual(2);
+        expect(off.body.readConnectionsClosed).toBe(5);
+        const after = await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.credential c JOIN ludy_kernel.channel_connection k ON k.org_id = c.org_id AND k.id = c.connection_id WHERE c.org_id = $1 AND k.provider IN ('metawrite_ads')`, [orgId]);
+        expect(after[0]?.n).toBe('0');
+        expect(await openReading()).toEqual([]);
+        for (const id of [other.connectionId, unknown.connectionId, loose.connectionId]) expect(await statusOf(id), id).toMatchObject({ status: 'revoked', status_reason: 'spend_scopes', scopes: ['ads_read'], sealed: '0' });
+        expect((await readStatus('meta_ads')).filter((r) => r.status === 'revoked').map((r) => [r.external_account_id, r.status_reason, r.scopes, r.sealed]).slice(0, 2)).toEqual([
+          ['act_9001', 'spend_scopes', ['ads_read'], '0'],
+          ['act_9002', 'spend_scopes', ['ads_read', 'pages_manage_posts'], '0'],
+        ]);
+        // The offline sandbox holds no permission anywhere, and the Social `_ads` channel is not an ad platform: both stay active.
+        expect(await statusOf(box.connectionId, 'sandbox_ads')).toMatchObject({ status: 'active', sealed: '1' });
+        expect(await statusOf(socialAds.connectionId, 'social_ads')).toMatchObject({ status: 'active', sealed: '1' });
+      } finally {
+        await api.execute('kernel.channel.disconnect', { connectionId: socialAds.connectionId }, { actor: asOwner(), orgId });
+      }
       // The screen says why and asks for a read-only reconnect; nothing else of the account is lost.
       expect(await view(owner, await adAccountOf('act_9001'))).toMatchObject({ connectionStatus: 'revoked', pausedReason: 'spend_scopes', canRunAds: false });
       // Switched off again: the person removed the app in Facebook, the login returns a token that holds ads_read only, and reading connects again.
