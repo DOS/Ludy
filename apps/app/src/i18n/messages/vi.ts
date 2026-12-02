@@ -19790,6 +19790,7 @@ export const vi = {
       TRANSCRIBE_OFF: 'Hệ thống này chưa bật tính năng ghi lời.',
       TRANSCRIBE_NO_BROKER: 'Tính năng ghi lời cần khóa mã hóa thông tin kết nối của hệ thống. Hãy báo người quản trị hệ thống.',
       TRANSCRIBE_RUNNING: 'Vy đang ghi lời cuộc họp này rồi.',
+      TRANSCRIBE_DONE: 'Vy đã ghi lời cuộc họp này. Chọn "Ghi lời lại" và xác nhận nếu bạn muốn làm lần thứ hai.',
       TRANSCRIBE_OTHER_RUNNING: 'Vy đang ghi lời một cuộc họp khác của bạn. Hãy đợi xong rồi bắt đầu cuộc họp này.',
       MEETING_NO_AUDIO: 'Cuộc họp này chưa có âm thanh để ghi lời.',
       TRANSCRIPT_EMPTY: 'Bản ghi âm không có tiếng nói.',

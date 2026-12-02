@@ -19789,6 +19789,7 @@ export const en = {
       TRANSCRIBE_OFF: 'Transcription is not turned on on this system.',
       TRANSCRIBE_NO_BROKER: 'Transcription needs the system credential key to be set. Ask the person who runs this system.',
       TRANSCRIBE_RUNNING: 'Vy is already transcribing this meeting.',
+      TRANSCRIBE_DONE: 'Vy already transcribed this meeting. Choose "Transcribe again" and confirm if you want it done a second time.',
       TRANSCRIBE_OTHER_RUNNING: 'Vy is still transcribing another meeting of yours. Wait for it to finish, then start this one.',
       MEETING_NO_AUDIO: 'This meeting has no audio to transcribe.',
       TRANSCRIPT_EMPTY: 'The recording holds no speech.',
