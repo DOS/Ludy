@@ -156,6 +156,9 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       if (code === 'code-install-1000') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_1000_token_test', token_type: 'bearer' }) };
       }
+      if (code === 'code-install-5442') {
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_5442_token_test', token_type: 'bearer' }) };
+      }
       if (code === 'code-empty-user') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_empty_token_test', token_type: 'bearer' }) };
       }
@@ -178,6 +181,9 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       if (auth === 'Bearer ghu_user_1000_token_test') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 1, installations: [{ id: 1000, account: { login: 'octo-org-1000', type: 'Organization' } }] }) };
       }
+      if (auth === 'Bearer ghu_user_5442_token_test') {
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 1, installations: [{ id: 5442, account: { login: 'octo-org-5442', type: 'Organization' } }] }) };
+      }
       if (auth === 'Bearer ghu_user_empty_token_test') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 0, installations: [] }) };
       }
@@ -195,7 +201,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
         };
       }
     }
-    if (req.method === 'POST' && /^\/app\/installations\/(777|888|999|1000)\/access_tokens$/.test(parsedUrl.pathname)) {
+    if (req.method === 'POST' && /^\/app\/installations\/(777|888|999|1000|5442)\/access_tokens$/.test(parsedUrl.pathname)) {
       const instId = parsedUrl.pathname.split('/')[3];
       return {
         status: 201,
@@ -206,7 +212,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
         }),
       };
     }
-    if (req.method === 'GET' && /^\/app\/installations\/(777|888|999|1000)$/.test(parsedUrl.pathname)) {
+    if (req.method === 'GET' && /^\/app\/installations\/(777|888|999|1000|5442)$/.test(parsedUrl.pathname)) {
       const instId = Number(parsedUrl.pathname.split('/')[3]);
       return {
         status: 200,
@@ -3738,8 +3744,8 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       {
         projectId: retryProjId,
         state: String(oauthStart.body?.state ?? ''),
-        code: 'code-install-1000',
-        installationId: '1000',
+        code: 'code-install-5442',
+        installationId: '5442',
         taskKeyPrefix: 'RP',
         backfillTaskNumbers: true,
         idempotencyKey: randomUUID(),
