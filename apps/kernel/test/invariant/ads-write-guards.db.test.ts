@@ -765,7 +765,7 @@ suite('ads write-connection invariants (#2365)', () => {
         { actor: asUser(lockedOwner), orgId },
       );
       let waiterPid: number | null = null;
-      for (let i = 0; i < 40; i += 1) {
+      for (let i = 0; i < 100; i += 1) {
         const waiting = await rows<{ pid: number }>(
           `SELECT l.pid FROM pg_catalog.pg_locks l
            JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
@@ -822,15 +822,22 @@ suite('ads write-connection invariants (#2365)', () => {
       app.execute('ads.account.link_write', { connectionId: preConn }, { actor: asUser(raceAdminDemote), orgId }),
       tryConnect(raceAdminDemote, 'sbxads-race-link'),
     ]);
-    for (const r of raceResults) {
-      if (r.status === 'rejected') {
-        const pgCode = (r.reason as { code?: unknown } | null)?.code;
-        expect(pgCode).not.toBe('40P01');
-      }
-    }
+    // Runtime.execute() maps PG deadlocks (40P01) to DomainError('RETRY'); reject both RETRY and raw 40P01 and allow
+    // only expected concurrent domain refusals on racing connect / link_write calls.
+    const expectNoDeadlock = (result: PromiseSettledResult<unknown>, allowedCodes: readonly string[]) => {
+      if (result.status !== 'rejected') return;
+      const err = result.reason as { code?: unknown } | null;
+      expect(err?.code).not.toBe('40P01');
+      expect(err?.code).not.toBe('RETRY');
+      expect(allowedCodes).toContain(err?.code);
+    };
     expect(raceResults[0]?.status).toBe('fulfilled');
+    expectNoDeadlock(raceResults[1]!, ['FORBIDDEN']);
     expect(raceResults[2]?.status).toBe('fulfilled');
+    expectNoDeadlock(raceResults[3]!, ['FORBIDDEN', 'NOT_A_MEMBER']);
     expect(raceResults[4]?.status).toBe('fulfilled');
+    expectNoDeadlock(raceResults[5]!, ['FORBIDDEN', 'ADS_CONNECTION_INACTIVE', 'INTERNAL']);
+    expectNoDeadlock(raceResults[6]!, ['FORBIDDEN']);
 
     const activeOrphanLeftovers = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.channel_connection
