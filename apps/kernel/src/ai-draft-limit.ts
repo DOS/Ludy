@@ -10,10 +10,10 @@ import { RateLimiter, type RateLimitDecision } from './rate-limit.ts';
 export const DRAFT_BUDGET_REPLICAS_MAX = 100;
 
 export interface DraftBudgetOptions {
-  perUserPerMinute?: number;
-  perOrgPerMinute?: number;
-  replicas?: number;
-  now?: () => number;
+  perUserPerMinute?: number | undefined;
+  perOrgPerMinute?: number | undefined;
+  replicas?: number | undefined;
+  now?: (() => number) | undefined;
 }
 
 export type DraftTicket =
