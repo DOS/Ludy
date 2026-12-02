@@ -26,6 +26,14 @@ describe('quotedPhrases', () => {
     expect(quotedPhrases('Không có trích dẫn')).toEqual([]);
     expect(quotedPhrases('Rỗng “” và “ ... ”')).toEqual([]);
   });
+
+  it('finds phrases in single guillemets, corner brackets and the fullwidth double quote too (#5838)', () => {
+    expect(quotedPhrases('Họ nói 「giảm một nửa」 và 『giữ lịch』 rồi ｢chốt｣')).toEqual(['giảm một nửa', 'giữ lịch', 'chốt']);
+    expect(quotedPhrases('Khách nói ‹một ngày› và ＂giao trước＂ thôi')).toEqual(['một ngày', 'giao trước']);
+    // An unclosed bracket quotes nothing, and a closing mark with nothing open quotes nothing.
+    expect(quotedPhrases('Họ nói 「không đóng')).toEqual([]);
+    expect(quotedPhrases('Chỉ đóng」 thôi')).toEqual([]);
+  });
 });
 
 describe('checkSentence', () => {
