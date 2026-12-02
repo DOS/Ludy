@@ -141,7 +141,10 @@ export const vi = {
     tax: 'Thuế',
     portalList: 'Đối chiếu cổng thuế',
     ledger: 'Sổ sách',
-    bank: 'Sao kê ngân hàng',
+    bank: 'Ngân hàng',
+    // The names the Tài chính menu gives its jobs (lean nav F2, #4792): Bán hàng opens the sales invoices, Mua hàng the vendors; the screens keep their own names for tabs and Ctrl K.
+    sellMenu: 'Bán hàng',
+    buyMenu: 'Mua hàng',
     agents: 'Đội ngũ AI',
     bookings: 'Lịch hẹn',
     deals: 'Cơ hội',
@@ -213,11 +216,8 @@ export const vi = {
       ai: '{brand} AI',
     },
     appsLabel: 'Ứng dụng',
-    // The headings of a menu's groups: the accounting groups after its first, and the three areas of work of the Engage app (#2435).
+    // The headings of a menu's groups: the three areas of work of the Engage app (#2435) and the foot group. Tài chính has one group, its headings are retired (lean nav F2, #4792).
     groups: {
-      sell: 'Bán hàng',
-      buy: 'Mua hàng',
-      ledger: 'Sổ sách & Thuế',
       inbox: 'Hộp thư',
       crm: 'CRM',
       marketing: 'Marketing',

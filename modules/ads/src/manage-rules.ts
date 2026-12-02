@@ -113,12 +113,16 @@ export function changeIdOfKey(key: string): string | null {
 // allowed), every other change needs running ads on for the org and the account, and what can start or raise spend is stopped by blocked launches too.
 export type StopCondition = 'switch_off' | 'launches_blocked' | 'account_off' | 'connection_closed';
 // Every stop condition that holds now (stopConditionOf of the launch job names only the first, and a lower precedence could hide the one that matters for a kind).
-export function stopConditions(setting: { write_enabled: boolean; launches_blocked: boolean } | undefined, account: { write_enabled: boolean }, connection: { status: string } | null): StopCondition[] {
+export function stopConditions(
+  setting: { write_enabled: boolean; launches_blocked: boolean } | undefined,
+  account: { write_enabled: boolean },
+  connection: { status: string; connectorIsOwner?: boolean } | null,
+): StopCondition[] {
   const stops: StopCondition[] = [];
   if (setting?.write_enabled !== true) stops.push('switch_off');
   if (setting?.launches_blocked === true) stops.push('launches_blocked');
   if (account.write_enabled !== true) stops.push('account_off');
-  if (!connection || connection.status !== 'active') stops.push('connection_closed');
+  if (!connection || connection.status !== 'active' || connection.connectorIsOwner === false) stops.push('connection_closed');
   return stops;
 }
 

@@ -8,7 +8,7 @@ import {
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from '../src/screens/meetings/recording-queue.ts';
-import { createDroppedFileCleaner, createRecordingSweeper, fileKeyOf, ORPHAN_RECORDING_GRACE_MS } from '../src/screens/meetings/recording-sweep.ts';
+import { createDroppedFileCleaner, createRecordingSweeper, fileKeyOf, MIN_PLAUSIBLE_MODIFIED_MS, ORPHAN_RECORDING_GRACE_MS } from '../src/screens/meetings/recording-sweep.ts';
 import { SERVER, memoryStore } from './helpers.ts';
 
 const NOW = 1_764_700_000_000;
@@ -242,6 +242,33 @@ describe('the sweep of audio files no entry names', () => {
     const res = await sweeper.run();
     expect(res.orphansDeleted).toBe(1);
     expect(deleted).toEqual([uriOf(90)]);
+  });
+
+  it('keeps a young file whose modified time comes as seconds, and judges a plausible millisecond time as before (#5987)', async () => {
+    const seconds = (ms: number) => Math.floor(ms / 1000);
+    const { port, deleted } = fakePort([
+      // The file the queue names must be in the listing, or the sweep judges nothing at all.
+      { uri: uriOf(1), modifiedMs: OLD },
+      // A file made yesterday that the platform reports in seconds (about 1.7e9): read as milliseconds it is a day in January 1970, and the grace period would go by the first-run day alone.
+      { uri: uriOf(90), modifiedMs: seconds(NOW - DAY) },
+      // Even a seconds value of an old file is never judged: its unit is not known.
+      { uri: uriOf(91), modifiedMs: seconds(OLD) },
+      // Zero, a small number and a negative one are garbage.
+      { uri: uriOf(92), modifiedMs: 0 },
+      { uri: uriOf(93), modifiedMs: 12_345 },
+      { uri: uriOf(94), modifiedMs: -OLD },
+      // Just below the bound is unknown; at the bound, and an ordinary old time in milliseconds, are judged.
+      { uri: uriOf(95), modifiedMs: MIN_PLAUSIBLE_MODIFIED_MS - 1 },
+      { uri: uriOf(96), modifiedMs: MIN_PLAUSIBLE_MODIFIED_MS },
+      { uri: uriOf(97), modifiedMs: OLD },
+    ]);
+    // The first run of this version was long ago (the default of the rig), so only a file's own time can keep it.
+    const { store, sweeper } = await rig(memoryStore(), port);
+    await store.save(SCOPE, [entry(1)]);
+
+    const res = await sweeper.run();
+    expect(deleted.sort()).toEqual([uriOf(96), uriOf(97)].sort());
+    expect(res.orphansDeleted).toBe(2);
   });
 
   it('judges only files in the recorder\'s own folder: an old audio file in the cache root or in another folder is kept', async () => {
