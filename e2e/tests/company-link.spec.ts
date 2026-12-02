@@ -6,6 +6,7 @@
 import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openCompanies, openContacts } from '../lib/engage-nav.ts';
 
 test('a member links a person to a company from either side and sees it on both lists', async ({ page }) => {
   await page.goto('/');
@@ -18,17 +19,17 @@ test('a member links a person to a company from either side and sees it on both 
   await nav.getByRole('link', { name: 'Engage', exact: true }).click();
 
   await test.step('the people list holds the person and the companies list the company, apart', async () => {
-    await nav.getByRole('link', { name: 'Người liên hệ' }).click();
+    await openContacts(page);
     await expect(page.getByText('Lan Trần')).toBeVisible();
     await expect(page.getByText('Công ty Acme')).toHaveCount(0);
-    await nav.getByRole('link', { name: 'Công ty', exact: true }).click();
+    await openCompanies(page);
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
     await expect(page.getByText('Công ty Acme')).toBeVisible();
     await expect(page.getByText('Lan Trần')).toHaveCount(0);
   });
 
   await test.step('links the person to the company from the person’s panel', async () => {
-    await nav.getByRole('link', { name: 'Người liên hệ' }).click();
+    await openContacts(page);
     await page.getByRole('button', { name: 'Mở Lan Trần' }).click();
     const link = page.getByTestId('person-company');
     await expect(link).toContainText('Chưa gắn công ty');
@@ -41,7 +42,7 @@ test('a member links a person to a company from either side and sees it on both 
   });
 
   await test.step('the company’s panel lists the person and its row counts them; removing the link is one click', async () => {
-    await nav.getByRole('link', { name: 'Công ty', exact: true }).click();
+    await openCompanies(page);
     await expect(page.getByRole('row', { name: /Công ty Acme/ }).first()).toContainText('1');
     await page.getByRole('button', { name: 'Mở Công ty Acme' }).click();
     const people = page.getByTestId('company-people');
@@ -56,7 +57,7 @@ test('a member links a person to a company from either side and sees it on both 
     await people.getByRole('searchbox', { name: 'Tìm người liên hệ theo tên hoặc điện thoại' }).fill('lan');
     await people.getByRole('button', { name: 'Chọn Lan Trần' }).click();
     await expect(people).toContainText('Lan Trần');
-    await nav.getByRole('link', { name: 'Người liên hệ' }).click();
+    await openContacts(page);
     await expect(page.getByRole('row', { name: /Lan Trần/ }).first()).toContainText('Công ty Acme');
   });
 });
@@ -72,7 +73,7 @@ test('a person who writes from a known company’s domain is offered that compan
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Công ty Khác Hẳn', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
   const nav = page.getByRole('navigation');
   await nav.getByRole('link', { name: 'Engage', exact: true }).click();
-  await nav.getByRole('link', { name: 'Người liên hệ' }).click();
+  await openContacts(page);
   await page.getByRole('button', { name: 'Mở Nam Trần' }).click();
 
   const suggestions = page.getByTestId('company-suggestions');
