@@ -265,14 +265,14 @@ export const liveNotesCopy = defineCommand({
     } catch {
       throw new DomainError('LIVE_RESULT_INVALID', 422, 'The live notes result cannot be read');
     }
-    // One copy of a run: the rows carry the run they came from (source_run_id) and the taint, so a second click is not a second copy.
+    // One copy of a run: the rows carry the run they came from (source_run_id), whatever their stage and whether or not the recorder has read them since, so a second click is not a second copy. A copy the
+    // recorder read and published is still the copy of this run: without the taint filter it is found, and an erase of its words is not undone by copying the run again from its stored body (#5932).
     const alreadyResult = await ctx.trx
       .selectFrom('ludy_meetings.meeting_result')
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('source_run_id', '=', input.runId)
-      .where('tainted', '=', true)
       .executeTakeFirst();
     // Notes that held only items left no result row: their items carry the run too.
     const alreadyItem = alreadyResult

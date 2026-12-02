@@ -625,6 +625,30 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(await draftSummaries(meetingId)).toEqual(kept);
     });
 
+    it('a copy the recorder read and published is still the copy of its run: copying the run again after an erase of its words is refused, and the words do not come back (#5932)', async () => {
+      const MENTION = 'khach.moi@live-notes.test';
+      const meetingId = await seedMeeting('owner', { pieces: 0 });
+      await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 0, 0, 10, 'Dòng đầu của cuộc họp')`, [orgId, randomUUID(), meetingId]);
+      // The first window: no previous notes and no items, so the copy leaves one result row and no other mark of the run.
+      const run = await finishedWindow('owner', meetingId, { summary: `Hà gửi báo giá cho ${MENTION}.`, decisions: [], items: [] });
+      await copyOf('owner', meetingId, run);
+      const draft = await sql<{ id: string }>(`SELECT id FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'`, [orgId, meetingId]);
+      expect(draft.rows).toHaveLength(1);
+      // The recorder reads it (the taint goes) and the real erasure rewrites the address; then the draft is published, so no draft is left to make the previous notes differ.
+      await app.execute('meetings.draft.review', { meetingId, confirmed: true, ids: [draft.rows[0]!.id] }, { actor: asUser('owner'), orgId });
+      await app.execute('kernel.personal_data.erase', { value: MENTION }, { actor: { type: 'user', userId: users.owner as string, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) }, orgId, idempotencyKey: randomUUID() });
+      await app.execute('meetings.result.publish', { meetingId, confirmed: true }, { actor: asUser('owner'), orgId });
+      const published = await sql<{ summary: string; tainted: boolean }>(`SELECT summary, tainted FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published' AND source_run_id = $3`, [orgId, meetingId, run]);
+      expect(published.rows).toHaveLength(1);
+      expect(published.rows[0]?.tainted).toBe(false);
+      expect(published.rows[0]?.summary).not.toContain(MENTION);
+      // The run's stored body still holds the address, and its key still matches (no draft, the same lines): only the copied mark stops the copy.
+      expect(await refuses(copyOf('owner', meetingId, run))).toBe('LIVE_NOTES_ALREADY_COPIED');
+      expect(await draftSummaries(meetingId)).toEqual([]);
+      const everywhere = await sql<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND summary LIKE $3`, [orgId, meetingId, `%${MENTION}%`]);
+      expect(everywhere.rows[0]?.n).toBe('0');
+    });
+
     it('a REAL redaction that changes the previous notes refuses the next copy, and no draft is written (#5932)', async () => {
       const PHONE = '0987 654 321';
       const meetingId = await seedMeeting('recorder', { pieces: 0 });
@@ -640,7 +664,7 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       const kept = await draftSummaries(meetingId);
       expect(kept.join(' ')).not.toContain('987 654 321');
       // The redaction also drops the recorder's private results of the meeting, so the finished window is gone or stale: either way it is refused and nothing is written.
-      expect(['LIVE_NOTES_STALE', 'LIVE_NOTES_NOT_FOUND']).toContain(await refuses(copyOf('recorder', meetingId, second)));
+      expect(await refuses(copyOf('recorder', meetingId, second))).toBe('LIVE_NOTES_NOT_FOUND');
       expect(await draftSummaries(meetingId)).toEqual(kept);
     });
 
