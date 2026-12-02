@@ -670,11 +670,13 @@ export const REDACTION_SURFACES = [
   'action_item.when_drafted',
   'meeting_chapter.title',
   'meeting.title',
-  // The recorder's own text that is not a publish surface but is still read back (#6039): the place printed on the biên bản, and the rough notes a new minutes-from-notes run builds from. Neither is a published row, so
-  // neither is refused as published. Not listed on purpose (nothing the scan could find can be in them, or the copy is out of its reach): the meeting's labels (a label refuses an "@" and seven digits), the
-  // action items already accepted (publishing moves only the suggested ones, so an accepted draft item is never shared) and the private drafts of other members.
+  // The recorder's own text that is not a publish surface but is still read back or shared (#6039): the place printed on the biên bản, the rough notes a new minutes-from-notes run builds from, and the labels
+  // the readers of the meeting see (a label saved before the digit rule was tightened can still hold a number the scan finds). None is a published row, so none is refused as published. An action item that is
+  // already accepted is a draft item like any other for this scan: the follow-up mail and the draft translations read every draft item whatever its status. Not scanned: published rows (immutable by design) and
+  // the private brief drafts of the members, the recorder's own included (each member's own private text, never read by anyone else).
   'meeting.place',
   'meeting_note.body',
+  'meeting_label.label',
 ] as const;
 export type RedactionSurface = (typeof REDACTION_SURFACES)[number];
 export const zRedactionSurface = z.enum(REDACTION_SURFACES);
@@ -743,6 +745,8 @@ export const zTranscriptRedacted = z.strictObject({
   droppedTranslations: z.number().int().min(0),
   // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
   droppedQueuedMails: z.number().int().min(0),
+  // Redacted action items that already have a task: the task was made from the title as it was and keeps it, whatever is redacted here (#6039). The screen says so.
+  tasksKeepTitle: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 

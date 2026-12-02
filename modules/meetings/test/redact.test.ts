@@ -45,6 +45,7 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
       'meeting.title',
       'meeting.place',
       'meeting_note.body',
+      'meeting_label.label',
     ]);
 
     expect(
@@ -122,6 +123,7 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
         cancelledVyRuns: 0,
         droppedTranslations: 1,
         droppedQueuedMails: 0,
+        tasksKeepTitle: 0,
       }).success,
     ).toBe(true);
   });
