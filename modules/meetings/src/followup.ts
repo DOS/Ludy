@@ -339,13 +339,15 @@ async function alreadySentTo(ctx: { trx: Trx; orgId: string }, meetingId: string
 async function sendsToday(ctx: { trx: Trx; orgId: string }, meetingId: string): Promise<number> {
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.mail_message')
-    .select(sql<string | null>`payload ->> 'batch'`.as('batch'))
+    // A mail whose payload was dropped (a redaction, an erasure; #5923) has lost its batch id, but all the mails of one send are made in one transaction and share its time, so that time stands for the batch:
+    // the dropped batches of a day are told apart and still count against the cap, not folded into one.
+    .select(sql<string>`coalesce(payload ->> 'batch', 'dropped:' || created_at::text)`.as('batch'))
     .where('org_id', '=', ctx.orgId)
     .where('source', '=', FOLLOWUP_MAIL_SOURCE)
     .where('source_id', '=', meetingId)
     .where(sql<boolean>`created_at > pg_catalog.now() - interval '24 hours'`)
     .execute();
-  return new Set(rows.map((r) => r.batch ?? '')).size;
+  return new Set(rows.map((r) => r.batch)).size;
 }
 
 export async function meetingFacts(trx: Trx, orgId: string, meetingId: string): Promise<{ lang: Lang; day: string }> {
