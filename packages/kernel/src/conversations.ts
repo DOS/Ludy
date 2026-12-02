@@ -897,16 +897,18 @@ async function ingestEvent(
     original.kind === 'email'
       ? { ...original, threadId: await emailThreadId(ctx, connectionId, original) }
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
+  const tombstoneKey = isTombstoneContactKey
+    ? null
+    : `erased:${(await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${original.contact.id}) AS h`.execute(ctx.trx)).rows[0]?.h ?? ''}`;
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message as m')
-    .leftJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'm.org_id').onRef('i.id', '=', 'm.author_identity_id'))
-    .select(['m.id', 'm.conversation_id', 'm.body', 'm.direction', 'm.hidden_at', 'm.platform_removed_at', 'm.author_identity_id', 'm.sender_verified', 'i.erased_at as author_erased_at'])
+    .select(['m.id', 'm.conversation_id', 'm.body', 'm.direction', 'm.hidden_at', 'm.platform_removed_at', 'm.author_identity_id', 'm.sender_verified'])
     .where('m.org_id', '=', ctx.orgId)
     .where('m.channel_connection_id', '=', connectionId)
     .where('m.external_message_id', '=', event.messageId)
     .executeTakeFirst();
   if (existing) {
-    // The platform says it was removed: the body goes (plan section 10), once, even if the author has a partial erased_at.
+    // The platform says it was removed: the body goes (plan section 10), once, even if the author or k1 tombstone carries erased_at.
     if (event.removed && !existing.platform_removed_at) {
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
@@ -919,8 +921,23 @@ async function ingestEvent(
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
     } else if (!event.removed && !existing.platform_removed_at) {
-      if (isTombstoneContactKey) return 'duplicates';
-      if (existing.author_erased_at && new Date(event.at).getTime() <= existing.author_erased_at.getTime()) return 'ignored';
+      if (isTombstoneContactKey || !tombstoneKey) return 'duplicates';
+      // Check both the message's author identity and any k1/plain tombstone for this contact at full PostgreSQL timestamptz precision.
+      const blocked = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_identity')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('erased_at', 'is not', null)
+        .where(sql<boolean>`${event.at}::timestamptz <= erased_at`)
+        .where((eb) =>
+          eb.or([
+            ...(existing.author_identity_id ? [eb('id', '=', existing.author_identity_id)] : []),
+            eb.and([eb('provider', '=', provider), eb('external_user_id', 'in', [tombstoneKey, event.contact.id])]),
+          ]),
+        )
+        .limit(1)
+        .executeTakeFirst();
+      if (blocked) return 'ignored';
       if (event.edited && existing.direction === 'in' && event.text !== '' && event.text !== existing.body) {
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
@@ -971,34 +988,31 @@ async function ingestEvent(
     }
     return 'duplicates';
   }
-  if (isTombstoneContactKey) return 'ignored';
+  if (isTombstoneContactKey || !tombstoneKey) return 'ignored';
   if (event.hiddenOnly) return 'ignored';
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
   if (event.edited && provider === 'telegram') return 'ignored';
   // One customer's intake and erasure take turns: lock both the normalized k1 tombstone key and the raw contact id in deterministic sorted
   // order so rolling deploys (where API and worker temporarily differ) and pre-migration k1 rows always contend without deadlocking.
-  const hashed = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${original.contact.id}) AS h`.execute(ctx.trx);
-  const tombstoneKey = `erased:${hashed.rows[0]?.h ?? ''}`;
   await lockCustomerKeys(ctx, provider, [tombstoneKey, original.contact.id]);
   // The thread is found again under the lock: a mail of this customer that was in flight at the same time (the first mail, as this one answers it) has
   // committed by now, and the first lookup may have missed it.
   if (original.kind === 'email') event = { ...original, threadId: await emailThreadId(ctx, connectionId, original) };
   else event = { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   // A customer erased at the org's request: nothing of theirs dated at or before the erasure comes back (a replayed body, a redelivery,
-  // a removal notice). The tombstone is the identity row an erasure leaves, found by the keyed hash of the platform's user id
-  // (or an existing plain-key row that already carries erased_at).
+  // a removal notice). Compare directly in PostgreSQL timestamptz to preserve sub-millisecond precision.
   const tomb = await ctx.trx
     .selectFrom('ludy_kernel.conversation_identity')
-    .select('erased_at')
+    .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('provider', '=', provider)
     .where('external_user_id', 'in', [tombstoneKey, event.contact.id])
     .where('erased_at', 'is not', null)
-    .orderBy('erased_at', 'desc')
+    .where(sql<boolean>`${event.at}::timestamptz <= erased_at`)
     .limit(1)
     .executeTakeFirst();
-  if (tomb?.erased_at && new Date(event.at).getTime() <= tomb.erased_at.getTime()) return 'ignored';
+  if (tomb) return 'ignored';
 
   // A removal of a message never seen: a blank tombstone takes the message's id, so the add that arrives later (the platform does not
   // order its notices) finds it and never stores the body.
@@ -3309,39 +3323,49 @@ export const conversationEraseContact = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
   handler: async (ctx, input): Promise<ConversationErased> => {
     requireUser(ctx);
-    const conversation = await lockConversation(ctx, input.conversationId);
-    // The person: the thread's own customer, or the author of the message named (a customer who only replied in this thread).
-    let subject = conversation.identity_id;
+    // Resolve the target customer before acquiring any row locks so customer advisory locks always precede conversation/identity FOR UPDATE
+    // locks (preventing AB-BA deadlocks when concurrent requests erase old k1 and returned plain-key threads of the same person).
+    const initialConversation = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'identity_id', 'kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (!initialConversation) throw notFound();
+    let initialSubject = initialConversation.identity_id;
     if (input.messageId) {
       const m = await ctx.trx
         .selectFrom('ludy_kernel.conversation_message')
         .select('author_identity_id')
         .where('org_id', '=', ctx.orgId)
-        .where('conversation_id', '=', conversation.id)
+        .where('conversation_id', '=', initialConversation.id)
         .where('id', '=', input.messageId)
         .executeTakeFirst();
       if (!m?.author_identity_id) throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin của khách này');
-      subject = m.author_identity_id;
+      initialSubject = m.author_identity_id;
     }
-    // The customer's lock first (normalized to both the k1 tombstone key and plain external_user_id in sorted order): an intake of theirs in
-    // flight finishes before this reads or deletes, and starting from either a returned plain-key thread or a legacy k1 thread erases both.
-    const subjectRow = subject
+    const subjectRow = initialSubject
       ? await ctx.trx
           .selectFrom('ludy_kernel.conversation_identity')
           .select(['id', 'provider', 'external_user_id', 'erased_at'])
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', subject)
+          .where('id', '=', initialSubject)
           .executeTakeFirst()
       : undefined;
     let tombstoneKey: string | undefined;
+    let prePlain: { id: string; external_user_id: string } | undefined;
+    let preCheckAt: Date | undefined;
     if (subjectRow) {
       const lockKeys: string[] = [];
       if (TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)) {
         tombstoneKey = subjectRow.external_user_id;
         lockKeys.push(tombstoneKey);
-        const prePlain = await ctx.trx
+        const tsRow = await sql<{ ts: Date }>`SELECT pg_catalog.clock_timestamp() AS ts`.execute(ctx.trx);
+        preCheckAt = tsRow.rows[0]?.ts;
+        // Perform the org-provider plain-row scan once outside any customer lock; inside the lock we re-fetch by PK or check recent inserts only.
+        prePlain = await ctx.trx
           .selectFrom('ludy_kernel.conversation_identity')
-          .select(['external_user_id'])
+          .select(['id', 'external_user_id'])
           .where('org_id', '=', ctx.orgId)
           .where('provider', '=', subjectRow.provider)
           .where('id', '<>', subjectRow.id)
@@ -3356,8 +3380,21 @@ export const conversationEraseContact = defineCommand({
       }
       await lockCustomerKeys(ctx, subjectRow.provider, lockKeys);
     }
+    const conversation = await lockConversation(ctx, input.conversationId);
+    let subject = conversation.identity_id;
+    if (input.messageId) {
+      const m = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_message')
+        .select('author_identity_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('conversation_id', '=', conversation.id)
+        .where('id', '=', input.messageId)
+        .executeTakeFirst();
+      if (!m?.author_identity_id) throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin của khách này');
+      subject = m.author_identity_id;
+    }
     // Re-read and lock both the k1 tombstone row and any plain-key identity row with FOR UPDATE so concurrent purge jobs cannot drop the
-    // prior tombstone mid-erasure and starting from either row cleans up both sides symmetrically.
+    // prior tombstone mid-erasure and starting from either row cleans up both sides symmetrically without self-aliasing.
     const k1Row =
       subjectRow && tombstoneKey
         ? await ctx.trx
@@ -3372,21 +3409,32 @@ export const conversationEraseContact = defineCommand({
     const plainRow =
       subjectRow && tombstoneKey
         ? TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)
-          ? await ctx.trx
-              .selectFrom('ludy_kernel.conversation_identity')
-              .select(['id'])
-              .where('org_id', '=', ctx.orgId)
-              .where('provider', '=', subjectRow.provider)
-              .where('id', '<>', subjectRow.id)
-              .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-              .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
-              .forUpdate()
-              .executeTakeFirst()
+          ? prePlain
+            ? await ctx.trx
+                .selectFrom('ludy_kernel.conversation_identity')
+                .select(['id'])
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', prePlain.id)
+                .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+                .forUpdate()
+                .executeTakeFirst()
+            : await ctx.trx
+                .selectFrom('ludy_kernel.conversation_identity')
+                .select(['id'])
+                .where('org_id', '=', ctx.orgId)
+                .where('provider', '=', subjectRow.provider)
+                .where('id', '<>', subjectRow.id)
+                .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+                .where('created_at', '>=', sql<Date>`${preCheckAt ?? ctx.now}::timestamptz - interval '5 minutes'`)
+                .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
+                .forUpdate()
+                .executeTakeFirst()
           : await ctx.trx
               .selectFrom('ludy_kernel.conversation_identity')
               .select(['id'])
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', subjectRow.id)
+              .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
               .forUpdate()
               .executeTakeFirst()
         : undefined;
@@ -3409,7 +3457,7 @@ export const conversationEraseContact = defineCommand({
       // The identity stays as a tombstone: no name, no party, and no platform id, only a keyed hash of it, so the intake still recognises
       // the customer (and refuses anything dated at or before now) while a copy of the database or the export cannot name them.
       if (subjectRow && tombstoneKey) {
-        if (k1Row && plainRow) {
+        if (k1Row && plainRow && k1Row.id !== plainRow.id) {
           // Compare watermarks in PostgreSQL so microsecond precision is preserved and whichever row carries the later erased_at survives
           // without tripping the deferred tombstone-delete guard.
           const cmp = await sql<{ keep_k1: boolean }>`

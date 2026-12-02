@@ -1071,6 +1071,30 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(keptBoth?.external_user_id).toBe(bothHash);
     expect(keptBoth?.erased_at.getTime()).toBeGreaterThan(Date.now() + 90_000);
 
+    // A redelivery edit on an existing plain-key message whose author has erased_at = NULL is still blocked if a k1 tombstone for the
+    // same contact carries a later erased_at.
+    const redelivConvId = await thread(o, 'redeliver-k1-conv', 'Nội dung gốc', 'u-redeliver-k1');
+    const redelivMsgId = (
+      await rows<{ external_message_id: string }>('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2', [o.orgId, redelivConvId])
+    )[0]?.external_message_id as string;
+    const redelivHash = await orgHash('sandbox', 'u-redeliver-k1');
+    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() + interval '1 minute')", [
+      o.orgId,
+      redelivHash,
+    ]);
+    const redelivRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 'redeliver-k1-conv', postId: 'post-1', messageId: redelivMsgId, direction: 'in', contact: { id: 'u-redeliver-k1', name: 'Khách' }, text: 'Sửa lọt khe', edited: true, at: pastIso },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(redelivRes).toEqual({ stored: 0, duplicates: 0, ignored: 1 });
+    expect((await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, redelivMsgId]))[0]?.body).toBe('Nội dung gốc');
+
     // Completing a partial erased_at row whose erased_at is slightly ahead of now() preserves that later replay-block boundary.
     const futurePartialRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: convExisting, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(futurePartialRes).toEqual({ threads: 1, messages: 1 });
