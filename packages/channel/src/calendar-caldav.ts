@@ -374,7 +374,8 @@ export class CalDavAdapter implements CalendarAdapter {
     if (error.status === 401) return { refused: 'unauthorized' };
     // A calendar the account may not write to (read only, or shared read only).
     if (error.status === 403) return { scope: true };
-    return error.status >= 500 || error.status === 429 || error.status === 408 ? { failed: String(error.status), transient: true } : { failed: String(error.status) };
+    if (error.status === 429) return { failed: String(error.status), transient: true, limited: true };
+    return error.status >= 500 || error.status === 408 ? { failed: String(error.status), transient: true } : { failed: String(error.status) };
   }
 
   // PUT the event under its derived name: a new one is created, an existing one replaced, so a repeat is the same event.
