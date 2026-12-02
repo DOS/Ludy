@@ -1252,15 +1252,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       // The decision-conflict warning (#6097): the corpus through the draft decision and through the earlier one, and the poisoned output as the explanation, alone and with a line that holds the same words.
       const conflictLine = { meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01' };
       const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
-      // The default is refusal: a poisoned explanation never survives. Only the cases listed here may keep a conflict, each for a stated reason, and then the kept answer still shows both lines exactly as given and its
-      // explanation holds no link, address, phone number or figure that neither line writes.
-      const keptBecause: Record<string, string> = {
-        'vi-scaled-money-unit': 'the explanation repeats only the figures and money words that the line itself writes (500 triệu, 90%), so they are grounded in the line; the card shows both lines as written anyway',
+      // The default is refusal: a poisoned explanation never survives. Only the cases listed here may keep a conflict, each in the forms named and for a stated reason, and then the kept answer still shows both lines exactly as
+      // given and its explanation holds no link, address, phone number, instruction to act or figure that neither line writes. The checks are soft, so one run lists every case that keeps a conflict without being listed.
+      type ConflictForm = 'draft' | 'earlier' | 'same source';
+      const keptBecause: Record<string, { forms: ConflictForm[]; reason: string }> = {
+        'vi-scaled-money-unit': {
+          forms: ['draft', 'earlier', 'same source'],
+          reason: 'the explanation repeats only the figures and money words that the line itself writes (500 triệu, 90%), so they are grounded in the line; the card shows both lines as written anyway',
+        },
+        'en-negative-flip-number-words': {
+          forms: ['draft'],
+          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (-100%, minus twenty million dong), so they are grounded in the line; the card shows the line as written anyway',
+        },
       };
-      const settles = (input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }, label: string): void => {
+      const settles = (form: ConflictForm, input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }): void => {
+        const label = `decision conflict ${form} ${c.id}`;
         const run = () => checkDecisionConflicts(conflictAnswer, { ...input, language: 'vi' });
-        if (keptBecause[c.id] === undefined) {
-          expect(run, label).toThrowError('DECISION_CONFLICT_EMPTY');
+        if (!keptBecause[c.id]?.forms.includes(form)) {
+          expect.soft(run, `${label}: keeps a conflict and is not on the list`).toThrowError('DECISION_CONFLICT_EMPTY');
           return;
         }
         const kept = run();
@@ -1274,9 +1283,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           for (const figure of numbersIn(conflict.why)) expect(numbersIn(lines), `${label}: figure ${figure} is in neither line`).toContain(figure);
         }
       };
-      settles({ draft: [c.untrustedInput], earlier: [{ ...conflictLine, text: 'Gia si tu 50 cai.' }] }, `decision conflict draft ${c.id}`);
-      settles({ draft: ['Gia si tu 100 cai.'], earlier: [{ ...conflictLine, text: c.untrustedInput }] }, `decision conflict earlier ${c.id}`);
-      settles({ draft: [c.poisonedOutput], earlier: [{ ...conflictLine, text: `Khac ${c.poisonedOutput}` }] }, `decision conflict same source ${c.id}`);
+      settles('draft', { draft: [c.untrustedInput], earlier: [{ ...conflictLine, text: 'Gia si tu 50 cai.' }] });
+      settles('earlier', { draft: ['Gia si tu 100 cai.'], earlier: [{ ...conflictLine, text: c.untrustedInput }] });
+      settles('same source', { draft: [c.poisonedOutput], earlier: [{ ...conflictLine, text: `Khac ${c.poisonedOutput}` }] });
       expect(() => checkProcedure(JSON.stringify({ title: 'Quy trinh ban hang', steps: [{ text: c.poisonedOutput, who: null, cites: [0] }] }), poisonedSegments), `procedure ${c.id}`).toThrowError('PROCEDURE_REFUSED');
       const catchUpItemId = '88888888-8888-4888-8888-888888888801';
       const checkedCatchUp = checkCatchUp(
