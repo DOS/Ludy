@@ -146,6 +146,7 @@ export const vi = {
     sellMenu: 'Bán hàng',
     buyMenu: 'Mua hàng',
     // Cộng tác (lean nav F4, #4794): the menu item that holds the tasks and its two tabs.
+    contactsMenu: 'Liên hệ',
     tasksMenu: 'Việc',
     myWorkTab: 'Của tôi',
     tasksTab: 'Cả nhóm',

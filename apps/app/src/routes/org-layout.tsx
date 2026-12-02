@@ -487,8 +487,8 @@ export function OrgLayout() {
     ];
   }, [found.data, notesFound.data, financeOn, notesOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
 
-  // The count on a tab: the pending proposals on Chứng từ's first tab.
-  const tabBadges = { inbox: menuBadges.inbox };
+  // The count on a tab: the pending proposals on Chứng từ's first tab, the unread updates on Bài đăng's second.
+  const tabBadges = { inbox: menuBadges.inbox, socialNotifications: unread };
 
   const shellNav = ({ mode, onNavigate }: { mode: 'sidebar' | 'drawer'; onNavigate?: () => void }) => (
     <ShellNav
@@ -497,7 +497,7 @@ export function OrgLayout() {
       app={screenApp}
       settingsItems={settingsItems}
       // The pending count sits on the Documents item, whose first tab is "Chờ duyệt" (#3225).
-      badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread, socialNotifications: unread }}
+      badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread }}
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
       mode={mode}
