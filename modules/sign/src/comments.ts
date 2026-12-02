@@ -390,6 +390,7 @@ export const signCommentReply = defineCommand({
         'name',
         'role_label',
         'status',
+        'require_email_otp',
         sql<string>`pg_catalog.encode(
           pg_catalog.sha256(
             pg_catalog.convert_to(
@@ -407,6 +408,13 @@ export const signCommentReply = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', parent.signer_id)
       .executeTakeFirstOrThrow();
+    if (!signer.require_email_otp) {
+      throw new DomainError(
+        'SIGN_OTP_REQUIRED',
+        409,
+        'Signer email OTP verification was disabled; clause Q&A is unavailable',
+      );
+    }
     if (signer.status !== 'pending' && signer.status !== 'viewed') {
       throw new DomainError(
         'SIGN_SIGNER_ALREADY_COMPLETED',
@@ -439,13 +447,13 @@ export const signCommentReply = defineCommand({
         author_user_id: userId,
         author_label: memberLabel,
         body: input.body,
-        tainted: false,
+        tainted: Boolean(input.proposedByAi),
         status: 'answered',
         signer_identity_hash: parent.signer_identity_hash,
         created_at: ctx.now,
         updated_at: ctx.now,
       })
-      .returningAll()
+      .returning(['id', 'tainted', 'created_at'])
       .executeTakeFirstOrThrow();
 
     if (parent.status === 'open') {
@@ -469,6 +477,7 @@ export const signCommentReply = defineCommand({
       payloadJson: {
         commentId: inserted.id,
         parentCommentId: parent.id,
+        proposedByAi: Boolean(input.proposedByAi),
       },
       occurredAt: ctx.now,
     });
@@ -478,15 +487,14 @@ export const signCommentReply = defineCommand({
       commentId: inserted.id,
       parentCommentId: parent.id,
       signerId: parent.signer_id,
+      proposedByAi: Boolean(input.proposedByAi),
     });
 
     return {
-      comment: formatCommentRow({
-        ...inserted,
-        signer_name: signer.name,
-        signer_role_label: signer.role_label,
-      }),
+      commentId: inserted.id,
       parentStatus: 'answered',
+      tainted: inserted.tainted,
+      createdAt: inserted.created_at.toISOString(),
     };
   },
 });

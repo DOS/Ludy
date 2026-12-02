@@ -2255,6 +2255,7 @@ export const personalDataErase = defineCommand({
         delegatedNames?: number;
         delegatedEmails?: number;
         delegationReasons?: number;
+        comments?: number;
       };
     }>`
       SELECT ludy_sign.personal_erase_unsealed_signers(${probe.kind}, ${probeValue(probe)}) AS counts
@@ -2271,6 +2272,7 @@ export const personalDataErase = defineCommand({
       add('ludy_sign.signer.delegated_from_name', erasedSign.delegatedNames ?? 0);
       add('ludy_sign.signer.delegated_from_email', erasedSign.delegatedEmails ?? 0);
       add('ludy_sign.signer.delegation_reason', erasedSign.delegationReasons ?? 0);
+      add('ludy_sign.envelope_comment.body', erasedSign.comments ?? 0);
     }
     if (probe.kind === 'email') {
       const { rows: signOtp } = await sql<{ count: number }>`

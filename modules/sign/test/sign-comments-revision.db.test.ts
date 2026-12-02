@@ -425,11 +425,18 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
     const tokenC = delBC.rows[0]!.r.newToken;
     await verifyOtpForToken(tokenC, signer.signerId, orgId);
 
-    const addC = await appPool!.query<{ r: { status: string } }>(
+    const addC = await appPool!.query<{ r: { status: string; comment: { id: string } } }>(
       'SELECT ludy_sign.public_add_comment($1, $2, $3, $4, $5, $6, $7) AS r',
       [hashSigningToken(tokenC), 1, 1, null, 'Delegatee C question', ipHash, 'Vitest/1.0'],
     );
     expect(addC.rows[0]?.r.status).toBe('ok');
+    const cCommentId = addC.rows[0]!.r.comment.id;
+
+    await runtime.execute(
+      'sign.comment.reply',
+      { envelopeId: created.envelopeId, parentCommentId: cCommentId, body: 'Sender reply to C' },
+      { actor: asUser(ownerId), orgId },
+    );
 
     await runtime.execute(
       'sign.envelope.void',
@@ -448,19 +455,79 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
     try {
       await appClient.query('BEGIN');
       await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, ownerToken]);
-      await appClient.query("SELECT ludy_sign.personal_erase_unsealed_signers('email', $1)", ['delegator1@example.com']);
+      const eraseA = await appClient.query<{ c: { comments: number; signers: number } }>(
+        "SELECT ludy_sign.personal_erase_unsealed_signers('email', $1) AS c",
+        ['delegator1@example.com'],
+      );
+      expect(eraseA.rows[0]?.c.comments).toBe(1);
+      expect(eraseA.rows[0]?.c.signers).toBe(0);
       await appClient.query('COMMIT');
     } finally {
       appClient.release();
     }
 
-    const remaining = await adminPool!.query<{ body: string; author_label: string | null }>(
-      'SELECT body, author_label FROM ludy_sign.envelope_comment WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY created_at ASC',
+    const afterA = await adminPool!.query<{ body: string; author_label: string | null }>(
+      'SELECT body, author_label FROM ludy_sign.envelope_comment WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY created_at ASC, id ASC',
       [orgId, created.envelopeId],
     );
-    expect(remaining.rows).toEqual([
+    expect(afterA.rows).toEqual([
       { body: 'Delegatee B question', author_label: 'Delegatee B' },
       { body: 'Delegatee C question', author_label: 'Delegatee C' },
+      { body: 'Sender reply to C', author_label: 'Owner' },
     ]);
+
+    // Erasing current delegated signer C must scrub C's signer row and delete C's thread (root + reply)
+    // WITHOUT cascade-deleting prior delegator B's comments on the same signer_id.
+    const appClientC = await appPool!.connect();
+    try {
+      await appClientC.query('BEGIN');
+      await appClientC.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, ownerToken]);
+      const eraseC = await appClientC.query<{
+        c: { comments: number; signers: number; emails: number; delegatedEmails: number };
+      }>("SELECT ludy_sign.personal_erase_unsealed_signers('email', $1) AS c", ['delegateec@example.com']);
+      expect(eraseC.rows[0]?.c).toMatchObject({
+        signers: 1,
+        emails: 1,
+        delegatedEmails: 1,
+        comments: 2,
+      });
+      await appClientC.query('COMMIT');
+    } finally {
+      appClientC.release();
+    }
+
+    const afterC = await adminPool!.query<{ body: string; author_label: string | null }>(
+      'SELECT body, author_label FROM ludy_sign.envelope_comment WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY created_at ASC, id ASC',
+      [orgId, created.envelopeId],
+    );
+    expect(afterC.rows).toEqual([{ body: 'Delegatee B question', author_label: 'Delegatee B' }]);
+
+    const scrubbedSigner = await adminPool!.query<{
+      name: string;
+      email: string | null;
+      delegated_from_email: string | null;
+    }>('SELECT name, email, delegated_from_email FROM ludy_sign.signer WHERE org_id = $1::uuid AND id = $2::uuid', [
+      orgId,
+      signer.signerId,
+    ]);
+    expect(scrubbedSigner.rows[0]).toEqual({
+      name: 'Erased signer',
+      email: null,
+      delegated_from_email: null,
+    });
+
+    // Erasing prior delegator B afterwards via kernel.personal_data.erase deletes B's preserved comment and reports it.
+    const eraseBResult = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: 'delegateeb@example.com' },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(eraseBResult.erased).toContainEqual({ column: 'ludy_sign.envelope_comment.body', rows: 1 });
+
+    const afterB = await adminPool!.query<{ body: string }>(
+      'SELECT body FROM ludy_sign.envelope_comment WHERE org_id = $1::uuid AND envelope_id = $2::uuid',
+      [orgId, created.envelopeId],
+    );
+    expect(afterB.rows).toEqual([]);
   });
 });

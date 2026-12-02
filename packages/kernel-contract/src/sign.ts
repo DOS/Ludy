@@ -3844,13 +3844,16 @@ export const zSignCommentReplyInput = z.strictObject({
     .min(1)
     .max(SIGN_COMMENT_BODY_MAX)
     .refine(hasNoNul, 'NUL characters are not permitted'),
+  proposedByAi: z.boolean().optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignCommentReplyInput = z.infer<typeof zSignCommentReplyInput>;
 
 export const zSignCommentReplyResult = z.strictObject({
-  comment: zSignEnvelopeCommentRecord,
+  commentId: zId,
   parentStatus: zSignCommentStatus,
+  tainted: z.boolean(),
+  createdAt: z.string(),
 });
 export type SignCommentReplyResult = z.infer<typeof zSignCommentReplyResult>;
 

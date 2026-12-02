@@ -60,6 +60,7 @@ export interface EnvelopeCommentsCardProps {
   canWrite: boolean;
   envelopeStatus?: string | undefined;
   signerStatusesById?: Readonly<Record<string, string>> | undefined;
+  signerOtpRequiredById?: Readonly<Record<string, boolean>> | undefined;
   pdfBytes?: Uint8Array | null | undefined;
   activeDocIndex?: number | undefined;
   loadDocumentPdfBytes?: ((documentId: string | null, docIndex: number) => Promise<Uint8Array | null>) | undefined;
@@ -89,11 +90,12 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
   );
 
   const replyMutation = useMutation({
-    mutationFn: (input: { parentCommentId: string; body: string }) =>
+    mutationFn: (input: { parentCommentId: string; body: string; proposedByAi?: boolean }) =>
       signApi.replyEnvelopeComment({
         envelopeId: props.envelopeId,
         parentCommentId: input.parentCommentId,
         body: input.body,
+        ...(input.proposedByAi !== undefined ? { proposedByAi: input.proposedByAi } : {}),
       }),
     onSuccess: (_res, vars) => {
       threadEpochRef.current[vars.parentCommentId] = (threadEpochRef.current[vars.parentCommentId] ?? 0) + 1;
@@ -209,8 +211,10 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
             const isResolved = root.status === 'resolved';
             const canResolveThread = props.canWrite && !isResolved;
             const signerStatus = props.signerStatusesById?.[root.signerId];
+            const signerOtpEnabled = props.signerOtpRequiredById?.[root.signerId] !== false;
             const canReplyThread =
               canResolveThread &&
+              signerOtpEnabled &&
               (!props.envelopeStatus || props.envelopeStatus === 'sent' || props.envelopeStatus === 'in_progress') &&
               (!signerStatus || signerStatus === 'pending' || signerStatus === 'viewed');
 
@@ -349,6 +353,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                           replyMutation.mutate({
                             parentCommentId: root.id,
                             body: draftValue.trim(),
+                            proposedByAi: isAiProposed,
                           })
                         }
                         data-testid={`envelope-comment-reply-submit-${root.id}`}

@@ -1061,6 +1061,7 @@ export const signApi = {
     envelopeId: string;
     parentCommentId: string;
     body: string;
+    proposedByAi?: boolean | undefined;
   }): Promise<SignCommentReplyResult> =>
     client.sign.comment.reply({ ...input, idempotencyKey: crypto.randomUUID() }),
   resolveEnvelopeComment: (input: {

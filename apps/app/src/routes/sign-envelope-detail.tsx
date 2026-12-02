@@ -2329,6 +2329,7 @@ export function SignEnvelopeDetailPage() {
               canWrite={canWriteClauseComments}
               envelopeStatus={envelope.status}
               signerStatusesById={Object.fromEntries(signers.map((s) => [s.id, s.status]))}
+              signerOtpRequiredById={Object.fromEntries(signers.map((s) => [s.id, s.requireEmailOtp]))}
               pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
               activeDocIndex={activeDoc?.docIndex ?? 1}
               loadDocumentPdfBytes={async (documentId, docIndex) => {

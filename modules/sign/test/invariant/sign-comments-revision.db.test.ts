@@ -575,10 +575,11 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision invariants (#6022)', () =>
       workerClient.release();
     }
 
-    // Member replies -> parent transitions open -> answered, reply is tainted: false
+    // Member replies -> parent transitions open -> answered, manual reply is tainted: false
     const replyRes = await runtime.execute<{
-      comment: { id: string; parentCommentId: string; authorType: string; tainted: boolean; body: string };
+      commentId: string;
       parentStatus: string;
+      tainted: boolean;
     }>(
       'sign.comment.reply',
       {
@@ -589,8 +590,14 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision invariants (#6022)', () =>
       { actor: asUser(memberId), orgId },
     );
     expect(replyRes.parentStatus).toBe('answered');
-    expect(replyRes.comment.authorType).toBe('member');
-    expect(replyRes.comment.tainted).toBe(false);
+    expect(replyRes.tainted).toBe(false);
+
+    const listedAfterReply = await runtime.query<{
+      comments: Array<{ id: string; parentCommentId: string | null; authorType: string; tainted: boolean }>;
+    }>('sign.comment.list', { envelopeId: env.envelopeId }, { actor: asUser(memberId), orgId });
+    const storedReply = listedAfterReply.comments.find((c) => c.id === replyRes.commentId);
+    expect(storedReply?.authorType).toBe('member');
+    expect(storedReply?.tainted).toBe(false);
 
     // Replying to a member reply (non-root) fails; resolving a member reply (non-root) also fails
     await expect(
@@ -598,7 +605,7 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision invariants (#6022)', () =>
         'sign.comment.reply',
         {
           envelopeId: env.envelopeId,
-          parentCommentId: replyRes.comment.id,
+          parentCommentId: replyRes.commentId,
           body: 'Nested reply forbidden',
         },
         { actor: asUser(memberId), orgId },
@@ -609,7 +616,7 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision invariants (#6022)', () =>
         'sign.comment.resolve',
         {
           envelopeId: env.envelopeId,
-          commentId: replyRes.comment.id,
+          commentId: replyRes.commentId,
         },
         { actor: asUser(memberId), orgId },
       ),
