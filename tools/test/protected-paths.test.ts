@@ -112,6 +112,7 @@ describe('protected-path detection (G6)', () => {
       'apps/extract/src/seal.ts',
       'apps/media/src/ffmpeg.ts',
       'apps/extension/src/manifest-policy.ts',
+      'apps/extension/src/auth.ts',
       'apps/extension/manifest.json',
       'apps/extension/scripts/check-manifest.mjs',
       'apps/extension/scripts/build.mjs',
@@ -161,6 +162,9 @@ describe('protected-path detection (G6)', () => {
     ]);
     expect(classify(['apps/desktop/src/prefs.ts'])).toEqual([
       { path: 'apps/desktop/src/prefs.ts', reason: 'desktop credential, config, and update trust boundary' },
+    ]);
+    expect(classify(['apps/extension/src/auth.ts'])).toEqual([
+      { path: 'apps/extension/src/auth.ts', reason: 'authentication' },
     ]);
     expect(classify(['apps/extension/manifest.json'])).toEqual([
       { path: 'apps/extension/manifest.json', reason: 'extension shipped manifest' },
