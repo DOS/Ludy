@@ -210,8 +210,9 @@ BEGIN
 END $$;
 
 DROP TRIGGER IF EXISTS template_direct_link_sync_on_role ON ludy_sign.template_role;
-CREATE TRIGGER template_direct_link_sync_on_role
-  AFTER INSERT OR UPDATE OF signer_role, fixed_user_id, routing_order OR DELETE ON ludy_sign.template_role
+CREATE CONSTRAINT TRIGGER template_direct_link_sync_on_role
+  AFTER INSERT OR UPDATE OR DELETE ON ludy_sign.template_role
+  DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW
   EXECUTE FUNCTION ludy_sign.template_direct_link_sync_on_role();
 
@@ -6647,7 +6648,320 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
--- 11. Least-privilege routine grants
+-- 11. ludy_sign.mint_signing_token & mint_in_person_signing_token: guard fixed user_id
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION ludy_sign.mint_signing_token(
+  p_envelope_id uuid,
+  p_signer_id uuid,
+  p_token_sha256 text,
+  p_expires_at timestamptz
+) RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor text := ludy_kernel.ctx_actor_type();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_now timestamptz := pg_catalog.now();
+  v_role text;
+  v_env_status text;
+  v_env_creator uuid;
+  v_env_source_kind text;
+  v_env_source_id uuid;
+  v_env_ret_org boolean;
+  v_env_ret_readers uuid[];
+  v_signer_status text;
+  v_signer_user_id uuid;
+  v_token_id uuid;
+BEGIN
+  IF v_org IS NULL OR v_actor IS NULL THEN
+    RAISE EXCEPTION 'SIGN_CONTEXT_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  IF v_actor NOT IN ('user', 'system') THEN
+    RAISE EXCEPTION 'SIGN_FORBIDDEN_ACTOR' USING ERRCODE = '42501';
+  END IF;
+  IF v_actor = 'user' THEN
+    IF v_user IS NULL THEN
+      RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    SELECT m.role INTO v_role
+    FROM ludy_kernel.tenant_member m
+    WHERE m.org_id = v_org AND m.user_id = v_user AND m.role IN ('owner', 'admin', 'member');
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'SIGN_INVALID_TOKEN_HASH' USING ERRCODE = '22023';
+  END IF;
+  IF p_expires_at IS NULL OR p_expires_at <= v_now THEN
+    RAISE EXCEPTION 'SIGN_INVALID_EXPIRY' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT e.status, e.created_by, e.source_kind, e.source_id, e.retained_org_visible, e.retained_reader_ids
+  INTO v_env_status, v_env_creator, v_env_source_kind, v_env_source_id, v_env_ret_org, v_env_ret_readers
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_org AND e.id = p_envelope_id
+  FOR SHARE;
+  IF v_env_status IS NULL OR v_env_status NOT IN ('sent', 'in_progress') THEN
+    RAISE EXCEPTION 'ENVELOPE_NOT_ACTIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_actor = 'user'
+     AND v_env_source_kind = 'hr_contract'
+     AND v_user IS DISTINCT FROM v_env_creator
+     AND v_role NOT IN ('owner', 'admin') THEN
+    RAISE EXCEPTION 'ENVELOPE_NOT_ACTIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_actor = 'user'
+     AND v_env_source_kind = 'meeting_minutes'
+     AND NOT ludy_sign.can_access_meeting_minutes_envelope_row(
+       v_org, v_env_source_id, v_env_creator, v_env_status, v_env_ret_org, v_env_ret_readers
+     ) THEN
+    RAISE EXCEPTION 'ENVELOPE_NOT_ACTIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_actor = 'user'
+     AND v_env_source_kind = 'meeting_minutes'
+     AND v_user IS DISTINCT FROM v_env_creator
+     AND v_role NOT IN ('owner', 'admin') THEN
+    RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT s.status, s.user_id
+  INTO v_signer_status, v_signer_user_id
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_org AND s.id = p_signer_id AND s.envelope_id = p_envelope_id
+  FOR UPDATE;
+  IF v_signer_status IS NULL OR v_signer_status NOT IN ('pending', 'viewed') THEN
+    RAISE EXCEPTION 'SIGNER_NOT_LIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_signer_user_id IS NOT NULL THEN
+    IF v_actor = 'user' AND v_signer_user_id IS DISTINCT FROM v_user THEN
+      RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.tenant_member m
+      JOIN ludy_kernel.user_account u
+        ON u.id = m.user_id
+       AND u.disabled_at IS NULL
+      WHERE m.org_id = v_org
+        AND m.user_id = v_signer_user_id
+        AND m.role IN ('owner', 'admin', 'member')
+    ) THEN
+      RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  UPDATE ludy_sign.signing_token t
+  SET revoked_at = v_now,
+      revoked_by = COALESCE(v_user, v_env_creator)
+  WHERE t.org_id = v_org
+    AND t.signer_id = p_signer_id
+    AND t.revoked_at IS NULL
+    AND t.used_at IS NULL;
+
+  UPDATE ludy_sign.signing_otp o
+  SET invalidated_at = v_now
+  WHERE o.org_id = v_org
+    AND o.signer_id = p_signer_id
+    AND o.invalidated_at IS NULL
+    AND o.verified_at IS NULL;
+
+  INSERT INTO ludy_sign.signing_token (org_id, envelope_id, signer_id, token_sha256, expires_at, created_by)
+  VALUES (v_org, p_envelope_id, p_signer_id, p_token_sha256, p_expires_at, COALESCE(v_user, v_env_creator))
+  RETURNING id INTO v_token_id;
+
+  RETURN v_token_id;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.mint_in_person_signing_token(
+  p_envelope_id uuid,
+  p_signer_id uuid,
+  p_token_sha256 text,
+  p_expires_at timestamptz
+) RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor text := ludy_kernel.ctx_actor_type();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_now timestamptz := pg_catalog.now();
+  v_role text;
+  v_env_status text;
+  v_env_creator uuid;
+  v_env_source_kind text;
+  v_env_source_id uuid;
+  v_env_ret_org boolean;
+  v_env_ret_readers uuid[];
+  v_env_expires_at timestamptz;
+  v_env_direct_link_id uuid;
+  v_signer_status text;
+  v_signer_role text;
+  v_signer_user_id uuid;
+  v_token_id uuid;
+BEGIN
+  IF v_org IS NULL OR v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_agent_id() IS NOT NULL OR v_user IS NULL THEN
+    RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF NOT ludy_kernel.org_app_on(v_org, 'sign') THEN
+    RAISE EXCEPTION 'SIGN_APP_DISABLED' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT m.role INTO v_role
+  FROM ludy_kernel.tenant_member m
+  WHERE m.org_id = v_org
+    AND m.user_id = v_user
+    AND m.role IN ('owner', 'admin', 'member');
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'SIGN_INVALID_TOKEN_HASH' USING ERRCODE = '22023';
+  END IF;
+  IF p_expires_at IS NULL OR p_expires_at <= v_now OR p_expires_at > v_now + interval '2 hours' + interval '5 minutes' THEN
+    RAISE EXCEPTION 'SIGN_INVALID_EXPIRY' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT e.status, e.created_by, e.source_kind, e.source_id, e.expires_at, e.retained_org_visible, e.retained_reader_ids, e.direct_link_id
+  INTO v_env_status, v_env_creator, v_env_source_kind, v_env_source_id, v_env_expires_at, v_env_ret_org, v_env_ret_readers, v_env_direct_link_id
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_org AND e.id = p_envelope_id
+  FOR SHARE;
+  IF v_env_status IS NULL OR v_env_status NOT IN ('sent', 'in_progress') THEN
+    RAISE EXCEPTION 'ENVELOPE_NOT_ACTIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_env_direct_link_id IS NOT NULL THEN
+    RAISE EXCEPTION 'SIGN_IN_PERSON_NOT_SUPPORTED' USING ERRCODE = '42501';
+  END IF;
+  IF v_env_expires_at IS NOT NULL AND v_env_expires_at <= v_now THEN
+    RAISE EXCEPTION 'ENVELOPE_NOT_ACTIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_env_source_kind = 'hr_contract'
+     AND v_user IS DISTINCT FROM v_env_creator
+     AND v_role NOT IN ('owner', 'admin') THEN
+    RAISE EXCEPTION 'ENVELOPE_NOT_ACTIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_env_source_kind = 'meeting_minutes'
+     AND NOT ludy_sign.can_access_meeting_minutes_envelope_row(
+       v_org, v_env_source_id, v_env_creator, v_env_status, v_env_ret_org, v_env_ret_readers
+     ) THEN
+    RAISE EXCEPTION 'ENVELOPE_NOT_ACTIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_env_source_kind = 'meeting_minutes'
+     AND v_user IS DISTINCT FROM v_env_creator
+     AND v_role NOT IN ('owner', 'admin') THEN
+    RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT s.status, s.signer_role, s.user_id
+  INTO v_signer_status, v_signer_role, v_signer_user_id
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_org AND s.id = p_signer_id AND s.envelope_id = p_envelope_id
+  FOR UPDATE;
+  IF v_signer_status IS NULL OR v_signer_role = 'cc' OR v_signer_status NOT IN ('pending', 'viewed') THEN
+    RAISE EXCEPTION 'SIGNER_NOT_LIVE' USING ERRCODE = '42501';
+  END IF;
+  IF v_signer_user_id IS NOT NULL THEN
+    RAISE EXCEPTION 'SIGN_IN_PERSON_NOT_SUPPORTED' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE ludy_sign.signing_token t
+  SET revoked_at = v_now,
+      revoked_by = v_user
+  WHERE t.org_id = v_org
+    AND t.signer_id = p_signer_id
+    AND t.revoked_at IS NULL
+    AND t.used_at IS NULL;
+
+  UPDATE ludy_sign.signing_otp o
+  SET invalidated_at = v_now
+  WHERE o.org_id = v_org
+    AND o.signer_id = p_signer_id
+    AND o.invalidated_at IS NULL
+    AND o.verified_at IS NULL;
+
+  INSERT INTO ludy_sign.signing_token (
+    org_id, envelope_id, signer_id, token_sha256, expires_at, in_person_host_user_id, created_by, created_at
+  )
+  VALUES (
+    v_org, p_envelope_id, p_signer_id, p_token_sha256, p_expires_at, v_user, v_user, v_now
+  )
+  RETURNING id INTO v_token_id;
+
+  RETURN v_token_id;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- 12. Active non-disabled writer guards on signer.user_id & template_role.fixed_user_id
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION ludy_sign.signer_active_writer_guard() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.user_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.user_id IS DISTINCT FROM OLD.user_id) THEN
+    IF NEW.signer_role = 'cc' OR NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.tenant_member m
+      JOIN ludy_kernel.user_account u
+        ON u.id = m.user_id
+       AND u.disabled_at IS NULL
+      WHERE m.org_id = NEW.org_id
+        AND m.user_id = NEW.user_id
+        AND m.role IN ('owner', 'admin', 'member')
+    ) THEN
+      RAISE EXCEPTION 'SIGN_INVALID_SIGNER' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS signer_active_writer_guard ON ludy_sign.signer;
+CREATE TRIGGER signer_active_writer_guard
+  BEFORE INSERT OR UPDATE OF user_id, signer_role ON ludy_sign.signer
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_sign.signer_active_writer_guard();
+
+CREATE OR REPLACE FUNCTION ludy_sign.template_role_active_writer_guard() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.fixed_user_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.fixed_user_id IS DISTINCT FROM OLD.fixed_user_id) THEN
+    IF NEW.signer_role = 'cc' OR NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.tenant_member m
+      JOIN ludy_kernel.user_account u
+        ON u.id = m.user_id
+       AND u.disabled_at IS NULL
+      WHERE m.org_id = NEW.org_id
+        AND m.user_id = NEW.fixed_user_id
+        AND m.role IN ('owner', 'admin', 'member')
+    ) THEN
+      RAISE EXCEPTION 'SIGN_INVALID_SIGNER' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS template_role_active_writer_guard ON ludy_sign.template_role;
+CREATE TRIGGER template_role_active_writer_guard
+  BEFORE INSERT OR UPDATE OF fixed_user_id, signer_role ON ludy_sign.template_role
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_sign.template_role_active_writer_guard();
+
+-- ---------------------------------------------------------------------------
+-- 13. Least-privilege routine grants
 -- ---------------------------------------------------------------------------
 
 REVOKE ALL ON FUNCTION
@@ -6675,7 +6989,11 @@ REVOKE ALL ON FUNCTION
   ludy_sign.public_delegate(text, text, text, text, text, text, text),
   ludy_sign.api_key_create_draft_from_template(text, uuid, text, text, text, timestamptz, boolean, jsonb, jsonb, text, text),
   ludy_sign.template_role_guard(),
-  ludy_sign.personal_erase_unsealed_signers(text, text)
+  ludy_sign.personal_erase_unsealed_signers(text, text),
+  ludy_sign.mint_signing_token(uuid, uuid, text, timestamptz),
+  ludy_sign.mint_in_person_signing_token(uuid, uuid, text, timestamptz),
+  ludy_sign.signer_active_writer_guard(),
+  ludy_sign.template_role_active_writer_guard()
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -6714,7 +7032,11 @@ BEGIN
       || 'ludy_sign.public_delegate(text, text, text, text, text, text, text), '
       || 'ludy_sign.api_key_create_draft_from_template(text, uuid, text, text, text, timestamptz, boolean, jsonb, jsonb, text, text), '
       || 'ludy_sign.template_role_guard(), '
-      || 'ludy_sign.personal_erase_unsealed_signers(text, text) '
+      || 'ludy_sign.personal_erase_unsealed_signers(text, text), '
+      || 'ludy_sign.mint_signing_token(uuid, uuid, text, timestamptz), '
+      || 'ludy_sign.mint_in_person_signing_token(uuid, uuid, text, timestamptz), '
+      || 'ludy_sign.signer_active_writer_guard(), '
+      || 'ludy_sign.template_role_active_writer_guard() '
       || 'FROM %I',
       r.rolname
     );
@@ -6725,7 +7047,9 @@ GRANT EXECUTE ON FUNCTION
   ludy_sign.template_direct_link_set_v3(uuid, boolean, boolean, text, integer, timestamptz, boolean, boolean),
   ludy_sign.template_direct_link_rotate_v3(uuid, text, boolean, integer, timestamptz, boolean, boolean),
   ludy_sign.template_direct_link_enabled(uuid),
-  ludy_sign.correct_signer_recipient(uuid, uuid, text, text, text, text, boolean, timestamptz)
+  ludy_sign.correct_signer_recipient(uuid, uuid, text, text, text, text, boolean, timestamptz),
+  ludy_sign.mint_signing_token(uuid, uuid, text, timestamptz),
+  ludy_sign.mint_in_person_signing_token(uuid, uuid, text, timestamptz)
 TO ludy_tenant;
 
 GRANT EXECUTE ON FUNCTION

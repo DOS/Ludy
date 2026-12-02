@@ -95,7 +95,7 @@ interface EditableTemplateRole {
   routingOrder: number;
   deliveryMode: SignDeliveryMode;
   requireEmailOtp: boolean;
-  fixedUserId?: string | null;
+  fixedUserId?: string | null | undefined;
 }
 
 interface RecipientDraft {

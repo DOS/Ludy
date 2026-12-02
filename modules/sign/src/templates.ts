@@ -36,6 +36,7 @@ import {
 } from './acceptance.ts';
 import { verifySourceDocxProvenance } from './docx-convert.ts';
 import { appendSigningEvent } from './events.ts';
+import { freezeEnvelopeDepositSnapshot } from './deposit.ts';
 import { assertCanAccessEnvelopeRow, assertCanCreateEnvelopeForSource } from './hr-visibility.ts';
 import {
   assertCanAccessMeetingMinutesEnvelopeRow,
@@ -72,6 +73,7 @@ import {
   parsePageDimensions,
   parseSharedSummary,
   requireSignSourceFile,
+  rethrowSignInvalidSigner,
   sanitizeSharedSummaryForWrite,
   sendDraftEnvelope,
   serializeFieldCondition,
@@ -1403,30 +1405,35 @@ export const templateCreate = defineCommand({
           return key;
         };
         const assignedKeys = new Set<string>();
-        const insertedRoles = await ctx.trx
-          .insertInto('ludy_sign.template_role')
-          .values(
-            envSigners.map((s) => {
-              const roleKey =
-                s.role_key && !assignedKeys.has(s.role_key) ? s.role_key : allocateFallbackKey();
-              assignedKeys.add(roleKey);
-              return {
-                org_id: ctx.orgId,
-                template_id: tpl.id,
-                role_key: roleKey,
-                signer_role: s.signer_role,
-                role_label: s.role_label,
-                routing_order: s.routing_order,
-                delivery_mode: s.delivery_mode,
-                require_email_otp: s.require_email_otp,
-                fixed_user_id: s.signer_role === 'cc' ? null : (s.user_id ?? null),
-                created_at: ctx.now,
-                updated_at: ctx.now,
-              };
-            }),
-          )
-          .returning(['id'])
-          .execute();
+        let insertedRoles: Array<{ id: string }>;
+        try {
+          insertedRoles = await ctx.trx
+            .insertInto('ludy_sign.template_role')
+            .values(
+              envSigners.map((s) => {
+                const roleKey =
+                  s.role_key && !assignedKeys.has(s.role_key) ? s.role_key : allocateFallbackKey();
+                assignedKeys.add(roleKey);
+                return {
+                  org_id: ctx.orgId,
+                  template_id: tpl.id,
+                  role_key: roleKey,
+                  signer_role: s.signer_role,
+                  role_label: s.role_label,
+                  routing_order: s.routing_order,
+                  delivery_mode: s.delivery_mode,
+                  require_email_otp: s.require_email_otp,
+                  fixed_user_id: s.signer_role === 'cc' ? null : (s.user_id ?? null),
+                  created_at: ctx.now,
+                  updated_at: ctx.now,
+                };
+              }),
+            )
+            .returning(['id'])
+            .execute();
+        } catch (err) {
+          rethrowSignInvalidSigner(err);
+        }
         envSigners.forEach((s, idx) => {
           const inserted = insertedRoles[idx];
           if (inserted) signerToTemplateRoleId.set(s.id, inserted.id);
@@ -2149,24 +2156,31 @@ export const templateRolesSet = defineCommand({
         .execute();
     }
 
-    // Two-phase key swap if surviving role keys are renamed across one another to avoid UNIQUE(template_id, role_key) collision.
+    // Two-phase batched update avoids UNIQUE(template_id, role_key) collision and transient duplicate routing_order triggers.
     const survivingUpdates = operations.filter((op): op is { kind: 'update'; existingId: string; role: (typeof input.roles)[number] } => op.kind === 'update');
-    for (const op of survivingUpdates) {
-      await ctx.trx
-        .updateTable('ludy_sign.template_role')
-        .set({
+    if (survivingUpdates.length > 0) {
+      const swapRowsJson = JSON.stringify(
+        survivingUpdates.map((op) => ({
+          id: op.existingId,
           role_key: `swap-${op.existingId.replace(/-/g, '')}`,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', op.existingId)
-        .execute();
-    }
+        })),
+      );
+      await sql`
+        UPDATE ludy_sign.template_role AS r
+        SET role_key = u.role_key,
+            updated_at = ${ctx.now}::timestamptz
+        FROM pg_catalog.jsonb_to_recordset(${swapRowsJson}::jsonb) AS u(
+          id uuid,
+          role_key text
+        )
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND r.template_id = ${row.id}::uuid
+          AND r.id = u.id
+      `.execute(ctx.trx);
 
-    for (const op of survivingUpdates) {
-      await ctx.trx
-        .updateTable('ludy_sign.template_role')
-        .set({
+      const finalRowsJson = JSON.stringify(
+        survivingUpdates.map((op) => ({
+          id: op.existingId,
           role_key: op.role.roleKey,
           signer_role: op.role.signerRole,
           role_label: op.role.roleLabel,
@@ -2174,33 +2188,62 @@ export const templateRolesSet = defineCommand({
           delivery_mode: op.role.deliveryMode,
           require_email_otp: op.role.requireEmailOtp,
           fixed_user_id: op.role.signerRole === 'cc' ? null : (op.role.fixedUserId ?? null),
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', op.existingId)
-        .execute();
+        })),
+      );
+      try {
+        await sql`
+          UPDATE ludy_sign.template_role AS r
+          SET role_key = u.role_key,
+              signer_role = u.signer_role,
+              role_label = u.role_label,
+              routing_order = u.routing_order,
+              delivery_mode = u.delivery_mode,
+              require_email_otp = u.require_email_otp,
+              fixed_user_id = u.fixed_user_id,
+              updated_at = ${ctx.now}::timestamptz
+          FROM pg_catalog.jsonb_to_recordset(${finalRowsJson}::jsonb) AS u(
+            id uuid,
+            role_key text,
+            signer_role text,
+            role_label text,
+            routing_order integer,
+            delivery_mode text,
+            require_email_otp boolean,
+            fixed_user_id uuid
+          )
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.template_id = ${row.id}::uuid
+            AND r.id = u.id
+        `.execute(ctx.trx);
+      } catch (err) {
+        rethrowSignInvalidSigner(err);
+      }
     }
 
     const inserts = operations.filter((op): op is { kind: 'insert'; role: (typeof input.roles)[number] } => op.kind === 'insert');
     if (inserts.length > 0) {
-      await ctx.trx
-        .insertInto('ludy_sign.template_role')
-        .values(
-          inserts.map((op) => ({
-            org_id: ctx.orgId,
-            template_id: row.id,
-            role_key: op.role.roleKey,
-            signer_role: op.role.signerRole,
-            role_label: op.role.roleLabel,
-            routing_order: op.role.routingOrder,
-            delivery_mode: op.role.deliveryMode,
-            require_email_otp: op.role.requireEmailOtp,
-            fixed_user_id: op.role.signerRole === 'cc' ? null : (op.role.fixedUserId ?? null),
-            created_at: ctx.now,
-            updated_at: ctx.now,
-          })),
-        )
-        .execute();
+      try {
+        await ctx.trx
+          .insertInto('ludy_sign.template_role')
+          .values(
+            inserts.map((op) => ({
+              org_id: ctx.orgId,
+              template_id: row.id,
+              role_key: op.role.roleKey,
+              signer_role: op.role.signerRole,
+              role_label: op.role.roleLabel,
+              routing_order: op.role.routingOrder,
+              delivery_mode: op.role.deliveryMode,
+              require_email_otp: op.role.requireEmailOtp,
+              fixed_user_id: op.role.signerRole === 'cc' ? null : (op.role.fixedUserId ?? null),
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })),
+          )
+          .execute();
+      } catch (err) {
+        rethrowSignInvalidSigner(err);
+      }
     }
 
     const savedRoles = await loadTemplateRoles(ctx, row.id);
@@ -3231,24 +3274,26 @@ export const templateInstantiate = defineCommand({
     const fixedUserIds = Array.from(
       new Set(roles.filter((r) => r.signer_role !== 'cc' && r.fixed_user_id).map((r) => r.fixed_user_id!)),
     );
-    const fixedProfilesByUserId = new Map<string, { displayName: string | null; email: string | null }>();
+    const fixedProfilesByUserId = new Map<string, { displayName: string | null; email: string | null; role: string }>();
     if (fixedUserIds.length > 0) {
       const activeWriters = await ctx.trx
         .selectFrom('ludy_kernel.tenant_member')
-        .select(['user_id'])
+        .select(['user_id', 'role'])
         .where('org_id', '=', ctx.orgId)
         .where('user_id', 'in', fixedUserIds)
         .where('role', 'in', ['owner', 'admin', 'member'])
         .execute();
-      const activeSet = new Set(activeWriters.map((m) => m.user_id));
+      const activeRoleByUid = new Map(activeWriters.map((m) => [m.user_id, m.role]));
       const { rows: profileRows } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
         SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${fixedUserIds}::uuid[])
       `.execute(ctx.trx);
       for (const p of profileRows) {
-        if (activeSet.has(p.user_id)) {
+        const mRole = activeRoleByUid.get(p.user_id);
+        if (mRole) {
           fixedProfilesByUserId.set(p.user_id, {
             displayName: p.display_name ? p.display_name.trim() : null,
             email: p.email ? p.email.trim().toLowerCase() : null,
+            role: mRole,
           });
         }
       }
@@ -3280,6 +3325,18 @@ export const templateInstantiate = defineCommand({
         throw new DomainError('SIGN_INVALID_SIGNER', 422, 'CC recipients cannot require email OTP');
       }
       if (fixedProfile) {
+        if (
+          (sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes') &&
+          deliveryMode !== 'email' &&
+          role.fixed_user_id !== userId &&
+          fixedProfile.role === 'member'
+        ) {
+          throw new DomainError(
+            'SIGN_INVALID_SIGNER',
+            422,
+            'Link-delivery countersigning on confidential envelopes requires an owner, admin, or the envelope creator',
+          );
+        }
         const suppliedEmail = rec?.email ? rec.email.trim().toLowerCase() : null;
         if (suppliedEmail && fixedProfile.email && suppliedEmail !== fixedProfile.email) {
           throw new DomainError(
@@ -3658,29 +3715,43 @@ export const templateInstantiate = defineCommand({
     >();
 
     if (resolvedRoles.length > 0) {
-      const insertedSigners = await ctx.trx
-        .insertInto('ludy_sign.signer')
-        .values(
-          resolvedRoles.map((r) => ({
-            org_id: ctx.orgId,
-            envelope_id: env.id,
-            role_key: r.roleKey,
-            routing_order: r.routingOrder,
-            signer_role: r.signerRole,
-            role_label: r.roleLabel,
-            name: r.name,
-            email: r.email,
-            phone: r.phone,
-            delivery_mode: r.deliveryMode,
-            require_email_otp: r.requireEmailOtp,
-            user_id: r.userId,
-            status: 'waiting' as const,
-            created_at: ctx.now,
-            updated_at: ctx.now,
-          })),
-        )
-        .returning(['id', 'routing_order', 'signer_role', 'role_label', 'email', 'delivery_mode', 'user_id', 'created_at'])
-        .execute();
+      let insertedSigners: Array<{
+        id: string;
+        routing_order: number;
+        signer_role: string;
+        role_label: string;
+        email: string | null;
+        delivery_mode: string;
+        user_id: string | null;
+        created_at: Date;
+      }>;
+      try {
+        insertedSigners = await ctx.trx
+          .insertInto('ludy_sign.signer')
+          .values(
+            resolvedRoles.map((r) => ({
+              org_id: ctx.orgId,
+              envelope_id: env.id,
+              role_key: r.roleKey,
+              routing_order: r.routingOrder,
+              signer_role: r.signerRole,
+              role_label: r.roleLabel,
+              name: r.name,
+              email: r.email,
+              phone: r.phone,
+              delivery_mode: r.deliveryMode,
+              require_email_otp: r.requireEmailOtp,
+              user_id: r.userId,
+              status: 'waiting' as const,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })),
+          )
+          .returning(['id', 'routing_order', 'signer_role', 'role_label', 'email', 'delivery_mode', 'user_id', 'created_at'])
+          .execute();
+      } catch (err) {
+        rethrowSignInvalidSigner(err);
+      }
 
       resolvedRoles.forEach((r, idx) => {
         const s = insertedSigners[idx];
@@ -3881,6 +3952,7 @@ export const docxMergeComplete = defineCommand({
     tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
       'status',
       'sent_at',
+      'expired_at',
       'source_file_id',
       'source_storage_key',
       'source_generation',
@@ -3916,6 +3988,7 @@ export const docxMergeComplete = defineCommand({
     ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'signer', ['status', 'updated_at']),
     tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
+    ENVELOPE_DEPOSIT_FREEZE_WRITE,
     SIGNING_EVENT_WRITE,
     WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   ],
@@ -3923,7 +3996,19 @@ export const docxMergeComplete = defineCommand({
     assertSystemCommand(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'routing_mode', 'direct_link_id', 'inspect_status', 'page_count', 'source_sha256', 'version'])
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'routing_mode',
+        'direct_link_id',
+        'inspect_status',
+        'page_count',
+        'source_sha256',
+        'expires_at',
+        'created_by',
+        'version',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
@@ -4132,12 +4217,36 @@ export const docxMergeComplete = defineCommand({
         }
       }
 
+      const envSigners = await ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['id', 'role_key', 'routing_order', 'signer_role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute();
+
+      const resolveTagSignerId = (tag: ReturnType<typeof parseDetectedTags>[number]): string | null => {
+        const byKey = envSigners.find((s) => s.role_key === tag.roleKey);
+        if (byKey) return byKey.signer_role !== 'cc' ? byKey.id : null;
+        const byOrder = envSigners.find(
+          (s) =>
+            s.signer_role !== 'cc' &&
+            (!s.role_key || !/^r[1-9]\d*$/.test(s.role_key)) &&
+            s.routing_order === tag.roleOrder,
+        );
+        return byOrder?.id ?? null;
+      };
+
       const sortTags = (tags: ReturnType<typeof parseDetectedTags>) =>
         [...tags].sort((a, b) => a.pageNumber - b.pageNumber || a.yNorm - b.yNorm || a.xNorm - b.xNorm);
       const bucketTags = (tags: ReturnType<typeof parseDetectedTags>) => {
         const map = new Map<string, ReturnType<typeof parseDetectedTags>>();
         for (const tag of sortTags(tags)) {
-          const key = `${tag.roleKey}:${tag.fieldType}`;
+          const signerId = resolveTagSignerId(tag);
+          if (!signerId) continue;
+          const key = `${signerId}:${tag.fieldType}`;
           const bucket = map.get(key) ?? [];
           bucket.push(tag);
           map.set(key, bucket);
@@ -4149,10 +4258,7 @@ export const docxMergeComplete = defineCommand({
 
       let fieldsQ = ctx.trx
         .selectFrom('ludy_sign.field as f')
-        .innerJoin('ludy_sign.signer as s', (join) =>
-          join.onRef('s.org_id', '=', 'f.org_id').onRef('s.id', '=', 'f.signer_id'),
-        )
-        .select(['f.id', 'f.field_type', 'f.page_number', 'f.x_norm', 'f.y_norm', 'f.w_norm', 'f.h_norm', 's.role_key'])
+        .select(['f.id', 'f.signer_id', 'f.field_type', 'f.page_number', 'f.x_norm', 'f.y_norm', 'f.w_norm', 'f.h_norm'])
         .where('f.org_id', '=', ctx.orgId)
         .where('f.envelope_id', '=', row.id);
       if (targetDoc) {
@@ -4178,10 +4284,11 @@ export const docxMergeComplete = defineCommand({
       }> = [];
       const consumedPreIdx = new Map<string, Set<number>>();
       let oobFieldDetected = false;
+      let missingTagDetected = false;
       for (const field of docFields) {
         let effectivePage = field.page_number;
-        if (field.role_key && preMergeTemplateTags.length > 0) {
-          const bucketKey = `${field.role_key}:${field.field_type}`;
+        if (preMergeTemplateTags.length > 0) {
+          const bucketKey = `${field.signer_id}:${field.field_type}`;
           const preBucket = preTagsByBucket.get(bucketKey) ?? [];
           const postBucket = tagsByBucket.get(bucketKey) ?? [];
           const used = consumedPreIdx.get(bucketKey) ?? new Set<number>();
@@ -4202,24 +4309,26 @@ export const docxMergeComplete = defineCommand({
             used.add(matchedPreIdx);
             consumedPreIdx.set(bucketKey, used);
             const matchedPostTag = postBucket[matchedPreIdx];
-            if (matchedPostTag) {
-              effectivePage = matchedPostTag.pageNumber;
-              const changed =
-                matchedPostTag.pageNumber !== field.page_number ||
-                Math.abs(matchedPostTag.xNorm - fx) > 0.0001 ||
-                Math.abs(matchedPostTag.yNorm - fy) > 0.0001 ||
-                Math.abs(matchedPostTag.wNorm - fw) > 0.0001 ||
-                Math.abs(matchedPostTag.hNorm - fh) > 0.0001;
-              if (changed) {
-                plannedUpdates.push({
-                  id: field.id,
-                  page_number: matchedPostTag.pageNumber,
-                  x_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.xNorm)),
-                  y_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.yNorm)),
-                  w_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.wNorm)),
-                  h_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.hNorm)),
-                });
-              }
+            if (!matchedPostTag || postBucket.length < preBucket.length) {
+              missingTagDetected = true;
+              break;
+            }
+            effectivePage = matchedPostTag.pageNumber;
+            const changed =
+              matchedPostTag.pageNumber !== field.page_number ||
+              Math.abs(matchedPostTag.xNorm - fx) > 0.0001 ||
+              Math.abs(matchedPostTag.yNorm - fy) > 0.0001 ||
+              Math.abs(matchedPostTag.wNorm - fw) > 0.0001 ||
+              Math.abs(matchedPostTag.hNorm - fh) > 0.0001;
+            if (changed) {
+              plannedUpdates.push({
+                id: field.id,
+                page_number: matchedPostTag.pageNumber,
+                x_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.xNorm)),
+                y_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.yNorm)),
+                w_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.wNorm)),
+                h_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.hNorm)),
+              });
             }
           }
         }
@@ -4229,14 +4338,16 @@ export const docxMergeComplete = defineCommand({
         }
       }
 
-      if (oobFieldDetected) {
-        const oobErr = `SIGN_FIELD_OUT_OF_BOUNDS: Merged document page count (${input.pageCount}) places fields out of bounds`;
+      if (missingTagDetected || oobFieldDetected) {
+        const failErr = missingTagDetected
+          ? 'SIGN_TAG_MISSING_AFTER_MERGE: Merged document is missing signing tag anchor(s) required for field re-anchoring'
+          : `SIGN_FIELD_OUT_OF_BOUNDS: Merged document page count (${input.pageCount}) places fields out of bounds`;
         if (targetDoc) {
           await ctx.trx
             .updateTable('ludy_sign.envelope_document')
             .set({
               inspect_status: 'failed',
-              inspect_error: oobErr,
+              inspect_error: failErr,
               page_count: null,
               page_dimensions_json: null,
               detected_tags_json: null,
@@ -4260,7 +4371,7 @@ export const docxMergeComplete = defineCommand({
             .updateTable('ludy_sign.envelope')
             .set({
               inspect_status: 'failed',
-              inspect_error: oobErr,
+              inspect_error: failErr,
               page_count: null,
               page_dimensions_json: null,
               detected_tags_json: null,
@@ -4282,7 +4393,7 @@ export const docxMergeComplete = defineCommand({
           payloadJson: {
             ...(targetDoc ? { documentId: targetDoc.id, docIndex: targetDoc.doc_index } : {}),
             mergedFromDocxSha256: input.sourceDocxSha256,
-            error: oobErr,
+            error: failErr,
           },
           occurredAt: ctx.now,
         });
@@ -4428,65 +4539,97 @@ export const docxMergeComplete = defineCommand({
         otherPendingMergeDocs.length === 0 &&
         siblingDocs.every((d) => d.inspect_status === 'passed')
       ) {
-        const waitingSigners = await ctx.trx
-          .selectFrom('ludy_sign.signer')
-          .select(['id', 'routing_order', 'signer_role', 'status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('envelope_id', '=', row.id)
-          .where('signer_role', '!=', 'cc')
-          .where('status', '=', 'waiting')
-          .orderBy('routing_order', 'asc')
-          .orderBy('created_at', 'asc')
-          .orderBy('id', 'asc')
-          .forUpdate()
-          .execute();
-        const dueIds =
-          row.routing_mode === 'sequential' && waitingSigners.length > 0
-            ? waitingSigners
-                .filter((s) => s.routing_order === waitingSigners[0]!.routing_order)
-                .map((s) => s.id)
-            : waitingSigners.map((s) => s.id);
-        if (dueIds.length > 0) {
+        if (row.expires_at !== null && new Date(row.expires_at).getTime() <= ctx.now.getTime()) {
           await ctx.trx
-            .updateTable('ludy_sign.signer')
-            .set({ status: 'pending', updated_at: ctx.now })
+            .updateTable('ludy_sign.envelope')
+            .set({
+              status: 'expired',
+              expired_at: ctx.now,
+              version: nextVersion + 1,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', row.id)
+            .execute();
+          await appendSigningEvent(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            eventType: 'envelope_expired',
+            actorType: 'system',
+            actorLabel: 'system:sign-docx-merge',
+            documentSha256: input.sha256,
+            payloadJson: {
+              directLinkId: row.direct_link_id,
+              reason: 'expired_during_docx_merge',
+            },
+            occurredAt: ctx.now,
+          });
+        } else {
+          const waitingSigners = await ctx.trx
+            .selectFrom('ludy_sign.signer')
+            .select(['id', 'routing_order', 'signer_role', 'status'])
             .where('org_id', '=', ctx.orgId)
             .where('envelope_id', '=', row.id)
-            .where('id', 'in', dueIds)
+            .where('signer_role', '!=', 'cc')
+            .where('status', '=', 'waiting')
+            .orderBy('routing_order', 'asc')
+            .orderBy('created_at', 'asc')
+            .orderBy('id', 'asc')
+            .forUpdate()
             .execute();
-        }
-        await ctx.trx
-          .updateTable('ludy_sign.envelope')
-          .set({
+          const dueIds =
+            row.routing_mode === 'sequential' && waitingSigners.length > 0
+              ? waitingSigners
+                  .filter((s) => s.routing_order === waitingSigners[0]!.routing_order)
+                  .map((s) => s.id)
+              : waitingSigners.map((s) => s.id);
+          if (dueIds.length > 0) {
+            await ctx.trx
+              .updateTable('ludy_sign.signer')
+              .set({ status: 'pending', updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('envelope_id', '=', row.id)
+              .where('id', 'in', dueIds)
+              .execute();
+          }
+          await ctx.trx
+            .updateTable('ludy_sign.envelope')
+            .set({
+              status: 'sent',
+              sent_at: ctx.now,
+              version: nextVersion + 1,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', row.id)
+            .execute();
+          await freezeEnvelopeDepositSnapshot(ctx, {
+            envelopeId: row.id,
+            sourceKind: row.source_kind,
+            userId: row.created_by,
+          });
+          await appendSigningEvent(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            ...(dueIds.length === 1 ? { signerId: dueIds[0]! } : {}),
+            eventType: 'envelope_sent',
+            actorType: 'system',
+            actorLabel: 'system:sign-docx-merge',
+            documentSha256: input.sha256,
+            payloadJson: {
+              routingMode: row.routing_mode,
+              directLinkId: row.direct_link_id,
+              activeSignerIds: dueIds,
+            },
+            occurredAt: ctx.now,
+          });
+          await enqueueSignWebhookEvent(ctx, {
+            envelopeId: row.id,
+            eventType: 'sign.envelope.sent',
             status: 'sent',
-            sent_at: ctx.now,
-            version: nextVersion + 1,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', row.id)
-          .execute();
-        await appendSigningEvent(ctx.trx, {
-          orgId: ctx.orgId,
-          envelopeId: row.id,
-          ...(dueIds.length === 1 ? { signerId: dueIds[0]! } : {}),
-          eventType: 'envelope_sent',
-          actorType: 'system',
-          actorLabel: 'system:sign-docx-merge',
-          documentSha256: input.sha256,
-          payloadJson: {
-            routingMode: row.routing_mode,
-            directLinkId: row.direct_link_id,
-            activeSignerIds: dueIds,
-          },
-          occurredAt: ctx.now,
-        });
-        await enqueueSignWebhookEvent(ctx, {
-          envelopeId: row.id,
-          eventType: 'sign.envelope.sent',
-          status: 'sent',
-          occurredAt: ctx.now,
-        });
+            occurredAt: ctx.now,
+          });
+        }
       }
 
       ctx.audit({

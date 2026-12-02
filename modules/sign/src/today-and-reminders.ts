@@ -224,32 +224,9 @@ export const signToday = defineQuery({
     const expiringUntil = new Date(now.getTime() + SIGN_TODAY_EXPIRING_HOURS * HOUR_MS);
     const declinedCutoff = new Date(now.getTime() - SIGN_TODAY_DECLINED_DAYS * DAY_MS);
 
-    const pendingCountersignRows = await ctx.trx
-      .selectFrom('ludy_sign.signer as s')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 's.org_id').onRef('e.id', '=', 's.envelope_id'),
-      )
-      .select(['s.envelope_id'])
-      .where('s.org_id', '=', ctx.orgId)
-      .where('s.user_id', '=', ctx.actor.userId)
-      .where('s.status', 'in', ['pending', 'viewed'])
-      .where('s.signer_role', 'in', ['signer', 'approver'])
-      .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.inspect_status', '=', 'passed')
-      .where((eb) => eb.or([eb('e.expires_at', 'is', null), eb('e.expires_at', '>', now)]))
-      .orderBy(sql`e.expires_at ASC NULLS LAST`)
-      .orderBy('e.id', 'asc')
-      .limit(SIGN_TODAY_ROW_LIMIT)
-      .execute();
-    const countersignEnvIds = Array.from(new Set(pendingCountersignRows.map((r) => r.envelope_id)));
-    const countersignSet = new Set(countersignEnvIds);
-
     const isDeclinedRecentExpr = sql<boolean>`status = 'declined' AND decline_acknowledged_at IS NULL AND COALESCE(declined_at, updated_at) >= ${declinedCutoff}`;
     const isExpiringSoonExpr = sql<boolean>`status IN ('sent', 'in_progress') AND expires_at IS NOT NULL AND expires_at > ${now} AND expires_at <= ${expiringUntil}`;
-    const isCountersignReadyExpr =
-      countersignEnvIds.length > 0
-        ? sql<boolean>`status IN ('sent', 'in_progress') AND inspect_status = 'passed' AND (expires_at IS NULL OR expires_at > ${now}) AND id IN (${sql.join(countersignEnvIds)})`
-        : sql<boolean>`false`;
+    const isCountersignReadyExpr = sql<boolean>`status IN ('sent', 'in_progress') AND inspect_status = 'passed' AND (expires_at IS NULL OR expires_at > ${now}) AND EXISTS (SELECT 1 FROM ludy_sign.signer s WHERE s.org_id = ludy_sign.envelope.org_id AND s.envelope_id = ludy_sign.envelope.id AND s.user_id = ${ctx.actor.userId}::uuid AND s.status IN ('pending', 'viewed') AND s.signer_role IN ('signer', 'approver'))`;
 
     let base = ctx.trx
       .selectFrom('ludy_sign.envelope')
@@ -269,6 +246,7 @@ export const signToday = defineQuery({
         'declined_at',
         'decline_acknowledged_at',
         'updated_at',
+        sql<boolean>`(${isCountersignReadyExpr})`.as('is_countersign_ready'),
       ])
       .orderBy(sql`CASE WHEN status = 'declined' THEN 0 ELSE 1 END ASC`)
       .orderBy(
@@ -280,6 +258,8 @@ export const signToday = defineQuery({
       .orderBy('id', 'asc')
       .limit(SIGN_TODAY_ROW_LIMIT)
       .execute();
+
+    const countersignSet = new Set(rows.filter((r) => r.is_countersign_ready).map((r) => r.id));
 
     let totalCount: number | undefined;
     if (rows.length === SIGN_TODAY_ROW_LIMIT) {

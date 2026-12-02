@@ -743,6 +743,35 @@ export async function sendDraftEnvelope(
     throw new DomainError('SIGN_NO_SIGNERS', 409, 'Envelope requires at least one signer or approver before sending');
   }
 
+  if (row.source_kind === 'hr_contract' || row.source_kind === 'meeting_minutes') {
+    const linkAssignedOthers = Array.from(
+      new Set(
+        activeRoleSigners
+          .filter((s) => s.user_id && s.delivery_mode !== 'email' && s.user_id !== userId)
+          .map((s) => s.user_id!),
+      ),
+    );
+    if (linkAssignedOthers.length > 0) {
+      const roleRows = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['user_id', 'role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', 'in', linkAssignedOthers)
+        .execute();
+      const roleByUid = new Map(roleRows.map((m) => [m.user_id, m.role]));
+      for (const uid of linkAssignedOthers) {
+        const mRole = roleByUid.get(uid);
+        if (mRole !== 'owner' && mRole !== 'admin') {
+          throw new DomainError(
+            'SIGN_INVALID_SIGNER',
+            422,
+            'Link-delivery countersigning on confidential envelopes requires an owner, admin, or the envelope creator',
+          );
+        }
+      }
+    }
+  }
+
   const sigCountBySigner = new Map<string, number>();
   for (const f of fields) {
     const targetDocId = f.document_id ?? null;
@@ -933,4 +962,21 @@ export async function sendDraftEnvelope(
     version: nextVersion,
     links,
   };
+}
+
+export function rethrowSignInvalidSigner(err: unknown): never {
+  if (
+    err &&
+    typeof err === 'object' &&
+    'code' in err &&
+    (err as { code?: unknown }).code === '22023' &&
+    String((err as { message?: unknown }).message ?? '').includes('SIGN_INVALID_SIGNER')
+  ) {
+    throw new DomainError(
+      'SIGN_INVALID_SIGNER',
+      422,
+      'Assigned internal countersigner must be an active non-disabled writer in this organization',
+    );
+  }
+  throw err;
 }

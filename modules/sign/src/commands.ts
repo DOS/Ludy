@@ -80,6 +80,7 @@ import {
   parseFieldFormula,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
+  rethrowSignInvalidSigner,
   sanitizeSharedSummaryForWrite,
   sendDraftEnvelope,
   serializeFieldCondition,
@@ -378,6 +379,7 @@ export const envelopeCreateFollowup = defineCommand({
       'phone',
       'delivery_mode',
       'require_email_otp',
+      'user_id',
       'status',
       'created_at',
       'updated_at',
@@ -489,6 +491,7 @@ export const envelopeCreateFollowup = defineCommand({
           'phone',
           'delivery_mode',
           'require_email_otp',
+          'user_id',
         ])
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', parent.id)
@@ -506,27 +509,32 @@ export const envelopeCreateFollowup = defineCommand({
       }
 
       if (parentSigners.length > 0) {
-        await ctx.trx
-          .insertInto('ludy_sign.signer')
-          .values(
-            parentSigners.map((s) => ({
-              org_id: ctx.orgId,
-              envelope_id: row.id,
-              role_key: s.role_key,
-              routing_order: s.routing_order,
-              signer_role: s.signer_role,
-              role_label: s.role_label,
-              name: s.name,
-              email: s.email,
-              phone: s.phone,
-              delivery_mode: s.delivery_mode,
-              require_email_otp: s.require_email_otp,
-              status: 'waiting' as const,
-              created_at: ctx.now,
-              updated_at: ctx.now,
-            })),
-          )
-          .execute();
+        try {
+          await ctx.trx
+            .insertInto('ludy_sign.signer')
+            .values(
+              parentSigners.map((s) => ({
+                org_id: ctx.orgId,
+                envelope_id: row.id,
+                role_key: s.role_key,
+                routing_order: s.routing_order,
+                signer_role: s.signer_role,
+                role_label: s.role_label,
+                name: s.name,
+                email: s.email,
+                phone: s.phone,
+                delivery_mode: s.delivery_mode,
+                require_email_otp: s.require_email_otp,
+                user_id: s.signer_role === 'cc' ? null : (s.user_id ?? null),
+                status: 'waiting' as const,
+                created_at: ctx.now,
+                updated_at: ctx.now,
+              })),
+            )
+            .execute();
+        } catch (err) {
+          rethrowSignInvalidSigner(err);
+        }
         copiedSignersCount = parentSigners.length;
       }
     }
