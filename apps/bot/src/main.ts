@@ -22,6 +22,9 @@ const EXIT: Record<EndReason, number> = {
   SINK_FAILED: 13,
 };
 
+// The worker that starts the bot writes the grant and closes standard input at once; a bot that is not given one in this time stops, so it cannot wait for ever before any other bound applies.
+const GRANT_READ_MS = 10_000;
+
 async function readGrant(): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -39,7 +42,7 @@ async function main(): Promise<number> {
   const allowed = parseAllowedHosts(process.env.BOT_ALLOWED_HOSTS);
   let grant;
   try {
-    grant = parseGrant(await readGrant(), Date.now(), allowed);
+    grant = parseGrant(await Promise.race([readGrant(), new Promise<string>((resolve) => setTimeout(() => resolve(''), GRANT_READ_MS))]), Date.now(), allowed);
   } catch (error) {
     console.error(error instanceof GrantError ? error.code : 'GRANT_MALFORMED');
     return 64;
@@ -57,4 +60,5 @@ async function main(): Promise<number> {
   return EXIT[result.reason];
 }
 
-process.exitCode = await main();
+// Exits explicitly: a hung sink request or a timer must not keep a finished bot alive.
+process.exit(await main());

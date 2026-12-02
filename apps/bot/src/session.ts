@@ -7,7 +7,7 @@
 // base64 in `content.data`, a keep-alive every 10 seconds. What the pages do not say is marked below and has to be confirmed on a real account (#6084): whether `signature` is hex or base64 (the kernel computes it, so
 // this reader treats it as an opaque string), the media address's lifetime, and the real frame sizes.
 //
-// What bounds it: a message larger than MAX_MESSAGE_CHARS ends the session; the audio waiting for the sink is held to MAX_BUFFERED_BYTES and the session ends (BACKPRESSURE) when the sink cannot keep up; a grant that
+// What bounds it: a message larger than MAX_MESSAGE_CHARS ends the session (checked when the runtime hands it over: the runtime's own limit on a single frame, about 128 MiB in Node's WebSocket, and the container's memory limit bound what is received before that); the audio waiting for the sink is held to MAX_BUFFERED_BYTES and the session ends (BACKPRESSURE) when the sink cannot keep up; a grant that
 // expires, a maximum length, an abort signal and a sink that refuses the grant all end it. A refused grant ends the stream at once: both sockets are closed and nothing more is sent.
 import { hostAllowed } from './grant.ts';
 import type { BotGrant } from './grant.ts';
@@ -161,6 +161,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   let queuedBytes = 0;
   let nextSeq = 0;
   let pumping = false;
+  const state = { refused: false };
   let pumpDone: Promise<void> = Promise.resolve();
   let wake: (() => void) | null = null;
   let stored = 0;
@@ -226,8 +227,24 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
         clock.clearTimer(handle);
         resolve(answer);
       };
-      deps.sink.send(piece).then(settle, () => settle('retry'));
+      // A sink that throws before it returns a promise has failed the piece too; its error, which could carry an address or a token, is dropped.
+      Promise.resolve()
+        .then(() => deps.sink.send(piece))
+        .then(settle, () => settle('retry'));
     });
+  // One piece with its retries: until it is stored or refused, the attempts are spent, or `stop` says so (then 'retry' and the piece stays queued).
+  const deliverPiece = async (piece: Piece, stop: () => boolean): Promise<SinkAnswer> => {
+    let answer: SinkAnswer = 'retry';
+    for (let attempt = 0; attempt < SINK_ATTEMPTS && answer === 'retry'; attempt += 1) {
+      if (stop()) return 'retry';
+      if (attempt > 0) {
+        await sleep(Math.min(SINK_RETRY_FIRST_MS * 2 ** (attempt - 1), SINK_RETRY_CAP_MS));
+        if (stop()) return 'retry';
+      }
+      answer = await sendPiece(piece);
+    }
+    return answer;
+  };
   const sleep = (ms: number): Promise<void> =>
     new Promise<void>((resolve) => {
       const handle = timer(resolve, ms);
@@ -243,13 +260,12 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       try {
         while (queue.length > 0 && !ended) {
           const piece = queue[0] as Piece;
-          let answer: SinkAnswer = 'retry';
-          for (let attempt = 0; attempt < SINK_ATTEMPTS && answer === 'retry' && !ended; attempt += 1) {
-            if (attempt > 0) await sleep(Math.min(SINK_RETRY_FIRST_MS * 2 ** (attempt - 1), SINK_RETRY_CAP_MS));
-            if (ended) return;
-            answer = await sendPiece(piece);
+          const answer = await deliverPiece(piece, () => ended !== null);
+          if (answer === 'refused') {
+            // Even if the session ended first (the stream's own end), the refusal is the result: nothing more is sent.
+            state.refused = true;
+            return end('GRANT_REFUSED');
           }
-          if (answer === 'refused') return end('GRANT_REFUSED');
           if (answer === 'retry') return ended ? undefined : end('SINK_FAILED');
           // Stored or already there: counted even if the session ended while the piece was on its way, so the last flush does not send it again.
           queue.shift();
@@ -387,7 +403,9 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
           log('frame_dropped', dropped);
           return;
         }
-        const bytes = new Uint8Array(Buffer.from(data, 'base64'));
+        const decoded = Buffer.from(data, 'base64');
+        // Node's decoder skips what is not base64; a frame that does not decode back to what was sent is not Zoom's audio.
+        const bytes = decoded.toString('base64') === data ? new Uint8Array(decoded) : new Uint8Array(0);
         // `length` is the size before base64: a frame that disagrees with it, or is not whole 16-bit samples, is dropped.
         if ((typeof content?.length === 'number' && content.length !== bytes.byteLength) || bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) {
           dropped += 1;
@@ -401,10 +419,19 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     }
   };
 
+  // A connect that throws is a connection that failed.
+  const open = (address: string): SocketLike | null => {
+    try {
+      return deps.connect(address);
+    } catch {
+      return null;
+    }
+  };
   const connectMedia = (address: string): void => {
     detach(media);
     medSeq = 0;
-    const socket = deps.connect(address);
+    const socket = open(address);
+    if (!socket) return lost();
     media = socket;
     socket.onopen = () => {
       send(socket, {
@@ -426,7 +453,8 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     closeSockets();
     sigSeq = 0;
     log('connecting');
-    const socket = deps.connect(grant.stream.serverUrl);
+    const socket = open(grant.stream.serverUrl);
+    if (!socket) return lost();
     signaling = socket;
     socket.onopen = () => {
       // buffer_data false: Zoom keeps up to 60 seconds of audio from before a client connects; none of it is wanted (nothing is taken before the recorder's notice was confirmed).
@@ -460,24 +488,32 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
 
   const reason = await done;
   clear(reconnectTimer);
-  // A stream that ended, was lost or reached its length leaves its audio so far: a piece still on its way is let finish, the last, shorter piece is cut and what waits is sent once each, in order. After a refusal, an
-  // expiry, an abort, a failed sink or a full buffer nothing more is sent (and a sink that may be hung is not waited for).
+  let final: EndReason = reason;
+  // A stream that ended, was lost or reached its length leaves its audio so far: a piece still on its way is let finish, the last, shorter piece is cut and what waits is sent in order, each with the same retries as
+  // while streaming. The first piece that is refused or cannot be sent ends the flush and is the result (a refused grant or a failed sink, not a quiet success). After a refusal, an expiry, an abort, a failed sink
+  // or a full buffer nothing more is sent (and a sink that may be hung is not waited for).
   if (reason === 'STREAM_ENDED' || reason === 'STREAM_LOST' || reason === 'MAX_DURATION') {
     await pumpDone;
-    if (currentBytes >= BYTES_PER_SECOND) {
-      const bytes = wavOfPcm16(takeCurrent(), SAMPLE_RATE);
-      queue.push({ seq: nextSeq, lengthSeconds: Math.round((bytes.byteLength - WAV_HEADER_BYTES) / BYTES_PER_SECOND), bytes });
-      nextSeq += 1;
-    }
-    for (const piece of queue) {
-      const answer = await sendPiece(piece);
-      if (answer === 'refused') break;
-      if (answer === 'stored' || answer === 'duplicate') {
-        stored += 1;
-        log('piece_stored', piece.seq);
+    if (state.refused) {
+      final = 'GRANT_REFUSED';
+    } else {
+      if (currentBytes >= BYTES_PER_SECOND) {
+        const bytes = wavOfPcm16(takeCurrent(), SAMPLE_RATE);
+        queue.push({ seq: nextSeq, lengthSeconds: Math.round((bytes.byteLength - WAV_HEADER_BYTES) / BYTES_PER_SECOND), bytes });
+        nextSeq += 1;
+      }
+      for (const piece of queue) {
+        const answer = await deliverPiece(piece, () => deps.signal?.aborted === true);
+        if (answer === 'stored' || answer === 'duplicate') {
+          stored += 1;
+          log('piece_stored', piece.seq);
+          continue;
+        }
+        final = answer === 'refused' ? 'GRANT_REFUSED' : deps.signal?.aborted === true ? 'ABORTED' : 'SINK_FAILED';
+        break;
       }
     }
   }
   log('ended');
-  return { reason, piecesStored: stored, framesDropped: dropped, bytesReceived: received };
+  return { reason: final, piecesStored: stored, framesDropped: dropped, bytesReceived: received };
 }

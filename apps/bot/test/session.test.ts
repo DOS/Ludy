@@ -124,13 +124,15 @@ describe('the audio', () => {
     media.deliver(audioMessage(second(1), { length: 5 }));
     media.deliver(audioMessage(new Uint8Array(3)));
     media.deliver(audioMessage(second(2), { data: 5 }));
+    // Text that is not base64: Node's decoder would skip what it cannot read, so the frame is dropped instead of taken as audio.
+    media.deliver(audioMessage(second(3), { data: '!!!!AAAA', length: 3 }));
     media.deliver('not json');
     // Fewer than a second of audio is no piece.
     media.deliver(audioMessage(new Uint8Array(1000)));
     await settle();
     endStream(server);
     const result = await promise;
-    expect(result.framesDropped).toBe(3);
+    expect(result.framesDropped).toBe(4);
     expect(result.bytesReceived).toBe(1000);
     expect(sink.pieces).toHaveLength(0);
   });
@@ -218,6 +220,50 @@ describe('the sink and the grant', () => {
     await failing.clock.advance(1000 + 2000 + 4000 + 8000);
     expect((await failing.promise).reason).toBe('SINK_FAILED');
     expect(failing.sink.calls).toBe(5);
+  });
+
+  it('retries the last pieces at the end of the stream as it did while streaming, and reports a refusal there as the result, not as a quiet end', async () => {
+    const ok = await start();
+    ok.sink.answers.push('stored', 'retry', 'retry');
+    await feed(ok.server, 0, 20);
+    endStream(ok.server);
+    await settle();
+    await ok.clock.advance(1000);
+    await ok.clock.advance(2000);
+    const done = await ok.promise;
+    expect(done).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 2 });
+    expect(ok.sink.pieces.map((p) => p.seq)).toEqual([0, 1]);
+    const refused = await start();
+    refused.sink.answers.push('stored', 'refused');
+    await feed(refused.server, 0, 20);
+    endStream(refused.server);
+    const result = await refused.promise;
+    expect(result).toMatchObject({ reason: 'GRANT_REFUSED', piecesStored: 1 });
+    expect(refused.sink.calls).toBe(2);
+  });
+
+  it('reports a refusal that arrives after the stream already ended, and sends nothing more', async () => {
+    const { server, sink, promise } = await start();
+    sink.defer = true;
+    await feed(server, 0, 20);
+    endStream(server);
+    await settle();
+    sink.release('refused');
+    const result = await promise;
+    expect(result.reason).toBe('GRANT_REFUSED');
+    expect(sink.calls).toBe(1);
+  });
+
+  it('treats a sink that throws at once, and a connect that throws, as failures, and never lets an error through', async () => {
+    const { server, sink, clock, promise } = await start();
+    sink.throwSync = true;
+    await feed(server, 0, 15);
+    await clock.advance(1000 + 2000 + 4000 + 8000);
+    expect((await promise).reason).toBe('SINK_FAILED');
+    expect(sink.calls).toBe(5);
+    const throwing = await start({}, { connect: () => { throw new Error('no network'); } });
+    await throwing.clock.advance(100_000);
+    expect((await throwing.promise).reason).toBe('STREAM_LOST');
   });
 
   it('does not wait for a sink that never answers: each piece times out, and the session ends', async () => {

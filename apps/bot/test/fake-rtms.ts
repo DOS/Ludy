@@ -154,10 +154,27 @@ export class FakeSink implements ChunkSink {
   default: SinkAnswer = 'stored';
   // Never answers, as a hung endpoint.
   hang = false;
+  // Answers only when the test says so (release), as a request that is on its way.
+  defer = false;
+  readonly held: Array<(answer: SinkAnswer) => void> = [];
+  // Throws before it returns a promise.
+  throwSync = false;
   calls = 0;
+  release(answer: SinkAnswer): void {
+    this.held.shift()?.(answer);
+  }
   send(piece: Piece): Promise<SinkAnswer> {
     this.calls += 1;
+    if (this.throwSync) throw new Error('sink exploded wss://rtms-media.zoom.us:443/media-secret-path');
     if (this.hang) return new Promise(() => undefined);
+    if (this.defer) {
+      return new Promise((resolve) => {
+        this.held.push((answer) => {
+          if (answer === 'stored' || answer === 'duplicate') this.pieces.push(piece);
+          resolve(answer);
+        });
+      });
+    }
     const answer = this.answers.shift() ?? this.default;
     if (answer === 'stored' || answer === 'duplicate') this.pieces.push(piece);
     return Promise.resolve(answer);
