@@ -310,3 +310,33 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
     expect(visibleApps(apps, { manager: false, hrMember: true, showAiConnections: false }).find((a) => a.id === 'finance')?.groups.at(-1)?.items.map((i) => i.label)).toEqual(['stock', 'journal']);
   });
 });
+
+// Cộng tác (lean nav F4, #4794): one Việc item, with Cả nhóm and Của tôi as tabs.
+describe('the Cộng tác menu: Việc, Dự án, Ghi chú, Cuộc họp', () => {
+  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const finds = (messages: Record<string, string>, query: string) =>
+    filterPalette(
+      ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: paletteName(item.label, (key) => messages[key] ?? key), ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) })),
+      query,
+    ).map((e) => e.id);
+
+  it('draws four items, with no Việc của tôi or Việc nhóm link, and Việc current on both screens and in any case', () => {
+    expect(menuNames(shell('/o/acme/tasks'))).toEqual(['Việc', 'Dự án', 'Ghi chú', 'Cuộc họp']);
+    expect(menuNames(shell('/o/acme/tasks', 'en'))).toEqual(['Tasks', 'Projects', 'Notes', 'Meetings']);
+    for (const path of ['tasks', 'tasks/0190-abc', 'my-work', 'MY-WORK', 'My-Work/']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/tasks');
+    expect(appOfPath('/o/acme/my-work')).toBe('teamwork');
+    expect(TAB_GROUPS.find((g) => g.menu === 'tasks')?.tabs.map((tab) => tab.path)).toEqual(['tasks', 'my-work']);
+    expect(shell('/o/acme/my-work')).not.toContain('href="/o/acme/my-work"');
+  });
+
+  it('finds both screens by their old names and by their tab names, in both languages', () => {
+    const vi = viMessages.nav as unknown as Record<string, string>;
+    const en = enMessages.nav as unknown as Record<string, string>;
+    expect(finds(vi, 'việc nhóm')).toContain('go:/o/$slug/tasks');
+    expect(finds(vi, 'cả nhóm')).toContain('go:/o/$slug/tasks');
+    expect(finds(vi, 'việc của tôi')).toContain('go:/o/$slug/my-work');
+    expect(finds(vi, 'của tôi')).toContain('go:/o/$slug/my-work');
+    expect(finds(en, 'mine')).toContain('go:/o/$slug/my-work');
+    expect(finds(en, 'my work')).toContain('go:/o/$slug/my-work');
+  });
+});

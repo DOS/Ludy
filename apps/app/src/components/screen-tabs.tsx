@@ -18,7 +18,8 @@ export function ScreenTabs({ slug, installed, badges }: { slug: string; installe
   if (!group) return null;
   const tabs = group.tabs.filter((tab) => installed.some((item) => item.to === `/o/$slug/${tab.path}`));
   if (tabs.length < 2) return null;
-  const here = pathname.split('/').slice(3).join('/').replace(/\/$/, '');
+  // Lower-cased as `tabGroupOfPath` reads it: the router matches an address without regard to case, so /MY-WORK still marks its tab.
+  const here = pathname.split('/').slice(3).join('/').replace(/\/$/, '').toLowerCase();
   return (
     <div className="mb-5 border-b print:hidden">
       {/* Not a navigation landmark: the menu stays the one place a screen reader and a test finds "the menu". */}
