@@ -941,10 +941,11 @@ export const calendarWriteBackPlan = defineQuery({
     }
     // A written event whose booking was cancelled and whose delete is still open, however long ago the booking ended
     // (a sweep that did not run for days): paginate by (ends_at, id) so backed-off deletes never hide eligible ones.
+    type OwedRow = PlanEvent & { external_id: string; state: string; synced_hash: string; attempts: number; updated_at: Date | string };
     let owedCursor: { endsAt: Date; id: string } | null = null;
     for (let page = 0; page < PLAN_MAX_PAGES && actions.length < PLAN_LIMIT; page++) {
       const after: { endsAt: Date; id: string } | null = owedCursor;
-      const owed = await ctx.trx
+      const owed: OwedRow[] = await ctx.trx
         .selectFrom('ludy_kernel.calendar_event_link as l')
         .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
         .select(['e.id', 'e.starts_at', 'e.ends_at', 'e.title', 'e.status', 'e.conference', 'l.external_id', 'l.state', 'l.synced_hash', 'l.attempts', 'l.updated_at'])
