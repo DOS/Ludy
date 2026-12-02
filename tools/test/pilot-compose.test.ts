@@ -63,7 +63,7 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     expect(services['ludy']?.profiles).toBeUndefined();
     expect(services['ludy']?.environment?.['WORKER_DATABASE_URL']).toContain('ludy_worker');
     expect(services['ludy']?.environment?.['LUDY_MODULES']).toBe('');
-    expect(services['ludy']?.networks).toEqual({ default: null, extract: null, media: null });
+    expect(services['ludy']?.networks).toEqual({ default: null, extract: null, media: null, bot: null });
     expect(services['api']).toBeUndefined();
     expect(services['worker']).toBeUndefined();
   });
