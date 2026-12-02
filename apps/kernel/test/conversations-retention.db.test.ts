@@ -982,6 +982,18 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       o.orgId,
       cleanK1IdentId,
     ]);
+    const k1EditWhileNull = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 'clean-k1-conv', postId: 'post-1', messageId: cleanK1MsgId, direction: 'in', contact: { id: 'u-clean-k1', name: 'Khách' }, text: 'Sửa trên k1 rỗng', edited: true, at: nowIso },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(k1EditWhileNull).toEqual({ stored: 0, duplicates: 0, ignored: 1 });
+    expect((await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, cleanK1MsgId]))[0]?.body).toBe('Cần gỡ khi xóa');
     const k1RemovedRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
       'kernel.conversation.ingest',
       {
@@ -1048,8 +1060,8 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(finalReerase?.external_user_id).toBe(priorReeraseHash);
     expect(finalReerase?.erased_at.getTime()).toBeGreaterThan(Date.now() + 60_000);
 
-    // Starting erase_contact from an older k1 conversation when a returned plain-key identity also exists erases both conversations/identities,
-    // and when both rows have erased_at (with the prior k1 watermark later), preserves the maximum erased_at across both.
+    // Re-erasing from a returned plain-key conversation when both the returned row and the prior k1 tombstone carry erased_at
+    // cleans up both sides and preserves the maximum erased_at watermark across both rows.
     const bothHash = await orgHash('sandbox', 'u-both-erased');
     const oldK1ConvId = await thread(o, 'old-k1-conv', 'Tin k1 cũ', 'u-both-placeholder');
     const oldK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, oldK1ConvId]))[0]?.identity_id as string;
@@ -1064,12 +1076,44 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       o.orgId,
       newPlainIdentId,
     ]);
-    const fromOldErased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: oldK1ConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
-    expect(fromOldErased).toEqual({ threads: 2, messages: 2 });
+    const fromNewErased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: newPlainConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(fromNewErased).toEqual({ threads: 2, messages: 2 });
     expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, newPlainIdentId])).length).toBe(0);
     const keptBoth = (await rows<{ external_user_id: string; erased_at: Date }>('SELECT external_user_id, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, oldK1IdentId]))[0];
     expect(keptBoth?.external_user_id).toBe(bothHash);
     expect(keptBoth?.erased_at.getTime()).toBeGreaterThan(Date.now() + 90_000);
+
+    // Sub-millisecond precision: a message sent 400us after an erasure watermark keeps full microsecond sent_at and can be edited later without ms truncation.
+    const subMsHash = await orgHash('sandbox', 'u-subms-check');
+    const subMsBaseSec = Math.floor((Date.now() - 10_000) / 1000) * 1000;
+    const subMsPrefix = new Date(subMsBaseSec).toISOString().slice(0, 19);
+    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, $3::timestamptz)", [
+      o.orgId,
+      subMsHash,
+      `${subMsPrefix}.100100Z`,
+    ]);
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 't-subms', postId: 'p-1', messageId: 'm-subms', direction: 'in', contact: { id: 'u-subms-check', name: 'Khách us' }, text: 'Sau xóa 400us', at: `${subMsPrefix}.100500Z` },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    const subMsEdit = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 't-subms', postId: 'p-1', messageId: 'm-subms', direction: 'in', contact: { id: 'u-subms-check', name: 'Khách us' }, text: 'Đã sửa microgiây', edited: true, at: `${subMsPrefix}.100900Z` },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(subMsEdit).toEqual({ stored: 0, duplicates: 1, ignored: 0 });
+    expect((await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-subms']))[0]?.body).toBe('Đã sửa microgiây');
 
     // A redelivery edit on an existing plain-key message whose author has erased_at = NULL (even when the redelivery carries a fallback
     // contact id such as commenter:<threadId> when from.id is missing) is blocked if a k1 tombstone for the stored author carries a later erased_at.
