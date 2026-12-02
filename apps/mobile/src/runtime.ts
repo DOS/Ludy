@@ -22,7 +22,9 @@ import { createContactsCache, type ContactsCache } from './screens/contacts/cach
 import { createConversationsCache, type ConversationsCache } from './screens/conversations/cache.ts';
 import {
   createActiveRecordingStore,
+  createHeldRecordingStore,
   type ActiveRecordingStore,
+  type HeldRecordingStore,
 } from './screens/meetings/active-recording.ts';
 import { createMeetingsCache, type MeetingsCache } from './screens/meetings/cache.ts';
 import {
@@ -41,6 +43,7 @@ export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
 export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
+export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
 export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
 export const meetingRecordingQueueStore: MeetingRecordingQueueStore =
   createMeetingRecordingQueueStore(secureKeyValue);
