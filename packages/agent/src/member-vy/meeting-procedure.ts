@@ -6,7 +6,7 @@
 // that is not the whole start second of a real transcript line, or when a line it cites itself hands out a contact or tries to command Vy (a line that does that cannot back a step). `who` is a speaker label
 // exactly as the transcript spells it, or null: the model never names a person otherwise, and a label it makes up becomes null. The title is held to the same text rules (its figures must be said somewhere
 // in the transcript); a title that fails refuses the proposal. At most 30 steps are kept, in the order the model gave them. The answer has no field for tone or any judgment of a person.
-// The same checks run again when the recorder saves (recheckProcedure): a proposal is saved only if every step survives them unchanged, so a client that sent other text gets nothing saved.
+// The checked proposal is stored by the kernel in the run's private result, with a fingerprint of the lines it was written from; the recorder's save copies that stored proposal (never browser text) and refuses it when the lines changed.
 // Nothing here reads a database, names a table or a store, or persists anything (the boundary test pins that); the proposal goes back to the recorder's browser as plain text and is not stored.
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
@@ -201,29 +201,6 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
   }
   if (kept.length === 0) throw new ProcedureError('PROCEDURE_REFUSED', dropped);
   return { title, steps: kept, dropped: Math.min(dropped, DROPPED_MAX) };
-}
-
-/**
- * The save's second look: the proposal the recorder sends back is checked against the transcript as it stands now, with the same checks as the model's answer. It passes only if every step survives unchanged
- * (same text, label and citations, the title as it was); anything else is PROCEDURE_REFUSED and nothing may be saved.
- */
-export function recheckProcedure(proposal: { title: string; steps: readonly ProcedureStepLine[] }, segments: readonly SummarySegment[]): MeetingProcedureAnswer {
-  let checked: MeetingProcedureAnswer;
-  try {
-    checked = checkProcedure(JSON.stringify({ title: proposal.title, steps: proposal.steps.map((s) => ({ text: s.text, who: s.who, cites: s.cites })) }), segments);
-  } catch (error: unknown) {
-    throw error instanceof ProcedureError && error.code !== 'PROCEDURE_REFUSED' ? new ProcedureError('PROCEDURE_REFUSED') : error;
-  }
-  const same =
-    checked.dropped === 0 &&
-    checked.title === proposal.title &&
-    checked.steps.length === proposal.steps.length &&
-    checked.steps.every((s, i) => {
-      const sent = proposal.steps[i] as ProcedureStepLine;
-      return s.text === sent.text && s.who === sent.who && s.cites.length === sent.cites.length && s.cites.every((c, j) => c === sent.cites[j]);
-    });
-  if (!same) throw new ProcedureError('PROCEDURE_REFUSED', checked.dropped);
-  return checked;
 }
 
 const INSTRUCTION = (language: 'vi' | 'en'): string =>

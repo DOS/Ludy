@@ -31,7 +31,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingProcedure, ProcedureResult, procedureRunCodeOf } = await import('../src/components/meeting-procedure.tsx');
+const { MeetingProcedure, ProcedureResult, procedureErrorCodeOf, procedureGoneCodes, procedureRunCodeOf } = await import('../src/components/meeting-procedure.tsx');
 
 const wrap = (node: React.ReactNode, locale: 'en' | 'vi' = 'vi') =>
   renderToStaticMarkup(
@@ -53,7 +53,8 @@ const PROPOSAL = {
     { text: 'Chờ khách xác nhận trong 3 ngày.', who: null, cites: [20, 3725] },
   ],
 };
-const answer = (over: Partial<ProcedureAnswer> = {}): ProcedureAnswer => ({ proposal: PROPOSAL, reason: null, errorCode: null, dropped: 0, ...over });
+const RUN = '11111111-1111-4111-8111-111111111111';
+const answer = (over: Partial<ProcedureAnswer> = {}): ProcedureAnswer => ({ runId: RUN, proposal: PROPOSAL, reason: null, errorCode: null, dropped: 0, ...over });
 const SAVED: ProcedureSaved = { meetingId: 'm1', noteId: '22222222-2222-4222-8222-222222222222', revision: 1 };
 const result = (a: ProcedureAnswer, over: { saved?: ProcedureSaved | null; saving?: boolean; saveError?: unknown } = {}, locale: 'en' | 'vi' = 'vi') =>
   wrap(<ProcedureResult answer={a} slug="acme" onJump={() => undefined} onSave={() => undefined} saving={over.saving ?? false} saved={over.saved ?? null} saveError={over.saveError ?? null} />, locale);
@@ -92,7 +93,7 @@ describe('the proposal', () => {
     expect(html).toContain('Quy trình &lt;b&gt;báo giá&lt;/b&gt;');
     expect(html).toContain('Gửi &lt;i&gt;bảng giá&lt;/i&gt; cho khách.');
     expect(html).toContain('Đã bỏ 2 bước');
-    expect(html).toContain('chưa được lưu');
+    expect(html).toContain('chưa thành ghi chú');
   });
 
   it('offers one write only, the explicit save, and nothing else that writes, publishes or makes a task', () => {
@@ -122,7 +123,7 @@ describe('the proposal', () => {
     expect(html).toContain('data-testid="procedure-note-link"');
     expect(html).toContain('Mở ghi chú');
     expect(html).not.toContain('data-testid="procedure-save"');
-    expect(html).not.toContain('chưa được lưu');
+    expect(html).not.toContain('chưa thành ghi chú');
   });
 
   it('shows the words of a refused save, and the save button while it is busy', () => {
@@ -136,13 +137,30 @@ describe('the proposal', () => {
   });
 });
 
+describe('the save names the run only', () => {
+  it('reads a refusal by its fixed code, and clears the proposal for a changed transcript, a gone run and an unreadable one only', () => {
+    expect(procedureErrorCodeOf({ code: 'PROCEDURE_STALE' })).toBe('PROCEDURE_STALE');
+    expect(procedureErrorCodeOf(new Error('x'))).toBeNull();
+    expect(procedureErrorCodeOf(null)).toBeNull();
+    expect(procedureGoneCodes).toEqual(['PROCEDURE_STALE', 'PROCEDURE_RESULT_GONE', 'PROCEDURE_RESULT_INVALID']);
+    expect(procedureGoneCodes).not.toContain('PROCEDURE_ALREADY_SAVED');
+  });
+  it('words the refusals in both languages', () => {
+    for (const code of ['PROCEDURE_STALE', 'PROCEDURE_RESULT_GONE', 'PROCEDURE_RESULT_INVALID', 'PROCEDURE_ALREADY_SAVED'] as const) {
+      expect(en.kernelErrors.codes[code]).toBeTruthy();
+      expect(viMessages.kernelErrors.codes[code]).toBeTruthy();
+    }
+    expect(viMessages.kernelErrors.codes.PROCEDURE_STALE).toContain('Hãy nhờ Vy viết lại');
+  });
+});
+
 describe('no proposal', () => {
   it('says there is no procedure when Vy found none, and that the checks refused every step when they did, in both languages', () => {
-    const empty = answer({ proposal: null, reason: 'empty' });
+    const empty = answer({ runId: null, proposal: null, reason: 'empty' });
     expect(result(empty)).toContain('data-testid="procedure-empty"');
     expect(result(empty)).toContain('Vy không thấy quy trình nào');
     expect(result(empty, {}, 'en')).toContain('Vy did not find a procedure');
-    const refused = answer({ proposal: null, reason: 'refused', dropped: 3 });
+    const refused = answer({ runId: null, proposal: null, reason: 'refused', dropped: 3 });
     expect(result(refused)).toContain('data-testid="procedure-refused"');
     expect(result(refused)).toContain('không qua được các bước kiểm tra nên chưa có đề xuất nào');
     expect(result(refused)).toContain('Đã bỏ 3 bước');
@@ -153,7 +171,7 @@ describe('no proposal', () => {
   });
 
   it('words a failure by its fixed code, and any other code in general words', () => {
-    const failed = (errorCode: string) => answer({ proposal: null, reason: 'failed', errorCode });
+    const failed = (errorCode: string) => answer({ runId: null, proposal: null, reason: 'failed', errorCode });
     expect(result(failed('AI_BUDGET_EXHAUSTED'))).toContain('Ngân sách AI');
     expect(result(failed('AI_BUDGET_EXHAUSTED'), {}, 'en')).toContain('The AI budget for this period is used up.');
     expect(result(failed('SOMETHING_ELSE'), {}, 'en')).toContain('Try again in a few minutes');

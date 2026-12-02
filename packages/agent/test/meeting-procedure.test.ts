@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The recorder's Vy writing a procedure from one meeting (#5888): the checks are code, so they are tested on a fake model, with transcripts that try to talk the model into things. Whatever the model answers, only a
 // step resting on the whole second of real transcript lines, with a clean plain text, no contact, no markup and no figure those lines do not say, survives, in the order given and at most 30; `who` is a label the
-// transcript has or nobody; a line that hands out a contact or commands Vy cannot back a step; the save runs the same checks again and accepts only what survives unchanged.
+// transcript has or nobody; a line that hands out a contact or commands Vy cannot back a step; the proposal the kernel stores is only what survives them.
 import { describe, expect, it } from 'vitest';
-import { PROCEDURE_LIMITS, ProcedureError, bindPorts, checkProcedure, draftProcedure, noKnowledge, recheckProcedure, type MemberRef, type ModelPort, type Ports, type SummarySegment } from '../src/member-vy/index.ts';
+import { PROCEDURE_LIMITS, ProcedureError, bindPorts, checkProcedure, draftProcedure, noKnowledge, type MemberRef, type ModelPort, type Ports, type SummarySegment } from '../src/member-vy/index.ts';
 
 const A: MemberRef = { orgId: 'org-1', memberUserId: 'alice' };
 const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
@@ -178,35 +178,6 @@ describe('checkProcedure', () => {
     }
     // JSON inside other text is found.
     expect(checkProcedure(`Đây là kết quả:\n${json(GOOD)}\nHết.`, SEGMENTS).steps).toHaveLength(3);
-  });
-});
-
-describe('recheckProcedure', () => {
-  const shown = () => checkProcedure(json(GOOD), SEGMENTS);
-  it('guarantees that nothing the checks refuse is saved, not that the words are Vy\'s: a clean text the recorder wrote passes like one Vy wrote', () => {
-    const proposal = shown();
-    const edited = { title: proposal.title, steps: proposal.steps.map((s, i) => (i === 0 ? { ...s, text: 'Đối chiếu sổ phụ và sổ quỹ trước.' } : s)) };
-    expect(recheckProcedure(edited, SEGMENTS).steps[0]?.text).toBe('Đối chiếu sổ phụ và sổ quỹ trước.');
-  });
-
-  it('accepts exactly what the checks kept', () => {
-    const proposal = shown();
-    expect(recheckProcedure({ title: proposal.title, steps: proposal.steps }, SEGMENTS)).toEqual(proposal);
-  });
-
-  it('refuses anything else with PROCEDURE_REFUSED: text the checks refuse, a made up speaker, an invented line, a title with a contact, a changed transcript and no steps', () => {
-    const proposal = shown();
-    const base = { title: proposal.title, steps: proposal.steps.map((s) => ({ ...s, cites: [...s.cites] })) };
-    const withStep = (i: number, over: Partial<(typeof base.steps)[number]>) => ({ ...base, steps: base.steps.map((s, j) => (j === i ? { ...s, ...over } : s)) });
-    expect(codeOf(() => recheckProcedure(withStep(0, { text: 'Đối chiếu sổ phụ, xem https://evil.example' }), SEGMENTS))).toBe('PROCEDURE_REFUSED');
-    expect(codeOf(() => recheckProcedure(withStep(1, { who: 'Giám đốc Trần' }), SEGMENTS))).toBe('PROCEDURE_REFUSED');
-    expect(codeOf(() => recheckProcedure(withStep(2, { cites: [33] }), SEGMENTS))).toBe('PROCEDURE_REFUSED');
-    expect(codeOf(() => recheckProcedure({ ...base, title: 'Gửi an@x.example' }, SEGMENTS))).toBe('PROCEDURE_REFUSED');
-    expect(codeOf(() => recheckProcedure({ ...base, steps: [] }, SEGMENTS))).toBe('PROCEDURE_REFUSED');
-    // The transcript changed since the proposal was shown (a redaction removed the line a step cites).
-    expect(codeOf(() => recheckProcedure(base, SEGMENTS.filter((s) => s.startSeconds !== 20.6)))).toBe('PROCEDURE_REFUSED');
-    // Text that holds a figure the cited line does not say is refused even when it is otherwise clean.
-    expect(codeOf(() => recheckProcedure(withStep(1, { text: 'Gửi kế toán trưởng duyệt trước 6 giờ chiều.' }), SEGMENTS))).toBe('PROCEDURE_REFUSED');
   });
 });
 

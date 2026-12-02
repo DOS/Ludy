@@ -511,7 +511,7 @@ export function MeetingDetailPage() {
       <MeetingAskThis key={`ask-this-${id}-${redactedEpoch}`} meetingId={id} hasTranscript={hasTranscript} onJump={jumpTo} />
       {/* What the meeting left open (#4768): the recorder's own Vy on a click, questions not heard answered and decisions raised and not taken, each opens the transcript where it was said; kept in state only, so a redaction (the epoch) clears it */}
       <MeetingOpenPoints key={`open-points-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-      {/* A written procedure from the transcript (#5888): the recorder's own Vy on a click, shown first as Vy's proposal with the times of the lines each step rests on; only the recorder's save makes a private note; kept in state only, so a redaction (the epoch) clears it */}
+      {/* A written procedure from the transcript (#5888): the recorder's own Vy on a click, shown first as Vy's proposal with the times of the lines each step rests on; only the recorder's save (which names the run) makes a private note; a redaction (the epoch) clears the card and drops the run's stored proposal */}
       <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
       {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
       <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />

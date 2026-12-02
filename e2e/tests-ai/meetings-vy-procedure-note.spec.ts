@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Viết thành quy trình" (#5888), end to end against the FAKE model: one click has the recorder's own Vy propose a procedure, the proposal is shown first as Vy's draft (nothing is stored but counts, and no note
-// exists), the checks keep three steps and count the three they dropped, a time opens the transcript at the line a step rests on, and only the recorder's explicit save makes ONE private note linked to the meeting
-// whose body code wrote. A model whose every step is refused is told in words, with no save to press. What the model says is chosen by a scenario token in the stored transcript (e2e/fake-model/fixtures.ts, checked
+// "Viết thành quy trình" (#5888), end to end against the FAKE model: one click has the recorder's own Vy propose a procedure, the proposal is shown first as Vy's draft (the run keeps the same proposal in its private
+// result, and no note exists), the checks keep three steps and count the three they dropped, a time opens the transcript at the line a step rests on, and only the recorder's explicit save, which names the run,
+// makes ONE private note linked to the meeting whose body code wrote. A model whose every step is refused is told in words, with no save to press. What the model says is chosen by a scenario token in the stored transcript (e2e/fake-model/fixtures.ts, checked
 // by tools/test/fake-model.test.ts against the product's own checks). Its own user and org, created without the sign-up form.
 import { expect, test } from '@playwright/test';
 import { SCENARIO_TOKENS, TRANSCRIPT } from '../fake-model/fixtures.ts';
@@ -43,10 +43,14 @@ test('"Viết thành quy trình": the proposal is shown first and stores nothing
     await expect(proposal).toContainText('Đã bỏ 3 bước của Vy vì không qua được các bước kiểm tra.');
     await expect(proposal).not.toContainText('nam@example.com');
     await expect(proposal).not.toContainText('3.000.000');
-    await expect(proposal).toContainText('chưa được lưu');
+    await expect(proposal).toContainText('chưa thành ghi chú');
     expect(runsOf(slug, 'meetings.procedure')).toBe(1);
-    // The run's result holds counts only, and no note exists before the save.
-    for (const row of runRows(slug, 'meetings.procedure')) expect(row.body ?? '').not.toContain('báo giá');
+    // The run's private result holds the checked proposal and the fingerprint of the lines, never the dropped steps, and no note exists before the save.
+    const rows = runRows(slug, 'meetings.procedure');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.body ?? '').toContain('Gửi báo giá vào thứ sáu.');
+    expect(rows[0]?.body ?? '').toContain('transcriptHash');
+    expect(rows[0]?.body ?? '').not.toContain('nam@example.com');
     expect(notesOf(good)).toEqual([]);
   });
 
@@ -75,6 +79,8 @@ test('"Viết thành quy trình": the proposal is shown first and stores nothing
     await expect(page.getByTestId('procedure-step')).toHaveCount(0);
     await expect(page.getByTestId('procedure-save')).toHaveCount(0);
     expect(runsOf(slug, 'meetings.procedure')).toBe(2);
+    // A refused proposal keeps nothing to save: its result holds no step.
+    for (const row of runRows(slug, 'meetings.procedure').slice(1)) expect(row.body ?? '').not.toContain('Chốt giá cũ');
     expect(notesOf(refused)).toEqual([]);
   });
 });

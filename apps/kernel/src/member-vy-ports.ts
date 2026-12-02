@@ -5,8 +5,8 @@
 // restrictive policy shows a member their own rows only). Knowledge has no declared queries yet: a feature that asks gets no passages.
 import { z } from 'zod';
 import { generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText } from '@ludy/agent';
-import { LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, OpenPointsError, ProcedureError, draftProcedure, recheckProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
-import { MEETING_LABELS_MAX, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskLines, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureSave, type ProcedureSaved, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
+import { LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
+import { MEETING_LABELS_MAX, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskLines, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
 import { readTasksFromSourceData, type SourceQueryFn } from '@ludy/mod-projects';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -1148,24 +1148,23 @@ export async function runMeetingOpenPoints(deps: MeetingSummaryDeps, orgId: stri
   }
 }
 
-// The recorder's Vy drafting a written procedure from one meeting, a title and numbered steps that each cite the transcript lines they rest on (#5888, ADR-0049 stage A): the open points' run, with a proposal that goes to
-// the browser and nowhere else until the recorder saves it:
+// The recorder's Vy drafting a written procedure from one meeting, a title and numbered steps that each cite the transcript lines they rest on (#5888, ADR-0049 stage A), the notes-minutes run's pattern (#5884):
 //   1. meetings.procedure.status, as the recorder: the deployment's switch and the recorder; a refusal here has made no run and spent nothing;
-//   2. a draft-budget ticket, then meetings.procedure.start, whose run.start checks vy.use, the kill switches and the budget before any call (a spent budget is refused here, with no call made);
-//   3. the transcript, read as the recorder, and the one model call outside any transaction under the member's own meter (meetings.procedure), with a hard timeout. The model has no tools: the checks in code
-//      (packages/agent member-vy/meeting-procedure.ts) decide what shows, and an empty, refused or unusable answer is "no proposal" with its reason;
-//   4. the run's result row is stored with COUNTS ONLY (steps, dropped), never a word of the proposal, with kernel.member_vy.result.store in the member's own session.
-// The proposal goes back to the browser and nowhere else: neither the transcript nor a step is ever logged (a failure is named by a fixed code). Nothing is saved, published or made a task from here; the
-// save is the recorder's own second click (saveMeetingProcedure).
+//   2. a draft-budget ticket, then meetings.procedure.start (subject: the meeting), whose run.start checks vy.use, the kill switches and the budget before any call (a spent budget is refused here, with no call made);
+//   3. the transcript lines and their fingerprint, read as the recorder (meetings.procedure.facts, the one source of both the model's input and the hash), and the one model call outside any transaction under the
+//      member's own meter (meetings.procedure), with a hard timeout. The model has no tools: the checks in code (packages/agent member-vy/meeting-procedure.ts) decide what shows;
+//   4. the checked proposal is stored in the run's PRIVATE result (sealed to the member) with the fingerprint of the lines it was written from, with kernel.member_vy.result.store in the member's own session. The
+//      recorder's save (meetings.procedure.save) copies THAT, takes the run's id and nothing from the screen, and refuses it when the transcript changed since. An empty, refused, unusable or failed answer stores no proposal.
+// The audit rows and the logs hold ids and counts, never a word of the transcript or the proposal (a failure is named by a fixed code). Nothing is saved, published or made a task from here.
 export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: string, actor: UserActor, meetingId: string): Promise<ProcedureAnswer> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
   const model = deps.model;
   const meter = deps.meter(actor);
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
-  const empty = (): ProcedureAnswer => ({ proposal: null, reason: 'empty', errorCode: null, dropped: 0 });
-  const refused = (dropped: number): ProcedureAnswer => ({ proposal: null, reason: 'refused', errorCode: null, dropped });
-  const failed = (errorCode: string): ProcedureAnswer => ({ proposal: null, reason: 'failed', errorCode, dropped: 0 });
+  const empty = (): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'empty', errorCode: null, dropped: 0 });
+  const refused = (dropped: number): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'refused', errorCode: null, dropped });
+  const failed = (errorCode: string): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'failed', errorCode, dropped: 0 });
   const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.procedure.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to write a procedure from the meeting');
@@ -1197,40 +1196,47 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
       console.error(`[meetings-procedure] run failed: ${errorCode}`);
       return failed(errorCode);
     };
-    // Counts only: never a word of the proposal.
-    const storeCounts = async (steps: number, dropped: number): Promise<void> => {
+    // A run that holds no proposal ends as a finished run with nothing to copy: its result is a count of what was dropped, no title and no step, so the save finds nothing to read (and the screen gets no run id).
+    const storeNothing = async (dropped: number): Promise<void> => {
       try {
-        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, steps, dropped }) } }, as);
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, steps: 0, dropped }) } }, as);
       } catch (storeError: unknown) {
         console.error(`[meetings-procedure] result not stored: ${procedureCodeOf(storeError)}`);
       }
     };
     let answer: MeetingProcedureAnswer;
+    let transcriptHash = '';
     try {
-      const transcript = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
-      const meeting = await deps.runtime.query<{ language: 'vi' | 'en' }>('meetings.meeting.get', { meetingId }, as);
-      const segments = transcript.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      const facts = await deps.runtime.query<ProcedureFacts>('meetings.procedure.facts', { meetingId }, as);
+      transcriptHash = facts.transcriptHash;
+      // The lines the proposal is written from and checked against: the whole second of each line is its start, as the transcript page and the fingerprint have it.
+      const segments = facts.lines.map((l) => ({ startSeconds: l.second, endSeconds: l.second, speakerLabel: l.speaker, text: l.text }));
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
-      answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => draftProcedure({ segments, language: meeting.language }, bound)), timeoutMs)).answer;
+      answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => draftProcedure({ segments, language: facts.language }, bound)), timeoutMs)).answer;
     } catch (error: unknown) {
-      // An answer that could not be read, or that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; the run's result still says which.
+      // An answer that could not be read, or that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save.
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_UNPARSABLE') {
         await fail('PROCEDURE_UNPARSABLE');
         return empty();
       }
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_EMPTY') {
-        await storeCounts(0, 0);
+        await storeNothing(0);
         return empty();
       }
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_REFUSED') {
-        await storeCounts(0, error.dropped);
+        await storeNothing(error.dropped);
         return refused(error.dropped);
       }
       return await fail(procedureCodeOf(error));
     }
     let stored: { stored: boolean; status: 'ready' | 'failed' };
     try {
-      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, steps: answer.steps.length, dropped: answer.dropped }) } }, as);
+      // The checked proposal itself, in the run's private result (sealed to the recorder): the save copies THIS, never text the browser sends, and refuses it when the lines it was written from changed since.
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, title: answer.title, steps: answer.steps, dropped: answer.dropped, transcriptHash }) } },
+        as,
+      );
     } catch (error: unknown) {
       // The run ended while the model was answering (the member cancelled it, a switch stopped it): the text is not shown.
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
@@ -1241,28 +1247,10 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
       console.error('[meetings-procedure] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
     }
-    return { proposal: { title: answer.title, steps: answer.steps }, reason: null, errorCode: null, dropped: answer.dropped };
+    return { runId, proposal: { title: answer.title, steps: answer.steps }, reason: null, errorCode: null, dropped: answer.dropped };
   } finally {
     ticket.release();
   }
-}
-
-// The recorder's save of the proposal they read (#5888): the transcript is read here as the recorder, and every step is checked again with the same checks as the model's answer (a proposal is saved only if
-// each step survives them unchanged, so text a client made up, or a line that changed since, gets nothing saved); then the Meetings command meetings.procedure.save checks the plain-text, citation and figure rules again
-// under the meeting's lock and writes the note. No model call, no run: it works with AI off.
-export async function saveMeetingProcedure(deps: Pick<MeetingSummaryDeps, 'runtime'>, orgId: string, actor: UserActor, input: ProcedureSave): Promise<ProcedureSaved> {
-  const as = { actor, orgId };
-  const transcript = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId: input.meetingId }, as);
-  if (!transcript.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can save a procedure from the meeting');
-  if (transcript.segments.length === 0) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to check the procedure against');
-  const segments = transcript.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
-  try {
-    recheckProcedure({ title: input.title, steps: input.steps }, segments);
-  } catch (error: unknown) {
-    if (error instanceof ProcedureError) throw new DomainError('PROCEDURE_REFUSED', 422, 'The procedure no longer passes the checks against the transcript; ask Vy to write it again');
-    throw error;
-  }
-  return deps.runtime.execute<ProcedureSaved>('meetings.procedure.save', input, as);
 }
 
 export async function followupNoteStatusOf(

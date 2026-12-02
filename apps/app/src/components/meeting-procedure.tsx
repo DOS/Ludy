@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // "Viết thành quy trình" (#5888): the recorder's own Vy reads the transcript once, on a click, and proposes a written procedure, a title and numbered steps that each show who does it (a speaker the transcript has) and
-// the times of the transcript lines it rests on; a click on a time takes the transcript there. The proposal is SHOWN FIRST as "Đề xuất của Vy" and lives only in this component's state. The one write is the
-// recorder's explicit second click "Lưu thành ghi chú riêng": the server loads the transcript, checks every step again and saves ONE private note linked to the meeting, and the card then links to that note.
+// the times of the transcript lines it rests on; a click on a time takes the transcript there. The proposal is SHOWN FIRST as "Đề xuất của Vy"; the run keeps the same proposal in its own private result and the
+// answer carries the run's id. The one write is the recorder's explicit second click "Lưu thành ghi chú riêng", which sends the run's id and nothing else: the server copies the proposal it stored for that run, refuses
+// it when the transcript changed since, and saves ONE private note linked to the meeting, and the card then links to that note. After a refusal for a changed transcript, or a run that is gone, the proposal is cleared.
 // Texts are plain text. Absent when AI is off (the status says so), for a person who is not the recorder, and for a meeting with no transcript.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -16,14 +17,18 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // The failures of a run the person is told about in their own words; any other code gets the general line.
 const RUN_CODES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'PROCEDURE_TIMEOUT', 'PROCEDURE_FAILED', 'PROCEDURE_TOO_LONG', 'PROCEDURE_NO_TRANSCRIPT', 'PROCEDURE_BUSY'] as const;
+// The fixed code of a failed call, when the server sent one.
+export const procedureErrorCodeOf = (error: unknown): string | null => (typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : null);
+// The refusals after which the proposal is no use: the lines changed since Vy wrote it, or the run's result is gone or unreadable. The recorder asks Vy again.
+export const procedureGoneCodes: readonly string[] = ['PROCEDURE_STALE', 'PROCEDURE_RESULT_GONE', 'PROCEDURE_RESULT_INVALID'];
 export const procedureRunCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' => RUN_CODES.find((c) => c === code) ?? 'default';
 
 export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, onJump }: { slug: string; meetingId: string; isRecorder: boolean; hasTranscript: boolean; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.procedure');
   const status = useQuery({ ...orpc.meetings.procedure.status.queryOptions({ input: { meetingId } }), enabled: isRecorder && hasTranscript });
   const save = useMutation({
-    // The proposal exactly as it was shown: the server checks it again against the transcript.
-    mutationFn: (proposal: NonNullable<ProcedureAnswer['proposal']>) => orpc.meetings.procedure.save.call({ meetingId, title: proposal.title, steps: proposal.steps }),
+    // The run's id only: the server copies the proposal it stored for that run and refuses it when the transcript changed since.
+    mutationFn: (runId: string) => orpc.meetings.procedure.save.call({ meetingId, runId }),
     onSuccess: () => {
       // The button that held the focus is gone: the focus goes to its result.
       requestAnimationFrame(() => document.getElementById('procedure-saved')?.focus());
@@ -36,7 +41,9 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
   });
   // The recorder alone, with a transcript to read, and only when this system lets Vy work: otherwise no card and no word about it.
   if (!isRecorder || !hasTranscript || !status.data?.enabled) return null;
-  const answer = run.data;
+  // A proposal the server refused as out of date is cleared; its words stay below until the recorder asks Vy again.
+  const cleared = procedureGoneCodes.includes(procedureErrorCodeOf(save.error) ?? '');
+  const answer = cleared ? undefined : run.data;
   const proposal = answer?.proposal ?? null;
   return (
     <Card data-testid="meeting-procedure">
@@ -56,12 +63,13 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
           {answer && !proposal && !run.isPending && answer.reason !== 'failed' && <p className="sr-only">{t(answer.reason === 'refused' ? 'refused' : 'empty')}</p>}
         </div>
         {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
+        {cleared && <ErrorText>{errorMessage(save.error)}</ErrorText>}
         {answer && !run.isPending && (
           <ProcedureResult
             answer={answer}
             slug={slug}
             onJump={onJump}
-            onSave={() => proposal && save.mutate(proposal)}
+            onSave={() => answer?.runId && save.mutate(answer.runId)}
             saving={save.isPending}
             saved={save.data ?? null}
             saveError={save.error}
