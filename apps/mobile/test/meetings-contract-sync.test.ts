@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ties mobile meetings constants, consent notice copy, and the meetings.create payload to @ludy/kernel-contract and @ludy/meeting-recorder (issue #5991).
+import type { LudyClient } from '@ludy/client';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import type { ReceiptBlobPort } from '../src/platform/media.ts';
+import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
+import { ACTION_ITEM_TITLE_MAX, MEETING_SEARCH_MAX } from '../src/screens/meetings/model.ts';
+import {
+  ACCEPTED_MEETING_AUDIO_MIME_TYPES,
+  CONSENT_NOTICE_VERSION,
+  DIRECT_MEETING_UPLOAD_MAX_BYTES,
+  LIVE_CONSENT_METHODS,
+  MAX_MEETING_AUDIO_BYTES,
+  MEETING_TITLE_MAX,
+  RECORDING_NOTICE_TEXT,
+  WRITTEN_CONSENT_METHODS,
+} from '../src/screens/meetings/recording-model.ts';
+import {
+  createMeetingRecordingQueueStore,
+  type MeetingRecordingScope,
+  type QueuedMeetingRecording,
+} from '../src/screens/meetings/recording-queue.ts';
+import {
+  createMeetingRecordingController,
+  uploadMeetingRecordingToServer,
+} from '../src/screens/meetings/recording-uploader.ts';
+import { SERVER, jsonResponse, memoryStore, nodeCrypto, scriptedFetch } from './helpers.ts';
+
+interface SafeParseResult {
+  success: boolean;
+  error?: unknown;
+}
+
+interface ContractExports {
+  CONSENT_NOTICE_VERSION: string;
+  DIRECT_UPLOAD_MAX_BYTES: number;
+  IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[];
+  ITEM_TITLE_MAX: number;
+  KNOWN_CONSENT_NOTICE_VERSIONS: readonly string[];
+  LIVE_CONSENT_METHODS: readonly string[];
+  MAX_MEETING_AUDIO_BYTES: number;
+  MEETING_AUDIO_TYPES: readonly string[];
+  MEETING_SEARCH_QUERY_MAX: number;
+  MEETING_TITLE_MAX: number;
+  WRITTEN_CONSENT_METHODS: readonly string[];
+  zMeetingCreate: { safeParse: (value: unknown) => SafeParseResult };
+  zMeetingCreateCall: { safeParse: (value: unknown) => SafeParseResult };
+}
+
+interface NoticeExports {
+  RECORDING_NOTICE: {
+    version: string;
+    text: {
+      vi: string;
+      en: string;
+    };
+  };
+}
+
+const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
+
+// @ludy/mobile declares only @ludy/client in package.json (enforced by depcruise and tsc),
+// so load the contract and notice modules directly by file URL in Vitest.
+async function loadContract(): Promise<ContractExports> {
+  const url = pathToFileURL(join(REPO_ROOT, 'packages/kernel-contract/src/index.ts')).href;
+  return (await import(/* @vite-ignore */ url)) as ContractExports;
+}
+
+async function loadNotice(): Promise<NoticeExports> {
+  const url = pathToFileURL(join(REPO_ROOT, 'packages/meeting-recorder/src/notice.ts')).href;
+  return (await import(/* @vite-ignore */ url)) as NoticeExports;
+}
+
+const SCOPE: MeetingRecordingScope = {
+  serverUrl: SERVER,
+  orgId: '11111111-1111-4111-8111-111111111111',
+  orgSlug: 'acme-vn',
+  userId: 'user-1',
+};
+
+const MEETING_ID = '00000000-0000-4000-8000-000000000701';
+const FILE_ID = '00000000-0000-4000-8000-000000000801';
+const AUDIO_BYTES = new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]);
+
+function fakeBlobPort(files: Record<string, Uint8Array>): ReceiptBlobPort {
+  return {
+    async readBytes(uri) {
+      const data = files[uri];
+      if (!data) throw new Error('missing');
+      return data;
+    },
+  };
+}
+
+function makeQueuedItem(overrides: Partial<QueuedMeetingRecording> = {}): QueuedMeetingRecording {
+  return {
+    id: 'rec-contract-1',
+    idempotencyKey: '22222222-2222-4222-8222-222222222222',
+    createKey: null,
+    title: 'Hop giao ban tuan',
+    language: 'vi',
+    visibility: 'attendees',
+    consentMethod: 'told_at_start',
+    consentNoticeVersion: CONSENT_NOTICE_VERSION,
+    consentConfirmed: true,
+    filename: 'meeting-1.m4a',
+    mimeType: 'audio/mp4',
+    sizeBytes: AUDIO_BYTES.byteLength,
+    lengthSeconds: 65,
+    uri: 'file:///var/mobile/meeting-1.m4a',
+    status: 'queued',
+    attempts: 0,
+    nextRetryAt: null,
+    retryable: true,
+    lastErrorCode: null,
+    serverMeetingId: null,
+    serverFileId: null,
+    createdAt: 1_764_700_000_000,
+    updatedAt: 1_764_700_000_000,
+    ...overrides,
+  };
+}
+
+describe('mobile meetings constants and notice sync with contract', () => {
+  it('matches CONSENT_NOTICE_VERSION and RECORDING_NOTICE text in vi and en', async () => {
+    const [contract, notice] = await Promise.all([loadContract(), loadNotice()]);
+
+    expect(CONSENT_NOTICE_VERSION).toBe(contract.CONSENT_NOTICE_VERSION);
+    expect(CONSENT_NOTICE_VERSION).toBe(notice.RECORDING_NOTICE.version);
+    expect(contract.KNOWN_CONSENT_NOTICE_VERSIONS).toContain(CONSENT_NOTICE_VERSION);
+    expect(contract.IMPORT_CONSENT_NOTICE_VERSIONS).not.toContain(CONSENT_NOTICE_VERSION);
+
+    expect(RECORDING_NOTICE_TEXT.vi).toBe(notice.RECORDING_NOTICE.text.vi);
+    expect(RECORDING_NOTICE_TEXT.en).toBe(notice.RECORDING_NOTICE.text.en);
+  });
+
+  it('matches audio byte limits, title limits, consent method lists, and audio MIME set', async () => {
+    const contract = await loadContract();
+
+    expect(MAX_MEETING_AUDIO_BYTES).toBe(contract.MAX_MEETING_AUDIO_BYTES);
+    expect(DIRECT_MEETING_UPLOAD_MAX_BYTES).toBe(contract.DIRECT_UPLOAD_MAX_BYTES);
+    expect(MEETING_TITLE_MAX).toBe(contract.MEETING_TITLE_MAX);
+    expect(ACTION_ITEM_TITLE_MAX).toBe(contract.ITEM_TITLE_MAX);
+    expect(MEETING_SEARCH_MAX).toBe(contract.MEETING_SEARCH_QUERY_MAX);
+
+    expect([...LIVE_CONSENT_METHODS]).toEqual([...contract.LIVE_CONSENT_METHODS]);
+    expect([...WRITTEN_CONSENT_METHODS]).toEqual([...contract.WRITTEN_CONSENT_METHODS]);
+    expect([...ACCEPTED_MEETING_AUDIO_MIME_TYPES].sort()).toEqual([...contract.MEETING_AUDIO_TYPES].sort());
+  });
+});
+
+describe('mobile meetings.create request body matches contract schema', () => {
+  it('validates uploadMeetingRecordingToServer payload without createKey against zMeetingCreate and zMeetingCreateCall', async () => {
+    clearCaptureConfigCache();
+    const contract = await loadContract();
+    let capturedBody: Record<string, unknown> | null = null;
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+
+    const outcome = await uploadMeetingRecordingToServer(
+      {
+        createClient: () =>
+          ({
+            meetings: {
+              create: async (input: Record<string, unknown>) => {
+                capturedBody = input;
+                return { meetingId: MEETING_ID };
+              },
+            },
+          }) as unknown as LudyClient,
+        fetchFn,
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+        now: () => 1_764_700_000_000,
+      },
+      {
+        scope: SCOPE,
+        item: makeQueuedItem({ createKey: null, lengthSeconds: null }),
+        memoryBytes: null,
+      },
+    );
+
+    expect(outcome).toEqual({ ok: true, meetingId: MEETING_ID, fileId: FILE_ID });
+    expect(capturedBody).not.toBeNull();
+    const body = capturedBody as unknown as Record<string, unknown>;
+    expect('idempotencyKey' in body).toBe(false);
+    expect('lengthSeconds' in body).toBe(false);
+    expect(contract.zMeetingCreate.safeParse(body).success).toBe(true);
+    expect(contract.zMeetingCreateCall.safeParse(body).success).toBe(true);
+  });
+
+  it('validates uploadMeetingRecordingToServer payload with createKey against zMeetingCreateCall and zMeetingCreate', async () => {
+    clearCaptureConfigCache();
+    const contract = await loadContract();
+    const createKey = '33333333-3333-4333-8333-333333333333';
+    let capturedBody: Record<string, unknown> | null = null;
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+
+    const outcome = await uploadMeetingRecordingToServer(
+      {
+        createClient: () =>
+          ({
+            meetings: {
+              create: async (input: Record<string, unknown>) => {
+                capturedBody = input;
+                return { meetingId: MEETING_ID };
+              },
+            },
+          }) as unknown as LudyClient,
+        fetchFn,
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+        now: () => 1_764_700_000_000,
+      },
+      {
+        scope: SCOPE,
+        item: makeQueuedItem({
+          createKey,
+          language: 'en',
+          visibility: 'org',
+          consentMethod: 'in_writing',
+          lengthSeconds: 90,
+        }),
+        memoryBytes: null,
+      },
+    );
+
+    expect(outcome).toEqual({ ok: true, meetingId: MEETING_ID, fileId: FILE_ID });
+    expect(capturedBody).not.toBeNull();
+    const body = capturedBody as unknown as Record<string, unknown>;
+    expect(body['idempotencyKey']).toBe(createKey);
+    expect(contract.zMeetingCreateCall.safeParse(body).success).toBe(true);
+
+    // zMeetingCreate is the strict command input schema without runtime idempotencyKey.
+    const { idempotencyKey, ...commandBody } = body;
+    expect(idempotencyKey).toBe(createKey);
+    expect(contract.zMeetingCreate.safeParse(commandBody).success).toBe(true);
+  });
+
+  it('validates the full enqueue and drain flow payload against zMeetingCreateCall', async () => {
+    clearCaptureConfigCache();
+    const contract = await loadContract();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    let capturedBody: Record<string, unknown> | null = null;
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async (input: Record<string, unknown>) => {
+              capturedBody = input;
+              return { meetingId: MEETING_ID };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async () => undefined,
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    const enqueued = await controller.enqueue(
+      SCOPE,
+      {
+        title: '  Hop tong ket quy 4  ',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'in_call_chat',
+        consentConfirmed: true,
+        consentPolicy: 'strict',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/meeting-1.m4a',
+          filename: 'meeting-1.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 65_000,
+        },
+      },
+      { autoDrain: false },
+    );
+    expect(enqueued.ok).toBe(true);
+
+    const drained = await controller.drain(SCOPE);
+    expect(drained.uploadedCount).toBe(1);
+    expect(capturedBody).not.toBeNull();
+    const body = capturedBody as unknown as Record<string, unknown>;
+    expect(body['consentNoticeVersion']).toBe(contract.CONSENT_NOTICE_VERSION);
+    expect(contract.zMeetingCreateCall.safeParse(body).success).toBe(true);
+
+    const { idempotencyKey, ...commandBody } = body;
+    expect(typeof idempotencyKey).toBe('string');
+    expect(contract.zMeetingCreate.safeParse(commandBody).success).toBe(true);
+  });
+});
