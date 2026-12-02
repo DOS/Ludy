@@ -12,7 +12,7 @@
 import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
-import { sql } from 'kysely';
+import { sql, type KyselyPlugin } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -3864,7 +3864,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
 
     // 2) Because RETRY_PENDING was released immediately, the next attempt claims immediately (without waiting 5m TTL),
     //    and a transient throw during isOutboundDeliveryActive also releases RETRY_PENDING immediately.
-    const throwActiveWorkerDb = workerDb.withPlugin({
+    const throwActivePlugin: KyselyPlugin = {
       transformQuery(args) {
         if (
           args.node.kind === 'RawNode' &&
@@ -3877,7 +3877,8 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       async transformResult(args) {
         return args.result;
       },
-    });
+    };
+    const throwActiveWorkerDb = createDb(workerPool).withPlugin(throwActivePlugin);
 
     await expect(
       runGithubOutboundJob(
