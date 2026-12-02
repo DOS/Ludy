@@ -599,6 +599,7 @@ export const zConversationHistoryRecord = z.strictObject({
     .strictObject({
       lastMessageId: z.string().min(1).max(300).nullable().optional(),
       pages: zConversationUncertainPageState.optional(),
+      expectedPagesVersion: z.string().min(1).max(64).optional(),
     })
     .optional(),
 });

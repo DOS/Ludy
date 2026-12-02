@@ -621,17 +621,20 @@ async function ingestEvents(
   const events = inputEvents
     .map((event, i) => ({ event, i, eventNanos: isoToEpochNanos(event.at) }))
     .sort((a, b) => (a.eventNanos !== null && b.eventNanos !== null ? (a.eventNanos < b.eventNanos ? -1 : a.eventNanos > b.eventNanos ? 1 : a.i - b.i) : Date.parse(a.event.at) - Date.parse(b.event.at) || a.i - b.i));
-  const fullInBatchIds = new Set<string>();
-  const hiddenOnlyCounts = new Map<string, number>();
+  const msgCounts = new Map<string, number>();
+  const preloadIds = new Set<string>();
   for (const { event } of events) {
-    if (event.hiddenOnly) hiddenOnlyCounts.set(event.messageId, (hiddenOnlyCounts.get(event.messageId) ?? 0) + 1);
-    else fullInBatchIds.add(event.messageId);
+    msgCounts.set(event.messageId, (msgCounts.get(event.messageId) ?? 0) + 1);
+    if (event.hiddenOnly || (observedTs !== null && event.hidden !== undefined && !event.removed && !event.edited && !event.attachments?.length && !event.mailImages)) {
+      preloadIds.add(event.messageId);
+    }
   }
-  const hiddenOnlyRows = new Map<
+  const preloadedRows = new Map<
     string,
     Array<{
       id: string;
       direction: string;
+      platform_removed_at: Date | null;
       hidden_at: Date | null;
       hide_uncertain: boolean;
       hide_request: string | null;
@@ -642,13 +645,14 @@ async function ingestEvents(
       hide_settled_at_iso: string | null;
     }>
   >();
-  if (hiddenOnlyCounts.size > 0) {
+  if (preloadIds.size > 0) {
     const existingRows = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
       .select([
         'id',
         'external_message_id',
         'direction',
+        'platform_removed_at',
         'hidden_at',
         'hide_uncertain',
         'hide_request',
@@ -660,14 +664,15 @@ async function ingestEvents(
       ])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
-      .where('external_message_id', 'in', [...hiddenOnlyCounts.keys()])
+      .where('external_message_id', 'in', [...preloadIds])
       .execute();
     for (const r of existingRows) {
       if (!r.external_message_id) continue;
-      const list = hiddenOnlyRows.get(r.external_message_id) ?? [];
+      const list = preloadedRows.get(r.external_message_id) ?? [];
       list.push({
         id: r.id,
         direction: r.direction,
+        platform_removed_at: r.platform_removed_at,
         hidden_at: r.hidden_at,
         hide_uncertain: r.hide_uncertain,
         hide_request: r.hide_request,
@@ -677,7 +682,7 @@ async function ingestEvents(
         hide_settled_at: r.hide_settled_at,
         hide_settled_at_iso: r.hide_settled_at_iso,
       });
-      hiddenOnlyRows.set(r.external_message_id, list);
+      preloadedRows.set(r.external_message_id, list);
     }
   }
   const advanceObservedFalse: Array<{ id: string; event: ConversationEvent }> = [];
@@ -706,24 +711,34 @@ async function ingestEvents(
       out.ignored++;
       continue;
     }
-    if (event.hiddenOnly && !fullInBatchIds.has(event.messageId) && hiddenOnlyCounts.get(event.messageId) === 1) {
-      const matched = hiddenOnlyRows.get(event.messageId);
-      if (!matched || matched.length === 0) {
+    const canFastBatch =
+      msgCounts.get(event.messageId) === 1 &&
+      !event.removed &&
+      !event.edited &&
+      !event.attachments?.length &&
+      !event.mailImages &&
+      preloadIds.has(event.messageId);
+    if (canFastBatch) {
+      const matched = preloadedRows.get(event.messageId);
+      if (event.hiddenOnly && (!matched || matched.length === 0)) {
         out.ignored++;
         continue;
       }
       if (
-        observedTs !== null &&
+        matched &&
+        matched.length > 0 &&
+        (event.hiddenOnly ? observedTs !== null : observedTs !== null && !event.deliveryFailed) &&
         matched.every(
           (r) =>
+            r.platform_removed_at !== null ||
             r.direction !== 'in' ||
             event.hidden === undefined ||
             (!r.hide_uncertain && r.hide_request === null && !r.hide_contradicted && (r.hidden_at !== null) === event.hidden),
         )
       ) {
-        if (event.hidden !== undefined) {
+        if (event.hidden !== undefined && observedTs !== null) {
           for (const r of matched) {
-            if (r.direction !== 'in') continue;
+            if (r.platform_removed_at !== null || r.direction !== 'in') continue;
             const storedObservedNanos = rowTsNanos(r.hide_observed_at_iso, r.hide_observed_at);
             const settledNanos = rowTsNanos(r.hide_settled_at_iso, r.hide_settled_at);
             if (
@@ -1106,7 +1121,7 @@ async function reconcileActiveHideCalls(
   excludeKey?: string,
   referenceMs?: number,
 ): Promise<{ remainingActive: string[]; hadOverlap: boolean; expiredUntilMs: number | null }> {
-  const candidates = [...new Set(tracked)].filter((k) => k !== excludeKey);
+  const candidates = [...new Set(tracked)].filter((k) => k !== excludeKey && !k.startsWith('ambig:'));
   if (candidates.length === 0) return { remainingActive: [], hadOverlap: false, expiredUntilMs: null };
   const calls = await ctx.trx
     .selectFrom('ludy_kernel.external_call')
@@ -3016,8 +3031,13 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       let oppositeAmbiguous = false;
       let inheritOverlap = false;
       let nextActiveCalls = message.hide_active_calls;
+      const ambigDirs = new Set<'hide' | 'unhide'>();
+      for (const k of message.hide_active_calls) {
+        if (k === 'ambig:hide') ambigDirs.add('hide');
+        else if (k === 'ambig:unhide') ambigDirs.add('unhide');
+      }
+      const wantReq = input.hidden ? 'hide' : 'unhide';
       if (message.hide_request !== null && message.hide_attempt > 0) {
-        const wantReq = input.hidden ? 'hide' : 'unhide';
         inheritOverlap = message.hide_overlap_attempt === message.hide_attempt && wantReq === message.hide_request;
         const maxPriorSeq = Math.min(Math.max(message.hide_call_seq, 1), 1000);
         const priorKeys = Array.from({ length: maxPriorSeq }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
@@ -3033,9 +3053,14 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
             if (!nextActiveCalls.includes(priorCall.key)) nextActiveCalls = [...nextActiveCalls, priorCall.key];
           } else if (priorCall.state === 'ambiguous') {
             if (!message.hide_uncertain) carryUncertain = true;
-            if (wantReq !== message.hide_request) oppositeAmbiguous = true;
+            ambigDirs.add(message.hide_request);
           }
         }
+      }
+      if (ambigDirs.has(wantReq === 'hide' ? 'unhide' : 'hide')) oppositeAmbiguous = true;
+      for (const dir of ambigDirs) {
+        const tag = `ambig:${dir}`;
+        if (!nextActiveCalls.includes(tag)) nextActiveCalls = [...nextActiveCalls, tag];
       }
       const nextAttempt = message.hide_attempt + 1;
       const hideEventId = await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id, hideAttempt: nextAttempt });
@@ -3100,6 +3125,7 @@ async function refuseHideBegin(
     ...(call?.state === 'started' ? [hideCallKey(message.id, message.hide_attempt)] : []),
     ...secRows.filter((r) => r.state === 'started').map((r) => r.key),
   ];
+  const ambigTags = message.hide_active_calls.filter((k) => k.startsWith('ambig:'));
   const trackedWithPrior = [...new Set([...message.hide_active_calls, ...openStartedKeys])];
   // Preserve any still-running 'started' invocation keys (base or secondary :N) in hide_active_calls while
   // expiring stale ones, so a late platform completion cannot be missed after retry refusal.
@@ -3115,7 +3141,7 @@ async function refuseHideBegin(
       hide_rejected: true,
       hide_contradicted: false,
       hide_call_started_at: null,
-      hide_active_calls: remainingActive,
+      hide_active_calls: [...remainingActive, ...ambigTags],
       hidden_by: message.hidden_at ? message.hidden_by : null,
       ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
     })
@@ -3249,13 +3275,14 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       } else {
         return { action: 'none' };
       }
+      const ambigTags = message.hide_active_calls.filter((k) => k.startsWith('ambig:'));
       const trackedWithPrior = [
         ...message.hide_active_calls,
         ...(call?.state === 'started' ? [callKeyBase] : []),
         ...secondaryStartedKeys,
       ];
       const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, trackedWithPrior, callKey);
-      const nextActive = [...remainingActive, callKey];
+      const nextActive = [...remainingActive, ...ambigTags, callKey];
       const raiseUncertain = hadOverlap || priorInFlightOrAmbiguous;
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
@@ -3542,7 +3569,9 @@ export const conversationHideStale = defineCommand({
     const hasStarted = openCalls.some((c) => c.state === 'started') || hasWorkerLostCall;
     const errorCode = message.hide_error_code ?? (hasStarted ? 'WORKER_LOST' : openCalls.length > 0 ? 'UNKNOWN' : 'HIDE_FAILED');
     const callStartedOrAmbiguous = openCalls.length > 0 || hasWorkerLostCall;
-    const nextActive = message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
+    const staleBase = message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
+    const staleAmbigTag = callStartedOrAmbiguous && !staleBase.includes(`ambig:${message.hide_request}`) ? [`ambig:${message.hide_request}`] : [];
+    const nextActive = [...staleBase, ...staleAmbigTag];
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       .set({
@@ -4930,6 +4959,41 @@ function parseUncertainPages(raw: unknown): HistoryUncertainPages {
   };
 }
 
+function hashUncertainPages(pages: HistoryUncertainPages): string {
+  const sortedTargets = pages.targets
+    ? Object.fromEntries(Object.entries(pages.targets).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    : undefined;
+  const canonical = {
+    ...(pages.heldPageToken ? { heldPageToken: pages.heldPageToken } : {}),
+    ...(sortedTargets && Object.keys(sortedTargets).length > 0 ? { targets: sortedTargets } : {}),
+    ...(pages.preferTargets ? { preferTargets: true } : {}),
+    ...(pages.deferredThreads && pages.deferredThreads.length > 0 ? { deferredThreads: pages.deferredThreads } : {}),
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('base64url').slice(0, 22);
+}
+
+function mergeUncertainPages(stored: HistoryUncertainPages, incoming: HistoryUncertainPages): HistoryUncertainPages {
+  const heldPageToken = stored.heldPageToken ?? incoming.heldPageToken;
+  const targets: Record<string, string> = { ...stored.targets };
+  for (const [k, v] of Object.entries(incoming.targets ?? {})) {
+    if (Object.keys(targets).length >= 50) break;
+    if (!(k in targets)) targets[k] = v;
+  }
+  const byThreadId = new Map<string, HistoryDeferredThread>();
+  for (const d of stored.deferredThreads ?? []) byThreadId.set(d.id, d);
+  for (const d of incoming.deferredThreads ?? []) {
+    if (byThreadId.size >= 20) break;
+    if (!byThreadId.has(d.id)) byThreadId.set(d.id, d);
+  }
+  const deferredThreads = [...byThreadId.values()];
+  return {
+    ...(heldPageToken ? { heldPageToken } : {}),
+    ...(Object.keys(targets).length > 0 ? { targets } : {}),
+    ...(stored.preferTargets ? { preferTargets: true } : {}),
+    ...(deferredThreads.length > 0 ? { deferredThreads } : {}),
+  };
+}
+
 // Removes target tokens whose messages are no longer hide_uncertain = true (manual hide/unhide or erasure) so stale targets never occupy the 50-slot cap.
 // Clamps any deferredThreads `since` to `floorMs` when provided so replays cannot reach past the 7-day history floor (#2331).
 async function pruneUncertainPages(
@@ -5005,6 +5069,7 @@ export interface HistoryWork {
   scopes?: string[];
   uncertainComments?: Array<{ messageId: string; threadId: string; postId: string | null }>;
   uncertainPages?: HistoryUncertainPages;
+  uncertainPagesVersion?: string;
 }
 
 export function conversationHistoryBeginCommand(options: ConversationQuotaOptions = {}) {
@@ -5158,6 +5223,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
         scopes: [...row.scopes],
         ...(uncertainComments.length > 0 ? { uncertainComments } : {}),
         ...(hasPages ? { uncertainPages } : {}),
+        ...(row.provider === 'youtube' ? { uncertainPagesVersion: hashUncertainPages(uncertainPages) } : {}),
       };
     },
   });
@@ -5217,7 +5283,23 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
       // A YouTube pass (#3134) also counts its units against the day's budget and sets when the next poll is due; a failed pass leaves the gap and the
       // last-read time alone.
       const uncertainPatch: { hide_uncertain_cursor?: string; hide_uncertain_pages?: string } = {};
-      if (typeof input.uncertain?.lastMessageId === 'string') {
+      let versionMatches = true;
+      let storedPages: HistoryUncertainPages = {};
+      if (input.uncertain !== undefined) {
+        // Lock connection first (FOR NO KEY UPDATE) so concurrent erase_contact/purge/polls serialize before reading/merging state.
+        const connRow = await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select(['id', 'hide_uncertain_pages'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.connectionId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        storedPages = parseUncertainPages(connRow?.hide_uncertain_pages);
+        versionMatches =
+          input.uncertain.expectedPagesVersion === undefined ||
+          hashUncertainPages(storedPages) === input.uncertain.expectedPagesVersion;
+      }
+      if (versionMatches && typeof input.uncertain?.lastMessageId === 'string') {
         const anchor = await ctx.trx
           .selectFrom('ludy_kernel.conversation_message')
           .select('id')
@@ -5228,15 +5310,9 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
         if (anchor) uncertainPatch.hide_uncertain_cursor = anchor.id;
       }
       if (input.uncertain?.pages !== undefined) {
-        // Lock connection first (FOR NO KEY UPDATE) so concurrent erase_contact/purge cannot commit deletions after our check.
-        await ctx.trx
-          .selectFrom('ludy_kernel.channel_connection')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', input.connectionId)
-          .forNoKeyUpdate()
-          .executeTakeFirst();
-        const { pages } = await pruneUncertainPages(ctx, input.connectionId, parseUncertainPages(input.uncertain.pages));
+        const incomingPages = parseUncertainPages(input.uncertain.pages);
+        const candidatePages = versionMatches ? incomingPages : mergeUncertainPages(storedPages, incomingPages);
+        const { pages } = await pruneUncertainPages(ctx, input.connectionId, candidatePages);
         uncertainPatch.hide_uncertain_pages = JSON.stringify(pages);
       }
       const quota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota, orgBudget) : null;

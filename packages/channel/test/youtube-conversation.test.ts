@@ -660,7 +660,7 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(retryRes.uncertainPages?.heldPageToken).toBe('HELD_SAVED');
     expect(retryRes.uncertainPages?.targets?.[`video:${VIDEO}`]).toBe('VID_SAVED');
 
-    // 429 on heldForReview stops the entire poll immediately without calling fetchTargetPage (total 2 units, preserves saved tokens).
+    // 429 on heldForReview stops the entire poll immediately without calling fetchTargetPage (total 2 units, preserves complete: true and saved tokens).
     const gHeldRate = google({
       [LIST]: [
         { body: { items: [] } },
@@ -676,9 +676,8 @@ describe('YouTubeConversations.history (#3134)', () => {
       uncertainPages: { heldPageToken: 'HELD_SAVED', targets: { [`video:${VIDEO}`]: 'VID_SAVED' } },
     });
     expect(heldRateRes).toMatchObject({
-      kind: 'failed',
-      retry: true,
-      code: 'YOUTUBE_RATE_LIMIT',
+      kind: 'ok',
+      complete: true,
       units: 2,
       uncertainPages: { heldPageToken: 'HELD_SAVED', targets: { [`video:${VIDEO}`]: 'VID_SAVED' } },
     });

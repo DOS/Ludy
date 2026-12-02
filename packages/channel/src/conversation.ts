@@ -158,6 +158,7 @@ export interface ConversationHistoryInput {
   uncertainComments?: readonly { messageId: string; threadId: string; postId: string | null }[] | undefined;
   // Saved pageTokens from prior polls when uncertain comments or heldForReview exceed one page (#2331).
   uncertainPages?: ConversationUncertainPageState | undefined;
+  uncertainPagesVersion?: string | undefined;
 }
 export type ConversationHistoryResult =
   // `complete`: every chat read reached back to `since` (or its beginning), so no gap is left; `oldest` is the date of the oldest

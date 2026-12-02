@@ -989,6 +989,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       ...(work.scopes ? { scopes: work.scopes } : {}),
       ...(work.uncertainComments ? { uncertainComments: work.uncertainComments } : {}),
       ...(work.uncertainPages ? { uncertainPages: work.uncertainPages } : {}),
+      ...(work.uncertainPagesVersion ? { uncertainPagesVersion: work.uncertainPagesVersion } : {}),
     });
   } catch {
     answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };
@@ -999,6 +1000,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
           uncertain: {
             ...(answer.uncertainCheckedUntil !== undefined ? { lastMessageId: answer.uncertainCheckedUntil } : {}),
             ...(answer.uncertainPages !== undefined ? { pages: answer.uncertainPages } : {}),
+            ...(work.uncertainPagesVersion ? { expectedPagesVersion: work.uncertainPagesVersion } : {}),
           },
         }
       : {};

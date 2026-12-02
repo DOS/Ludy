@@ -1214,5 +1214,18 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m5, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('rejected');
     expect((await detail(o, t5)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true, hideRejected: true });
+
+    // A (hide, unknown) -> B (hide, uncalled) -> C (unhide, done): A's direction stays tracked across B so C retains hideUncertain = true.
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-stale-hide-6', 'Spam 6', { messageId: 'm-stale-6' })] }));
+    await intake();
+    const t6 = await threadOf(o, 'c-stale-hide-6');
+    const m6 = (await detail(o, t6)).messages[0]?.id as string;
+    await rt.execute('kernel.conversation.hide', { messageId: m6, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const beginA6 = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m6, hideAttempt: 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m6, callKey: beginA6.callKey as string, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'unknown' });
+    await rt.execute('kernel.conversation.hide', { messageId: m6, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    await rt.execute('kernel.conversation.hide', { messageId: m6, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m6, connectionId: o.connectionId, action: 'hide', hideAttempt: 3 })).toBe('done');
+    expect((await detail(o, t6)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
   });
 });

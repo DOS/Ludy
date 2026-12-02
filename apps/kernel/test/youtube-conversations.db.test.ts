@@ -1078,5 +1078,95 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     );
     expect(settledReplyRow.rows[0]?.hide_uncertain).toBe(false);
     expect(settledReplyRow.rows[0]?.hidden_at).not.toBeNull();
+
+    // Duplicate full-event batch advances hide_observed_at too, and stale expectedPagesVersion merges rather than dropping newer deferredThreads.
+    const fullSyncAt = new Date(Date.now() + 90_000).toISOString();
+    const olderAfterFullSyncAt = new Date(Date.now() + 75_000).toISOString();
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        observedAt: fullSyncAt,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+            hidden: false,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        observedAt: olderAfterFullSyncAt,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+            hidden: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const afterFullSyncRow = await admin((c) =>
+      c.query<{ hidden_at: Date | null }>(
+        'SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tLiveVideoThread],
+      ),
+    );
+    expect(afterFullSyncRow.rows[0]?.hidden_at).toBeNull();
+
+    const newerBegin = await worker.execute<{ uncertainPagesVersion?: string }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    await worker.execute(
+      'kernel.conversation.history_record',
+      {
+        connectionId,
+        complete: true,
+        gapFrom: null,
+        gapTo: null,
+        uncertain: {
+          expectedPagesVersion: newerBegin.uncertainPagesVersion,
+          pages: { deferredThreads: [{ id: tLiveVideoThread, videoId: VIDEO, since: new Date().toISOString() }] },
+        },
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await worker.execute(
+      'kernel.conversation.history_record',
+      {
+        connectionId,
+        complete: true,
+        gapFrom: null,
+        gapTo: null,
+        uncertain: {
+          expectedPagesVersion: 'stale-version-mismatch',
+          pages: {},
+        },
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const mergedPages = await admin((c) =>
+      c.query<{ hide_uncertain_pages: { deferredThreads?: Array<{ id: string }> } }>(
+        'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(mergedPages.rows[0]?.hide_uncertain_pages?.deferredThreads?.map((d) => d.id)).toEqual([tLiveVideoThread]);
   });
 });

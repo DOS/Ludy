@@ -591,7 +591,7 @@ export class YouTubeConversations implements ConversationAdapter {
           return events.length > 0 || complete ? buildOk(complete) : buildFailed(false, status.authErrorCode);
         }
         if (status.rateLimitCode) {
-          return events.length > 0 ? buildOk(false) : buildFailed(true, status.rateLimitCode);
+          return events.length > 0 || complete ? buildOk(complete) : buildFailed(true, status.rateLimitCode);
         }
         return null;
       };
