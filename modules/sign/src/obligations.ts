@@ -1745,9 +1745,9 @@ export function resolveSealedContractValueFromFields(
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/\u0111/g, 'd')
       .replace(/\u0110/g, 'D')
-      .toLowerCase();
-    return /\b(?:total|grand_total|contract_value|tong|tong_tien|gia_tri|thanh_tien)\b/.test(raw) ||
-      /(?:^|_)(?:total|tong|gia_tri|thanh_tien)(?:$|_)/.test(raw);
+      .toLowerCase()
+      .replace(/[\s_-]+/g, '_');
+    return /(?:^|_)(?:total|grand_total|contract_value|tong|tong_tien|gia_tri|thanh_tien)(?:$|_)/.test(raw);
   };
 
   const valid: Array<{

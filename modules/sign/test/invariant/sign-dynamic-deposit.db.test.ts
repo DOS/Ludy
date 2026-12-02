@@ -24,7 +24,7 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import { Runtime, contentGeneration, fileKey, mintContextToken, sha256Hex } from '@ludy/kernel-runtime';
-import { evaluateSignFieldLogic, type SignFieldAnswerInput } from '@ludy/kernel-contract';
+import { evaluateSignFieldLogic, type SignFieldAnswerInput, type SignFieldFormula } from '@ludy/kernel-contract';
 import { Decimal, bankByCode } from '@ludy/l10n-vn';
 import {
   buildVietQrEmvcoPayload,
@@ -204,7 +204,7 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
             valueChecked?: boolean | null;
             hasAttachment?: boolean;
             condition: unknown;
-            formula: { expression: string; decimals?: number; currency?: 'VND' | 'USD' | 'none' } | null;
+            formula: SignFieldFormula | null;
           }>;
           formulaDeposit?: {
             amountMode: string;
@@ -251,6 +251,7 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
         id: f.id,
         fieldKey: f.fieldKey,
         fieldType: f.fieldType,
+        required: f.required,
         condition: f.condition as never,
         formula: f.formula,
       })),

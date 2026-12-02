@@ -77,8 +77,8 @@ export async function performOrderSignHandoff(params: {
 
     if (!attempt.signerAdded) {
       attemptedCreateOrSigner = true;
-      const buyerName = (detail.buyer.name || detail.buyerName || params.order.buyerName).trim().slice(0, 200);
-      const rawEmail = detail.buyer.email?.trim() ?? '';
+      const buyerName = (detail.buyer?.name || detail.buyerName || params.order.buyerName || '').trim().slice(0, 200);
+      const rawEmail = detail.buyer?.email?.trim() ?? '';
       const buyerEmail = rawEmail && zValidEmail.safeParse(rawEmail).success ? rawEmail : null;
       if (buyerName) {
         await orgClient.sign.signer.add({

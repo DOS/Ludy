@@ -78,12 +78,15 @@ export function SignDepositConfigCard({
 
   const formulaFieldOptions = Array.from(
     new Map(
-      (fields ?? [])
-        .filter(
+      [
+        ...(fields ?? []).filter(
           (field): field is { fieldKey: string; label?: string | null | undefined; fieldType: string } =>
             Boolean(field.fieldKey) && (field.fieldType === 'number' || field.fieldType === 'formula'),
-        )
-        .map((field) => [field.fieldKey, field]),
+        ),
+        ...(deposit?.formulaFieldKey
+          ? [{ fieldKey: deposit.formulaFieldKey, label: null, fieldType: 'formula' }]
+          : []),
+      ].map((field) => [field.fieldKey, field]),
     ).values(),
   );
 
@@ -145,11 +148,20 @@ export function SignDepositConfigCard({
         note: trimmedNote || null,
       };
       if (amountMode === 'formula') {
+        const trimmedKey = formulaFieldKey.trim();
+        const trimmedPercent = depositPercentInput.trim();
+        const parsedPercent = /^[0-9]+$/.test(trimmedPercent) ? Number.parseInt(trimmedPercent, 10) : Number.NaN;
+        if (!trimmedKey) {
+          return Promise.reject(new Error(t('invalidFormulaField')));
+        }
+        if (!Number.isInteger(parsedPercent) || parsedPercent < 1 || parsedPercent > 100) {
+          return Promise.reject(new Error(t('invalidDepositPercent')));
+        }
         return signApi.setEnvelopeDeposit({
           ...baseFields,
           amountMode: 'formula',
-          formulaFieldKey: formulaFieldKey.trim(),
-          depositPercent: Number.parseInt(depositPercentInput.trim(), 10),
+          formulaFieldKey: trimmedKey,
+          depositPercent: parsedPercent,
         });
       }
       return signApi.setEnvelopeDeposit({
@@ -194,7 +206,10 @@ export function SignDepositConfigCard({
     setLocalError(null);
     if (amountMode === 'formula') {
       const selectedKey = formulaFieldKey.trim();
-      if (!selectedKey || !formulaFieldOptions.some((option) => option.fieldKey === selectedKey)) {
+      const isValidOption =
+        formulaFieldOptions.some((option) => option.fieldKey === selectedKey) ||
+        deposit?.formulaFieldKey === selectedKey;
+      if (!selectedKey || !isValidOption) {
         setLocalError(t('invalidFormulaField'));
         return;
       }

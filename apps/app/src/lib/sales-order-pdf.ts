@@ -25,14 +25,14 @@ export function buildSalesOrderPdfBytes(order: SalesOrder): Uint8Array {
   const safeNumber = sanitizeAcceptancePdfUserText(order.number, order.id.slice(0, 8));
   const safeDate = sanitizeAcceptancePdfUserText(order.orderDate, 'N/A');
   const safeDealTitle = sanitizeAcceptancePdfUserText(order.dealTitle, 'Don ban');
-  const safeBuyerName = sanitizeAcceptancePdfUserText(order.buyer.name || order.buyerName, 'Khach hang');
-  const safeBuyerTaxCode = order.buyer.taxCode?.trim()
+  const safeBuyerName = sanitizeAcceptancePdfUserText(order.buyer?.name || order.buyerName, 'Khach hang');
+  const safeBuyerTaxCode = order.buyer?.taxCode?.trim()
     ? sanitizeAcceptancePdfUserText(order.buyer.taxCode.trim())
     : '';
-  const safeBuyerAddress = order.buyer.address?.trim()
+  const safeBuyerAddress = order.buyer?.address?.trim()
     ? sanitizeAcceptancePdfUserText(order.buyer.address.trim())
     : '';
-  const safeBuyerEmail = order.buyer.email?.trim()
+  const safeBuyerEmail = order.buyer?.email?.trim()
     ? sanitizeAcceptancePdfUserText(order.buyer.email.trim())
     : '';
 

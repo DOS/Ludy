@@ -100,12 +100,12 @@ export function resolvePostSealCounterparty(input: {
   order: SalesOrder | null;
 }): { buyerName: string | null; buyerTaxCode: string | null } {
   const crmBuyerName =
-    input.order?.buyer.name?.trim() ||
+    input.order?.buyer?.name?.trim() ||
     input.order?.buyerName?.trim() ||
     input.quote?.buyer?.name?.trim() ||
     input.quote?.partyName?.trim() ||
     null;
-  const crmTaxCode = input.order?.buyer.taxCode?.trim() || input.quote?.buyer?.taxCode?.trim() || null;
+  const crmTaxCode = input.order?.buyer?.taxCode?.trim() || input.quote?.buyer?.taxCode?.trim() || null;
 
   const matchedKyc = input.kycItems.find((item) => item.check?.status === 'matched') ?? null;
   const obligationName = input.obligation?.counterpartyName?.trim() || null;
@@ -274,8 +274,9 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
 
   const linkedOrderSummary: SalesOrderSummary | null = useMemo(() => {
     if (directOrderQuery.data) return directOrderQuery.data;
-    if (!quoteQuery.data || !dealOrdersQuery.data) return null;
-    return dealOrdersQuery.data.find((order) => order.quoteId === quoteQuery.data.id && order.status === 'confirmed') ?? null;
+    const quoteData = quoteQuery.data;
+    if (!quoteData || !dealOrdersQuery.data) return null;
+    return dealOrdersQuery.data.find((order) => order.quoteId === quoteData.id && order.status === 'confirmed') ?? null;
   }, [directOrderQuery.data, quoteQuery.data, dealOrdersQuery.data]);
 
   const linkedConfirmedOrderId =

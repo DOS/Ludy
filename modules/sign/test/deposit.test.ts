@@ -182,5 +182,20 @@ describe('resolveSealedContractValueFromFields (#5964)', () => {
       null,
     );
     expect(quantityOnly).toBeNull();
+
+    const spacedViLabel = resolveSealedContractValueFromFields(
+      [
+        {
+          fieldKey: 'custom_1',
+          fieldType: 'number',
+          label: 'Giá trị hợp đồng',
+          formulaCurrency: null,
+          valueText: '25000000',
+          filledAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      null,
+    );
+    expect(spacedViLabel).toEqual({ contractValue: '25000000', currency: 'VND' });
   });
 });
