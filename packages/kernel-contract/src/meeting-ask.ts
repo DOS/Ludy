@@ -27,7 +27,9 @@ export const zAskEmpty = z.strictObject({});
 // What the question is limited to, besides the whole of the lines the member reads (#5980): `meetingId` is one meeting (#4815, the box on a meeting's page); `target` is one customer, a party (a contact) or a deal, and the
 // question is then answered from the meetings linked to it that the member reads (the box on the contact page and on the deal page). The same run, meter key and checks as the question across meetings; the target adds no
 // door: the meetings are the ones the member's own row security shows, linked to that party or deal. Both at once is refused.
-export const ASK_TARGET_KINDS = ['party', 'deal'] as const;
+// `thread` (#5980 step 2) is an Inbox conversation: `targetId` is the conversation id, and the SERVER turns it into the thread's customer, only when the caller reads the thread and its customer is verified
+// (a person linked a contact, and an email thread's sender is one the receiving server vouched for). The client never sends the customer of a thread, so a sender nobody vouched for pulls no customer's meetings.
+export const ASK_TARGET_KINDS = ['party', 'deal', 'thread'] as const;
 export const zAskTarget = z.strictObject({ kind: z.enum(ASK_TARGET_KINDS), targetId: zId });
 export type AskTarget = z.infer<typeof zAskTarget>;
 const askBase = z.strictObject({ question: z.string().trim().min(ASK_QUESTION_MIN).max(ASK_QUESTION_MAX), meetingId: zId.optional(), target: zAskTarget.optional() });
