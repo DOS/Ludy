@@ -53,6 +53,9 @@ describe('heldOf', () => {
     expect(heldOf({ kind: 'extension', since: '2027-01-20T07:02:00.000Z' })).toEqual({ kind: 'extension', since: '2027-01-20T07:02:00.000Z' });
     expect(heldOf({ kind: 'app', since: '2027-01-20T07:02:00.000Z', userId: 'u1' })).toEqual({ kind: 'app', since: '2027-01-20T07:02:00.000Z' });
     expect(heldOf({ kind: 'desktop', since: '2027-01-20T07:02:00.000Z', userId: 'u1' })).toEqual({ kind: 'desktop', since: '2027-01-20T07:02:00.000Z' });
+    // The capture that holds the call is the caller's own, of another meeting (the recorder rule, #5917): only a true `own` is kept.
+    expect(heldOf({ kind: 'extension', since: '2027-01-20T07:02:00.000Z', own: true })).toEqual({ kind: 'extension', since: '2027-01-20T07:02:00.000Z', own: true });
+    expect(heldOf({ kind: 'app', since: '2027-01-20T07:02:00.000Z', own: 'yes' })).toEqual({ kind: 'app', since: '2027-01-20T07:02:00.000Z' });
     for (const odd of [null, undefined, 'x', {}, { kind: 'bot', since: 'x' }, { kind: 'app' }, { kind: 'app', since: '' }, { kind: 'app', since: 5 }, { kind: 'app', since: 'not a time' }]) expect(heldOf(odd), JSON.stringify(odd)).toBeNull();
   });
 });
@@ -86,11 +89,16 @@ describe('the refusal in words', () => {
       expect(strings.blockers.captureRunning).toContain('{time}');
       // The refusal whose details could not be read says it without a placeholder in sight.
       expect(strings.blockers.captureRunningUnknown).not.toMatch(/[{}]/);
+      // The capture of the recorder's own other meeting (#5917) says so, with the same placeholders.
+      expect(strings.blockers.captureRunningOwn).toContain('{kind}');
+      expect(strings.blockers.captureRunningOwn).toContain('{time}');
       expect(Object.keys(strings.captureKinds).sort()).toEqual(['app', 'desktop', 'extension']);
     }
     expect(VIETNAMESE.blockers.captureRunning.replace('{kind}', VIETNAMESE.captureKinds.app).replace('{time}', '14:02')).toBe('Ứng dụng Ludy đang ghi cuộc họp này từ 14:02. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.');
     expect(VIETNAMESE.blockers.captureRunning.replace('{kind}', VIETNAMESE.captureKinds.desktop).replace('{time}', '14:02')).toBe('Ứng dụng Ludy Desktop đang ghi cuộc họp này từ 14:02. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.');
     expect(ENGLISH.blockers.captureRunning.replace('{kind}', ENGLISH.captureKinds.desktop).replace('{time}', '14:02')).toBe('Ludy Desktop has been recording this meeting since 14:02. Use that recording, or stop it before recording again.');
+    expect(ENGLISH.blockers.captureRunningOwn.replace('{kind}', ENGLISH.captureKinds.app).replace('{time}', '14:02')).toBe('You are already recording another meeting (The Ludy app, since 14:02). Stop that recording before recording this one.');
+    expect(VIETNAMESE.blockers.captureRunningOwn.replace('{kind}', VIETNAMESE.captureKinds.extension).replace('{time}', '14:02')).toBe('Bạn đang ghi một cuộc họp khác bằng Tiện ích Ludy từ 14:02. Hãy dừng bản ghi đó trước khi ghi cuộc họp này.');
   });
 });
 

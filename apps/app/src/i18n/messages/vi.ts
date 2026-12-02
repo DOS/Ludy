@@ -6741,6 +6741,7 @@ export const vi = {
       stoppedEarly: 'Ghi âm đã dừng lúc {time}. {reason} Phần đã ghi đang được tải lên.',
       // Another capture of the same call (ADR-0055 slice 1, #4123): which kind of client holds it and since when, never a person.
       captureRunning: '{kind} đang ghi cuộc họp này từ {time}. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
+      captureRunningOwn: 'Bạn đang ghi một cuộc họp khác bằng {kind} từ {time}. Hãy dừng bản ghi đó trước khi ghi cuộc họp này.',
       captureKindExtension: 'Tiện ích Ludy',
       captureKindApp: 'Ứng dụng Ludy',
       captureKindDesktop: 'Ứng dụng Ludy Desktop',

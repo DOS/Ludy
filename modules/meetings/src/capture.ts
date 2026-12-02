@@ -88,10 +88,19 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
   if (holder) {
     // Who holds the call, and since when, is told to an attendee only: a caller with their own calendar event for this very call (its address gives the same key, or the call is known by the event alone).
     // A member who merely knows the join address gets the same 409 without the details, so it cannot be used to learn that someone in the org is recording that call (#4538).
-    // A desktop start that named neither an event nor an address can only conflict with the same recorder's own capture (capture_open's rule), which is theirs to be told of. One that named an event or an address may also meet the recorder's own capture; it is told only when the event is theirs (below).
-    const ownCapture = kind === 'desktop' && agendaId === null && key === null;
-    const attendee = ownCapture || (agendaId !== null && (key === null || eventKey === key));
-    const details: CaptureRunning | undefined = attendee ? { kind: holder.kind, since: new Date(holder.since).toISOString() } : undefined;
+    // The recorder rule (capture_open, #5825, #5830, #5917) refuses a start of ANY kind while the same recorder has another live capture, and it answers first: when the recorder has one, it is the holder reported here, it is theirs to be told of,
+    // and it is told as theirs (`own`: "you are already recording another meeting"), whatever the start named. Their own captures are what their own row security shows them.
+    const ownLive =
+      ctx.actor.type === 'user' &&
+      (
+        await sql<{ one: number }>`
+          SELECT 1 AS one FROM ludy_meetings.capture_session
+           WHERE org_id = ${ctx.orgId}::uuid AND recorder_user_id = ${ctx.actor.userId}::uuid AND meeting_id <> ${meetingId}::uuid
+             AND ended_at IS NULL AND last_seen_at >= pg_catalog.now() - interval '90 seconds'
+           LIMIT 1`.execute(ctx.trx)
+      ).rows.length > 0;
+    const attendee = ownLive || (agendaId !== null && (key === null || eventKey === key));
+    const details: CaptureRunning | undefined = attendee ? { kind: holder.kind, since: new Date(holder.since).toISOString(), ...(ownLive ? { own: true as const } : {}) } : undefined;
     throw new DomainError('CAPTURE_ALREADY_RUNNING', 409, 'This meeting is already being recorded', details);
   }
   return kind;

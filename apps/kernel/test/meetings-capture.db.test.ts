@@ -377,9 +377,10 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     // Another recorder's desktop capture that names nothing is another call, and is told nothing of the first.
     const other = await create(desk(users.m2, tokens.m2Desktop), orgA);
     expect((await sessionsOf(other))[0]).toMatchObject({ kind: 'desktop', recorder_user_id: users.m2, ended_at: null });
-    // The extension and the app keep their slice 1 rule: a start that names nothing conflicts with nothing.
-    const viaExtension = await create(ext(users.m1, tokens.m1), orgA);
-    expect((await sessionsOf(viaExtension))[0]).toMatchObject({ kind: 'extension', ended_at: null });
+    // The extension is refused too while the recorder's desktop capture is live (#5917), told as the recorder's own.
+    const viaExtension = await refusal(create(ext(users.m1, tokens.m1), orgA));
+    expect(viaExtension.code).toBe('CAPTURE_ALREADY_RUNNING');
+    expect(viaExtension.details).toEqual({ kind: 'desktop', since: new Date(since).toISOString(), own: true });
     // Not a capture that is over: stopped, or silent for 90 seconds, each lets the next start through.
     await beat(m1, orgA, first, true);
     await endOpen(users.m1);
@@ -413,6 +414,62 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     const restarted = await create(m1, orgA);
     expect((await sessionsOf(started))[0]).toMatchObject({ ended_reason: 'lost' });
     expect((await sessionsOf(restarted))[0]).toMatchObject({ ended_reason: null });
+  });
+
+  it('the recorder rule covers the extension and the app too: a start of any kind is refused while the same recorder has another live capture, told as their own, never another recorder\'s (#5917)', async () => {
+    await endOpen(users.m1, users.m2);
+    const sinceOf = async (id: string) => new Date((await rows<{ s: string }>('SELECT started_at AS s FROM ludy_meetings.capture_session WHERE meeting_id = $1', [id]))[0]!.s).toISOString();
+    // An extension capture that names nothing, then an app start, a desktop start and a second tab of the same member.
+    const m1ext = ext(users.m1, tokens.m1);
+    const tab = await create(m1ext, orgA);
+    const tabSince = await sinceOf(tab);
+    const before = await meetingCount(users.m1);
+    const viaApp = await refusal(create(app(users.m1), orgA, {}));
+    expect(viaApp.code).toBe('CAPTURE_ALREADY_RUNNING');
+    expect(viaApp.status).toBe(409);
+    expect(viaApp.details).toEqual({ kind: 'extension', since: tabSince, own: true });
+    expect((await refusal(create(desk(users.m1, tokens.m1Desktop), orgA))).details).toEqual({ kind: 'extension', since: tabSince, own: true });
+    expect((await refusal(create(m1ext, orgA, { joinUrl: meetUrl(meet()) }))).details).toEqual({ kind: 'extension', since: tabSince, own: true });
+    // A start that names an address, an app one, is the recorder's own capture to be told of as well, whatever it named.
+    expect((await refusal(create(app(users.m1), orgA, { joinUrl: meetUrl(meet()) }))).details).toEqual({ kind: 'extension', since: tabSince, own: true });
+    // No meeting is left by a refused start.
+    expect(await meetingCount(users.m1)).toBe(before);
+    // The other way round: an app capture holds the recorder, then the extension and the desktop are refused.
+    await beat(m1ext, orgA, tab, true);
+    const inApp = await create(app(users.m1), orgA, {});
+    expect((await sessionsOf(inApp))[0]).toMatchObject({ kind: 'app', ended_at: null });
+    const appSince = await sinceOf(inApp);
+    expect((await refusal(create(m1ext, orgA))).details).toEqual({ kind: 'app', since: appSince, own: true });
+    expect((await refusal(create(desk(users.m1, tokens.m1Desktop), orgA))).details).toEqual({ kind: 'app', since: appSince, own: true });
+    // Another recorder's start is another call: it opens, and is told nothing of the first.
+    const other = await create(ext(users.m2, tokens.m2), orgA);
+    expect((await sessionsOf(other))[0]).toMatchObject({ kind: 'extension', recorder_user_id: users.m2, ended_at: null });
+    // Stopped, or silent for 90 seconds, each lets the next start through, whatever the kinds; the silent one is over.
+    await beat(app(users.m1), orgA, inApp, true);
+    const next = await create(m1ext, orgA);
+    expect((await sessionsOf(next))[0]).toMatchObject({ kind: 'extension', ended_at: null });
+    await silence(next);
+    const afterSilence = await create(app(users.m1), orgA, {});
+    expect((await sessionsOf(next))[0]).toMatchObject({ ended_reason: 'lost' });
+    expect((await sessionsOf(afterSilence))[0]).toMatchObject({ kind: 'app', ended_at: null });
+  });
+
+  it('a late heartbeat of a silent extension or app capture is not taken back while the recorder has another live capture, and is once they have none (#5917)', async () => {
+    await endOpen(users.m1);
+    const m1ext = ext(users.m1, tokens.m1);
+    const first = await create(m1ext, orgA);
+    await silence(first);
+    // Silent for 2 minutes: not live, so an app start is let through and the silent one is over.
+    const second = await create(app(users.m1), orgA, {});
+    expect((await sessionsOf(first))[0]).toMatchObject({ ended_reason: 'lost' });
+    // The extension's heartbeat resumes: it does not take the call back while the app capture is live, and it never leaves two open.
+    expect(await beat(m1ext, orgA, first)).toEqual({ open: false });
+    expect((await sessionsOf(first))[0]).toMatchObject({ ended_reason: 'lost' });
+    expect(Number((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.capture_session WHERE recorder_user_id = $1 AND ended_at IS NULL', [users.m1]))[0]!.n)).toBe(1);
+    // Once the app capture ends, the next heartbeat takes the call back, as any lost capture does.
+    expect(await beat(app(users.m1), orgA, second, true)).toEqual({ open: false });
+    expect(await beat(m1ext, orgA, first)).toEqual({ open: true });
+    expect((await sessionsOf(first))[0]).toMatchObject({ ended_at: null, ended_reason: null });
   });
 
   it('two desktop starts of one recorder that race, naming nothing, are serialized by the recorder\'s lock: exactly one opens (#5825)', async () => {
