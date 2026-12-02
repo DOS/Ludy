@@ -100,15 +100,22 @@ describe('ThreadsConnector', () => {
     const chosen = newOAuthAttempt(false, { comments: true });
     expect(plain.state).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(chosen.state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(plain.stateHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(chosen.stateHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(chosen.stateHash).not.toBe(plain.stateHash);
     expect(oauthStateComments(plain.state)).toBe(false);
     expect(oauthStateComments(chosen.state)).toBe(true);
-    expect(chosen.stateHash).toBe(oauthStateHash(chosen.state));
-    // Flipping the flag byte produces a state that decodes to comments=true, yet hashes to another value so the database rejects it.
-    const flipped = Buffer.from(plain.state, 'base64url');
-    flipped[31] = 1;
-    const flippedState = flipped.toString('base64url');
-    expect(oauthStateComments(flippedState)).toBe(true);
-    expect(oauthStateHash(flippedState)).not.toBe(plain.stateHash);
+    // Flipping the flag byte on a tagged state decodes to comments=true, yet hashes to another value so the database rejects it.
+    const unticked = Buffer.alloc(32, 0x42);
+    Buffer.from('LudyCmt', 'ascii').copy(unticked, 24);
+    unticked[31] = 0;
+    const ticked = Buffer.from(unticked);
+    ticked[31] = 1;
+    const untickedState = unticked.toString('base64url');
+    const tickedState = ticked.toString('base64url');
+    expect(oauthStateComments(untickedState)).toBe(false);
+    expect(oauthStateComments(tickedState)).toBe(true);
+    expect(oauthStateHash(tickedState)).not.toBe(oauthStateHash(untickedState));
     // An untagged 32-byte random state (e.g. from before deploy) with byte 31 = 1 still fails closed as false.
     const legacy = Buffer.alloc(32, 0xaa);
     legacy[31] = 1;
