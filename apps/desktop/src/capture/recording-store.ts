@@ -46,10 +46,15 @@ export function openPiece(key: Uint8Array, recordingId: string, seq: number, sea
   const iv = blob.subarray(1, 1 + IV_BYTES);
   const tag = blob.subarray(blob.length - TAG_BYTES);
   const body = blob.subarray(1 + IV_BYTES, blob.length - TAG_BYTES);
-  const decipher = createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAAD(aadOf(recordingId, seq));
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(body), decipher.final()]);
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(aadOf(recordingId, seq));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(body), decipher.final()]);
+  } catch {
+    // A changed piece, or one of another recording or place, or another key: one fixed error, never the library's words.
+    throw new Error('RECORDING_PIECE_INVALID');
+  }
 }
 
 const safeName = (recordingId: string): string => recordingId.replace(/[^A-Za-z0-9_-]/g, '_');
