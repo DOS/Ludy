@@ -22,6 +22,9 @@ export const zFollowupReplies = z.strictObject({
   meetingId: zId,
   // Every address a follow-up mail of this meeting went to, once each, by address; empty when none was sent.
   recipients: z.array(zFollowupReplyRecipient).max(FOLLOWUP_REPLIES_MAX),
+  // Whether the recorder may read email threads in Hộp thư (the Inbox's own row security: owner and admin, or the permission to read direct conversations). When false nothing could be looked up, and the
+  // screen says so instead of presenting "no reply" as a fact.
+  inboxAccess: z.boolean(),
   // The replies that match a mail of this meeting and its recipient but whose sender was not verified: counted, never listed or linked.
   unverified: z.number().int().min(0),
 });
