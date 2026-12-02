@@ -258,7 +258,7 @@ export class YouTubeConversations implements ConversationAdapter {
       }
       const pages: ConversationUncertainPageState = {
         ...(nextHeldPageToken ? { heldPageToken: nextHeldPageToken } : {}),
-        ...(nextTargets.size > 0 ? { targets: Object.fromEntries([...nextTargets.entries()].slice(-MAX_UNCERTAIN_PAGE_TARGETS)) } : {}),
+        ...(nextTargets.size > 0 ? { targets: Object.fromEntries([...nextTargets.entries()].slice(0, MAX_UNCERTAIN_PAGE_TARGETS)) } : {}),
         ...(nextPreferTargets ? { preferTargets: true } : {}),
       };
       return {
@@ -356,7 +356,7 @@ export class YouTubeConversations implements ConversationAdapter {
         const nextReplyPage = validPageToken(answer.body.nextPageToken);
         if (nextReplyPage) {
           complete = false;
-          if (!nextTargets.has(`thread:${threadId}`) && uncertain.some((u) => u.threadId === threadId && !confirmedUncertainIds.has(u.messageId))) {
+          if (!nextTargets.has(`thread:${threadId}`) && nextTargets.size < MAX_UNCERTAIN_PAGE_TARGETS && uncertain.some((u) => u.threadId === threadId && !confirmedUncertainIds.has(u.messageId))) {
             nextTargets.set(`thread:${threadId}`, nextReplyPage);
           }
         } else {
@@ -449,8 +449,10 @@ export class YouTubeConversations implements ConversationAdapter {
             if (top && uncertainIds.has(top.messageId)) pushConfirmed(top, true);
           }
         }
+        const hadTarget = nextTargets.has(key);
         nextTargets.delete(key);
-        if (nextTok && uncertain.some((u) => targetOf(u) === key && !confirmedUncertainIds.has(u.messageId))) {
+        // Never evict an active tracked target when at MAX_UNCERTAIN_PAGE_TARGETS: let existing multi-page targets drain first.
+        if (nextTok && (hadTarget || nextTargets.size < MAX_UNCERTAIN_PAGE_TARGETS) && uncertain.some((u) => targetOf(u) === key && !confirmedUncertainIds.has(u.messageId))) {
           nextTargets.set(key, nextTok);
         }
       } catch (error) {

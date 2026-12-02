@@ -4051,59 +4051,59 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
     WHERE mm.org_id = ${ctx.orgId}::uuid AND mm.source = ${EMAIL_REPLY_SOURCE} AND (mm.to_address IS NOT NULL OR mm.subject IS NOT NULL OR mm.payload IS NOT NULL)
       AND mm.source_id IN (SELECT m.id FROM ludy_kernel.conversation_message m JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
                            WHERE m.org_id = ${ctx.orgId}::uuid AND c.kind = 'email' AND ${filter})`.execute(ctx.trx);
-  const goneRows = await sql<{ channel_connection_id: string; external_thread_id: string; messages: string }>`
-    WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter} RETURNING c.id, c.channel_connection_id, c.external_thread_id)
-    SELECT g.channel_connection_id, g.external_thread_id,
-           (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages
-    FROM gone g`.execute(ctx.trx);
-  const erasedThreadsByConn = new Map<string, Set<string>>();
-  for (const r of goneRows.rows) {
-    if (!r.channel_connection_id || !r.external_thread_id) continue;
-    const set = erasedThreadsByConn.get(r.channel_connection_id) ?? new Set<string>();
-    set.add(r.external_thread_id);
-    erasedThreadsByConn.set(r.channel_connection_id, set);
-  }
-  if (erasedThreadsByConn.size > 0) {
-    const conns = await ctx.trx
-      .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'hide_uncertain_pages'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', [...erasedThreadsByConn.keys()])
-      .execute();
-    for (const conn of conns) {
-      const pages = parseUncertainPages(conn.hide_uncertain_pages);
-      if (!pages.targets) continue;
-      const goneIds = erasedThreadsByConn.get(conn.id);
-      if (!goneIds) continue;
-      let changed = false;
-      const nextTargets: Record<string, string> = {};
-      for (const [k, v] of Object.entries(pages.targets)) {
-        if (k.startsWith('thread:') && goneIds.has(k.slice('thread:'.length))) {
-          changed = true;
-        } else {
-          nextTargets[k] = v;
-        }
-      }
-      if (changed) {
-        const updated: HistoryUncertainPages = {
-          ...(pages.heldPageToken ? { heldPageToken: pages.heldPageToken } : {}),
-          ...(Object.keys(nextTargets).length > 0 ? { targets: nextTargets } : {}),
-          ...(pages.preferTargets ? { preferTargets: true } : {}),
-        };
-        await ctx.trx
-          .updateTable('ludy_kernel.channel_connection')
-          .set({ hide_uncertain_pages: JSON.stringify(updated) })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', conn.id)
-          .execute();
-      }
-    }
+  const { rows } = await sql<{ threads: string; messages: string }>`
+    WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter} RETURNING c.id)
+    SELECT (SELECT count(*) FROM gone)::text AS threads,
+           (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
+  const threads = Number(rows[0]?.threads ?? 0);
+  const messages = Number(rows[0]?.messages ?? 0);
+  if (threads > 0) {
+    // Scrub any erased thread:<external_thread_id> keys from YouTube pagination state inside PostgreSQL without streaming deleted rows to Node.
+    // Acquiring cc row lock via UPDATE serializes against concurrent history_record writes.
+    await sql`
+      UPDATE ludy_kernel.channel_connection cc
+      SET hide_uncertain_pages = CASE
+        WHEN COALESCE(
+          (
+            SELECT pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value))
+            FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
+            WHERE kv.key NOT LIKE 'thread:%'
+               OR EXISTS (
+                 SELECT 1 FROM ludy_kernel.conversation c
+                 WHERE c.org_id = cc.org_id
+                   AND c.channel_connection_id = cc.id
+                   AND c.external_thread_id = pg_catalog.substring(kv.key FROM 8)
+               )
+          ),
+          '{}'::jsonb
+        ) = '{}'::jsonb
+        THEN cc.hide_uncertain_pages - 'targets'
+        ELSE pg_catalog.jsonb_set(
+          cc.hide_uncertain_pages,
+          '{targets}',
+          (
+            SELECT pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value))
+            FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
+            WHERE kv.key NOT LIKE 'thread:%'
+               OR EXISTS (
+                 SELECT 1 FROM ludy_kernel.conversation c
+                 WHERE c.org_id = cc.org_id
+                   AND c.channel_connection_id = cc.id
+                   AND c.external_thread_id = pg_catalog.substring(kv.key FROM 8)
+               )
+          ),
+          false
+        )
+      END
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'youtube'
+        AND pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object'`.execute(ctx.trx);
   }
   // What an AI coworker proposed to send into these threads (E4 #3863: a reply, a private reply, hiding a comment) holds the thread's or the message's id and, for a reply, the text, in the proposal's payload. It goes
   // with the thread, pending or decided (a decided proposal is frozen against the tenant, so the database's definer does it). The definer runs after the delete and takes no ids: it blanks the proposals whose
   // thread or message no longer exists, so it cannot reach a live thread's, and a large purge builds no id lists (#4160).
   await eraseGoneProposals(ctx);
-  return { threads: goneRows.rows.length, messages: Number(goneRows.rows[0]?.messages ?? 0) };
+  return { threads, messages };
 }
 
 // Blanks, rejects (a pending one) and audits the Engage proposals that name a conversation or a message the org no longer has; run after the deletes. Answers how many.
@@ -4860,7 +4860,35 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
         if (anchor) uncertainPatch.hide_uncertain_cursor = anchor.id;
       }
       if (input.uncertain?.pages !== undefined) {
-        uncertainPatch.hide_uncertain_pages = JSON.stringify(parseUncertainPages(input.uncertain.pages));
+        // Lock connection first so concurrent erase_contact/purge cannot commit thread deletions after our existence check.
+        await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.connectionId)
+          .forUpdate()
+          .executeTakeFirst();
+        const pages = parseUncertainPages(input.uncertain.pages);
+        const threadIds = Object.keys(pages.targets ?? {})
+          .filter((k) => k.startsWith('thread:'))
+          .map((k) => k.slice('thread:'.length));
+        if (threadIds.length > 0 && pages.targets) {
+          const liveThreads = await ctx.trx
+            .selectFrom('ludy_kernel.conversation')
+            .select('external_thread_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('channel_connection_id', '=', input.connectionId)
+            .where('external_thread_id', 'in', threadIds)
+            .execute();
+          const liveSet = new Set(liveThreads.map((r) => r.external_thread_id));
+          for (const k of Object.keys(pages.targets)) {
+            if (k.startsWith('thread:') && !liveSet.has(k.slice('thread:'.length))) {
+              delete pages.targets[k];
+            }
+          }
+          if (Object.keys(pages.targets).length === 0) delete pages.targets;
+        }
+        uncertainPatch.hide_uncertain_pages = JSON.stringify(pages);
       }
       const quota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota, orgBudget) : null;
       if (input.quota && quota?.counted && input.quota.outcome !== 'ok') {

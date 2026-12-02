@@ -552,6 +552,35 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(p2.events.find((e) => e.messageId === tPublishedOld)).toMatchObject({ hidden: false, hiddenOnly: true });
     expect(p2.uncertainPages?.preferTargets).toBeUndefined();
   });
+
+  it('preserves existing 50 multi-page uncertain target tokens instead of evicting them when a 51st target also paginates (#2331)', async () => {
+    const existingTargets = Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [`video:vid${String(i).padStart(2, '0')}xxxxxx`.slice(0, 17), `TOK_${i}`]),
+    );
+    const t51 = 'UgxFIFTYONEEEEEEEEEEEEEEEEEE';
+    const v51 = 'vid51xxxxxx';
+    const firstKey = Object.keys(existingTargets)[0]!;
+    const { fetchImpl } = google({
+      [LIST]: [
+        { body: { items: [] } },
+        { body: { items: [] } },
+        { body: { items: [], nextPageToken: 'NEW_V51_PAGE2' } },
+      ],
+    });
+    const res = await adapter(fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: t51, threadId: t51, postId: v51 }],
+      uncertainPages: { targets: existingTargets },
+    });
+    expect(res.kind).toBe('ok');
+    if (res.kind !== 'ok') return;
+    expect(res.uncertainPages?.targets?.[firstKey]).toBe('TOK_0');
+    expect(res.uncertainPages?.targets?.[`video:${v51}`]).toBeUndefined();
+    expect(Object.keys(res.uncertainPages?.targets ?? {})).toHaveLength(50);
+  });
 });
 
 describe('YouTubeConversations.reply (#3134)', () => {

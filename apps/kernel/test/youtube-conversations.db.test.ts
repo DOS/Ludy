@@ -693,7 +693,7 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       at: new Date(Date.now() - (total25 - i) * 1000).toISOString(),
     }));
     await worker.execute('kernel.conversation.ingest', { connectionId, events: events25 }, { actor: SYSTEM, orgId });
-    await admin((c) => c.query('UPDATE ludy_kernel.conversation_message SET hide_uncertain = true WHERE org_id = $1 AND channel_connection_id = $2', [orgId, connectionId]));
+    await admin((c) => c.query("UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = now() - interval '1 hour' WHERE org_id = $1 AND channel_connection_id = $2", [orgId, connectionId]));
 
     let pageCounter = 0;
     const checkedOrder: string[] = [];
@@ -871,7 +871,8 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     const eraseConv = await admin((c) =>
       c.query<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [orgId, connectionId, tEraseThread]),
     );
-    await rt.execute('kernel.conversation.erase_contact', { conversationId: eraseConv.rows[0]!.id }, asOwner);
+    const mfaErase = { type: 'user' as const, userId: owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await rt.execute('kernel.conversation.erase_contact', { conversationId: eraseConv.rows[0]!.id, confirm: true }, { actor: mfaErase, orgId, idempotencyKey: randomUUID() });
     const afterErase = await admin((c) =>
       c.query<{ hide_uncertain_pages: { targets?: Record<string, string> } }>(
         'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
@@ -880,5 +881,26 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     );
     expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`thread:${tEraseThread}`]).toBeUndefined();
     expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBe('V_TOK');
+
+    // Stale history_record carrying an already-erased thread:<id> cannot re-introduce it into hide_uncertain_pages.
+    await worker.execute(
+      'kernel.conversation.history_record',
+      {
+        connectionId,
+        complete: true,
+        gapFrom: null,
+        gapTo: null,
+        uncertain: { pages: { targets: { [`thread:${tEraseThread}`]: 'STALE_R_TOK', [`video:${VIDEO}`]: 'V_TOK' } } },
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const afterStaleRecord = await admin((c) =>
+      c.query<{ hide_uncertain_pages: { targets?: Record<string, string> } }>(
+        'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(afterStaleRecord.rows[0]?.hide_uncertain_pages?.targets?.[`thread:${tEraseThread}`]).toBeUndefined();
+    expect(afterStaleRecord.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBe('V_TOK');
   });
 });
