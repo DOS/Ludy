@@ -148,10 +148,9 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
 
   it('a redaction counts only the follow-up mails not yet sent: a mail already sent is not counted, though its text goes too (#5945)', async () => {
     const sent = await seedSent({ fromDraft: true, summary: 'Gọi 0987 654 321 để chốt báo giá.' });
-    // The mail guard allows only the queue's own steps: queued, then sending, then sent.
-    for (const status of ['sending', 'sent']) {
-      await sqlAdmin('UPDATE ludy_kernel.mail_message SET status = $3 WHERE org_id = $1 AND source = $4 AND source_id = $2', [orgId, sent, status, 'meetings.followup']);
-    }
+    // The mail guard allows only the queue's own steps (queued, then sending, then sent) and a sent mail carries its send time.
+    await sqlAdmin("UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND source = 'meetings.followup' AND source_id = $2", [orgId, sent]);
+    await sqlAdmin("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now() WHERE org_id = $1 AND source = 'meetings.followup' AND source_id = $2", [orgId, sent]);
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId: sent });
     const done = await exec<{ droppedQueuedMails: number }>('recorder', 'meetings.transcript.redact', {
       meetingId: sent,
