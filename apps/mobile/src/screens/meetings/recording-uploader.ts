@@ -885,7 +885,8 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           }
         } else if (applyRes.result === 'permanent') {
           failedCount += 1;
-          deps.store.deleteMemoryBytes(scope, itemId);
+          // An entry the member can retry (its meeting is gone) keeps its in-memory audio: a recording with no file behind it has nothing else to retry with.
+          if (applyRes.items.find((i) => i.id === itemId)?.retryable !== true) deps.store.deleteMemoryBytes(scope, itemId);
         } else if (applyRes.result === 'auth') {
           stoppedReason = 'auth';
           emit();

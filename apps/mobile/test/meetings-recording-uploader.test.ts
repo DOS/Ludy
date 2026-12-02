@@ -878,4 +878,3 @@ describe('the create call carries its own key (#5866)', () => {
     expect(done.items[0]?.serverMeetingId).toBe(MEETING_ID_2);
   });
 });
-
