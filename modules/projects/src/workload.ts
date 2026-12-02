@@ -974,7 +974,7 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
     }
 
     return {
-      aiAllowed: ctx.role !== 'viewer',
+      aiAllowed: true,
       aiStopped: meta.aiStopped,
       aiBudgetSpent: meta.aiBudgetSpent,
       today: summary.today,

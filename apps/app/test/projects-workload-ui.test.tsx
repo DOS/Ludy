@@ -68,9 +68,10 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-vi.mock('@ludy/ui/components/dialog', async () => {
+vi.mock('@ludy/ui/components/dialog', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
+    ...(await importOriginal<object>()),
     Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
       open ? createElement('div', { 'data-slot': 'dialog' }, children) : null,
     DialogContent: ({
@@ -91,9 +92,10 @@ vi.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
-vi.mock('@ludy/ui/components/sheet', async () => {
+vi.mock('@ludy/ui/components/sheet', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
+    ...(await importOriginal<object>()),
     Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
       open ? createElement('div', { 'data-slot': 'sheet' }, children) : null,
     SheetContent: ({
@@ -647,9 +649,10 @@ describe('projects workload UI & helpers (#5461)', () => {
         />,
       ),
     );
-    expect(enHtml).toContain(enMessages.projects.workload.colOverdueHint);
+    const escapedEnHint = enMessages.projects.workload.colOverdueHint.replaceAll("'", '&#x27;');
+    expect(enHtml).toContain(`title="${escapedEnHint}"`);
     expect(enHtml).toContain(
-      `aria-label="${enMessages.projects.workload.colOverdue}. ${enMessages.projects.workload.colOverdueHint}"`,
+      `aria-label="${enMessages.projects.workload.colOverdue}. ${escapedEnHint}"`,
     );
   });
 
