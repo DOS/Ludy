@@ -20,6 +20,7 @@ import { MeetingDealUpdate } from './meeting-deal-update.tsx';
 import { MeetingFollowup } from './meeting-followup.tsx';
 import { MeetingMinutesSignHandoff, type MeetingSignMemberInfo } from './meeting-minutes-sign-handoff.tsx';
 import { useMinutesEsign } from './minutes-esign.tsx';
+import { MeetingDecisionConflict } from './meeting-decision-conflict.tsx';
 import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from './meeting-redaction.tsx';
 import { MeetingZalo } from './meeting-zalo.tsx';
 import { MeetingChatPost } from './meeting-chat.tsx';
@@ -897,6 +898,8 @@ export function MeetingResults({
                 doneRef={localDoneRef}
               />
             )}
+            {/* Before the click that publishes: the recorder's own Vy may point at a decision that contradicts an earlier one of the series. A card beside the button, never in its way (#6097). */}
+            <MeetingDecisionConflict meetingId={meetingId} isRecorder={isRecorder} slug={slug} />
             <p className="text-xs text-muted-foreground">{t('publishNote')}</p>
             {unread && (
               <div className="space-y-2" data-testid="vy-review">
