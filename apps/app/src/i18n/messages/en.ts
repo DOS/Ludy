@@ -13598,6 +13598,8 @@ export const en = {
     erasedRow: '{column}: {rows, plural, one {# row} other {# rows}}',
     kept: 'Kept',
     keptRow: '{column}: {rows, plural, one {# row} other {# rows}}. {reason}',
+    erasedSealedExportsNotice:
+      '{count, plural, one {# unexpired sealed organization export still holds} other {# unexpired sealed organization exports still hold}} a snapshot of data from before this erasure (latest download expiry {expiresAt}). Sealed exports stay read-only, stop being downloadable at expiry, and are deleted automatically by the daily retention job one day after expiry.',
     privateNotes: '{count, plural, one {# private note} other {# private notes}}',
     privateTodos: '{count, plural, one {# private to-do} other {# private to-dos}}',
     and: 'and',

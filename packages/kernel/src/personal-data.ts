@@ -54,7 +54,7 @@ import {
   type PersonalDataResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
-import { MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
+import { EXPORT_FORMAT, EXPORT_RETENTION_MAX_DAYS, MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
 
 export { personalDataProbe, type Probe };
 
@@ -3258,13 +3258,55 @@ export const personalDataErase = defineCommand({
       if (k.column === 'ludy_notes.attachment') continue;
       keptRows.set(k.column, (keptRows.get(k.column) ?? 0) + k.rows);
     }
+    // Unexpired sealed org exports (#6048): kept intact until expires_at (+1 day retention) so archive verification
+    // and audit trail integrity hold; report count and latest expiry to the owner without exposing manifest keys or PII.
+    const { rows: sealedExportRows } = await sql<{ count: number; latest_expires_at: Date | null }>`
+      WITH export_records AS MATERIALIZED (
+        SELECT a.detail ->> 'manifest_key' AS manifest_key,
+               a.detail ->> 'expires_at' AS expires_at_text
+          FROM ludy_kernel.audit_event a
+         WHERE a.org_id = ${ctx.orgId}::uuid
+           AND a.occurred_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${EXPORT_RETENTION_MAX_DAYS + 1}::int)
+           AND a.command = 'kernel.org.export.record'
+           AND a.outcome = 'ok'
+           AND a.actor_type = 'system'
+           AND a.detail ->> 'format' = ${EXPORT_FORMAT}
+           AND NULLIF(a.detail ->> 'manifest_key', '') IS NOT NULL
+           AND a.detail ->> 'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+      ), live_exports AS (
+        SELECT manifest_key,
+               pg_catalog.max(expires_at_text::timestamptz) AS expires_at
+          FROM export_records
+         WHERE expires_at_text::timestamptz > pg_catalog.now()
+         GROUP BY manifest_key
+      )
+      SELECT pg_catalog.count(*)::int AS count,
+             pg_catalog.max(expires_at) AS latest_expires_at
+        FROM live_exports`.execute(ctx.trx);
+    const sealedExportCount = Number(sealedExportRows[0]?.count ?? 0);
+    const sealedExportLatest = sealedExportRows[0]?.latest_expires_at ?? null;
+    const sealedExports =
+      sealedExportCount > 0 && sealedExportLatest
+        ? { count: sealedExportCount, latestExpiresAt: new Date(sealedExportLatest).toISOString() }
+        : undefined;
     const result: PersonalDataErasure = {
       erased: [...erased].map(([column, rows]) => ({ column, rows })),
       ...((noteErase ?? []).length > 0 ? { meetingNotes: noteErase ?? [] } : {}),
       kept: [...kept.values()].map((k) => ({ column: k.column, rows: k.rows, reason: k.reason })),
+      ...(sealedExports ? { sealedExports } : {}),
     };
     // Counts and ids only: the value and the text never reach the audit log.
-    ctx.audit({ kind: probe.kind, erased: Object.fromEntries(erased), kept: Object.fromEntries(keptRows), kept_parties: keptParties, follow_up_mails: followupMails, tracker_alert_mails: trackerAlertMails, project_weekly_mails: projectWeeklyMails, private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) } });
+    ctx.audit({
+      kind: probe.kind,
+      erased: Object.fromEntries(erased),
+      kept: Object.fromEntries(keptRows),
+      kept_parties: keptParties,
+      follow_up_mails: followupMails,
+      tracker_alert_mails: trackerAlertMails,
+      project_weekly_mails: projectWeeklyMails,
+      private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) },
+      ...(sealedExports ? { sealed_exports: sealedExports.count } : {}),
+    });
     return result;
   },
 });
