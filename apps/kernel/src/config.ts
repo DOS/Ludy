@@ -529,6 +529,8 @@ const schema = z.object({
   // unset, Instagram keeps using the Meta app above. Its valid OAuth redirect URI is APP_URL/channels/oauth/instagram/callback.
   CHANNEL_INSTAGRAM_APP_ID: optional,
   CHANNEL_INSTAGRAM_APP_SECRET: optional,
+  // The secret CHANNEL_INSTAGRAM_APP_SECRET replaces while Meta may still sign webhook notices or deletion requests match pre-rotation grants (#2776).
+  CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS: optional,
   // The verify token Meta sends on GET /api/channels/facebook/webhook when subscribing the app's Page webhook (conversation core CV2, #2307).
   // Set alongside CHANNEL_META_APP_ID and CHANNEL_META_APP_SECRET, the route /api/channels/facebook/webhook exists and Page comment notices are taken in.
   CHANNEL_META_WEBHOOK_VERIFY_TOKEN: optional,
@@ -566,6 +568,8 @@ const schema = z.object({
   // APP_URL/channels/oauth/meta_ads/callback. The Graph version is CHANNEL_META_GRAPH_VERSION.
   CHANNEL_META_ADS_APP_ID: optional,
   CHANNEL_META_ADS_APP_SECRET: optional,
+  // The secret CHANNEL_META_ADS_APP_SECRET replaces while deletion requests match pre-rotation ad-account grants (#2776).
+  CHANNEL_META_ADS_APP_SECRET_PREVIOUS: optional,
   // The Meta app for the write connection of an ad account, which can run ads (ADR-0043, #2294, W0b): set both to offer "Connect to run
   // ads" on the Ads screen (it also needs the org's switch on); neither hides it. It may be the read ads app above (the owner's own account:
   // a classic app holds Facebook Login and the Marketing API together) or an app of its own. A Meta permission belongs to the pair of the
@@ -577,6 +581,8 @@ const schema = z.object({
   // The Graph version is CHANNEL_META_GRAPH_VERSION.
   CHANNEL_META_ADS_WRITE_APP_ID: optional,
   CHANNEL_META_ADS_WRITE_APP_SECRET: optional,
+  // The secret CHANNEL_META_ADS_WRITE_APP_SECRET replaces while deletion requests match pre-rotation ad-write grants (#2776).
+  CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: optional,
   // The Google Cloud OAuth web client for Google Ads, read only (ADR-0040, #2220): set both to offer "Connect a Google Ads
   // account" on the Ads screen; neither hides it. Each deployment brings its own Google Cloud project and OAuth client (no
   // developer token: Google sunset them in 2026-09), and the callback URI is APP_URL/channels/oauth/google_ads/callback.
@@ -603,6 +609,8 @@ const schema = z.object({
   // APP_URL/channels/oauth/threads/callback.
   CHANNEL_THREADS_APP_ID: optional,
   CHANNEL_THREADS_APP_SECRET: optional,
+  // The secret CHANNEL_THREADS_APP_SECRET replaces while Threads webhooks or deletion requests match pre-rotation grants (#2776).
+  CHANNEL_THREADS_APP_SECRET_PREVIOUS: optional,
   // The deployment's LinkedIn app (Share on LinkedIn, Sign In with OpenID Connect), S9. Callback URL:
   // APP_URL/channels/oauth/linkedin/callback.
   CHANNEL_LINKEDIN_CLIENT_ID: optional,
@@ -1144,12 +1152,43 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.CHANNEL_INSTAGRAM_APP_ID && config.CHANNEL_INSTAGRAM_APP_ID === config.CHANNEL_META_APP_ID && config.CHANNEL_INSTAGRAM_APP_SECRET !== config.CHANNEL_META_APP_SECRET) {
     throw new Error('CHANNEL_INSTAGRAM_APP_ID is the id of CHANNEL_META_APP_ID but its secret is not CHANNEL_META_APP_SECRET; one Meta app has one secret');
   }
-  if (config.CHANNEL_META_APP_SECRET_PREVIOUS !== undefined) {
-    // It goes with the primary webhook secret: the Pages app's, or the Instagram app's when that is the only Meta app set (#2212).
-    const primary = config.CHANNEL_META_APP_SECRET ?? config.CHANNEL_INSTAGRAM_APP_SECRET;
-    if (primary === undefined) throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is set without CHANNEL_META_APP_SECRET');
-    if (!/^\S{8,200}$/.test(config.CHANNEL_META_APP_SECRET_PREVIOUS)) throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is a Meta app secret: 8 to 200 characters, no whitespace');
-    if (config.CHANNEL_META_APP_SECRET_PREVIOUS === primary) throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is the same as CHANNEL_META_APP_SECRET: remove it');
+  const checkMetaPreviousSecret = (
+    previousName: string,
+    previous: string | undefined,
+    currentName: string,
+    current: string | undefined,
+  ): void => {
+    if (previous === undefined) return;
+    if (current === undefined) throw new Error(`${previousName} is set without ${currentName}`);
+    if (!/^\S{8,200}$/.test(previous)) throw new Error(`${previousName} is a Meta app secret: 8 to 200 characters, no whitespace`);
+    if (previous === current) throw new Error(`${previousName} is the same as ${currentName}: remove it`);
+  };
+  checkMetaPreviousSecret(
+    'CHANNEL_META_APP_SECRET_PREVIOUS',
+    config.CHANNEL_META_APP_SECRET_PREVIOUS,
+    'CHANNEL_META_APP_SECRET',
+    config.CHANNEL_META_APP_SECRET ?? config.CHANNEL_INSTAGRAM_APP_SECRET,
+  );
+  checkMetaPreviousSecret(
+    'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS',
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS,
+    'CHANNEL_INSTAGRAM_APP_SECRET',
+    config.CHANNEL_INSTAGRAM_APP_SECRET,
+  );
+  if (
+    config.CHANNEL_INSTAGRAM_APP_ID &&
+    config.CHANNEL_INSTAGRAM_APP_ID === config.CHANNEL_META_APP_ID &&
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS !== config.CHANNEL_META_APP_SECRET_PREVIOUS
+  ) {
+    throw new Error('CHANNEL_INSTAGRAM_APP_ID is the id of CHANNEL_META_APP_ID but its previous secret is not CHANNEL_META_APP_SECRET_PREVIOUS; one Meta app has one secret');
+  }
+  if (
+    !config.CHANNEL_META_APP_SECRET &&
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS !== undefined &&
+    config.CHANNEL_META_APP_SECRET_PREVIOUS !== undefined &&
+    config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS !== config.CHANNEL_META_APP_SECRET_PREVIOUS
+  ) {
+    throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is not CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS; remove one or match them');
   }
   if (config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN !== undefined) {
     if (!config.CHANNEL_META_APP_ID && !config.CHANNEL_INSTAGRAM_APP_ID && !config.CHANNEL_THREADS_APP_ID) throw new Error('CHANNEL_META_WEBHOOK_VERIFY_TOKEN needs CHANNEL_META_APP_ID and CHANNEL_META_APP_SECRET, CHANNEL_INSTAGRAM_APP_ID and CHANNEL_INSTAGRAM_APP_SECRET, or CHANNEL_THREADS_APP_ID and CHANNEL_THREADS_APP_SECRET');
@@ -1159,19 +1198,49 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('set both CHANNEL_META_ADS_APP_ID and CHANNEL_META_ADS_APP_SECRET, or neither');
   }
   if (config.CHANNEL_META_ADS_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_META_ADS_APP_ID)) throw new Error('CHANNEL_META_ADS_APP_ID is the numeric id of the Meta app');
+  checkMetaPreviousSecret(
+    'CHANNEL_META_ADS_APP_SECRET_PREVIOUS',
+    config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS,
+    'CHANNEL_META_ADS_APP_SECRET',
+    config.CHANNEL_META_ADS_APP_SECRET,
+  );
   if (Boolean(config.CHANNEL_META_ADS_WRITE_APP_ID) !== Boolean(config.CHANNEL_META_ADS_WRITE_APP_SECRET)) {
     throw new Error('set both CHANNEL_META_ADS_WRITE_APP_ID and CHANNEL_META_ADS_WRITE_APP_SECRET, or neither');
   }
   if (config.CHANNEL_META_ADS_WRITE_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_META_ADS_WRITE_APP_ID)) throw new Error('CHANNEL_META_ADS_WRITE_APP_ID is the numeric id of the Meta app');
+  checkMetaPreviousSecret(
+    'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS',
+    config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS,
+    'CHANNEL_META_ADS_WRITE_APP_SECRET',
+    config.CHANNEL_META_ADS_WRITE_APP_SECRET,
+  );
   // One Meta app has one secret: a write app that has the id of the read ads app or of the Pages app is that app, and its secret is the
   // same one (a half-done rotation would leave the hash of a person's write grant unmatched by the data deletion callback).
-  for (const [name, id, secret] of [
-    ['CHANNEL_META_ADS_APP', config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_APP_SECRET],
-    ['CHANNEL_META_APP', config.CHANNEL_META_APP_ID, config.CHANNEL_META_APP_SECRET],
-    ['CHANNEL_INSTAGRAM_APP', config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_INSTAGRAM_APP_SECRET],
+  for (const [name, id, secret, prev] of [
+    ['CHANNEL_META_ADS_APP', config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_APP_SECRET, config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS],
+    ['CHANNEL_META_APP', config.CHANNEL_META_APP_ID, config.CHANNEL_META_APP_SECRET, config.CHANNEL_META_APP_SECRET_PREVIOUS],
+    ['CHANNEL_INSTAGRAM_APP', config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_INSTAGRAM_APP_SECRET, config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS],
   ] as const) {
     if (config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_ID === id && config.CHANNEL_META_ADS_WRITE_APP_SECRET !== secret) {
       throw new Error(`CHANNEL_META_ADS_WRITE_APP_ID is the id of ${name}_ID but its secret is not ${name}_SECRET; one Meta app has one secret`);
+    }
+    if (
+      config.CHANNEL_META_ADS_WRITE_APP_ID &&
+      config.CHANNEL_META_ADS_WRITE_APP_ID === id &&
+      config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS !== prev
+    ) {
+      throw new Error(`CHANNEL_META_ADS_WRITE_APP_ID is the id of ${name}_ID but its previous secret is not ${name}_SECRET_PREVIOUS; one Meta app has one secret`);
+    }
+  }
+  for (const [name, id, secret, prev] of [
+    ['CHANNEL_META_APP', config.CHANNEL_META_APP_ID, config.CHANNEL_META_APP_SECRET, config.CHANNEL_META_APP_SECRET_PREVIOUS],
+    ['CHANNEL_INSTAGRAM_APP', config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_INSTAGRAM_APP_SECRET, config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS],
+  ] as const) {
+    if (config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_ID === id && config.CHANNEL_META_ADS_APP_SECRET !== secret) {
+      throw new Error(`CHANNEL_META_ADS_APP_ID is the id of ${name}_ID but its secret is not ${name}_SECRET; one Meta app has one secret`);
+    }
+    if (config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_ID === id && config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS !== prev) {
+      throw new Error(`CHANNEL_META_ADS_APP_ID is the id of ${name}_ID but its previous secret is not ${name}_SECRET_PREVIOUS; one Meta app has one secret`);
     }
   }
   // An app that serves the Pages and the writing but not the reads: the person's Pages and Instagram tokens would hold the permission to
@@ -1181,6 +1250,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   if (Boolean(config.CHANNEL_THREADS_APP_ID) !== Boolean(config.CHANNEL_THREADS_APP_SECRET)) throw new Error('set both CHANNEL_THREADS_APP_ID and CHANNEL_THREADS_APP_SECRET, or neither');
   if (config.CHANNEL_THREADS_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_THREADS_APP_ID)) throw new Error('CHANNEL_THREADS_APP_ID is the numeric id of the Threads app');
+  checkMetaPreviousSecret(
+    'CHANNEL_THREADS_APP_SECRET_PREVIOUS',
+    config.CHANNEL_THREADS_APP_SECRET_PREVIOUS,
+    'CHANNEL_THREADS_APP_SECRET',
+    config.CHANNEL_THREADS_APP_SECRET,
+  );
   if (Boolean(config.CHANNEL_LINKEDIN_CLIENT_ID) !== Boolean(config.CHANNEL_LINKEDIN_CLIENT_SECRET)) throw new Error('set both CHANNEL_LINKEDIN_CLIENT_ID and CHANNEL_LINKEDIN_CLIENT_SECRET, or neither');
   if (config.CHANNEL_LINKEDIN_CLIENT_ID && !/^[A-Za-z0-9]{8,64}$/.test(config.CHANNEL_LINKEDIN_CLIENT_ID)) throw new Error('CHANNEL_LINKEDIN_CLIENT_ID is the client id of the LinkedIn app');
   if (Boolean(config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID) !== Boolean(config.CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET)) throw new Error('set both CHANNEL_LINKEDIN_PAGE_CLIENT_ID and CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET, or neither');
@@ -1402,7 +1477,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // deployment others reach runs ads with a Meta app of its own.
     if (
       config.CHANNEL_META_ADS_WRITE_APP_ID &&
-      ([config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID].includes(config.CHANNEL_META_ADS_WRITE_APP_ID) || [config.CHANNEL_META_ADS_APP_SECRET, config.CHANNEL_META_APP_SECRET, config.CHANNEL_INSTAGRAM_APP_SECRET].includes(config.CHANNEL_META_ADS_WRITE_APP_SECRET))
+      ([config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID].includes(config.CHANNEL_META_ADS_WRITE_APP_ID) ||
+        [config.CHANNEL_META_ADS_APP_SECRET, config.CHANNEL_META_APP_SECRET, config.CHANNEL_INSTAGRAM_APP_SECRET].includes(config.CHANNEL_META_ADS_WRITE_APP_SECRET) ||
+        (config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS !== undefined &&
+          [
+            config.CHANNEL_META_ADS_APP_SECRET,
+            config.CHANNEL_META_APP_SECRET,
+            config.CHANNEL_INSTAGRAM_APP_SECRET,
+            config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS,
+            config.CHANNEL_META_APP_SECRET_PREVIOUS,
+            config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS,
+          ].includes(config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS)))
     ) {
       throw new Error('CHANNEL_META_ADS_WRITE_APP_ID is the read ads app or the Pages app: a public deployment runs ads with a Meta app of its own, so no reading token can hold the permission to change campaigns');
     }

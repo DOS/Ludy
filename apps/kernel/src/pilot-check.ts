@@ -312,7 +312,7 @@ export function checkEnv(env: Env): CheckResult[] {
     else if (inboundPrevious === value(env, 'INBOUND_SECRET')) secrets.push('INBOUND_SECRET_PREVIOUS is the same as INBOUND_SECRET');
   }
   // Optional secrets: only a shipped sample value is wrong.
-  for (const name of ['INBOUND_SECRET', 'S3_SECRET_ACCESS_KEY', 'SMTP_PASS', 'RESEND_API_KEY', 'RESEND_WEBHOOK_SECRET', 'SES_SECRET_ACCESS_KEY', 'AI_API_KEY', 'TRANSCRIBE_API_KEY', 'CREDENTIAL_KEY', 'CREDENTIAL_KEY_PREVIOUS', 'CHANNEL_META_APP_SECRET', 'CHANNEL_META_APP_SECRET_PREVIOUS', 'MISA_AMIS_CLIENT_ID', 'MISA_ASP_CLIENT_ID', 'CHANNEL_INSTAGRAM_APP_SECRET', 'CHANNEL_META_WEBHOOK_VERIFY_TOKEN', 'CHANNEL_ZALO_APP_SECRET', 'CHANNEL_ZALO_OA_SECRET_KEY', 'CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS', 'CHANNEL_WHATSAPP_APP_SECRET', 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS', 'CHANNEL_WHATSAPP_VERIFY_TOKEN', 'CHANNEL_THREADS_APP_SECRET', 'CHANNEL_LINKEDIN_CLIENT_SECRET', 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET', 'CHANNEL_GOOGLE_CLIENT_SECRET', 'CHANNEL_TIKTOK_CLIENT_SECRET', 'CHANNEL_X_CLIENT_SECRET', 'CHANNEL_PINTEREST_APP_SECRET', 'MARKETPLACE_LAZADA_APP_SECRET', 'MARKETPLACE_TIKTOK_APP_KEY', 'MARKETPLACE_TIKTOK_APP_SECRET', 'MARKETPLACE_SHOPEE_PARTNER_KEY', 'MEDIA_PEXELS_API_KEY', 'VAPID_PRIVATE_KEY']) {
+  for (const name of ['INBOUND_SECRET', 'S3_SECRET_ACCESS_KEY', 'SMTP_PASS', 'RESEND_API_KEY', 'RESEND_WEBHOOK_SECRET', 'SES_SECRET_ACCESS_KEY', 'AI_API_KEY', 'TRANSCRIBE_API_KEY', 'CREDENTIAL_KEY', 'CREDENTIAL_KEY_PREVIOUS', 'CHANNEL_META_APP_SECRET', 'CHANNEL_META_APP_SECRET_PREVIOUS', 'MISA_AMIS_CLIENT_ID', 'MISA_ASP_CLIENT_ID', 'CHANNEL_INSTAGRAM_APP_SECRET', 'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS', 'CHANNEL_META_WEBHOOK_VERIFY_TOKEN', 'CHANNEL_META_ADS_APP_SECRET', 'CHANNEL_META_ADS_APP_SECRET_PREVIOUS', 'CHANNEL_META_ADS_WRITE_APP_SECRET', 'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS', 'CHANNEL_ZALO_APP_SECRET', 'CHANNEL_ZALO_OA_SECRET_KEY', 'CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS', 'CHANNEL_WHATSAPP_APP_SECRET', 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS', 'CHANNEL_WHATSAPP_VERIFY_TOKEN', 'CHANNEL_THREADS_APP_SECRET', 'CHANNEL_THREADS_APP_SECRET_PREVIOUS', 'CHANNEL_LINKEDIN_CLIENT_SECRET', 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET', 'CHANNEL_GOOGLE_CLIENT_SECRET', 'CHANNEL_TIKTOK_CLIENT_SECRET', 'CHANNEL_X_CLIENT_SECRET', 'CHANNEL_PINTEREST_APP_SECRET', 'MARKETPLACE_LAZADA_APP_SECRET', 'MARKETPLACE_TIKTOK_APP_KEY', 'MARKETPLACE_TIKTOK_APP_SECRET', 'MARKETPLACE_SHOPEE_PARTNER_KEY', 'MEDIA_PEXELS_API_KEY', 'VAPID_PRIVATE_KEY']) {
     if (name === 'INBOUND_SECRET' && value(env, 'INBOUND_DOMAIN')) continue;
     const secret = value(env, name);
     if (secret && (KNOWN_DEFAULTS.has(secret) || /change-?me/i.test(secret))) secrets.push(`${name} still has a sample value`);
@@ -599,17 +599,26 @@ export function checkEnv(env: Env): CheckResult[] {
           },
         ]
       : []),
-    // A rotation of the Meta app secret left half done: the previous secret is still accepted for Page webhook signatures (#2307).
-    ...(value(env, 'CHANNEL_META_APP_SECRET_PREVIOUS')
-      ? [
-          {
-            item: 'Meta app secret rotation',
-            status: 'manual' as const,
-            message:
-              'CHANNEL_META_APP_SECRET_PREVIOUS is set, so Page webhook notices signed with the old secret are still accepted: remove it and restart once the rotation is done; never put a leaked secret there (docs/runbooks/facebook-conversations-live-check.md)',
-          },
-        ]
-      : []),
+    // A rotation of one or more Meta app secrets under way: the previous secret is still accepted for webhook signatures (Pages/Instagram/Threads) and pre-rotation data deletion matching (#2307, #2776).
+    ...(() => {
+      const metaPrev = [
+        'CHANNEL_META_APP_SECRET_PREVIOUS',
+        'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS',
+        'CHANNEL_THREADS_APP_SECRET_PREVIOUS',
+        'CHANNEL_META_ADS_APP_SECRET_PREVIOUS',
+        'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS',
+      ].filter((name) => value(env, name) !== undefined);
+      return metaPrev.length > 0
+        ? [
+            {
+              item: 'Meta app secret rotation',
+              status: 'manual' as const,
+              message:
+                `${metaPrev.join(', ')} ${metaPrev.length === 1 ? 'is' : 'are'} set, so pre-rotation data deletion hashes (and webhook signatures for Pages/Instagram/Threads) are still matched: keep until every pre-rotation connection is reconnected or erased, then remove and restart; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`,
+            },
+          ]
+        : [];
+    })(),
     // A rotation of the WhatsApp app secret left half done: the previous secret is still accepted for webhook signatures (#3131).
     ...(value(env, 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS')
       ? [
