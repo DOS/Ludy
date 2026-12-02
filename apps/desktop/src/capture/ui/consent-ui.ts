@@ -191,11 +191,14 @@ export function bootConsentUi(): void {
     } else {
       renderSuggestion();
     }
+    // The box that held the focused button is hidden: keyboard focus goes to the drop-down that now holds the choice.
+    agendaSelect.focus?.();
   });
 
   suggestNo.addEventListener('click', () => {
     if (current?.suggestedEventId) answeredSuggestions.add(current.suggestedEventId);
     renderSuggestion();
+    agendaSelect.focus?.();
   });
 
   langToggle.addEventListener('click', () => {

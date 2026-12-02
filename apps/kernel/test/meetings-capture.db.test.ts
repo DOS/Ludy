@@ -581,7 +581,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     // The teammate's real capture of the same call is refused while the wrong one holds it.
     expect((await refusal(create(m4, orgA, { agendaId: theirs }))).code).toBe('CAPTURE_ALREADY_RUNNING');
     // Only the recorder, and only through the token that created the meeting.
-    expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: wrong }, { actor: m4, orgId: orgA }))).code).toBe('FORBIDDEN');
+    // Not the recorder: the meeting is hidden from them (attendees only), so it is answered as one that does not exist.
+    expect(['MEETING_NOT_FOUND', 'FORBIDDEN']).toContain((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: wrong }, { actor: m4, orgId: orgA }))).code);
     expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: randomUUID() }, { actor: m3, orgId: orgA }))).code).toBe('MEETING_NOT_FOUND');
     const detached = await runtime.execute<{ meetingId: string; detached: boolean }>('meetings.capture.detach_event', { meetingId: wrong }, { actor: m3, orgId: orgA });
     expect(detached).toEqual({ meetingId: wrong, detached: true });

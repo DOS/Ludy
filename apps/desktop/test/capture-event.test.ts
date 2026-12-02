@@ -122,7 +122,9 @@ describe('fetchCaptureSuggest and detachCaptureEvent (HTTP calls)', () => {
       return json(200, { json: { meetingId: 'mtg-1', detached } });
     };
     expect(await detachCaptureEvent(fetchImpl(true), URL_BASE, TOKEN, { meetingId: 'mtg-1' })).toBe(true);
-    expect(await detachCaptureEvent(fetchImpl(false), URL_BASE, TOKEN, { meetingId: 'mtg-1' })).toBe(false);
+    // Nothing left to take off (ended or already detached) is the same end state.
+    expect(await detachCaptureEvent(fetchImpl(false), URL_BASE, TOKEN, { meetingId: 'mtg-1' })).toBe(true);
+    expect(await detachCaptureEvent(async () => json(200, { json: {} }), URL_BASE, TOKEN, { meetingId: 'mtg-1' })).toBe(false);
     expect(urls[0]).toBe(`${URL_BASE}/api/rpc/meetings/captureDetachEvent`);
     expect(bodies[0]).toEqual({ json: { meetingId: 'mtg-1' } });
     await expect(detachCaptureEvent(async () => json(500, { code: 'INTERNAL_ERROR', message: 'boom' }), URL_BASE, TOKEN, { meetingId: 'mtg-1' })).rejects.toBeInstanceOf(
@@ -319,19 +321,19 @@ describe('capture controller: suggestion, attach only on choice, event refused, 
     }
   });
 
-  it('detach failure (server says not detached, HTTP error or network error) leaves the pill unchanged and keeps recording', async () => {
+  it('detach failure (HTTP error or network error) leaves the pill unchanged and keeps recording; nothing left to detach counts as done', async () => {
     const h = await makeHarness();
     try {
       await h.controller.openConsent();
       await h.controller.startCapture(makeDraft({ agendaId: 'ev-a' }));
-      for (const mode of ['false', 'http500', 'throw'] as const) {
+      for (const mode of ['http500', 'throw'] as const) {
         h.setDetach(mode);
         expect(await h.controller.detachEvent()).toEqual({ ok: false });
       }
       expect(h.pillsUpdated.some((p) => p.eventDetached)).toBe(false);
       expect(h.controller.phase()).toBe('recording');
-      // A later retry can still succeed.
-      h.setDetach('ok');
+      // A later retry can still succeed; so does one with nothing left to take off.
+      h.setDetach('false');
       expect(await h.controller.detachEvent()).toEqual({ ok: true });
       await h.controller.stopCapture('user');
     } finally {

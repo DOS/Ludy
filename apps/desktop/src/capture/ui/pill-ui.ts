@@ -59,6 +59,8 @@ export function bootPillUi(): void {
       eventRow.classList.remove('hidden');
       eventTitleEl.textContent = state.eventTitle;
       if (state.eventDetached) {
+        // The old title is not shown beside "removed": it is no longer the call of this recording.
+        eventTitleEl.textContent = '';
         detachBtn.classList.add('hidden');
         detachStatus.textContent = PILL_DETACHED_TEXT;
       } else {

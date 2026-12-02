@@ -261,7 +261,7 @@ export async function fetchCaptureSuggest(fetchImpl: FetchLike, ludyUrl: string,
   return readCaptureSuggestion(await response.json().catch(() => null));
 }
 
-/** Takes the calendar event and address off the open capture of a meeting this token created; the capture keeps recording. */
+/** Takes the calendar event and address off the open capture of a meeting this token created; the capture keeps recording. True when the server answered: the event is off, or nothing was left to take off (the capture was ended or already detached), which is the same end state; an HTTP error throws. */
 export async function detachCaptureEvent(fetchImpl: FetchLike, ludyUrl: string, token: string, input: { meetingId: string }): Promise<boolean> {
   const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/captureDetachEvent`, {
     method: 'POST',
@@ -272,7 +272,7 @@ export async function detachCaptureEvent(fetchImpl: FetchLike, ludyUrl: string, 
   });
   if (!response.ok) throw await readFailure(response);
   const out = (await response.json().catch(() => null)) as { json?: { detached?: unknown } } | null;
-  return out?.json?.detached === true;
+  return typeof out?.json?.detached === 'boolean';
 }
 
 export interface DesktopMeetingCreateInput {
