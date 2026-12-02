@@ -433,16 +433,20 @@ suite('meeting catch-up for a member who missed a meeting (#5130)', () => {
     expect(rows.rows.some((r) => r.target_id === meetingId)).toBe(true);
 
     // The facts read refused after the run started (the minutes redacted, or the reader's access gone, in between): the caller still gets the refusal and the run is closed as failed.
-    const real = runtime.query.bind(runtime);
-    const spy = vi.spyOn(runtime, 'query').mockImplementation(((name: string, ...rest: unknown[]) => {
-      if (name === 'meetings.catch_up.facts') throw new DomainError('CATCH_UP_REDACTED', 422, 'Meeting minutes contain redacted content');
-      return (real as (...a: unknown[]) => unknown)(name, ...rest);
-    }) as typeof runtime.query);
-    try {
-      expect(await refuses(runMeetingCatchUp(deps(), orgId, asUser('reader'), meetingId))).toMatchObject({ code: 'CATCH_UP_REDACTED', status: 422 });
-    } finally {
-      spy.mockRestore();
-    }
+    // The runtime object is not extensible, so the run gets a stand-in whose `query` refuses the facts read and passes every other call to the real runtime.
+    const failing = new Proxy(runtime, {
+      get(target, prop) {
+        if (prop === 'query') {
+          return (name: string, ...rest: unknown[]) => {
+            if (name === 'meetings.catch_up.facts') throw new DomainError('CATCH_UP_REDACTED', 422, 'Meeting minutes contain redacted content');
+            return (target.query as (...a: unknown[]) => unknown)(name, ...rest);
+          };
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    expect(await refuses(runMeetingCatchUp(deps({ runtime: failing }), orgId, asUser('reader'), meetingId))).toMatchObject({ code: 'CATCH_UP_REDACTED', status: 422 });
     const latest = await sqlAdmin<{ status: string; error_code: string | null }>(
       `SELECT status, error_code FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.catch_up' AND member_user_id = $2 ORDER BY created_at DESC LIMIT 1`,
       [orgId, users.reader],
