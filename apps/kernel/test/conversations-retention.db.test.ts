@@ -1044,14 +1044,14 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
 
     // Re-erasing a returned customer whose prior k1 tombstone carries a slightly-ahead erased_at consolidates the identities and preserves the watermark.
     const priorReeraseHash = await orgHash('sandbox', 'u-reerase-ref');
+    const returnedConvId = await thread(o, 'returned-reerase-ref', 'Tin mới', 'u-reerase-ref');
+    const returnedIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, returnedConvId]))[0]?.identity_id as string;
     const priorReeraseIdentId = (
       await rows<{ id: string }>(
         "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() + interval '2 minutes') RETURNING id",
         [o.orgId, priorReeraseHash],
       )
     )[0]?.id as string;
-    const returnedConvId = await thread(o, 'returned-reerase-ref', 'Tin mới', 'u-reerase-ref');
-    const returnedIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, returnedConvId]))[0]?.identity_id as string;
     const reEraseRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: returnedConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(reEraseRes).toEqual({ threads: 1, messages: 1 });
     expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, returnedIdentId])).length).toBe(0);
@@ -1062,14 +1062,14 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     // Re-erasing a returned customer whose plain-key identity carries a later erased_at than the prior k1 tombstone preserves the
     // higher watermark on the resulting tombstone and removes the superseded k1 tombstone.
     const bothHash = await orgHash('sandbox', 'u-both-erased');
+    const newPlainConvId = await thread(o, 'new-plain-conv', 'Tin mới quay lại', 'u-both-erased');
+    const newPlainIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, newPlainConvId]))[0]?.identity_id as string;
     const oldK1IdentId = (
       await rows<{ id: string }>(
         "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() + interval '1 minute') RETURNING id",
         [o.orgId, bothHash],
       )
     )[0]?.id as string;
-    const newPlainConvId = await thread(o, 'new-plain-conv', 'Tin mới quay lại', 'u-both-erased');
-    const newPlainIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, newPlainConvId]))[0]?.identity_id as string;
     await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '2 minutes' WHERE org_id = $1 AND id = $2", [
       o.orgId,
       newPlainIdentId,

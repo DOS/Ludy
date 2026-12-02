@@ -47,6 +47,7 @@ DECLARE
   v_org uuid;
   v_user uuid;
   v_is_tomb_key boolean;
+  v_peer_max timestamptz;
 BEGIN
   -- Genuine unsealed maintenance sessions (no sealed context, no legacy org/user GUC, no context advisory lock)
   -- are not restricted; a transaction that entered a context and cleared its GUCs still holds the advisory lock
@@ -159,7 +160,19 @@ BEGIN
          OR NEW.erased_at > v_now + interval '5 minutes' THEN
         RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
-      NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
+      IF v_is_tomb_key AND NEW.erased_at > GREATEST(v_now, COALESCE(OLD.erased_at, v_now)) THEN
+        SELECT pg_catalog.max(p.erased_at) INTO v_peer_max
+        FROM ludy_kernel.conversation_identity p
+        WHERE p.org_id = OLD.org_id
+          AND p.provider = OLD.provider
+          AND p.id <> OLD.id
+          AND p.erased_at IS NOT NULL
+          AND p.erased_at >= NEW.erased_at
+          AND ('erased:' || ludy_kernel.conversation_identity_hash(p.provider, p.external_user_id)) = OLD.external_user_id;
+        NEW.erased_at := COALESCE(LEAST(NEW.erased_at, v_peer_max), GREATEST(v_now, COALESCE(OLD.erased_at, v_now)));
+      ELSE
+        NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
+      END IF;
     ELSIF OLD.erased_at IS NOT NULL AND NEW.erased_at IS NULL THEN
       IF v_actor IS DISTINCT FROM 'system'
          OR NEW.display_name IS DISTINCT FROM OLD.display_name

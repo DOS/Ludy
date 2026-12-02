@@ -660,8 +660,25 @@ async function ingestEvents(
       FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
     for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
     await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values()]);
-    // Pre-lock existing batch conversations in deterministic id order in a single batch query (avoiding N+1 lookups, matching
-    // emailThreadId's per-sender predicate, and avoiding unrelated CC'd thread locks).
+    // Pre-lock existing batch conversations only for new (not yet stored) messages in deterministic id order in a single batch query
+    // (skipping existing duplicate/redelivery messages so history syncs take zero conversation locks).
+    const eligibleEvents = events.filter(
+      ({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id) && !event.hiddenOnly,
+    );
+    const uniqueMsgIds = [...new Set(eligibleEvents.map(({ event }) => event.messageId))];
+    const existingMsgIds = new Set<string>();
+    if (uniqueMsgIds.length > 0) {
+      const existingRows = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_message')
+        .select('external_message_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', connectionId)
+        .where('external_message_id', 'in', uniqueMsgIds)
+        .execute();
+      for (const r of existingRows) {
+        if (r.external_message_id) existingMsgIds.add(r.external_message_id);
+      }
+    }
     const directKeys = new Set<string>();
     const directKinds: string[] = [];
     const directThreads: string[] = [];
@@ -679,8 +696,8 @@ async function ingestEvents(
       directKinds.push(kind);
       directThreads.push(extId);
     };
-    for (const { event, eventNanos } of events) {
-      if (isEventBlocked(event, eventNanos) || event.deliveryFailed || TOMBSTONE_KEY_RE.test(event.contact.id) || event.hiddenOnly) continue;
+    for (const { event } of eligibleEvents) {
+      if (existingMsgIds.has(event.messageId)) continue;
       if (event.kind === 'email') {
         addDirectPair('email', event.messageId);
         if (event.verified === true && event.refs && event.refs.length > 0) {
