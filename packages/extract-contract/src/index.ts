@@ -18,7 +18,7 @@ import { z } from 'zod';
 // docx_merge_to_pdf: merges validated {{var_key}} placeholders inside a .docx template and renders a tagged A4 PDF (#5436).
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'docx_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -1226,12 +1226,17 @@ export const zDocxMergeToPdfPageDimension = z.strictObject({
   rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
 });
 
+export const zDocxMergeToPdfPage = zPdfInspectPage.extend({
+  text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+});
+
 export const zDocxMergeToPdfResult = z.strictObject({
   ok: z.literal(true),
   kind: z.literal('docx_merge_to_pdf'),
   pdfBase64: z.base64().min(1).max(34 * MiB),
   pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
   pageDimensions: z.array(zDocxMergeToPdfPageDimension).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+  pages: z.array(zDocxMergeToPdfPage).min(1).max(EXTRACT_LIMITS.maxPdfSignPages).optional(),
   warnings: z.array(zDocxToPdfWarning).max(DOCX_TO_PDF_WARNINGS.length),
   detectedVariables: z.array(zDocxMergeVariableKey).max(EXTRACT_LIMITS.maxDocxMergeVars).default([]),
   detectedTags: z.array(zPdfDetectedTag).max(EXTRACT_LIMITS.maxPdfDetectedTags).default([]),
@@ -1245,6 +1250,19 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
     kind: z.literal('pdf_text'),
     text: z.string().max(EXTRACT_LIMITS.maxTextChars),
     pages: z.number().int().min(0).max(EXTRACT_LIMITS.maxPages),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    kind: z.literal('pdf_pages_text'),
+    totalPages: z.number().int().min(0).max(EXTRACT_LIMITS.maxPages),
+    pages: z
+      .array(
+        z.strictObject({
+          page: z.number().int().min(1).max(EXTRACT_LIMITS.maxPages),
+          text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+        }),
+      )
+      .max(EXTRACT_LIMITS.maxPdfSignPages),
   }),
   z.strictObject({
     ok: z.literal(true),

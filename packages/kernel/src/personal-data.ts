@@ -977,6 +977,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_record',
     reason: 'Counterparty name on post-signature contract obligation record preserved alongside executed agreement terms; purged on org deletion',
   },
+  'ludy_sign.envelope_page_text.page_text': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Extracted per-page contract PDF/DOCX text indexed for Contract Vault search; retained with the agreement record and purged on org deletion',
+  },
   'ludy_sign.kyc_check.findings_json': {
     kind: 'free_text',
     handling: 'erase',

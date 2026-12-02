@@ -89,6 +89,16 @@ describe('crove-extract HTTP service', () => {
     expect(result).toEqual({ ok: true, kind: 'pdf_text', text: 'Hoa don GTGT so 1234', pages: 1 });
   }, 15_000);
 
+  it('extracts normalized per-page text for pdf_pages_text (#6023)', async () => {
+    const result = await answer(await post(createExtractApp(), 'pdf_pages_text', pdf('Dieu khoan bao lanh 2027')));
+    expect(result).toEqual({
+      ok: true,
+      kind: 'pdf_pages_text',
+      totalPages: 1,
+      pages: [{ page: 1, text: 'Dieu khoan bao lanh 2027' }],
+    });
+  }, 15_000);
+
   it('parses a MIME message: addresses, subject and attachments as base64', async () => {
     const result = await answer(await post(createExtractApp(), 'mime', email(FIXTURE)));
     if (!result.ok || result.kind !== 'mime') throw new Error(`unexpected ${JSON.stringify(result)}`);
