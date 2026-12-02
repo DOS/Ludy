@@ -154,7 +154,7 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     const got = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
     expect(got.tainted).toBe(true);
     expect(got.ai).toBe('off');
-    expect(got.parties).toEqual([{ partyId: acme, name: 'Công ty Á Châu', mentions: 2 }]);
+    expect(got.parties).toEqual([{ partyId: acme, name: 'Công ty Á Châu', mentions: 2, invited: false }]);
     expect(got.parties.map((p) => p.partyId)).not.toContain(quiet);
     expect(got.deals).toEqual([expect.objectContaining({ dealId: d, partyId: acme })]);
     // It reads: no link was written.
@@ -167,6 +167,67 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     expect(await refuses(query('attendee', 'meetings.link.suggest', { meetingId: m }))).toMatch(/FORBIDDEN|MEETING_NOT_FOUND/);
     expect(await refuses(query('other', 'meetings.link.suggest', { meetingId: m }))).toMatch(/FORBIDDEN|MEETING_NOT_FOUND/);
     expect(await refuses(query('viewer', 'meetings.link.suggest', { meetingId: m }))).not.toBeNull();
+  });
+
+  it('suggests the contacts and open deals the calendar invitees name, with no transcript, ahead of the names the transcript says, and links nothing (#6057)', async () => {
+    const m = await meeting('recorder', 'Họp theo lịch');
+    const invited = await party('Công ty Lời Mời');
+    const named = await party('Công ty Chỉ Được Nhắc');
+    const notInvited = await party('Công ty Không Mời');
+    const email = 'lien.he@loimoi.test';
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET email = $3 WHERE org_id = $1 AND id = $2', [orgId, invited, email]));
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET email = $3 WHERE org_id = $1 AND id = $2', [orgId, notInvited, 'khac@khongmoi.test']));
+    const invitedDeal = await deal('recorder', invited);
+    // The recorder's own calendar event (read switched on) linked to the meeting, with the invitee's keyed email hash; another member's event linked to the same meeting names another contact.
+    const agenda = async (who: string, address: string) => {
+      const connectionId = randomUUID();
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events)
+           VALUES ($1, $2, $3, 'google', $4, $4, ARRAY['https://www.googleapis.com/auth/calendar.freebusy'], true)`,
+          [orgId, connectionId, users[who], `${who}-${connectionId.slice(0, 6)}@gmail.test`],
+        ),
+      );
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count, meeting_id, attendee_email_hashes)
+           VALUES ($1, $2, $3, $4, $5, 'Họp theo lịch', now(), now() + interval '30 minutes', 'Asia/Ho_Chi_Minh', 2, $6, ARRAY[ludy_kernel.email_exact_hash($7)])`,
+          [orgId, randomUUID(), connectionId, users[who], `ev-${randomUUID().slice(0, 8)}`, m, address],
+        ),
+      );
+    };
+    await agenda('recorder', email);
+    await agenda('attendee', 'khac@khongmoi.test');
+
+    // No transcript yet: the invitee's contact and its open deal are suggested, flagged as invited; another member's calendar is not read.
+    const before = await linkCount(m);
+    const first = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(first.parties).toEqual([{ partyId: invited, name: 'Công ty Lời Mời', mentions: 0, invited: true }]);
+    expect(first.deals).toEqual([{ dealId: invitedDeal, title: 'Gói kế toán năm', partyId: invited, partyName: 'Công ty Lời Mời', invited: true }]);
+    expect(first.parties.map((p) => p.partyId)).not.toContain(notInvited);
+    expect(await linkCount(m)).toBe(before);
+
+    // With a transcript the invitee's contact stays first (with its mentions), and a contact only the transcript names follows it.
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId: m,
+      segments: [{ startSeconds: 0, endSeconds: 6, speakerLabel: 'A', text: 'Công ty Chỉ Được Nhắc hỏi giá, công ty lời mời đồng ý.' }],
+    });
+    const second = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(second.parties).toEqual([
+      { partyId: invited, name: 'Công ty Lời Mời', mentions: 1, invited: true },
+      { partyId: named, name: 'Công ty Chỉ Được Nhắc', mentions: 1, invited: false },
+    ]);
+
+    // A linked contact is left out, and a meeting with a deal is offered none.
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: invited });
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: invitedDeal });
+    const third = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(third.parties.map((p) => p.partyId)).toEqual([named]);
+    expect(third.deals).toEqual([]);
+
+    // Without the CRM module nothing is suggested from the invitees and the answer does not fail; the transcript part still answers.
+    const bare = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m }, rtNoCrm);
+    expect(bare.parties.every((p) => p.invited === false)).toBe(true);
   });
 
   it("Vy's suggestion offers no contact or deal the recorder cannot read, and no transcript but the recorder's own", async () => {
@@ -202,7 +263,7 @@ suite('meeting links on PostgreSQL (#2587)', () => {
       segments: [{ startSeconds: 0, endSeconds: 4, speakerLabel: 'A', text: 'Đông Phương, đông phương, ĐÔNG PHƯƠNG đông phương. Gói kế toán năm.' }],
     });
     const got = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
-    expect(got.parties).toEqual([{ partyId: dong, name: 'ĐÔNG PHƯƠNG', mentions: 4 }]);
+    expect(got.parties).toEqual([{ partyId: dong, name: 'ĐÔNG PHƯƠNG', mentions: 4, invited: false }]);
     expect(got.deals.map((x) => x.dealId)).toEqual([d]);
     // A deal that is lost is not offered.
     await exec('recorder', 'crm.deal.move', { dealId: d, version: 1, stageId: (await exec<Array<{ id: string; kind: string }>>('recorder', 'crm.pipeline.setup', {})).find((x) => x.kind === 'lost')?.id });
