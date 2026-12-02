@@ -499,6 +499,11 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       `INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, sort_order, added_by) VALUES ($1, $2, $3, $4, 9, $5)`,
       [orgId, link.link.id, projectId, legacyTask, users.member],
     );
+    // The same for an occurrence of a recurring series of a meeting task (the via marker), written without a title.
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, sort_order, added_by) VALUES ($1, $2, $3, $4, 10, $5)`,
+      [orgId, link.link.id, projectId, recurringTask, users.member],
+    );
     const page = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
     expect(page.tasks.map((t) => t.title).sort()).toEqual(['Gửi báo giá cho khách', 'Thiết kế trang đích'].sort());
     expect(JSON.stringify(page)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
@@ -511,6 +516,12 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     await exec('member', 'projects.portal.task.update', { portalTaskId: legacy.rows[0]!.id, clientTitle: 'Nhắc khách xác nhận lịch' });
     const after = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
     expect(after.tasks.map((t) => t.title)).toContain('Nhắc khách xác nhận lịch');
+    // The via row shows once it has a client title, under that title only.
+    const viaRow = await sqlAdmin<{ id: string }>('SELECT id FROM ludy_projects.portal_task WHERE org_id = $1 AND task_id = $2', [orgId, recurringTask]);
+    await exec('member', 'projects.portal.task.update', { portalTaskId: viaRow.rows[0]!.id, clientTitle: 'Lịch lặp hằng tuần cho khách' });
+    const viaPage = (await portalView(runtime, { token: link.token })) as { tasks: Array<{ title: string }> };
+    expect(viaPage.tasks.map((t) => t.title)).toContain('Lịch lặp hằng tuần cho khách');
+    expect(JSON.stringify(viaPage)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
     expect(JSON.stringify(after)).not.toContain('TIÊU ĐỀ CUỘC HỌP');
   });
 
