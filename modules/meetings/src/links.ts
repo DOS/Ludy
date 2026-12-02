@@ -176,10 +176,10 @@ export const meetingLinkAdd = defineCommand({
     if (input.kind === 'deal') {
       const other = await ctx.trx.selectFrom('ludy_meetings.meeting_link').select(['id', 'deal_id']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('deal_id', 'is not', null).executeTakeFirst();
       if (other) {
-        // A deal that was deleted left its link behind (a deal has no foreign key): such a link is dropped, not a reason to refuse the new one.
+        // A deal that was deleted left its link behind (a deal has no foreign key): such a link is dropped, not a reason to refuse the new one. The dropped link's ids get their own names: a command's audit calls merge into one detail and a later field wins, so linkId and targetId are the new link's (#5933).
         if (await dealIsGone(ctx, other.deal_id as string)) {
           await ctx.trx.deleteFrom('ludy_meetings.meeting_link').where('org_id', '=', ctx.orgId).where('id', '=', other.id).execute();
-          ctx.audit({ meetingId: input.meetingId, linkId: other.id, kind: 'deal', targetId: other.deal_id, removed: true, reason: 'DEAL_DELETED' });
+          ctx.audit({ meetingId: input.meetingId, droppedLinkId: other.id, droppedTargetId: other.deal_id, kind: 'deal', removed: true, reason: 'DEAL_DELETED' });
         } else {
           throw new DomainError('MEETING_HAS_DEAL', 409, 'This meeting is already linked to a deal; remove that link first');
         }
@@ -192,7 +192,7 @@ export const meetingLinkAdd = defineCommand({
         // A project the recorder can no longer open (deleted, or access lost; a project has no foreign key, so the link stayed): such a link is dropped, not a reason to refuse the new one.
         if (await projectIsGone(ctx, other.project_id as string)) {
           await ctx.trx.deleteFrom('ludy_meetings.meeting_link').where('org_id', '=', ctx.orgId).where('id', '=', other.id).execute();
-          ctx.audit({ meetingId: input.meetingId, linkId: other.id, kind: 'project', targetId: other.project_id, removed: true, reason: 'PROJECT_NOT_OPEN' });
+          ctx.audit({ meetingId: input.meetingId, droppedLinkId: other.id, droppedTargetId: other.project_id, kind: 'project', removed: true, reason: 'PROJECT_NOT_OPEN' });
         } else {
           throw new DomainError('MEETING_HAS_PROJECT', 409, 'This meeting is already linked to a project; remove that link first');
         }

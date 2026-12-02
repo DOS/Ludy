@@ -246,10 +246,14 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // A deal that is deleted leaves its link: a new deal replaces it instead of being refused.
     const p = await party('Công ty có cơ hội bị xóa');
     const d1 = await deal('recorder', p);
-    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d1 });
+    const first = await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d1 });
     await exec('recorder', 'crm.deal.delete', { dealId: d1, version: 1 });
     const d2 = await deal('recorder', p);
     expect((await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d2 })).targetId).toBe(d2);
+    // The audit of that add names the link that went and its deal apart from the new link (#5933).
+    const droppedDeal = (await audits('meetings.link.add', m)).filter((a) => a.detail.removed === true);
+    expect(droppedDeal).toHaveLength(1);
+    expect(droppedDeal[0]!.detail).toMatchObject({ kind: 'deal', reason: 'DEAL_DELETED', droppedLinkId: first.id, droppedTargetId: d1 });
     expect((await query<MeetingLink[]>('recorder', 'meetings.link.list', { meetingId: m })).filter((l) => l.kind === 'deal').map((l) => l.targetId)).toEqual([d2]);
   });
 
@@ -366,13 +370,14 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // a project not open to the recorder, never as a deletion (the module does not say whether it is gone or only closed).
     const closed = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án đã đóng với người ghi', visibility: 'private', memberUserIds: [] })).projectId;
     const m3 = await meeting('recorder', 'Họp có liên kết dự án không còn mở được');
-    await admin((c) => c.query('INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4, $5)', [orgId, randomUUID(), m3, closed, users.recorder]));
+    const closedLinkId = randomUUID();
+    await admin((c) => c.query('INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4, $5)', [orgId, closedLinkId, m3, closed, users.recorder]));
     await exec('recorder', 'meetings.link.add', { meetingId: m3, kind: 'project', targetId: project });
     expect(await linkCount(m3)).toBe(1);
     const dropped = (await audits('meetings.link.add', m3)).filter((a) => a.detail.removed === true);
     expect(dropped).toHaveLength(1);
-    // The command's audit rows are one detail (a later field wins), so the row names the new link; the drop is the removed flag and its reason.
-    expect(dropped[0]!.detail).toMatchObject({ kind: 'project', removed: true, reason: 'PROJECT_NOT_OPEN' });
+    // The command's audit rows are one detail (a later field wins), so the dropped link's ids carry their own names (#5933): the row names which link and which project went.
+    expect(dropped[0]!.detail).toMatchObject({ kind: 'project', removed: true, reason: 'PROJECT_NOT_OPEN', droppedLinkId: closedLinkId, droppedTargetId: closed });
   });
 
   it('draws the project card from the meetings its viewer reads, with the counts of published decisions and still-open items (#5887)', async () => {
