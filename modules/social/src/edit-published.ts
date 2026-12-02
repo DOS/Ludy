@@ -406,7 +406,8 @@ export const editRecord = defineCommand({
       const askCalls = calls.filter((c) => c.request_hash === v.edit_content_hash && c.started_at.getTime() >= (v.edit_requested_at as Date).getTime());
       if (r.kind === 'rejected' && r.error === 'transient' && askCalls.length < MAX_EDIT_AUTO_ATTEMPTS && ctx.now.getTime() - (v.edit_requested_at as Date).getTime() <= EDIT_STALE_MS) {
         const retryAfterSeconds = EDIT_RETRY_DELAYS_SECONDS[Math.min(askCalls.length - 1, EDIT_RETRY_DELAYS_SECONDS.length - 1)] ?? 60;
-        await setVariant(ctx, v.id, { edit_state: 'pending', edit_error_code: errorCode });
+        // post_variant_edit_error_code requires edit_error_code to be NULL while edit_state = 'pending'; the call error_code records the transient failure.
+        await setVariant(ctx, v.id, { edit_state: 'pending', edit_error_code: null });
         return { recorded: true as const, state: 'pending' as const, status: v.status, retryAfterSeconds };
       }
       await setVariant(ctx, v.id, { edit_state: r.kind === 'unknown' ? 'unknown' : 'failed', edit_error_code: errorCode });

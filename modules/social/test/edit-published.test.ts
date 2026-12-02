@@ -63,8 +63,8 @@ describe('editState (#1223)', () => {
     expect(editState([call('started', at(10))], { edit_state: 'pending', edit_requested_at: asked }, at(1000))).toEqual({ state: 'pending', code: null });
     expect(editState([call('started', at(10))], { edit_state: 'pending', edit_requested_at: asked }, at(EDIT_STALE_MS + 100))).toEqual({ state: 'unknown', code: 'OUTCOME_UNKNOWN' });
     expect(editState([call('failed', at(10), 'TELEGRAM_CANNOT_EDIT')], { edit_state: 'failed', edit_requested_at: asked }, at(1000))).toEqual({ state: 'failed', code: 'TELEGRAM_CANNOT_EDIT' });
-    expect(editState([call('failed', at(10), 'MEDIA_URL_UNAVAILABLE')], { edit_state: 'pending', edit_requested_at: asked, edit_error_code: 'MEDIA_URL_UNAVAILABLE' }, at(1000))).toEqual({ state: 'pending', code: null });
-    expect(editState([call('failed', at(10), 'MEDIA_URL_UNAVAILABLE')], { edit_state: 'pending', edit_requested_at: asked, edit_error_code: 'MEDIA_URL_UNAVAILABLE' }, at(EDIT_STALE_MS + 100))).toEqual({ state: 'failed', code: 'MEDIA_URL_UNAVAILABLE' });
+    expect(editState([call('failed', at(10), 'MEDIA_URL_UNAVAILABLE')], { edit_state: 'pending', edit_requested_at: asked, edit_error_code: null }, at(1000))).toEqual({ state: 'pending', code: null });
+    expect(editState([call('failed', at(10), 'MEDIA_URL_UNAVAILABLE')], { edit_state: 'pending', edit_requested_at: asked, edit_error_code: null }, at(EDIT_STALE_MS + 100))).toEqual({ state: 'failed', code: 'MEDIA_URL_UNAVAILABLE' });
     expect(editState([call('ambiguous', at(10), 'TIMEOUT')], { edit_state: 'unknown', edit_requested_at: asked }, at(1000))).toEqual({ state: 'unknown', code: 'TIMEOUT' });
   });
 });

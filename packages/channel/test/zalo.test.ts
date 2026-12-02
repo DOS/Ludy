@@ -168,7 +168,7 @@ describe('ZaloOaPublisher', () => {
   it('caps concurrent mediaUrl reads and deduplicates repeated fileIds in one publish or edit call (#2201)', async () => {
     const { fetchImpl } = zalo({
       'POST openapi.zalo.me/v2.0/article/create': [{ body: { error: 0, data: { token: 'tok-cap' } } }],
-      'POST openapi.zalo.me/v2.0/article/verify': [{ body: { error: 0, data: { id: 'art-cap' } } }],
+      'POST openapi.zalo.me/v2.0/article/verify': [{ body: { error: 0, data: { id: 'art-cap' } } }, { body: { error: 0, data: { id: 'art-cap' } } }],
       'POST openapi.zalo.me/v2.0/article/update': [{ body: { error: 0, data: { token: 'tok-edit-cap' } } }],
     });
     const publisher = new ZaloOaPublisher(APP, fetchImpl, { pollMs: 0, editWaitMs: 50 });
