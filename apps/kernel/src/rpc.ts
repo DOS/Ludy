@@ -653,8 +653,12 @@ export function createRpcHandler(
   store?: BlobStore,
   // Optional offline ludy-extract client (used for PDPL-safe memory-only CCCD/BHXH OCR autofill).
   extract?: ExtractClient,
+  // API replica count (LUDY_API_REPLICAS, #6044) used to scale in-process DraftBudget per-minute caps.
+  apiReplicas: number = drafts.replicas,
 ) {
   const os = implement(contract).$context<RpcContext>();
+  const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
+    new DraftBudget({ perUserPerMinute, perOrgPerMinute, replicas: apiReplicas });
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
   // deployment a few more, so a loop of made-up credentials cannot use up the budget the workers' syncs share.
   const connectClock = channels?.connectClock ? { now: channels.connectClock } : {};
@@ -669,36 +673,36 @@ export function createRpcHandler(
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
-  const briefs = new DraftBudget();
+  const briefs = draftBucket();
   // "Tuần này" has a rate limit of its own, apart from the brief's, so the two cards of Home never make each other wait.
-  const weeklies = new DraftBudget();
+  const weeklies = draftBucket();
   // Its model calls have a budget of their own (a few a minute for each member and for the org, one at a time for a member), apart from the reply drafts'.
   // A summary is a long call a member waits for: one at a time for a member, a few a minute.
-  const summaries = new DraftBudget({ perUserPerMinute: 4, perOrgPerMinute: 20 });
+  const summaries = draftBucket(4, 20);
   // A translation is a shorter call than a summary and any reader may ask: its own budget, apart from the summaries'.
-  const translations = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const translations = draftBucket(6, 30);
   // The transcript is translated a chunk a request, the page asking again while it is open: its own, higher rate, so a one-hour transcript is not stopped by the summary's.
-  const transcriptTranslations = new DraftBudget({ perUserPerMinute: 20, perOrgPerMinute: 60 });
+  const transcriptTranslations = draftBucket(20, 60);
   // A question across meetings (A3, #3161) is one model call over at most 40 lines and any member may ask: its own budget, apart from the summaries' and the translations'.
-  const asks = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
-  const meetingBriefs = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const asks = draftBucket(6, 30);
+  const meetingBriefs = draftBucket(6, 30);
   // The weekly digest (#3949) is one call per click: its own budget, so it never makes a brief or a question wait.
-  const meetingDigests = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const meetingDigests = draftBucket(6, 30);
   // Naming who an action item belongs to (#3921) is one short call per click: its own budget, so it never makes a brief or a question wait.
-  const meetingAssignees = new DraftBudget({ perUserPerMinute: 12, perOrgPerMinute: 60 });
+  const meetingAssignees = draftBucket(12, 60);
   // Checking a meeting's agenda against its transcript (#3959) reads a whole transcript: its own budget, a few a minute, so it never makes a summary or a question wait.
-  const meetingAdherence = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const meetingAdherence = draftBucket(6, 30);
   // Drafting minutes from typed notes for an unrecorded meeting (#5129): one call per click, own budget so it does not contend with other Vy calls.
-  const meetingNotesMinutes = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const meetingNotesMinutes = draftBucket(6, 30);
   // Proposing project tasks from a note (#2598): one call per click, own budget so it does not contend with meetings.
-  const noteTaskProposals = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const noteTaskProposals = draftBucket(6, 30);
   // Notes N8 (#1677): independent budgets for summarizing notes and suggesting personal to-dos.
-  const noteSummaryBudget = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
-  const noteSuggestBudget = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const noteSummaryBudget = draftBucket(6, 30);
+  const noteSuggestBudget = draftBucket(6, 30);
   // Notes v2 (#3563): independent budgets for Vy daily planner and unfiled inbox organizer.
-  const noteTodoPlanBudget = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
-  const noteOrganizeBudget = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
-  const suggestionBudget = () => new DraftBudget({ perUserPerMinute: 12, perOrgPerMinute: 60 });
+  const noteTodoPlanBudget = draftBucket(6, 30);
+  const noteOrganizeBudget = draftBucket(6, 30);
+  const suggestionBudget = () => draftBucket(12, 60);
   const conversationAi: ConversationAi = { reader: conversationReader ?? null, intentBudget: suggestionBudget(), contactBudget: suggestionBudget(), cache: new IntentCache() };
   // The sales coworker's guess at the company a person works at (#2438) has a budget of its own, and the same reader and model.
   const companyAi: CompanyAi = { reader: conversationReader ?? null, budget: suggestionBudget() };
@@ -945,18 +949,18 @@ export function createRpcHandler(
   );
   const signCoworker = signAi(
     signAiReader ?? null,
-    new DraftBudget({ perUserPerMinute: 4, perOrgPerMinute: 20 }),
-    new DraftBudget({ perUserPerMinute: 4, perOrgPerMinute: 20 }),
-    new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    draftBucket(4, 20),
+    draftBucket(4, 20),
+    draftBucket(6, 30),
   );
   const signAcceptanceCoworker = signAcceptanceAi(
     conversationReader?.signAcceptanceDraft ? { signAcceptanceDraft: conversationReader.signAcceptanceDraft.bind(conversationReader) } : null,
     suggestionBudget(),
   );
-  const signDiffCoworker = signAi(signAiReader ?? null, new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }));
-  const signDrafterCoworker = signAi(signAiReader ?? null, new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }));
-  const signVaultCoworker = signAi(signAiReader ?? null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 40 }));
-  const signPlaybookCoworker = signAi(signAiReader ?? null, new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }));
+  const signDiffCoworker = signAi(signAiReader ?? null, draftBucket(6, 30));
+  const signDrafterCoworker = signAi(signAiReader ?? null, draftBucket(6, 30));
+  const signVaultCoworker = signAi(signAiReader ?? null, draftBucket(10, 40));
+  const signPlaybookCoworker = signAi(signAiReader ?? null, draftBucket(6, 30));
 
   const guard = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
