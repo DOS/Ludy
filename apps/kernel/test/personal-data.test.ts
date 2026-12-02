@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { PERSONAL_DATA_COLUMNS, PERSONAL_DATA_KINDS, PERSONAL_DATA_PENDING, PERSONAL_DATA_SCHEMAS, SEALED_COLUMNS, personalDataProbe, rowHandling, type PersonalDataColumn } from '@ludy/kernel';
 import { personalDataProbe as contractPersonalDataProbe } from '@ludy/kernel-contract';
+import { crmManifest } from '@ludy/mod-crm';
 import { financeManifest } from '@ludy/mod-finance';
 import { hrManifest } from '@ludy/mod-hr';
 import { meetingsManifest } from '@ludy/mod-meetings';
@@ -265,5 +266,10 @@ describe('personal-data registry: buyer identity CCCD (#3682)', () => {
   it('registers portal_invoice_row.buyer_name as name/keep_legal with pii in finance manifest (#2151)', () => {
     expect(entries['ludy_finance.portal_invoice_row.buyer_name']).toMatchObject({ kind: 'name', handling: 'keep_legal' });
     expect(financeManifest.tables.ludy_finance.portal_invoice_row.buyer_name).toBe('pii');
+  });
+
+  it('registers import_batch.filename as free_text/erase with pii in crm manifest (#2256)', () => {
+    expect(entries['ludy_crm.import_batch.filename']).toMatchObject({ kind: 'free_text', handling: 'erase' });
+    expect(crmManifest.tables.ludy_crm.import_batch.filename).toBe('pii');
   });
 });
