@@ -575,7 +575,7 @@ describe('write-back in the sweep', () => {
       installed: () => false,
       appOn: async () => true,
       query: async (name: string, input: Record<string, unknown>) => {
-        if (name === 'kernel.calendar.connection_state') return on;
+        if (name === 'kernel.calendar.connection_state') return { ...on, expiresAt: new Date(clockMs + 3_600_000).toISOString() };
         if (name === 'kernel.calendar.credential') return seal(SECRET);
         if (name === 'kernel.calendar.writeback_plan') {
           const atMs = typeof input.now === 'string' ? Date.parse(input.now) : clockMs;
@@ -609,6 +609,7 @@ describe('write-back in the sweep', () => {
           return { connectionId: CONNECTION, eventId, state };
         }
         if (name === 'kernel.calendar.busy_replace') return { replaced: true, added: 0, removed: 0 };
+        if (name === 'kernel.calendar.refresh') return { refreshed: true, updatedAt: new Date(clockMs).toISOString() };
         throw new Error(`unexpected execute ${name}`);
       },
     } as unknown as Runtime;
