@@ -1106,4 +1106,383 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       expect(badStart, `start ${badEmail}`).toMatchObject({ status: 'error', httpStatus: 422 });
     }
   });
+
+  it('enforces #6092 2-way sequential direct-link intake, .docx merge validation, tag re-anchoring, preparing handshake, countersign Today item, and start_self_sign', async () => {
+    const appDb = createDb(appPool!);
+    const memberUser = await upsertIdentity(appDb, {
+      issuer: 'https://auth.test',
+      subject: `direct-member-${randomUUID()}`,
+      email: 'member-countersign@direct.test',
+      name: 'Member Countersigner',
+    });
+    const viewerUser = await upsertIdentity(appDb, {
+      issuer: 'https://auth.test',
+      subject: `direct-viewer-${randomUUID()}`,
+      email: 'viewer-denied@direct.test',
+      name: 'Viewer User',
+    });
+    const outsiderUser = await upsertIdentity(appDb, {
+      issuer: 'https://auth.test',
+      subject: `direct-outsider-${randomUUID()}`,
+      email: 'outsider@other.test',
+      name: 'Outsider User',
+    });
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+      [orgA, memberUser, viewerUser],
+    );
+
+    const { fileId: pdfFileId } = await ingestPdf(userA, orgA, `two-way-tpl-${randomUUID()}`);
+    const docxBytes = Buffer.from('mock-docx-zip-bytes');
+    const docxSha = sha256Hex(docxBytes);
+    const { fileId: docxFileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'intake-2way.docx',
+        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        sizeBytes: docxBytes.byteLength,
+        sha256: docxSha,
+        storageKey: fileKey(orgA, docxSha),
+        generation: contentGeneration(docxSha),
+        source: 'sign_docx',
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+
+    const tpl = await runtime.execute<{ templateId: string }>(
+      'sign.template.create',
+      { title: 'Hop dong 2 ben .docx', routingMode: 'parallel', sourceFileId: pdfFileId },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    await adminPool!.query(
+      `UPDATE ludy_sign.template
+       SET source_docx_file_id = $3,
+           source_docx_sha256 = $4,
+           merge_variables_json = '["company_name"]'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgA, tpl.templateId, docxFileId, docxSha],
+    );
+    await workerRuntime.execute(
+      'sign.template.inspect_complete',
+      {
+        templateId: tpl.templateId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [
+          { roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: null, required: true },
+          { roleKey: 'r2', fieldType: 'signature', pageNumber: 1, xNorm: 0.6, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: null, required: true },
+        ],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+
+    // 1. Viewer or outsider cannot be fixedUserId.
+    for (const badAssignee of [viewerUser, outsiderUser]) {
+      await expect(
+        runtime.execute(
+          'sign.template.roles_set',
+          {
+            templateId: tpl.templateId,
+            roles: [
+              { roleKey: 'r1', signerRole: 'signer', roleLabel: 'Khach hang', routingOrder: 1, deliveryMode: 'link', requireEmailOtp: true },
+              { roleKey: 'r2', signerRole: 'signer', roleLabel: 'Ben A ky doi ung', routingOrder: 2, deliveryMode: 'link', requireEmailOtp: false, fixedUserId: badAssignee },
+            ],
+          },
+          { actor: asUser(userA), orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ code: 'SIGN_INVALID_SIGNER', status: 422 });
+    }
+
+    // 2. Anti-spam: 2 unfixed roles or parallel 2-way or wrong order (r2 <= r1) cannot enable direct link.
+    await runtime.execute(
+      'sign.template.roles_set',
+      {
+        templateId: tpl.templateId,
+        roles: [
+          { roleKey: 'r1', signerRole: 'signer', roleLabel: 'Khach 1', routingOrder: 1, deliveryMode: 'link', requireEmailOtp: false },
+          { roleKey: 'r2', signerRole: 'signer', roleLabel: 'Khach 2', routingOrder: 2, deliveryMode: 'link', requireEmailOtp: false },
+        ],
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.template.fields_set',
+      {
+        templateId: tpl.templateId,
+        fields: [
+          { roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
+          { roleKey: 'r2', fieldType: 'signature', pageNumber: 1, xNorm: 0.6, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
+        ],
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    await runtime.execute('sign.template.update', { templateId: tpl.templateId, status: 'active' }, { actor: asUser(userA), orgId: orgA });
+
+    await expect(
+      runtime.execute('sign.template.direct_link_set', { templateId: tpl.templateId, enabled: true }, { actor: asUser(userA), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'SIGN_DIRECT_LINK_SINGLE_ROLE_REQUIRED', status: 422 });
+
+    // Parallel routing with 1 unfixed + 1 fixed member also rejected.
+    await runtime.execute(
+      'sign.template.roles_set',
+      {
+        templateId: tpl.templateId,
+        roles: [
+          { roleKey: 'r1', signerRole: 'signer', roleLabel: 'Khach hang', routingOrder: 1, deliveryMode: 'link', requireEmailOtp: true },
+          { roleKey: 'r2', signerRole: 'signer', roleLabel: 'Dai dien Ben A', routingOrder: 2, deliveryMode: 'link', requireEmailOtp: false, fixedUserId: memberUser },
+        ],
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute('sign.template.direct_link_set', { templateId: tpl.templateId, enabled: true }, { actor: asUser(userA), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'SIGN_DIRECT_LINK_SINGLE_ROLE_REQUIRED', status: 422 });
+
+    // Reversed sequential order (fixed member first, external second) rejected too.
+    await runtime.execute('sign.template.update', { templateId: tpl.templateId, routingMode: 'sequential' }, { actor: asUser(userA), orgId: orgA });
+    await runtime.execute(
+      'sign.template.roles_set',
+      {
+        templateId: tpl.templateId,
+        roles: [
+          { roleKey: 'r1', signerRole: 'signer', roleLabel: 'Khach hang', routingOrder: 2, deliveryMode: 'link', requireEmailOtp: true },
+          { roleKey: 'r2', signerRole: 'signer', roleLabel: 'Dai dien Ben A', routingOrder: 1, deliveryMode: 'link', requireEmailOtp: false, fixedUserId: memberUser },
+        ],
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute('sign.template.direct_link_set', { templateId: tpl.templateId, enabled: true }, { actor: asUser(userA), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'SIGN_DIRECT_LINK_SINGLE_ROLE_REQUIRED', status: 422 });
+
+    // Fix order: r1 external (order 1, OTP required), r2 fixed memberUser (order 2).
+    await runtime.execute(
+      'sign.template.roles_set',
+      {
+        templateId: tpl.templateId,
+        roles: [
+          { roleKey: 'r1', signerRole: 'signer', roleLabel: 'Khach hang', routingOrder: 1, deliveryMode: 'link', requireEmailOtp: true },
+          { roleKey: 'r2', signerRole: 'signer', roleLabel: 'Dai dien Ben A', routingOrder: 2, deliveryMode: 'link', requireEmailOtp: false, fixedUserId: memberUser },
+        ],
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.template.fields_set',
+      {
+        templateId: tpl.templateId,
+        fields: [
+          { roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
+          { roleKey: 'r2', fieldType: 'signature', pageNumber: 1, xNorm: 0.6, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
+        ],
+      },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    const directRes = await runtime.execute<{ enabled: boolean; token: string | null }>(
+      'sign.template.direct_link_set',
+      { templateId: tpl.templateId, enabled: true, requireEmailOtp: false, listedOnPublicHub: true },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    expect(directRes.enabled).toBe(true);
+    const rawDirectToken = directRes.token!;
+    const directTokenHash = hashSigningToken(rawDirectToken);
+
+    // 3. Pre-OTP secrecy: role r1 requires email OTP -> public_direct_resolve omits mergeVariables, hasCountersigner, countersignerRoleLabel, and internal user PII!
+    const preOtpResolve = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: Record<string, unknown> }>`
+        SELECT ludy_sign.public_direct_resolve(${directTokenHash}, NULL) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(preOtpResolve).toMatchObject({ state: 'otp_required' });
+    expect(preOtpResolve).not.toHaveProperty('mergeVariables');
+    expect(preOtpResolve).not.toHaveProperty('hasCountersigner');
+    expect(preOtpResolve).not.toHaveProperty('countersignerRoleLabel');
+    expect(JSON.stringify(preOtpResolve)).not.toContain('member-countersign@direct.test');
+    expect(JSON.stringify(preOtpResolve)).not.toContain(memberUser);
+
+    // Complete OTP verification -> ready view exposes mergeVariables & non-PII countersign label only.
+    const otpSession = sha256Hex(randomUUID());
+    await runtime.orgless(async (db) => {
+      await sql`
+        INSERT INTO ludy_sign.direct_otp_session (org_id, template_direct_link_id, email_normalized, email_sha256, code_sha256, session_token_sha256, verified_at, expires_at)
+        SELECT org_id, id, 'guest@example.com', ${sha256Hex('guest@example.com')}, ${sha256Hex('123456')}, ${otpSession}, now(), now() + interval '10 minutes'
+        FROM ludy_sign.template_direct_link WHERE token_sha256 = ${directTokenHash}
+      `.execute(db);
+    });
+    const readyResolve = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: Record<string, unknown> }>`
+        SELECT ludy_sign.public_direct_resolve(${directTokenHash}, ${otpSession}) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(readyResolve).toMatchObject({
+      state: 'ready',
+      mergeVariables: ['company_name'],
+      hasCountersigner: true,
+      countersignerRoleLabel: 'Dai dien Ben A',
+    });
+    expect(JSON.stringify(readyResolve)).not.toContain('member-countersign@direct.test');
+    expect(JSON.stringify(readyResolve)).not.toContain(memberUser);
+
+    // 4. Merge validation in 8-arg public_direct_start + preparing/not_inspected handshake.
+    const unknownKeyRes = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string; code?: string } }>`
+        SELECT ludy_sign.public_direct_start(${directTokenHash}, 'Khach Moi', 'guest@example.com', ${otpSession}, ${sha256Hex(randomUUID())}, '{"unknown_var":"x"}'::jsonb, ${ipHash}, 'TestUA') AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(unknownKeyRes).toMatchObject({ status: 'error', code: 'SIGN_INVALID_MERGE_VARIABLE' });
+
+    const r1Token = generateRawSigningToken();
+    const r1TokenHash = hashSigningToken(r1Token);
+    const started = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string; envelopeId: string; signerId: string; signingTokenId: string; pendingDocxMerge?: boolean } }>`
+        SELECT ludy_sign.public_direct_start(${directTokenHash}, 'Khach Moi', 'guest@example.com', ${otpSession}, ${r1TokenHash}, '{"company_name":"Cong ty {{signature, r2}} XYZ"}'::jsonb, ${ipHash}, 'TestUA') AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(started).toMatchObject({ status: 'ok', pendingDocxMerge: true });
+    const envId = started!.envelopeId;
+
+    const pendingResolve = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { state: string } }>`
+        SELECT ludy_sign.public_token_resolve(${r1TokenHash}, false) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(pendingResolve).toMatchObject({ state: 'preparing' });
+    const pendingCtx = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string } }>`
+        SELECT ludy_sign.public_submit_context(${r1TokenHash}) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(pendingCtx).toMatchObject({ status: 'not_inspected' });
+
+    // 5. docxMergeComplete rejects out-of-bounds re-anchoring (marks failed), OR re-anchors & auto-sends on valid tags.
+    const { fileId: mergedPdfId, sha256: mergedPdfSha } = await ingestPdf(userA, orgA, `merged-2way-${randomUUID()}`, 'sign_document');
+    await expect(
+      workerRuntime.execute(
+        'sign.envelope.docx_merge.complete',
+        {
+          envelopeId: envId,
+          sourceDocxSha256: docxSha,
+          outcome: 'passed',
+          fileId: mergedPdfId,
+          storageKey: fileKey(orgA, mergedPdfSha),
+          generation: contentGeneration(mergedPdfSha),
+          sha256: mergedPdfSha,
+          pageCount: 1,
+          pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+          detectedTags: [],
+        },
+        { actor: asSystem('sign-worker'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_FIELD_OUT_OF_BOUNDS' });
+
+    // Re-queue failed draft for positive test with detected tags at shifted coordinates -> succeeds and auto-sends!
+    await adminPool!.query(
+      `UPDATE ludy_sign.envelope SET inspect_status = 'pending', inspect_error = NULL WHERE org_id = $1 AND id = $2`,
+      [orgA, envId],
+    );
+    const mergedDone = await workerRuntime.execute<{ status: string }>(
+      'sign.envelope.docx_merge.complete',
+      {
+        envelopeId: envId,
+        sourceDocxSha256: docxSha,
+        outcome: 'passed',
+        fileId: mergedPdfId,
+        storageKey: fileKey(orgA, mergedPdfSha),
+        generation: contentGeneration(mergedPdfSha),
+        sha256: mergedPdfSha,
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [
+          { roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.15, yNorm: 0.78, wNorm: 0.25, hNorm: 0.08 },
+          { roleKey: 'r2', fieldType: 'signature', pageNumber: 1, xNorm: 0.65, yNorm: 0.78, wNorm: 0.25, hNorm: 0.08 },
+        ],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+    expect(mergedDone.status).toBe('sent');
+
+    // Verify fields were re-anchored & only 1 token exists for r1.
+    const { rows: tokCnt } = await adminPool!.query<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM ludy_sign.signing_token WHERE org_id = $1 AND signer_id = $2`,
+      [orgA, started!.signerId],
+    );
+    expect(Number(tokCnt[0]?.cnt)).toBe(1);
+
+    // 6. In-person ceremony is blocked on direct-link envelopes (409 SIGN_IN_PERSON_NOT_SUPPORTED).
+    await expect(
+      runtime.execute(
+        'sign.signer.start_in_person',
+        { envelopeId: envId, signerId: started!.signerId },
+        { actor: asUser(userA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_IN_PERSON_NOT_SUPPORTED', status: 409 });
+
+    // 7. r1 submits signature -> envelope advances to in_progress & r2 moves to pending.
+    const readyView = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { state: string; fields: Array<{ id: string }> } }>`
+        SELECT ludy_sign.public_record_view(${r1TokenHash}, ${ipHash}, 'TestUA') AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(readyView?.state).toBe('ready');
+    const r1Submit = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { status: string } }>`
+        SELECT ludy_sign.public_submit(
+          ${r1TokenHash},
+          true,
+          'draw',
+          'Khach Moi',
+          ${JSON.stringify([{ fieldId: readyView!.fields[0]!.id, signaturePngBase64: VALID_PNG_BASE64 }])}::jsonb,
+          ${otpSession},
+          ${ipHash},
+          'TestUA'
+        ) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(r1Submit).toMatchObject({ status: 'ok' });
+
+    const { rows: r2Rows } = await adminPool!.query<{ id: string; status: string; user_id: string | null }>(
+      `SELECT id, status, user_id FROM ludy_sign.signer WHERE org_id = $1 AND envelope_id = $2 AND role_key = 'r2'`,
+      [orgA, envId],
+    );
+    const r2Id = r2Rows[0]!.id;
+    expect(r2Rows[0]?.status).toBe('pending');
+    expect(r2Rows[0]?.user_id).toBe(memberUser);
+
+    // 8. sign.today emits deterministic countersign item ONLY for memberUser; start_self_sign works only for memberUser.
+    const todayMember = await runtime.query<Array<{ id: string; title: { key: string }; href: string }>>(
+      'sign.today',
+      {},
+      { actor: asUser(memberUser), orgId: orgA },
+    );
+    expect(todayMember.some((item) => item.id === `countersign:${envId}` && item.title.key === 'sign.countersignReady')).toBe(true);
+
+    const todayOwner = await runtime.query<Array<{ id: string }>>(
+      'sign.today',
+      {},
+      { actor: asUser(userA), orgId: orgA },
+    );
+    expect(todayOwner.some((item) => item.id === `countersign:${envId}`)).toBe(false);
+
+    await expect(
+      runtime.execute('sign.signer.start_self_sign', { envelopeId: envId, signerId: r2Id }, { actor: asUser(userA), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'SIGN_FORBIDDEN', status: 403 });
+
+    const selfSign = await runtime.execute<{ token: string; ceremonyPath: string; signerId: string }>(
+      'sign.signer.start_self_sign',
+      { envelopeId: envId, signerId: r2Id },
+      { actor: asUser(memberUser), orgId: orgA },
+    );
+    expect(selfSign.signerId).toBe(r2Id);
+    expect(selfSign.ceremonyPath).toBe(`/-/sign#${selfSign.token}`);
+  });
 });

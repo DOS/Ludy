@@ -18,6 +18,7 @@ import {
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
   SIGN_MAX_PAGES,
+  SIGN_PAGE_PATH,
   SIGN_SHA256_HEX_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
   tableWrite,
@@ -1680,6 +1681,105 @@ export const signerCreateLink = defineCommand({
   },
 });
 
+export const signerStartSelfSign = defineCommand({
+  name: 'sign.signer.start_self_sign',
+  input: z.strictObject({
+    envelopeId: zId,
+    signerId: zId,
+  }),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Returns raw single-use signing token once; disallow idempotency replay storage so plaintext tokens are never persisted.
+  noIdempotency: true,
+  target,
+  writes: [SIGNING_TOKEN_WRITE, SIGNING_OTP_INVALIDATE_WRITE, SIGNING_EVENT_WRITE],
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx);
+    const row = await lockEnvelope(ctx, input.envelopeId);
+    assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
+
+    if (row.inspect_status !== 'passed') {
+      throw new DomainError('SIGN_DOCUMENT_NOT_INSPECTED', 409, 'Document inspection has not passed yet');
+    }
+    if (row.status !== 'sent' && row.status !== 'in_progress') {
+      throw new DomainError(
+        'SIGN_ENVELOPE_NOT_ACTIVE',
+        409,
+        'Countersigning links can only be started while envelope is sent or in progress',
+      );
+    }
+    if (row.expires_at !== null && new Date(row.expires_at).getTime() <= ctx.now.getTime()) {
+      throw new DomainError('SIGN_ENVELOPE_EXPIRED', 409, 'Envelope has expired');
+    }
+
+    const signer = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['id', 'signer_role', 'status', 'user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id)
+      .where('id', '=', input.signerId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!signer) throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
+    if (signer.user_id !== userId) {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Only the assigned internal countersigner can start self-signing',
+      );
+    }
+    if (signer.signer_role === 'cc') {
+      throw new DomainError('SIGN_INVALID_SIGNER', 422, 'Signing links cannot be minted for CC recipients');
+    }
+    if (signer.status !== 'pending' && signer.status !== 'viewed') {
+      throw new DomainError('SIGN_SIGNER_NOT_DUE', 409, 'Signer is not currently awaiting signature');
+    }
+
+    const baseNowMs = ctx.now.getTime();
+    const requestedExpiry = new Date(baseNowMs + DEFAULT_LINK_TTL_HOURS * 3_600_000);
+    const expiresAt =
+      row.expires_at && new Date(row.expires_at).getTime() < requestedExpiry.getTime()
+        ? new Date(row.expires_at)
+        : requestedExpiry;
+
+    const rawToken = generateRawSigningToken();
+    const tokenHash = hashSigningToken(rawToken);
+    const { rows: minted } = await sql<{ id: string }>`
+      SELECT ludy_sign.mint_signing_token(
+        ${row.id}::uuid,
+        ${signer.id}::uuid,
+        ${tokenHash},
+        ${expiresAt}::timestamptz
+      ) AS id
+    `.execute(ctx.trx);
+    const tokenId = minted[0]?.id;
+    if (!tokenId) throw new Error('mint_signing_token returned no id');
+
+    await appendSigningEvent(ctx.trx, {
+      orgId: ctx.orgId,
+      envelopeId: row.id,
+      signerId: signer.id,
+      eventType: 'link_created',
+      actorType: 'user',
+      actorId: userId,
+      actorLabel: actorLabelOf(ctx),
+      documentSha256: row.source_sha256,
+      payloadJson: { tokenId, expiresAt: expiresAt.toISOString(), selfSign: true },
+      occurredAt: ctx.now,
+    });
+    ctx.audit({ envelopeId: row.id, signerId: signer.id, tokenId, selfSign: true });
+    return {
+      envelopeId: row.id,
+      signerId: signer.id,
+      tokenId,
+      token: rawToken,
+      ceremonyPath: `${SIGN_PAGE_PATH}#${rawToken}`,
+      expiresAt: expiresAt.toISOString(),
+    };
+  },
+});
+
 function toCorrectionErrorStatus(status: number | undefined): ErrorStatus {
   if (status === 400 || status === 403 || status === 404 || status === 409 || status === 422 || status === 429) {
     return status;
@@ -2681,6 +2781,7 @@ export const signCommands = [
   fieldSet,
   envelopeSend,
   signerCreateLink,
+  signerStartSelfSign,
   signerCorrectRecipient,
   envelopeRemind,
   envelopeVoid,

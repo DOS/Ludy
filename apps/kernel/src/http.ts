@@ -2435,6 +2435,12 @@ export function createHttpApp(deps: HttpDeps) {
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
+        if (lookup.status === 'preparing') {
+          return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+        }
+        if (lookup.status === 'prepare_failed') {
+          return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
+        }
         const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
         if (!release) {
           c.header('retry-after', '2');
@@ -2758,6 +2764,12 @@ export function createHttpApp(deps: HttpDeps) {
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
+        if (lookup.status === 'preparing') {
+          return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+        }
+        if (lookup.status === 'prepare_failed') {
+          return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
+        }
         const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
         if (!release) {
           c.header('retry-after', '2');
@@ -2819,7 +2831,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/api/sign/direct/start', signEdgeGuard(signDirectStartLimit), signBodyLimit(4096), async (c) => {
+    app.post('/api/sign/direct/start', signEdgeGuard(signDirectStartLimit), signBodyLimit(64 * 1024), async (c) => {
       try {
         const res = await runSignDirectStart(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signDirectTokenStartLimit.take(hash));
         if (res.status === 'not_found') return signOpaqueNotFound(c);
@@ -2846,7 +2858,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/api/sign/public-hub/:orgSlug', signEdgeGuard(signPublicHubActionLimit), signBodyLimit(4096), async (c) => {
+    app.post('/api/sign/public-hub/:orgSlug', signEdgeGuard(signPublicHubActionLimit), signBodyLimit(64 * 1024), async (c) => {
       try {
         const orgSlug = c.req.param('orgSlug');
         const rawBody = await c.req.json().catch(() => null);

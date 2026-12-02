@@ -40,7 +40,7 @@ export const signerStartInPerson = defineCommand({
     const userId = userIdOf(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids', 'expires_at', 'source_sha256'])
+      .select(['id', 'status', 'direct_link_id', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids', 'expires_at', 'source_sha256'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
@@ -51,6 +51,14 @@ export const signerStartInPerson = defineCommand({
     assertCanAccessEnvelopeRow(ctx, row);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
+
+    if (row.direct_link_id !== null) {
+      throw new DomainError(
+        'SIGN_IN_PERSON_NOT_SUPPORTED',
+        409,
+        'In-person host signing is not supported for self-serve direct link or Public Hub envelopes',
+      );
+    }
 
     if (row.status !== 'sent' && row.status !== 'in_progress') {
       throw new DomainError(

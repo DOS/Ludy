@@ -337,9 +337,39 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
     );
     await rt.execute('sign.template.update', { templateId: created.templateId, status: 'active' }, { actor: asUser(o.member), orgId: o.orgId });
 
-    // Direct links and Public Hub are refused when merge_variables_json is non-empty (TS + SQL).
+    // Direct links and Public Hub ARE allowed on single-role .docx templates with sourceDocxFileId (#6092).
+    const allowedDirect = await rt.execute<{ enabled: boolean; listedOnPublicHub: boolean }>(
+      'sign.template.direct_link_set',
+      { templateId: created.templateId, enabled: true, listedOnPublicHub: true },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(allowedDirect.enabled).toBe(true);
+    expect(allowedDirect.listedOnPublicHub).toBe(true);
+    await rt.execute(
+      'sign.template.direct_link_set',
+      { templateId: created.templateId, enabled: false, listedOnPublicHub: false },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+
+    // Direct links and Public Hub remain refused when merge_variables_json is non-empty WITHOUT source_docx_file_id (TS + SQL).
+    const noDocxTpl = await withAdmin((c) =>
+      c.query<{ id: string }>(
+        `INSERT INTO ludy_sign.template (org_id, title, routing_mode, source_file_id, source_sha256, merge_variables_json, inspect_status, page_count, status, created_by)
+         VALUES ($1, 'PDF-only merge var block', 'sequential', $2, $3, '["company_name"]'::jsonb, 'passed', 1, 'active', $4)
+         RETURNING id`,
+        [o.orgId, polled.body.fileId, createdPdfSha, o.member],
+      ),
+    );
+    const noDocxTplId = noDocxTpl.rows[0]!.id;
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_sign.template_role (org_id, template_id, role_key, signer_role, role_label, routing_order)
+         VALUES ($1, $2, 'r1', 'signer', 'Khách hàng', 1)`,
+        [o.orgId, noDocxTplId],
+      ),
+    );
     await expect(
-      rt.execute('sign.template.direct_link_set', { templateId: created.templateId, enabled: true, listedOnPublicHub: true }, { actor: asUser(o.member), orgId: o.orgId }),
+      rt.execute('sign.template.direct_link_set', { templateId: noDocxTplId, enabled: true, listedOnPublicHub: true }, { actor: asUser(o.member), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED', status: 422 });
 
     const tenantClient = await pool.connect();
@@ -350,7 +380,7 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
       await expect(
         tenantClient.query(
           `SELECT ludy_sign.template_direct_link_set_v3($1::uuid, true, false, $2, NULL, NULL, true, true)`,
-          [created.templateId, 'a'.repeat(64)],
+          [noDocxTplId, 'a'.repeat(64)],
         ),
       ).rejects.toThrow(/SIGN_DIRECT_LINK_MERGE_VARS_UNSUPPORTED/);
     } finally {
@@ -358,13 +388,13 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
       tenantClient.release();
     }
 
-    // Direct resolve & public hub return null / not_found even if an orphaned direct_link row existed.
+    // Direct resolve & public hub return null / not_found even if an orphaned direct_link row existed on a template without source_docx_file_id.
     const tokenSha = 'b'.repeat(64);
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_sign.template_direct_link (org_id, template_id, token_sha256, enabled, listed_on_public_hub, created_by)
          VALUES ($1, $2, $3, true, true, $4)`,
-        [o.orgId, created.templateId, tokenSha, o.member],
+        [o.orgId, noDocxTplId, tokenSha, o.member],
       ),
     );
     const hubRes = await withAdmin((c) =>

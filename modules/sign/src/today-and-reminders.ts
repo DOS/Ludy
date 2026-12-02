@@ -84,9 +84,15 @@ function declinedTitle(days: number): TodayTitle {
  */
 export function signTodayItemsOf(
   rows: readonly SignTodayEnvelopeRow[],
-  options: { userId: string; role: MemberRole | null; now: Date; totalCount?: number | undefined },
+  options: {
+    userId: string;
+    role: MemberRole | null;
+    now: Date;
+    totalCount?: number | undefined;
+    countersignEnvelopeIds?: ReadonlySet<string> | undefined;
+  },
 ): TodayItem[] {
-  const { userId, role, now } = options;
+  const { userId, role, now, countersignEnvelopeIds } = options;
   if (role === null || role === 'viewer') return [];
 
   const nowMs = now.getTime();
@@ -104,6 +110,21 @@ export function signTodayItemsOf(
     if (!canAccessEnvelopeRow(visibilityCtx, row)) continue;
 
     const href = `/sign/envelopes/${row.id}`;
+
+    if (countersignEnvelopeIds?.has(row.id) && (row.status === 'sent' || row.status === 'in_progress')) {
+      prioritized.push({
+        priority: 0,
+        sortMs: 0,
+        envelopeId: row.id,
+        item: {
+          kind: 'proposal',
+          app: 'sign',
+          id: `countersign:${row.id}`,
+          title: { key: 'sign.countersignReady', params: {} },
+          href,
+        },
+      });
+    }
 
     if (row.status === 'declined') {
       if (row.decline_acknowledged_at !== undefined && row.decline_acknowledged_at !== null) continue;
@@ -203,13 +224,29 @@ export const signToday = defineQuery({
     const expiringUntil = new Date(now.getTime() + SIGN_TODAY_EXPIRING_HOURS * HOUR_MS);
     const declinedCutoff = new Date(now.getTime() - SIGN_TODAY_DECLINED_DAYS * DAY_MS);
 
+    const pendingCountersignRows = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['envelope_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', ctx.actor.userId)
+      .where('status', 'in', ['pending', 'viewed'])
+      .where('signer_role', 'in', ['signer', 'approver'])
+      .limit(SIGN_TODAY_ROW_LIMIT)
+      .execute();
+    const countersignEnvIds = Array.from(new Set(pendingCountersignRows.map((r) => r.envelope_id)));
+    const countersignSet = new Set(countersignEnvIds);
+
     const isDeclinedRecentExpr = sql<boolean>`status = 'declined' AND decline_acknowledged_at IS NULL AND COALESCE(declined_at, updated_at) >= ${declinedCutoff}`;
     const isExpiringSoonExpr = sql<boolean>`status IN ('sent', 'in_progress') AND expires_at IS NOT NULL AND expires_at > ${now} AND expires_at <= ${expiringUntil}`;
+    const isCountersignReadyExpr =
+      countersignEnvIds.length > 0
+        ? sql<boolean>`status IN ('sent', 'in_progress') AND inspect_status = 'passed' AND (expires_at IS NULL OR expires_at > ${now}) AND id IN (${sql.join(countersignEnvIds)})`
+        : sql<boolean>`false`;
 
     let base = ctx.trx
       .selectFrom('ludy_sign.envelope')
       .where('org_id', '=', ctx.orgId)
-      .where(sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}))`);
+      .where(sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}) OR (${isCountersignReadyExpr}))`);
     base = applyEnvelopeVisibilityFilter(base, ctx);
     base = applyMeetingMinutesVisibilityFilter(base, ctx);
 
@@ -246,6 +283,7 @@ export const signToday = defineQuery({
       userId: ctx.actor.userId,
       role: ctx.role,
       now,
+      ...(countersignSet.size > 0 ? { countersignEnvelopeIds: countersignSet } : {}),
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },

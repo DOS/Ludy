@@ -94,7 +94,7 @@ import {
   type SignFieldType,
   type SignRoutingMode,
 } from '../lib/sign-fields.ts';
-import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
+import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard, rememberSignToken } from '../lib/sign-hash.ts';
 import { extractPdfPagesText } from '../lib/sign-pdf.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -1262,6 +1262,17 @@ export function SignEnvelopeDetailPage() {
       toast(errorMessage(err), 'error');
     },
   });
+
+  const startSelfSignMutation = useMutation({
+    mutationFn: async (signerId: string) => signApi.startSelfSign(id, signerId),
+    onSuccess: (res) => {
+      rememberSignToken(res.token);
+      window.location.assign(res.ceremonyPath);
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
   const effectiveAi = useMemo(
     () => normalizeAiAnalysis(aiAnalysisOverride ?? aiQuery.data ?? null),
     [aiAnalysisOverride, aiQuery.data],
@@ -1876,6 +1887,15 @@ export function SignEnvelopeDetailPage() {
                   }
                 : undefined
             }
+            currentUserId={currentUserId}
+            onStartSelfSign={
+              canWriteSign
+                ? (signerId) => {
+                    startSelfSignMutation.mutate(signerId);
+                  }
+                : undefined
+            }
+            selfSignPendingId={startSelfSignMutation.isPending ? (startSelfSignMutation.variables ?? null) : null}
           />
 
           <SignZaloHandoffPanel
