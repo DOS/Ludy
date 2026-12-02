@@ -501,7 +501,7 @@ export const conversationIngest = defineCommand({
   target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
   handler: async (ctx, input): Promise<ConversationIngested> => {
     requireSystem(ctx);
-    return ingestEvents(ctx, input.connectionId, input.events, input.businessConnectionId, input.receivedAt);
+    return ingestEvents(ctx, input.connectionId, input.events, input.businessConnectionId, input.receivedAt, input.observedAt);
   },
 });
 
@@ -524,7 +524,10 @@ async function ingestEvents(
   inputEvents: readonly ConversationEvent[],
   businessConnectionId?: string,
   receivedAt?: string,
+  observedAt?: string,
 ): Promise<ConversationIngested> {
+  const parsedObservedAt = observedAt ? new Date(observedAt).getTime() : Number.NaN;
+  const observedAtMs = Number.isFinite(parsedObservedAt) ? parsedObservedAt : null;
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
   const connection = await connectionOf(ctx, connectionId, true);
@@ -617,7 +620,7 @@ async function ingestEvents(
       out.ignored++;
       continue;
     }
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedAtMs);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -879,6 +882,7 @@ async function ingestEvent(
   windowHours: number | null,
   original: ConversationEvent,
   reserved: MailImageSlot[],
+  observedAtMs: number | null = null,
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
@@ -889,7 +893,7 @@ async function ingestEvent(
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_request', 'hide_uncertain', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
+    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_uncertain', 'hide_requested_at', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
@@ -917,21 +921,49 @@ async function ingestEvent(
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
       }
-      if (event.hidden !== undefined && existing.direction === 'in' && existing.hide_request === null && !existing.hide_uncertain) {
+      if (event.hidden !== undefined && existing.direction === 'in' && existing.hide_request === null) {
         const hiddenChanged = event.hidden ? existing.hidden_at === null : existing.hidden_at !== null;
-        if (hiddenChanged) {
-          await ctx.trx
-            .updateTable('ludy_kernel.conversation_message')
-            .set({
-              hidden_at: event.hidden ? ctx.now : null,
-              ...(event.hidden ? {} : { hidden_by: null }),
-              hide_error_code: null,
-            })
+        if (!existing.hide_uncertain) {
+          if (hiddenChanged) {
+            await ctx.trx
+              .updateTable('ludy_kernel.conversation_message')
+              .set({
+                hidden_at: event.hidden ? ctx.now : null,
+                ...(event.hidden ? {} : { hidden_by: null }),
+                hide_error_code: null,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', existing.id)
+              .where('hide_request', 'is', null)
+              .where('hide_uncertain', '=', false)
+              .where('hide_attempt', '=', existing.hide_attempt)
+              .execute();
+          }
+        } else if (observedAtMs !== null) {
+          // A fresh history sync that started strictly after the settled uncertain attempt confirms the platform's
+          // actual state and clears hide_uncertain, even when the observed state matches the stored hidden_at.
+          const lastCall = await ctx.trx
+            .selectFrom('ludy_kernel.external_call')
+            .select(['finished_at', 'updated_at'])
             .where('org_id', '=', ctx.orgId)
-            .where('id', '=', existing.id)
-            .where('hide_request', 'is', null)
-            .where('hide_uncertain', '=', false)
-            .execute();
+            .where('key', '=', hideCallKey(existing.id, existing.hide_attempt))
+            .executeTakeFirst();
+          const settledAtMs = lastCall?.finished_at?.getTime() ?? lastCall?.updated_at?.getTime() ?? existing.hide_requested_at?.getTime() ?? 0;
+          if (observedAtMs > settledAtMs) {
+            await ctx.trx
+              .updateTable('ludy_kernel.conversation_message')
+              .set({
+                hidden_at: event.hidden ? ctx.now : null,
+                ...(event.hidden ? {} : { hidden_by: null }),
+                hide_error_code: null,
+                hide_uncertain: false,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', existing.id)
+              .where('hide_request', 'is', null)
+              .where('hide_attempt', '=', existing.hide_attempt)
+              .execute();
+          }
         }
       }
       if (existing.direction === 'in' && event.attachments && event.attachments.length > 0) {
@@ -2495,13 +2527,13 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent or the org's daily cap is reached.
       if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
       const nextAttempt = message.hide_attempt + 1;
+      const hideEventId = await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id, hideAttempt: nextAttempt });
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: nextAttempt, hide_requested_at: ctx.now, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
+        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: nextAttempt, hide_requested_at: ctx.now, hide_event_id: hideEventId, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
-      await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id, hideAttempt: nextAttempt });
       ctx.audit({ message_id: message.id, hidden: input.hidden });
       return { messageId: message.id };
     },
@@ -2526,6 +2558,7 @@ async function refuseHideBegin(
   ctx: CommandContext,
   message: MessageRow,
   call: { id: string; state: string } | undefined,
+  errorKind: z.infer<typeof zErrorKind>,
   errorCode: string,
 ): Promise<HideWork> {
   const priorCallUncertain = call !== undefined && (call.state === 'started' || call.state === 'ambiguous');
@@ -2534,6 +2567,7 @@ async function refuseHideBegin(
     .set({
       hide_request: null,
       hide_requested_at: null,
+      hide_event_id: null,
       hide_error_code: errorCode,
       hidden_by: message.hidden_at ? message.hidden_by : null,
       ...(priorCallUncertain ? { hide_uncertain: true } : {}),
@@ -2544,7 +2578,7 @@ async function refuseHideBegin(
   if (call && priorCallUncertain) {
     await ctx.trx
       .updateTable('ludy_kernel.external_call')
-      .set({ state: 'failed', error_kind: 'unknown', error_code: errorCode, finished_at: ctx.now, updated_at: ctx.now })
+      .set({ state: 'failed', error_kind: errorKind, error_code: errorCode, finished_at: ctx.now, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', call.id)
       .where('state', 'in', ['started', 'ambiguous'])
@@ -2571,12 +2605,12 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       const callKey = hideCallKey(message.id, message.hide_attempt);
       const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
       const connection = await connectionOf(ctx, message.channel_connection_id);
-      if (!connection || connection.status !== 'active') return refuseHideBegin(ctx, message, call, 'CHANNEL_NOT_ACTIVE');
+      if (!connection || connection.status !== 'active') return refuseHideBegin(ctx, message, call, 'token_expired', 'CHANNEL_NOT_ACTIVE');
       // Fail fast without calling YouTube when Google's quota is already blocked or the org's daily fair-share budget cannot fit 50 units (#3149).
       if (connection.provider === 'youtube') {
         const org = await youtubeOrgQuota(ctx, ctx.now);
         const check = youtubeOrgBudgetAllowed(org, ctx.now, YOUTUBE_MODERATE_UNITS, orgBudget);
-        if (!check.allowed) return refuseHideBegin(ctx, message, call, 'YOUTUBE_QUOTA');
+        if (!check.allowed) return refuseHideBegin(ctx, message, call, 'rate_limited', 'YOUTUBE_QUOTA');
       }
       if (!call) {
         await ctx.trx
@@ -2642,7 +2676,7 @@ export const conversationHideRecord = defineCommand({
       const hide = message.hide_request === 'hide';
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hidden_at: hide ? ctx.now : null, hidden_by: hide ? message.hidden_by : null, hide_request: null, hide_requested_at: null, hide_error_code: null, hide_uncertain: false })
+        .set({ hidden_at: hide ? ctx.now : null, hidden_by: hide ? message.hidden_by : null, hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: null, hide_uncertain: false })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -2660,7 +2694,7 @@ export const conversationHideRecord = defineCommand({
     const failure = code(result.code, result.error.toUpperCase());
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
-      .set({ hide_request: null, hide_requested_at: null, hide_error_code: failure, hidden_by: message.hidden_at ? message.hidden_by : null })
+      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hidden_by: message.hidden_at ? message.hidden_by : null })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
@@ -2712,6 +2746,7 @@ export const conversationHideStale = defineCommand({
       .set({
         hide_request: null,
         hide_requested_at: null,
+        hide_event_id: null,
         hide_error_code: errorCode,
         hidden_by: message.hidden_at ? message.hidden_by : null,
         ...(callStartedOrAmbiguous ? { hide_uncertain: true } : {}),

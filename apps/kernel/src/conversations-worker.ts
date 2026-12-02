@@ -968,6 +968,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
   const opened = await open(deps, job);
   if (opened.kind === 'refused') return 'refused';
   let answer: Awaited<ReturnType<NonNullable<ConversationAdapter['history']>>>;
+  const observedAt = new Date().toISOString();
   try {
     answer = await adapter.history({
       externalAccountId: opened.externalAccountId,
@@ -1003,7 +1004,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
   let stored = 0;
   try {
     for (let i = 0; i < answer.events.length; i += INGEST_CHUNK) {
-      const ingested = await deps.runtime.execute<{ stored: number }>('kernel.conversation.ingest', { connectionId: job.connectionId, events: answer.events.slice(i, i + INGEST_CHUNK) }, options);
+      const ingested = await deps.runtime.execute<{ stored: number }>('kernel.conversation.ingest', { connectionId: job.connectionId, events: answer.events.slice(i, i + INGEST_CHUNK), observedAt }, options);
       stored += ingested.stored;
     }
   } catch (error) {

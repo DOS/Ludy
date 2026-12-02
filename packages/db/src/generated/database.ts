@@ -3312,6 +3312,7 @@ export interface KernelConversationMessageTable {
   sender_verified: ColumnType<boolean | null, boolean | null, NotGranted>;
   hide_uncertain: Generated<boolean>;
   hide_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_event_id: string | null;
 }
 
 /** ludy_kernel.conversation_note */

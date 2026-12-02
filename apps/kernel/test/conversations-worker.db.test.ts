@@ -541,13 +541,67 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'HIDE_FAILED' });
     await rows('DELETE FROM ludy_jobs.job WHERE id = $1', [failedJobId]);
 
-    // A request whose job vanished before hide_begin (no external_call, no outbox_pending, aged > 10m) is also swept.
+    // A request whose job vanished before hide_begin (no external_call, no outbox_pending, aged > 10m) is held while its
+    // outbox event is still pending, then swept once the outbox row is gone without creating a job.
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
-    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(0);
     await admin(async (c) => {
       await c.query("UPDATE ludy_kernel.conversation_message SET hide_requested_at = now() - interval '11 minutes' WHERE org_id = $1 AND id = $2", [o.orgId, m2]);
     });
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(0);
+    await admin(async (c) => {
+      await c.query(
+        `DELETE FROM ludy_kernel.outbox_pending op
+          USING ludy_kernel.outbox_event oe
+         WHERE oe.org_id = op.org_id
+           AND oe.id = op.event_id
+           AND oe.org_id = $1
+           AND oe.type = 'kernel.conversation.hide_queued'
+           AND oe.payload->>'messageId' = $2`,
+        [o.orgId, m2],
+      );
+    });
     expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'HIDE_FAILED' });
+
+    // Authoritative history sync with observedAt strictly after a settled uncertain hide clears hideUncertain even
+    // when the observed platform state matches stored hidden_at, whereas webhook notices without observedAt do not.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: 4 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:4`, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_stale', { messageId: m2, force: true, hideAttempt: 4 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideUncertain: true });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      events: [{
+        kind: 'comment_thread',
+        threadId: 'post-stale-hide:c2',
+        postId: 'post-stale-hide',
+        messageId: 'ext-m2',
+        direction: 'in',
+        contact: { id: 'c2', name: 'C2' },
+        text: 'Customer comment 2',
+        at: new Date().toISOString(),
+        hidden: false,
+        hiddenOnly: true,
+      }],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBe(true);
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 60_000).toISOString(),
+      events: [{
+        kind: 'comment_thread',
+        threadId: 'post-stale-hide:c2',
+        postId: 'post-stale-hide',
+        messageId: 'ext-m2',
+        direction: 'in',
+        contact: { id: 'c2', name: 'C2' },
+        text: 'Customer comment 2',
+        at: new Date().toISOString(),
+        hidden: false,
+        hiddenOnly: true,
+      }],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
   });
 });

@@ -1,12 +1,13 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Tracks unresolved platform hide/unhide uncertainty and request timestamps on conversation_message, and defines
--- the worker-only paginated query for stale comment hides (#2331 item 6) using indexed lookups per candidate page.
+-- Tracks unresolved platform hide/unhide uncertainty, request timestamps, and outbox event ids on
+-- conversation_message, and defines the worker-only paginated query for stale comment hides (#2331 item 6).
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS hide_uncertain boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS hide_requested_at timestamptz;
-GRANT UPDATE (hide_uncertain, hide_requested_at) ON ludy_kernel.conversation_message TO ludy_tenant;
+  ADD COLUMN IF NOT EXISTS hide_requested_at timestamptz,
+  ADD COLUMN IF NOT EXISTS hide_event_id uuid;
+GRANT UPDATE (hide_uncertain, hide_requested_at, hide_event_id) ON ludy_kernel.conversation_message TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
   p_limit integer,
@@ -51,7 +52,8 @@ BEGIN
           m.org_id,
           m.id,
           m.hide_attempt,
-          m.hide_requested_at
+          m.hide_requested_at,
+          m.hide_event_id
         FROM ludy_kernel.conversation_message m
         JOIN ludy_kernel.tenant t ON t.org_id = m.org_id AND t.status = 'active'
         WHERE m.hide_request IS NOT NULL
@@ -61,6 +63,24 @@ BEGIN
           )
         ORDER BY m.org_id, m.id
         LIMIT v_batch
+      ),
+      -- Only consulted when pre-upgrade rows (hide_event_id IS NULL) sit on the current page.
+      legacy_pending_outbox AS MATERIALIZED (
+        SELECT DISTINCT
+          oe.org_id,
+          oe.payload->>'messageId' AS message_id_text
+        FROM ludy_kernel.outbox_pending op
+        JOIN ludy_kernel.outbox_event oe ON oe.org_id = op.org_id AND oe.id = op.event_id
+        WHERE oe.type = 'kernel.conversation.hide_queued'
+          AND EXISTS (SELECT 1 FROM candidates c WHERE c.hide_event_id IS NULL AND c.org_id = oe.org_id)
+        UNION
+        SELECT DISTINCT
+          oe.org_id,
+          oe.payload->>'messageId' AS message_id_text
+        FROM ludy_kernel.outbox_held oh
+        JOIN ludy_kernel.outbox_event oe ON oe.org_id = oh.org_id AND oe.id = oh.event_id
+        WHERE oe.type = 'kernel.conversation.hide_queued'
+          AND EXISTS (SELECT 1 FROM candidates c WHERE c.hide_event_id IS NULL AND c.org_id = oe.org_id)
       ),
       evaluated AS (
         SELECT
@@ -80,7 +100,10 @@ BEGIN
                 AND j.singleton_key LIKE (c.org_id::text || ':kernel-conversation-reply:hide:' || c.id::text || ':%')
                 AND (j.group_id IS NULL OR j.group_id = c.org_id::text || ':kernel-conversation-reply:org')
                 AND COALESCE(j.completed_on, j.created_on) < pg_catalog.now() - pg_catalog.make_interval(mins => 1)
-                AND (j.data->>'hideAttempt' IS NULL OR j.data->>'hideAttempt' = c.hide_attempt::text)
+                AND (
+                  j.data->>'hideAttempt' = c.hide_attempt::text
+                  OR (c.hide_requested_at IS NULL AND j.data->>'hideAttempt' IS NULL)
+                )
             )
           ) AS is_dead_lettered,
           (
@@ -93,7 +116,10 @@ BEGIN
                 AND j.data->>'orgId' = c.org_id::text
                 AND j.data->>'messageId' = c.id::text
                 AND j.state IN ('created', 'retry', 'active')
-                AND (j.data->>'hideAttempt' IS NULL OR j.data->>'hideAttempt' = c.hide_attempt::text)
+                AND (
+                  j.data->>'hideAttempt' = c.hide_attempt::text
+                  OR (c.hide_requested_at IS NULL AND j.data->>'hideAttempt' IS NULL)
+                )
             )
           ) AS has_live_job,
           EXISTS (
@@ -110,24 +136,29 @@ BEGIN
               AND ec.state IN ('started', 'ambiguous')
               AND ec.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10)
           ) AS has_stale_call,
-          (
-            EXISTS (
-              SELECT 1
-              FROM ludy_kernel.outbox_pending op
-              JOIN ludy_kernel.outbox_event oe ON oe.org_id = op.org_id AND oe.id = op.event_id
-              WHERE oe.org_id = c.org_id
-                AND oe.type = 'kernel.conversation.hide_queued'
-                AND oe.payload->>'messageId' = c.id::text
+          CASE
+            WHEN c.hide_event_id IS NOT NULL THEN (
+              EXISTS (
+                SELECT 1
+                FROM ludy_kernel.outbox_pending op
+                WHERE op.org_id = c.org_id
+                  AND op.event_id = c.hide_event_id
+              )
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_kernel.outbox_held oh
+                WHERE oh.org_id = c.org_id
+                  AND oh.module = 'kernel'
+                  AND oh.event_id = c.hide_event_id
+              )
             )
-            OR EXISTS (
+            ELSE EXISTS (
               SELECT 1
-              FROM ludy_kernel.outbox_held oh
-              JOIN ludy_kernel.outbox_event oe ON oe.org_id = oh.org_id AND oe.id = oh.event_id
-              WHERE oe.org_id = c.org_id
-                AND oe.type = 'kernel.conversation.hide_queued'
-                AND oe.payload->>'messageId' = c.id::text
+              FROM legacy_pending_outbox lpo
+              WHERE lpo.org_id = c.org_id
+                AND lpo.message_id_text = c.id::text
             )
-          ) AS has_pending_outbox,
+          END AS has_pending_outbox,
           (
             c.hide_requested_at IS NULL
             AND EXISTS (

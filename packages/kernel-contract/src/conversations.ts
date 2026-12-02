@@ -188,6 +188,9 @@ export const zConversationIngest = z.strictObject({
   businessConnectionId: z.string().min(1).max(100).refine(noNul, 'NUL character').optional(),
   // Database timestamp when the pending inbound notice was parked (`ludy_kernel.conversation_inbound_pending.received_at`, #5047).
   receivedAt: z.iso.datetime({ offset: true }).optional(),
+  // Worker timestamp captured right before polling current state from the platform (history sync), used to
+  // reconcile uncertain hide states only from observations strictly newer than the last settled hide call.
+  observedAt: z.iso.datetime({ offset: true }).optional(),
 });
 export type ConversationIngestInput = z.infer<typeof zConversationIngest>;
 // What the mail worker hands the core for one customer mail (#2439): the org is the worker's (found from the stored address), the events are
