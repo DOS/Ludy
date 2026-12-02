@@ -24,7 +24,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MinutesVersionPublisher, MinutesVersionSwitch, draftFrom, publishable, segmentsOf } = await import('../src/components/meeting-minutes-version.tsx');
+const { MinutesVersionPublisher, MinutesVersionSwitch, draftFrom, missingParts, publishable, segmentsOf } = await import('../src/components/meeting-minutes-version.tsx');
 
 const ITEM = '11111111-1111-4111-8111-111111111111';
 const original = {
@@ -60,6 +60,13 @@ describe('draftFrom and publishable', () => {
       { key: `item:${ITEM}`, text: 'Send the quote' },
     ]);
     expect(publishable(original, {})).toEqual([]);
+  });
+
+  it('names the segments with no text yet, so the publish waits for the whole minutes (#5784)', () => {
+    expect(missingParts(original, {})).toEqual(['summary', 'decision:0', `item:${ITEM}`]);
+    expect(missingParts(original, { summary: 'Quote agreed.', 'decision:0': '  ', [`item:${ITEM}`]: 'Send the quote' })).toEqual(['decision:0']);
+    expect(missingParts(original, { summary: 'a', 'decision:0': 'b', [`item:${ITEM}`]: 'c', stray: '' })).toEqual([]);
+    expect(missingParts({ summary: ' ', decisions: [], items: [] }, {})).toEqual([]);
   });
 });
 

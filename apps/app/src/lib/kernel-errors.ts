@@ -667,6 +667,7 @@ export const KERNEL_ERROR_CODES = [
   // The second-language version of the published minutes (#4777, #5225); MINUTES_NOT_PUBLISHED is the same code as the Word file's (#4774), below.
   'MINUTES_VERSION_STALE',
   'MINUTES_VERSION_SEGMENTS_INVALID',
+  'MINUTES_VERSION_INCOMPLETE',
   'MINUTES_VERSION_TEXT_REJECTED',
   'MINUTES_VERSION_TOO_LARGE',
   'MINUTES_VERSION_NOT_FOUND',

@@ -95,6 +95,8 @@ describe('the button', () => {
     expect(viMessages.kernelErrors.codes.MINUTES_NOT_PUBLISHED).toBeTruthy();
     expect(en.kernelErrors.codes.MINUTES_VERSION_NOT_FOUND).toBeTruthy();
     expect(viMessages.kernelErrors.codes.MINUTES_VERSION_NOT_FOUND).toBeTruthy();
+    expect(en.kernelErrors.codes.MINUTES_VERSION_INCOMPLETE).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.MINUTES_VERSION_INCOMPLETE).toBeTruthy();
     expect(en.kernelErrors.codes.MINUTES_VERSION_STAGE).toBeTruthy();
     expect(viMessages.kernelErrors.codes.MINUTES_VERSION_STAGE).toBeTruthy();
   });

@@ -334,4 +334,36 @@ suite('The published minutes as a Word file (#4774)', () => {
     expect(parts(viFile).get('word/styles.xml')).toContain('w:val="vi-VN"');
     expect(wordText(viFile)).toEqual(expect.arrayContaining(['BIÊN BẢN CUỘC HỌP', 'Thống nhất kế hoạch tuyển dụng quý 2.', '• Duyệt tuyển 2 vị trí']));
   });
+
+  it('refuses a stored second-language version that lacks a part of the published minutes, and never prints "no decisions" for a decision it lacks (#5784)', async () => {
+    const id = await meeting({ title: 'Họp bản dịch thiếu', readers: ['lan'] });
+    await result(id, 'published', 'Chốt báo giá 1.250.000 cho khách A.', ['Giữ giá cũ cho khách A']);
+    await item(id, 'Gửi báo giá cho khách A', 'published', 'lan', '2026-11-20');
+    const src = await query<TranslationSource>('rec', 'meetings.translation.source', { meetingId: id, stage: 'published', to: 'en' });
+    const itemSeg = src.segments.find((s) => s.key.startsWith('item:'));
+    expect(itemSeg).toBeDefined();
+    // A version as one stored before the publish required the whole text: the summary alone (the command refuses it now, so it is planted directly).
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.minutes_version (org_id, meeting_id, language, source_hash, body, published_by) VALUES ($1, $2, 'en', $3, $4::jsonb, $5)`,
+      [orgId, id, src.hash, JSON.stringify([{ key: 'summary', text: 'Quote of 1,250,000 agreed for customer A.' }]), users.rec],
+    );
+    await expect(download('lan', id, undefined, 'en')).rejects.toMatchObject({ code: 'MINUTES_VERSION_INCOMPLETE' });
+    // The original language is untouched.
+    expect(wordText(await download('lan', id))).toEqual(expect.arrayContaining(['BIÊN BẢN CUỘC HỌP', 'Chốt báo giá 1.250.000 cho khách A.', '• Giữ giá cũ cho khách A']));
+    // Publishing the whole text again (a version is replaced by the next one) lets the English file through, with the decision and the item in it.
+    await exec('rec', 'meetings.minutes_version.publish', {
+      meetingId: id,
+      language: 'en',
+      hash: src.hash,
+      segments: [
+        { key: 'summary', text: 'Quote of 1,250,000 agreed for customer A.' },
+        { key: 'decision:0', text: 'Keep the old price for customer A' },
+        { key: itemSeg!.key, text: 'Send the quote to customer A' },
+      ],
+    });
+    const enText = wordText(await download('lan', id, undefined, 'en'));
+    expect(enText).toEqual(expect.arrayContaining(['• Keep the old price for customer A', 'Send the quote to customer A']));
+    expect(enText).not.toContain('No decisions were recorded.');
+    expect(enText).not.toContain('No action items were assigned.');
+  });
 });
