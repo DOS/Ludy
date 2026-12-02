@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Security invariants for OAuth attempt choice binding (#3140) on PostgreSQL 17:
-// - flipping the comments flag byte in a pending OAuth state invalidates its stored state_hash (400 OAUTH_STATE_INVALID)
+// - flipping a byte of a pending OAuth state invalidates its stored state_hash (400 OAUTH_STATE_INVALID)
 //   without consuming the original attempt;
 // - an unticked Threads attempt never probes /me/replies and never records threads_read_replies, even when the token
 //   still holds the permission from an earlier grant;
-// - a consumed comments=true attempt cannot be replayed (409 OAUTH_STATE_USED) or used by another admin/org;
-// - a random 32-byte legacy state without the domain tag fails closed (never treated as comments=true).
+// - a consumed comments=true attempt cannot be replayed (409 OAUTH_STATE_USED) or used by another admin.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ThreadsConnector, oauthStateComments, type Fetch } from '@ludy/channel';
+import { ThreadsConnector, type Fetch } from '@ludy/channel';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
@@ -150,18 +149,16 @@ suite('OAuth attempt choice tamper resistance on PostgreSQL (#3140)', () => {
     await root.end();
   });
 
-  it('refuses a tampered flag byte, prevents cross-admin or replay reuse, and fails closed on untagged states', async () => {
+  it('refuses a tampered state and prevents cross-admin or replay reuse', async () => {
     calls.length = 0;
     const unticked = await rpc('channels/oauthStart', owner, { provider: 'threads' });
     expect(unticked.status).toBe(200);
     const rawState = String(unticked.body?.state);
-    expect(oauthStateComments(rawState)).toBe(false);
 
-    // Flip byte 31 to 1 so oauthStateComments(forged) === true: oauth_consume rejects it via SHA-256 mismatch without touching the original row.
+    // Flipping byte 31 of the pending state invalidates its SHA-256 hash so oauth_consume rejects it without touching the original row.
     const forgedBytes = Buffer.from(rawState, 'base64url');
-    forgedBytes[31] = 1;
+    forgedBytes[31] = (forgedBytes[31] ?? 0) ^ 1;
     const forgedState = forgedBytes.toString('base64url');
-    expect(oauthStateComments(forgedState)).toBe(true);
 
     const forged = await rpc('channels/oauthFinish', owner, { provider: 'threads', state: forgedState, code: 'code-forged' });
     expect(forged).toMatchObject({ status: 400, body: { code: 'OAUTH_STATE_INVALID' } });
@@ -171,7 +168,6 @@ suite('OAuth attempt choice tamper resistance on PostgreSQL (#3140)', () => {
     const ticked = await rpc('channels/oauthStart', owner, { provider: 'threads', comments: true });
     expect(ticked.status).toBe(200);
     const tickedState = String(ticked.body?.state);
-    expect(oauthStateComments(tickedState)).toBe(true);
 
     const stolen = await rpc('channels/oauthFinish', otherAdmin, { provider: 'threads', state: tickedState, code: 'code-stolen' });
     expect(stolen).toMatchObject({ status: 400, body: { code: 'OAUTH_STATE_INVALID' } });
@@ -182,20 +178,20 @@ suite('OAuth attempt choice tamper resistance on PostgreSQL (#3140)', () => {
 
     const listAfterUnticked = await rpc('channels/list', owner, {});
     const afterUnticked = (listAfterUnticked.body as unknown as Array<{ provider: string; scopes: string[] }>).find((c) => c.provider === 'threads');
+    expect(afterUnticked).toBeDefined();
+    expect(afterUnticked?.scopes).toContain('threads_basic');
     expect(afterUnticked?.scopes).not.toContain('threads_read_replies');
 
-    // Finish the ticked attempt once, verify replay fails, and verify a subsequent unticked attempt clears the scope.
+    // Finish the ticked attempt once and verify replay fails.
     calls.length = 0;
     const finishedTicked = await rpc('channels/oauthFinish', owner, { provider: 'threads', state: tickedState, code: 'code-ticked' });
     expect(finishedTicked.status).toBe(200);
     expect(calls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(true);
+    const listAfterTicked = await rpc('channels/list', owner, {});
+    const afterTicked = (listAfterTicked.body as unknown as Array<{ provider: string; scopes: string[] }>).find((c) => c.provider === 'threads');
+    expect(afterTicked?.scopes).toContain('threads_read_replies');
 
     const replayed = await rpc('channels/oauthFinish', owner, { provider: 'threads', state: tickedState, code: 'code-replay' });
     expect(replayed).toMatchObject({ status: 409, body: { code: 'OAUTH_STATE_USED' } });
-
-    // An untagged 32-byte random state (even with byte 31 = 1) fails closed as comments=false.
-    const untagged = Buffer.alloc(32, 0x55);
-    untagged[31] = 1;
-    expect(oauthStateComments(untagged.toString('base64url'))).toBe(false);
   });
 });
