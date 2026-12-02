@@ -72,6 +72,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
+    'ludy_meetings.morning_brief_lines_erase_for(text,text,uuid[],boolean,uuid[])',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    { reason: 'Pre-register morning_brief_lines_erase_for before PR #5936 lands its migration (#5924)', expires: '2026-12-16' },
+  ],
+  [
     'ludy_meetings.procedure_notes_erase(uuid)',
     'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact to erase the notes made from the transcript it redacts',
     { reason: '#5888 step 1 of 2: its migration 20270410180200 lands with PR #5920; promote to EXEMPT there', expires: '2026-12-20' },

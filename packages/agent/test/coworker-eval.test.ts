@@ -107,6 +107,8 @@ function createStubRuntime() {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
+      } else if (feature === 'meetings.procedure') {
+        text = JSON.stringify({ title: 'Quy trinh gui bao cao', steps: [{ text: 'Gui bao cao truoc thu Sau.', who: null, cites: [0] }] });
       } else if (feature === 'meetings.catch_up') {
         text = JSON.stringify({
           lines: [{ text: 'Nhom chot ke hoach ban hang va giu dung tien do da de ra.', cite: { kind: 'decision', index: 1 } }],

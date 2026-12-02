@@ -269,6 +269,7 @@ import { zCommitmentsAnswer } from './meeting-commitments.ts';
 import { zTemplateSuggestion, zTemplateVyAnswer } from './meeting-template-suggest.ts';
 import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
+import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
   zDigestAnswer,
   zDigestAsk,
@@ -639,6 +640,14 @@ export const meetingsContract = {
   openPoints: {
     status: oc.input(zSummaryRef).output(zSummaryStatus),
     list: oc.input(zSummaryRef).output(zOpenPointsAnswer),
+  },
+  // "Viết thành quy trình" (#5888): `status` is the button (the same answer as the chapters'), `propose` the click that has the recorder's own Vy draft, from the transcript, a title and numbered steps that each
+  // cite the line they rest on (the run keeps the checked proposal in its private result and the answer names the run), and `save` the recorder's explicit second click, which names the run only: the server copies
+  // the stored proposal into one PRIVATE note linked to the meeting, and refuses it when the transcript changed since.
+  procedure: {
+    status: oc.input(zSummaryRef).output(zSummaryStatus),
+    propose: oc.input(zSummaryRef).output(zProcedureAnswer),
+    save: oc.input(zProcedureSave).output(zProcedureSaved),
   },
   // Catch-up summary for a member who missed a meeting (#5130, L33): `status` returns whether Vy is available plus code-built `yourItems` (works with AI off),
   // and `write` has the member's own Vy write up to five concise lines grounded in published minutes only (never transcript/draft/notes). Returned only to the caller; counts only stored.
