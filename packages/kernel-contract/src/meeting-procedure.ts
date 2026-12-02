@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Viết thành quy trình" (#5888): the recorder's Vy drafts a written procedure (a title and numbered steps) from a meeting's transcript, each step citing the whole start second of a real transcript line.
+// Nothing is stored by the draft: the checked proposal goes to the recorder's browser, and the run's result row holds counts only (as open points, #4768). The recorder reads it first; only the explicit
+// save, with the proposal as it was shown, writes anything, and it writes one PRIVATE, tainted note linked to the meeting (notes.note.from_meeting_procedure, which the meeting's delete removes).
+// The checks that decide what a step may be live twice, on purpose: the full checks run in packages/agent (member-vy/meeting-procedure.ts, on the model's answer and again on the save) and the module's save
+// command applies the rules below, which are the ones every proposal the agent keeps already meets (this package is the only one both sides share, and the agent cannot import it). A tampered client
+// therefore cannot get text into a note that the plain-text, citation and figure rules would refuse. There is no field for a person's tone or judgment: a step is an action, who does it (a label the
+// transcript has, or nobody) and the lines it rests on.
+import { z } from 'zod';
+import { followupClean } from './meeting-followup.ts';
+import { CHAPTER_SECOND_MAX } from './meeting-chapters.ts';
+import { zId } from './schemas.ts';
+
+export const PROCEDURE_STEPS_MAX = 30;
+export const PROCEDURE_TITLE_MAX = 120;
+export const PROCEDURE_TITLE_MIN = 3;
+export const PROCEDURE_STEP_TEXT_MIN = 3;
+export const PROCEDURE_STEP_TEXT_MAX = 300;
+export const PROCEDURE_CITES_MAX = 3;
+// A speaker label is at most the transcript's own 80 characters.
+export const PROCEDURE_WHO_MAX = 80;
+
+// Why there is no proposal: Vy found no procedure ('empty'), every step was refused by the checks ('refused'), or the run did not finish ('failed', with a fixed code).
+export const PROCEDURE_REASONS = ['empty', 'refused', 'failed'] as const;
+export type ProcedureReason = (typeof PROCEDURE_REASONS)[number];
+
+export const zProcedureStep = z.strictObject({
+  text: z.string().min(PROCEDURE_STEP_TEXT_MIN).max(PROCEDURE_STEP_TEXT_MAX),
+  // A speaker label exactly as the transcript spells it, or null: the model never names a person otherwise.
+  who: z.string().min(1).max(PROCEDURE_WHO_MAX).nullable(),
+  // The whole start seconds of the transcript lines the step rests on, one to three, in the order shown.
+  cites: z.array(z.number().int().min(0).max(CHAPTER_SECOND_MAX)).min(1).max(PROCEDURE_CITES_MAX),
+});
+export type ProcedureStep = z.infer<typeof zProcedureStep>;
+
+export const zProcedureProposal = z.strictObject({
+  title: z.string().min(PROCEDURE_TITLE_MIN).max(PROCEDURE_TITLE_MAX),
+  steps: z.array(zProcedureStep).min(1).max(PROCEDURE_STEPS_MAX),
+});
+export type ProcedureProposal = z.infer<typeof zProcedureProposal>;
+
+// What the one click returns: the checked proposal, or no proposal and the reason. A count of what code dropped, never the text.
+export const zProcedureAnswer = z.strictObject({
+  proposal: zProcedureProposal.nullable(),
+  reason: z.enum(PROCEDURE_REASONS).nullable(),
+  // The fixed code of a failure (reason 'failed'), a name and never the model's or the provider's words.
+  errorCode: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
+    .nullable(),
+  dropped: z.number().int().min(0).max(1000),
+});
+export type ProcedureAnswer = z.infer<typeof zProcedureAnswer>;
+
+// The recorder's save: the proposal as it was shown. The server loads the transcript itself and checks it again; nothing here is trusted because the client sent it.
+export const zProcedureSave = z.strictObject({
+  meetingId: zId,
+  title: z.string().min(1).max(PROCEDURE_TITLE_MAX * 2),
+  steps: z.array(zProcedureStep.extend({ text: z.string().min(1).max(PROCEDURE_STEP_TEXT_MAX * 2) })).min(1).max(PROCEDURE_STEPS_MAX),
+});
+export type ProcedureSave = z.infer<typeof zProcedureSave>;
+export const zProcedureSaved = z.strictObject({ meetingId: zId, noteId: zId, revision: z.number().int().min(1) });
+export type ProcedureSaved = z.infer<typeof zProcedureSaved>;
+
+// A transcript line as the checks need it: the whole start second, the speaker label as the transcript spells it and the text.
+export interface ProcedureLine {
+  second: number;
+  speaker: string;
+  text: string;
+}
+export type ProcedureProblem = 'TITLE' | 'TEXT' | 'CITE' | 'WHO' | 'FIGURE';
+
+const NUMBER = /\p{Nd}+(?:[.,]\p{Nd}+)*/gu;
+const figuresOf = (text: string): string[] => text.normalize('NFKC').match(NUMBER) ?? [];
+// A label as the transcript text writes it: spaces folded, 80 characters.
+export const procedureLabelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, PROCEDURE_WHO_MAX);
+// Plain text only: no tag, no code span, no markdown link, no address, no email, no run of eight digits. The agent's checks hold every kept text to at least these.
+function plainProblem(clean: string): boolean {
+  const lower = clean.toLowerCase();
+  return (
+    /[<>`]/u.test(clean) ||
+    clean.includes('](') ||
+    clean.includes('@') ||
+    lower.includes('://') ||
+    lower.includes('www.') ||
+    /\p{Nd}{8}/u.test(clean.normalize('NFKC'))
+  );
+}
+
+/** The text of a title or step as it is checked and stored: followupClean (NFKC, no invisible or control characters, one line). */
+export const procedureClean = (text: string): string => followupClean(text, true);
+
+/**
+ * The first rule the proposal breaks against the transcript lines, or null. `title` and every step text must already be cleaned (procedureClean). A step is held to the lines it cites: each cite is the whole start
+ * second of a real line, every figure in its text is said in one of those lines, and `who` is null or a label the transcript has; a title's figures must be said somewhere in the transcript.
+ */
+export function procedureProblem(title: string, steps: readonly ProcedureStep[], lines: readonly ProcedureLine[]): { problem: ProcedureProblem; step: number | null } | null {
+  const length = (text: string): number => Array.from(text).length;
+  if (length(title) < PROCEDURE_TITLE_MIN || length(title) > PROCEDURE_TITLE_MAX || plainProblem(title)) return { problem: 'TITLE', step: null };
+  const all = new Set(lines.flatMap((l) => figuresOf(l.text)));
+  if (figuresOf(title).some((n) => !all.has(n))) return { problem: 'TITLE', step: null };
+  if (steps.length === 0 || steps.length > PROCEDURE_STEPS_MAX) return { problem: 'TEXT', step: null };
+  const labels = new Set(lines.map((l) => procedureLabelOf(l.speaker)).filter((l) => l !== ''));
+  for (const [index, step] of steps.entries()) {
+    const at = index + 1;
+    if (length(step.text) < PROCEDURE_STEP_TEXT_MIN || length(step.text) > PROCEDURE_STEP_TEXT_MAX || plainProblem(step.text)) return { problem: 'TEXT', step: at };
+    if (step.cites.length === 0 || step.cites.length > PROCEDURE_CITES_MAX || new Set(step.cites).size !== step.cites.length) return { problem: 'CITE', step: at };
+    const cited = step.cites.map((second) => lines.filter((l) => l.second === second));
+    if (cited.some((found) => found.length === 0)) return { problem: 'CITE', step: at };
+    if (step.who !== null && !labels.has(step.who)) return { problem: 'WHO', step: at };
+    const said = new Set(cited.flat().flatMap((l) => figuresOf(l.text)));
+    if (figuresOf(step.text).some((n) => !said.has(n))) return { problem: 'FIGURE', step: at };
+  }
+  return null;
+}
+
+/** A second as a clock, mm:ss (h:mm:ss from an hour on). */
+export function procedureClock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+}
+
+/**
+ * The note body, made by code from the checked steps: one numbered line each, `1. text (who, mm:ss)`. The text is plain text as checked, never markup the model wrote; the label and the times are the
+ * transcript's own.
+ */
+export function procedureBody(steps: readonly ProcedureStep[]): string {
+  return steps
+    .map((step, index) => {
+      const where = [...(step.who === null ? [] : [step.who]), ...step.cites.map(procedureClock)].join(', ');
+      return `${index + 1}. ${step.text} (${where})`;
+    })
+    .join('\n');
+}
