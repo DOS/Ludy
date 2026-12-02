@@ -189,6 +189,22 @@ suite('the meeting bot session and its capture grant (L4b-2, #6080)', () => {
     expect((await claim(hash, meetingId)).rows).toEqual([]);
   });
 
+  it('lets exactly one of two concurrent claims of the same grant win', async () => {
+    const meetingId = await create('recorder');
+    const started = await start('recorder', meetingId, zoom());
+    const hash = sha256(started.grant);
+    const results = await Promise.all([claim(hash, meetingId), claim(hash, meetingId), claim(hash, meetingId)]);
+    expect(results.map((r) => r.rows.length).sort()).toEqual([0, 0, 1]);
+    expect((await session(meetingId))?.status).toBe('claimed');
+  });
+
+  it('refuses a reader of the meeting who is not its recorder', async () => {
+    const meetingId = await create('recorder', { visibility: 'attendees', readerUserIds: [users.other] });
+    expect(await refusal(start('other', meetingId, zoom()))).toMatchObject({ code: 'FORBIDDEN' });
+    expect(await session(meetingId)).toBeUndefined();
+    expect((await sqlAdmin('SELECT 1 FROM ludy_meetings.capture_session WHERE meeting_id = $1', [meetingId])).rowCount).toBe(0);
+  });
+
   it('refuses an expired grant, an unknown one and a malformed one alike', async () => {
     const meetingId = await create('recorder');
     const started = await start('recorder', meetingId, zoom());
@@ -231,6 +247,16 @@ suite('the meeting bot session and its capture grant (L4b-2, #6080)', () => {
     await start('recorder', meetingId, zoom());
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE id = $1', [meetingId]);
     expect(await session(meetingId)).toBeUndefined();
+  });
+
+  it('is deleted with the org: the purge names the table, and a session goes with its meeting', async () => {
+    const def = await sqlAdmin<{ named: boolean }>(`SELECT pg_get_functiondef('ludy_kernel.org_purge(integer)'::regprocedure) ~ 'ludy_meetings.bot_session' AS named`);
+    expect(def.rows[0]?.named).toBe(true);
+    // The purge deletes the org's meetings, and the session is tied to its meeting with ON DELETE CASCADE: no row outlives it.
+    const meetingId = await create('recorder');
+    await start('recorder', meetingId, zoom());
+    expect((await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId])).rowCount).toBe(1);
+    expect((await sqlAdmin('SELECT 1 FROM ludy_meetings.bot_session WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId])).rowCount).toBe(0);
   });
 
   it('keeps a recorder to one call at a time: a second meeting of theirs is refused while the first holds', async () => {
