@@ -80,11 +80,15 @@ describe('mintContextToken', () => {
     expect(token).not.toContain(Buffer.from(TEST_KEY, 'base64').toString('hex'));
   });
 
-  it('writes - for no session, no MFA time and no session check, and aal1 for anything but aal2', () => {
+  it('emits v1 with - for no session and no MFA time when sessionCheck is omitted, and aal1 for anything but aal2', () => {
     const token = mintContextToken(TEST_KEY, { userId: USER, sessionId: null, orgId: ORG, aal: 'aal1', mfaAt: null }, 0);
-    expect(token.split('.').slice(0, 8)).toEqual(['v2', USER, '-', ORG, 'aal1', '-', '-', String(CONTEXT_TOKEN_TTL_S)]);
-    // A session check names the session it checked.
+    expect(token.split('.')).toHaveLength(8);
+    expect(token.split('.').slice(0, 7)).toEqual(['v1', USER, '-', ORG, 'aal1', '-', String(CONTEXT_TOKEN_TTL_S)]);
+    // A session check names the session it checked and upgrades the token to v2 (9 parts).
     expect(() => mintContextToken(TEST_KEY, { userId: USER, sessionId: null, orgId: ORG, aal: 'aal1', mfaAt: null, sessionCheck: 'jwt' })).toThrow(/names the session/);
+    const v2 = mintContextToken(TEST_KEY, { userId: USER, sessionId: SESSION, orgId: ORG, aal: 'aal1', mfaAt: null, sessionCheck: 'jwt' }, 0);
+    expect(v2.split('.')).toHaveLength(9);
+    expect(v2.split('.').slice(0, 8)).toEqual(['v2', USER, SESSION, ORG, 'aal1', '-', 'jwt', String(CONTEXT_TOKEN_TTL_S)]);
     // An MFA time in milliseconds by mistake (13 digits) is left out, not a token the database refuses.
     expect(mintContextToken(TEST_KEY, { userId: USER, sessionId: null, orgId: ORG, aal: 'aal2', mfaAt: 1_790_000_000_000 }, 0).split('.')[5]).toBe('-');
   });
@@ -94,8 +98,10 @@ describe('mintContextToken', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(real - 8 * 24 * 60 * 60 * 1000);
-      const exp = Number(mintContextToken(TEST_KEY, { userId: USER, sessionId: null, orgId: ORG, aal: 'aal1', mfaAt: null }).split('.')[7]);
-      expect(Math.abs(exp - (Math.floor(real / 1000) + CONTEXT_TOKEN_TTL_S))).toBeLessThanOrEqual(5);
+      const expV1 = Number(mintContextToken(TEST_KEY, { userId: USER, sessionId: null, orgId: ORG, aal: 'aal1', mfaAt: null }).split('.')[6]);
+      expect(Math.abs(expV1 - (Math.floor(real / 1000) + CONTEXT_TOKEN_TTL_S))).toBeLessThanOrEqual(5);
+      const expV2 = Number(mintContextToken(TEST_KEY, { userId: USER, sessionId: SESSION, orgId: ORG, aal: 'aal1', mfaAt: null, sessionCheck: 'db' }).split('.')[7]);
+      expect(Math.abs(expV2 - (Math.floor(real / 1000) + CONTEXT_TOKEN_TTL_S))).toBeLessThanOrEqual(5);
     } finally {
       vi.useRealTimers();
     }

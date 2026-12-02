@@ -1745,8 +1745,10 @@ export interface ContextTokenClaims {
 }
 
 // A context token (#1822, ADR-0028 section 9), signed with the deployment's key:
-//   v2.<user>.<session|->.<org>.<aal1|aal2>.<mfa epoch|->.<db|jwt|off|->.<exp epoch>.<hmac-sha256 hex of everything before it>
-// ludy_kernel.enter_user_context verifies it and enters that user's context in that org, nothing else.
+//   v2.<user>.<session|->.<org>.<aal1|aal2>.<mfa epoch|->.<db|jwt|off>.<exp epoch>.<hmac-sha256 hex>  (with session check)
+//   v1.<user>.<session|->.<org>.<aal1|aal2>.<mfa epoch|->.<exp epoch>.<hmac-sha256 hex>              (no session check)
+// Emitting v1 when no session check ran keeps tests and rolling upgrades against step-1 databases compatible;
+// ludy_kernel.enter_user_context verifies both and enforces active session binding when sessionCheck is present.
 export function mintContextToken(key: Uint8Array | string, claims: ContextTokenClaims, nowMs: number = wallClock()): string {
   const bytes = typeof key === 'string' ? contextTokenKeyBytes(key) : Buffer.from(key);
   const user = claims.userId.toLowerCase();
@@ -1757,10 +1759,12 @@ export function mintContextToken(key: Uint8Array | string, claims: ContextTokenC
   // Epoch seconds, at most 12 digits as the database's pattern takes; anything else (milliseconds by mistake) is left out
   // rather than failing every request of the user.
   const mfa = typeof claims.mfaAt === 'number' && Number.isFinite(claims.mfaAt) && claims.mfaAt >= 0 && claims.mfaAt < 1e12 ? String(Math.floor(claims.mfaAt)) : '-';
-  const check = claims.sessionCheck === 'db' || claims.sessionCheck === 'jwt' || claims.sessionCheck === 'off' ? claims.sessionCheck : '-';
-  if (check !== '-' && session === null) throw new Error('context token: a session check names the session it checked');
+  const check = claims.sessionCheck === 'db' || claims.sessionCheck === 'jwt' || claims.sessionCheck === 'off' ? claims.sessionCheck : null;
+  if (check !== null && session === null) throw new Error('context token: a session check names the session it checked');
   const exp = Math.floor(nowMs / 1000) + CONTEXT_TOKEN_TTL_S;
-  const message = `v2.${user}.${session ?? '-'}.${org}.${aal}.${mfa}.${check}.${exp}`;
+  const message = check !== null
+    ? `v2.${user}.${session ?? '-'}.${org}.${aal}.${mfa}.${check}.${exp}`
+    : `v1.${user}.${session ?? '-'}.${org}.${aal}.${mfa}.${exp}`;
   return `${message}.${createHmac('sha256', bytes).update(message, 'utf8').digest('hex')}`;
 }
 

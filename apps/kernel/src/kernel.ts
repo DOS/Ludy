@@ -1095,6 +1095,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         stops.push(() => pool.end());
         await assertRlsEnforced(pool);
         await assertSystemContextAccess(pool, 'denied');
+        // Worker-only role intentionally omits the context-token key (compose.pilot.yml): workers only enter system/agent/MCP-wake contexts, never user contexts.
         await assertContextTokenKey(runtime);
         const authenticate = resolved.identity.authenticator(db);
         // Realtime invalidation (issue #69): one LISTEN connection per process; STREAM_MAX_CONNECTIONS=0 turns it off.
