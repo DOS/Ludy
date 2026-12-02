@@ -1274,6 +1274,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
             if (opts.failRemove) throw new Error('storage remove failed');
             delete storageData[key];
           },
+          setAccessLevel: async () => undefined,
         },
       },
       action: {
