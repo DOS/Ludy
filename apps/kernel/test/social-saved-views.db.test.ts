@@ -12,7 +12,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, defineQuery } from '@ludy/kernel-runtime';
-import { SAVED_VIEW_LIMIT, socialCommands, socialQueries, type SavedView } from '@ludy/mod-social';
+import { SAVED_VIEW_LIMIT, socialCommands, socialManifest, socialQueries, type SavedView } from '@ludy/mod-social';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './context-token.ts';
 
@@ -248,5 +248,7 @@ suite('social saved views on PostgreSQL (#1300)', () => {
   it('is purged with the org: the purge function lists the table among the Social rows it deletes', async () => {
     const { rows } = await admin((c) => c.query<{ src: string }>("SELECT prosrc AS src FROM pg_catalog.pg_proc WHERE oid = 'ludy_kernel.org_purge(integer)'::regprocedure"));
     expect(rows[0]?.src).toContain("'ludy_social.saved_view'");
+    expect(socialManifest.tables.ludy_social.saved_view.name).toBe('pii');
+    expect(socialManifest.tables.ludy_social.saved_view.filters).toBe('pii');
   });
 });

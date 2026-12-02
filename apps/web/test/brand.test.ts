@@ -105,17 +105,20 @@ describe('brand on the landing page (#1683)', () => {
   });
 
   it('presents the AI as a team of coworkers led by Vy, in both languages', () => {
-    // The owner's final hero (2026-11-02, #2409; native Vietnamese tagline A3 2026-11-28): the names in the lead come from the roster, never from the copy.
+    // The owner's final hero (2026-11-02, #2409; native Vietnamese tagline A3 2026-11-28; rotating title + OrgChart 2026-12-02, #5807): the names in the description come from the roster, never from the copy.
     const NB = String.fromCharCode(0xa0);
     expect(vi.hero.title.replaceAll(NB, ' ')).toBe('Hệ điều hành doanh nghiệp trọn gói');
+    expect(vi.hero.titlePrefix.replaceAll(NB, ' ')).toBe('Hệ điều hành doanh nghiệp');
+    expect(vi.hero.titleWords.map((w) => w.replaceAll(NB, ' '))).toEqual(['agentic', 'AI', 'trọn gói']);
     expect(vi.hero.tagline.replaceAll(NB, ' ')).toBe('Vận hành trọn bộ cùng đội đồng nghiệp AI.');
-    expect(vi.hero.lead.replaceAll(NB, ' ')).toBe(`${N.gm} điều phối cả đội: ${N.finance} lo kế toán, ${N.sales} lo hộp thư, khách hàng và bán hàng, ${N.marketing} lo marketing. Bạn chỉ duyệt.`);
     expect(en.hero.title).toBe('All-in-one Business OS');
+    expect(en.hero.titlePrefix).toBe('Business OS:');
+    expect(en.hero.titleWords).toEqual(['agentic', 'AI', 'all-in-one']);
     expect(en.hero.tagline).toBe('with a built-in AI team.');
-    expect(en.hero.lead).toBe(`${N.gm} runs the team: ${N.finance} keeps your books, ${N.sales} works your inbox, customers and sales, ${N.marketing} runs marketing. You approve.`);
     expect(vi.meta.title).toBe('Ludy: hệ điều hành doanh nghiệp trọn gói, vận hành cùng đội đồng nghiệp AI');
     expect(en.meta.title).toBe('Ludy: the all-in-one Business OS with a built-in AI team');
-    for (const dict of [vi, en]) expect(dict.meta.description, dict.lang).toContain(dict.hero.lead.replaceAll(NB, ' '));
+    expect(vi.meta.description).toContain(`${N.gm} điều phối cả đội: ${N.finance} lo kế toán, ${N.sales} lo hộp thư, khách hàng và bán hàng, ${N.marketing} lo marketing. Bạn chỉ duyệt.`);
+    expect(en.meta.description).toContain(`${N.gm} runs the team: ${N.finance} keeps your books, ${N.sales} works your inbox, customers and sales, ${N.marketing} runs marketing. You approve.`);
     for (const dict of [vi, en]) {
       expect(dict.agents.team.members.map((m) => m.name), dict.lang).toEqual(team(dict.lang === 'vi' ? 'vi' : 'en').map((m) => m.name));
       expect(dict.agents.team.members[0]?.name, dict.lang).toBe(N.gm);
@@ -123,6 +126,8 @@ describe('brand on the landing page (#1683)', () => {
       expect(dict.faq.items.find((i) => /ghi sổ|post/i.test(i.q))?.a, dict.lang).toContain(N.finance);
       expect(dict.agents.team.title, dict.lang).toMatch(/đồng nghiệp AI|AI coworkers/i);
     }
+    const enGlobalText = [en.hero.eyebrow, en.footer.tagline, ...en.trust.cards.flatMap((c) => [c.title, c.body])].join('\n');
+    expect(enGlobalText).not.toMatch(/Vietnam|Circular 133|TT133/);
   });
 
   it('shows Dy for the Inbox, customers and sales, and Uy for marketing, in both languages (#2440)', () => {
