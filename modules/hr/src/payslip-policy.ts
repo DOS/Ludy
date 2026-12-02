@@ -11,6 +11,7 @@ import {
   zHrPolicyAcknowledgementList,
   zHrPolicyPublish,
   zHrSelfPayslipDispute,
+  zHrSelfPayslipReceiptList,
   zHrSelfPayslipReceiptRef,
   zHrSelfPolicyAcknowledge,
   zHrSelfPolicyList,
@@ -278,7 +279,7 @@ export const payslipDisputeResolve = defineCommand({
       .innerJoin('ludy_hr.payroll_employee as e', (j) =>
         j.onRef('e.org_id', '=', 'pr.org_id').onRef('e.id', '=', 'pr.employee_id'),
       )
-      .select(['pr.id', 'pr.legal_entity_id', 'pr.run_id', 'pr.employee_id', 'pr.status', 'e.display_name', 'e.erased_at'])
+      .select(['pr.id', 'pr.legal_entity_id', 'pr.run_id', 'pr.employee_id', 'pr.status', 'pr.disputed_by', 'e.display_name', 'e.erased_at', 'e.user_id'])
       .where('pr.org_id', '=', ctx.orgId)
       .where('pr.id', '=', input.receiptId)
       .forUpdate()
@@ -286,6 +287,13 @@ export const payslipDisputeResolve = defineCommand({
     if (!existing) throw receiptNotFound();
     if (existing.erased_at !== null) {
       throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên này đã được xóa, không xử lý được thắc mắc');
+    }
+    if (existing.user_id === callerUserId || existing.disputed_by === callerUserId) {
+      throw new DomainError(
+        'HR_PAYSLIP_DISPUTE_SELF_RESOLVE_FORBIDDEN',
+        403,
+        'Không thể tự xử lý thắc mắc phiếu lương của chính mình',
+      );
     }
     if (existing.status !== 'disputed') {
       throw new DomainError('HR_PAYSLIP_NOT_DISPUTED', 409, 'Phiếu lương này không ở trạng thái đang thắc mắc');
@@ -344,10 +352,10 @@ export const payslipDisputeResolve = defineCommand({
 
 export const selfPayslipReceiptList = defineQuery({
   name: 'hr.self.payslip_receipt.list',
-  input: zHrSelfPolicyList.pick({ limit: true }).partial(),
+  input: zHrSelfPayslipReceiptList,
   access: STAFF_ROLES,
   sensitive: true,
-  handler: async (ctx): Promise<HrSelfPayslipReceiptView[]> => {
+  handler: async (ctx, input): Promise<HrSelfPayslipReceiptView[]> => {
     const callerUserId = userOf(ctx.actor);
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!emp) return [];
@@ -380,7 +388,7 @@ export const selfPayslipReceiptList = defineQuery({
       .where('pr.employee_id', '=', emp.id)
       .orderBy('r.month', 'desc')
       .orderBy('pr.published_at', 'desc')
-      .limit(120)
+      .limit(input.limit)
       .execute();
 
     return rows.map((row) => toSelfReceiptView(row));
@@ -466,6 +474,7 @@ export const selfPayslipDispute = defineCommand({
       'status',
       'viewed_at',
       'disputed_at',
+      'disputed_by',
       'dispute_reason',
       'updated_at',
     ]),
@@ -488,6 +497,7 @@ export const selfPayslipDispute = defineCommand({
         status: 'disputed',
         viewed_at: row.viewed_at ?? ctx.now,
         disputed_at: ctx.now,
+        disputed_by: callerUserId,
         dispute_reason: disputeReason,
         updated_at: ctx.now,
       })
@@ -522,6 +532,29 @@ async function loadSharedPolicyNote(ctx: QueryContext, noteId: string): Promise<
     }
     if (error instanceof DomainError && error.code === 'NOTE_NOT_FOUND') {
       return { available: true, note: null };
+    }
+    throw error;
+  }
+}
+
+async function loadSharedPolicyNotes(
+  ctx: QueryContext,
+  noteIds: readonly string[],
+): Promise<Map<string, string>> {
+  const bodies = new Map<string, string>();
+  if (noteIds.length === 0 || !ctx.installed('notes')) return bodies;
+  try {
+    const res = await ctx.query<Array<{ id: string; body: string }>>('notes.note.shared_bodies', {
+      noteIds: [...noteIds],
+    });
+    if (res.status === 'not_installed') return bodies;
+    for (const row of res.value) {
+      bodies.set(row.id, row.body);
+    }
+    return bodies;
+  } catch (error: unknown) {
+    if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+      return bodies;
     }
     throw error;
   }
@@ -732,21 +765,17 @@ export const selfPolicyList = defineQuery({
     const rows = await q.orderBy('pa.created_at', 'desc').orderBy('pa.id', 'asc').limit(input.limit).execute();
 
     const uniqueNoteIds = [...new Set(rows.map((r) => r.note_id).filter((id): id is string => id !== null))];
-    const noteMap = new Map<string, { available: boolean; body: string | null }>();
-    for (const noteId of uniqueNoteIds) {
-      const loaded = await loadSharedPolicyNote(ctx, noteId);
-      noteMap.set(noteId, { available: loaded.available && loaded.note !== null, body: loaded.note?.body ?? null });
-    }
+    const noteBodies = await loadSharedPolicyNotes(ctx, uniqueNoteIds);
 
     return rows.map((r) => {
-      const noteInfo = r.note_id !== null ? noteMap.get(r.note_id) : undefined;
+      const noteBody = r.note_id !== null ? (noteBodies.get(r.note_id) ?? null) : null;
       return {
         id: r.id,
         noteId: r.note_id ?? null,
         policyTitle: r.policy_title,
         policyVersion: r.policy_version,
-        noteBody: noteInfo?.body ?? null,
-        noteAvailable: noteInfo?.available ?? false,
+        noteBody,
+        noteAvailable: noteBody !== null,
         status: r.status,
         acknowledgedAt: isoTs(r.acknowledged_at),
         createdAt: new Date(r.created_at).toISOString(),
