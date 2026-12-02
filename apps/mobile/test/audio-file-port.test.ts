@@ -416,6 +416,7 @@ describe('Expo SDK 58 AudioModule.AudioRecorder compatibility', () => {
     const audioModes: unknown[] = [];
     const deletedUris: string[] = [];
     let released = false;
+    let stopCalls = 0;
     let resolveStop!: () => void;
     let notifyEnteredStop!: () => void;
     const enteredStop = new Promise<void>((resolve) => {
@@ -440,7 +441,8 @@ describe('Expo SDK 58 AudioModule.AudioRecorder compatibility', () => {
             record() {}
             pause() {}
             stop() {
-              if (!released) {
+              stopCalls += 1;
+              if (stopCalls === 1) {
                 notifyEnteredStop();
                 return new Promise<void>((resolve) => {
                   resolveStop = resolve;
@@ -476,9 +478,9 @@ describe('Expo SDK 58 AudioModule.AudioRecorder compatibility', () => {
     await enteredStop;
 
     const disposePromise = port.dispose();
-    resolveStop();
-
     await expect(disposePromise).resolves.toBeUndefined();
+
+    resolveStop();
     await expect(stopPromise).resolves.toEqual({ ok: false, reason: 'error' });
     expect(released).toBe(true);
     expect(deletedUris).toEqual(['file:///var/mobile/Library/Caches/ExpoAudio/race-stop.m4a']);
