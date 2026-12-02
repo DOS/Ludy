@@ -3,8 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   IMPORT_CONSENT_METHODS,
   IMPORT_CONSENT_NOTICE_VERSION,
+  IMPORT_CONSENT_NOTICE_VERSIONS,
+  IMPORT_WRITTEN_CONSENT_NOTICE_VERSION,
+  KNOWN_CONSENT_NOTICE_VERSIONS,
   consentMethodAllowed,
   importConsentMethodsFor,
+  importConsentNoticeVersionFor,
+  zMeetingCreate,
   zMeetingImportStart,
 } from '@ludy/kernel-contract';
 import {
@@ -129,6 +134,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.procedure.save',
       'meetings.catch_up.start',
       'meetings.notes_minutes.start',
+      'meetings.notes_minutes.apply',
       'meetings.sales_insight.start',
       'meetings.label.suggest_start',
       'meetings.summary.copy_result',
@@ -184,6 +190,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.deal_update.confirm',
       'meetings.live.chunk',
       'meetings.capture.heartbeat',
+      'meetings.capture.detach_event',
       'meetings.live.assemble_record',
       'meetings.live.start',
       'meetings.live.stop',
@@ -293,6 +300,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.agenda.next',
       'meetings.agenda.suggest',
       'meetings.agenda.attendee_hashes',
+      'meetings.capture.suggest',
       'meetings.chat.channels',
       'meetings.chat.preview',
       'meetings.chat.status',
@@ -370,8 +378,29 @@ describe('zMeetingImportStart consent methods (#3289)', () => {
     const defaulted = zMeetingImportStart.parse(base);
     expect(defaulted.consentMethod).toBe('platform_notice');
     for (const consentMethod of IMPORT_CONSENT_METHODS) {
-      const parsed = zMeetingImportStart.safeParse({ ...base, consentMethod });
+      const parsed = zMeetingImportStart.safeParse({ ...base, consentMethod, consentNoticeVersion: importConsentNoticeVersionFor(consentMethod) });
       expect(parsed.success, consentMethod).toBe(true);
+    }
+  });
+
+  it('records the notice version of the method: the platform text for platform_notice, the written text for the written methods (#5824)', () => {
+    expect(importConsentNoticeVersionFor('platform_notice')).toBe(IMPORT_CONSENT_NOTICE_VERSION);
+    expect(importConsentNoticeVersionFor('in_invite')).toBe(IMPORT_WRITTEN_CONSENT_NOTICE_VERSION);
+    expect(importConsentNoticeVersionFor('in_writing')).toBe(IMPORT_WRITTEN_CONSENT_NOTICE_VERSION);
+    expect(IMPORT_WRITTEN_CONSENT_NOTICE_VERSION).not.toBe(IMPORT_CONSENT_NOTICE_VERSION);
+    expect(IMPORT_WRITTEN_CONSENT_NOTICE_VERSION.length).toBeLessThanOrEqual(20);
+    // The other method's version is refused, and a default platform_notice with the written version too.
+    for (const consentMethod of ['in_invite', 'in_writing'] as const) {
+      expect(zMeetingImportStart.safeParse({ ...base, consentMethod, consentNoticeVersion: IMPORT_CONSENT_NOTICE_VERSION }).success, consentMethod).toBe(false);
+    }
+    expect(zMeetingImportStart.safeParse({ ...base, consentNoticeVersion: IMPORT_WRITTEN_CONSENT_NOTICE_VERSION }).success).toBe(false);
+    expect(zMeetingImportStart.safeParse({ ...base, consentMethod: 'platform_notice', consentNoticeVersion: IMPORT_WRITTEN_CONSENT_NOTICE_VERSION }).success).toBe(false);
+  });
+
+  it('a live meeting never records an import version, and every import version is a known one (#5824)', () => {
+    for (const version of IMPORT_CONSENT_NOTICE_VERSIONS) {
+      expect(KNOWN_CONSENT_NOTICE_VERSIONS).toContain(version);
+      expect(zMeetingCreate.safeParse({ title: 'Họp', consentMethod: 'in_call_chat', consentNoticeVersion: version }).success, version).toBe(false);
     }
   });
 

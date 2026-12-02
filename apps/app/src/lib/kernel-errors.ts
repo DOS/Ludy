@@ -742,6 +742,10 @@ export const KERNEL_ERROR_CODES = [
   'NOTES_MINUTES_HAS_TRANSCRIPT',
   'NOTES_MINUTES_NO_NOTES',
   'NOTES_MINUTES_REDACTED',
+  'NOTES_MINUTES_EMPTY',
+  'DRAFT_EXISTS',
+  'DRAFT_CHANGED',
+  'NOTES_MINUTES_PUBLISHED',
   // Sales call insights (#4920).
   'SALES_INSIGHT_BUSY',
   'MEETING_TITLE_EMPTY',
@@ -806,6 +810,8 @@ export const KERNEL_ERROR_CODES = [
   'CONSENT_METHOD_NOT_ALLOWED',
   // A second capture of a call that is already being recorded (ADR-0055 slice 1, #4123); the recorder words it with the kind and time in its details.
   'CAPTURE_ALREADY_RUNNING',
+  // Ludy Desktop named a calendar event that is not one of the recorder's near events (#5830).
+  'CAPTURE_EVENT_NOT_NEAR',
   // A member's own to-dos (#1673, #3558).
   'TODO_NOT_FOUND',
   'TODO_IN_TRASH',
@@ -1117,6 +1123,7 @@ export const KERNEL_ERROR_CODES = [
   'ADS_LAUNCH_NOT_RUNNING',
   'ADS_LAUNCH_NOT_RETRYABLE',
   'ADS_LAUNCH_NOT_WOUND_DOWN',
+  'ADS_LAUNCH_COMMITTED',
   // Boost a published post (W3, #3834).
   'ADS_BOOST_OFF',
   'ADS_BOOST_ACCOUNT_OFF',
@@ -1974,6 +1981,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'MEDIA_EXTRACT_TIMEOUT',
   'HR_CONTRACT_INVALID',
   'CAPTURE_ALREADY_RUNNING',
+  'CAPTURE_EVENT_NOT_NEAR',
   'SIGN_MINUTES_NOT_SHARED',
   'SIGN_MINUTES_SIGNING_OFF',
   'SIGN_MINUTES_CHANGED',

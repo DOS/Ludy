@@ -16,7 +16,8 @@ import type { MemberRole } from '@ludy/db';
 import { ADS_REQUEST_MIN_SECONDS, ADS_SPEND_SCOPES, isAdProviderId, isAdWriteProviderId, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsAccountLink, zId, type AdAccountLiveView, type AdAccountView, type AdsSyncRunView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { historyStart } from './domain.ts';
-import { hasOpenLaunch, openLaunchObjects } from './launch-ledger.ts';
+import { hasOpenLaunch, hasStandingCommitment, openLaunchObjects } from './launch-ledger.ts';
+import { lockedSetting } from './write.ts';
 import { closeWriteConnections } from './write-connection.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -231,6 +232,17 @@ export const adsAccountDeleteHistory = defineCommand({
   access: MANAGERS,
   target: (input) => ({ type: 'ads.ad_account', id: input.adAccountId }),
   handler: async (ctx, input): Promise<{ adAccountId: string; days: number; runs: number; removed: boolean }> => {
+    const peek = await ctx.trx
+      .selectFrom('ludy_ads.ad_account as a')
+      .innerJoin('ludy_kernel.channel_connection as c', (j) => j.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.channel_connection_id'))
+      .select(['a.id', 'c.status'])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.id', '=', input.adAccountId)
+      .executeTakeFirst();
+    if (!peek) throw notFound();
+    // Lock setting before locking the account row so any concurrent transition to a revoked connection
+    // sees canonical lock order (setting -> ad_account -> cascading ad_launch).
+    await lockedSetting(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_ads.ad_account as a')
       .innerJoin('ludy_kernel.channel_connection as c', (j) => j.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.channel_connection_id'))
@@ -240,13 +252,19 @@ export const adsAccountDeleteHistory = defineCommand({
       .forUpdate('a')
       .executeTakeFirst();
     if (!row) throw notFound();
-    // A launch that has started must be wound down before its account's history is deleted (ADR-0043 point 2: the ledger goes with the account, and with it what is
-    // needed to pause what the launch made at the platform): stop it first, and delete once its objects are paused.
-    if (await hasOpenLaunch(ctx, row.id)) throw new DomainError('ADS_LAUNCH_NOT_WOUND_DOWN', 409, 'Tài khoản này còn một lần chạy quảng cáo chưa dừng hẳn; hãy dừng nó và chờ các quảng cáo được tạm dừng trước khi xóa lịch sử');
-    // The row goes with a closed connection: its write connection must not outlive it holding a sealed token.
-    if (row.status === 'revoked') await closeWriteConnections(ctx, { adAccountId: row.id });
-    const done = await deleteHistory(ctx, row.id, row.status === 'revoked', ctx.now.toISOString().slice(0, 10));
-    ctx.audit({ adAccountId: row.id, days: done.days, runs: done.runs, removed: done.removed });
+    const removeAccount = row.status === 'revoked';
+    let abandoned: { launches: number; objects: Array<{ level: string; id: string }> } | null = null;
+    if (removeAccount) {
+      // Deleting only figures leaves the account row and its launches intact; removing the account row cascades to ad_launch,
+      // so refuse while any launch is still open, or still holds a standing commitment (commit_until >= today in its zone).
+      if (await hasOpenLaunch(ctx, row.id)) throw new DomainError('ADS_LAUNCH_NOT_WOUND_DOWN', 409, 'Tài khoản này còn một lần chạy quảng cáo chưa dừng hẳn; hãy dừng nó và chờ các quảng cáo được tạm dừng trước khi xóa lịch sử');
+      if (await hasStandingCommitment(ctx, row.id)) throw new DomainError('ADS_LAUNCH_COMMITTED', 409, 'Tài khoản này vẫn còn lần chạy đang giữ chỗ hạn mức chi tiêu; chỉ có thể xóa tài khoản sau khi hết ngày giữ chỗ');
+      abandoned = await openLaunchObjects(ctx, row.id);
+      // The row goes with a closed connection: its write connection must not outlive it holding a sealed token.
+      await closeWriteConnections(ctx, { adAccountId: row.id });
+    }
+    const done = await deleteHistory(ctx, row.id, removeAccount, ctx.now.toISOString().slice(0, 10));
+    ctx.audit({ adAccountId: row.id, days: done.days, runs: done.runs, removed: done.removed, ...(abandoned && abandoned.launches > 0 ? { launchesNotWoundDown: abandoned.launches, objects: abandoned.objects } : {}) });
     return { adAccountId: row.id, ...done };
   },
 });

@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { zClientOverviews } from '@ludy/kernel-contract';
+import { AD_PROVIDERS, zClientOverviews } from '@ludy/kernel-contract';
 import { clientOverviews, createOrg, kernelCommands, kernelQueries, upsertIdentity, type ClientOverview } from '@ludy/kernel';
 import { Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { AGENDA_STATUSES, socialCommands, socialOverviewContributions, socialQueries, type PostView, type SocialClientFigures } from '@ludy/mod-social';
@@ -178,13 +178,24 @@ suite('Social figures on the multi-client home on PostgreSQL (#1261)', () => {
     expect(await screens(owner, binhMinh)).toEqual({ review: 0, waitingClient: 0, attention: 0, reconnect: 0, upcoming: 0 });
   });
 
-  it("counts as channels to reconnect only Social's, never a bank feed's, an ad account's, an e-invoice provider's, a marketplace's, an accounting, a GitHub or the Inbox's email connection (#2565)", async () => {
+  it("counts as channels to reconnect only Social's, never a bank feed's, an ad account's, an e-invoice provider's, a marketplace's, an accounting, a GitHub or the Inbox's email connection (#2565, #2249)", async () => {
     const before = socialOf(await home(owner), binhMinh)?.reconnect;
     expect(before).toBe(0);
     const added: string[] = [];
     try {
-      // One expired channel of Social's (the test provider) and one broken connection of each module that is not Social's.
-      for (const [provider, status] of [['sandbox', 'expired'], ['einvoice_sandbox', 'error'], ['bank_tingee', 'expired'], ['sandbox_ads', 'error'], ['marketplace_sandbox', 'error'], ['accounting_misa_amis', 'expired'], ['github_app', 'error'], ['email', 'expired']] as const) {
+      // Expired Social channels (including one ending in `_ads` that is not an ad platform) and broken connections of every non-Social module.
+      const entries: ReadonlyArray<readonly [string, 'expired' | 'error']> = [
+        ['sandbox', 'expired'],
+        ['social_ads', 'expired'],
+        ['einvoice_sandbox', 'error'],
+        ['bank_tingee', 'expired'],
+        ...AD_PROVIDERS.map((provider) => [provider, 'error'] as const),
+        ['marketplace_sandbox', 'error'],
+        ['accounting_misa_amis', 'expired'],
+        ['github_app', 'error'],
+        ['email', 'expired'],
+      ];
+      for (const [provider, status] of entries) {
         const id = randomUUID();
         added.push(id);
         await admin((c) =>
@@ -192,9 +203,9 @@ suite('Social figures on the multi-client home on PostgreSQL (#1261)', () => {
         );
       }
       const figures = socialOf(await home(owner), binhMinh);
-      expect(figures?.reconnect).toBe(1);
+      expect(figures?.reconnect).toBe(2);
       // It equals what the org's attention inbox lists, which is what the figure's header promises.
-      expect((await screens(owner, binhMinh)).reconnect).toBe(1);
+      expect((await screens(owner, binhMinh)).reconnect).toBe(2);
     } finally {
       await admin((c) => c.query('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = ANY ($2::uuid[])', [binhMinh, added]));
     }

@@ -21,6 +21,8 @@ export const LIVE_CONSENT_METHODS: readonly LiveConsentMethod[] = CONSENT_METHOD
 export const IMPORT_CONSENT_METHODS = ['platform_notice', 'in_invite', 'in_writing'] as const;
 export type ImportConsentMethod = (typeof IMPORT_CONSENT_METHODS)[number];
 export const zImportConsentMethod = z.enum(IMPORT_CONSENT_METHODS);
+// The notice version an import of this method records: the platform's text for `platform_notice`, the written text for the written methods (#5824).
+export const importConsentNoticeVersionFor = (method: ImportConsentMethod): string => (method === 'platform_notice' ? IMPORT_CONSENT_NOTICE_VERSION : IMPORT_WRITTEN_CONSENT_NOTICE_VERSION);
 
 // Why a recording stopped without the recorder's own click (Meetings A1, #3159): a code, never text. The screens turn it into
 // plain words ("Tab họp đã đóng", "Micro bị mất"...). Same set as the CHECK on ludy_meetings.meeting.recording_stop_reason.
@@ -34,7 +36,12 @@ export const zRecordingStopReason = z.enum(RECORDING_STOP_REASONS);
 export const CONSENT_NOTICE_VERSION = '2026-11-v1';
 // The notice text of an import (C1, #3173): the platform showed its own notice, and Ludy's own text says what Ludy does with the copy. Same string as IMPORT_NOTICE.version in the recorder kit.
 export const IMPORT_CONSENT_NOTICE_VERSION = '2026-11-imp-v1';
-export const KNOWN_CONSENT_NOTICE_VERSIONS: readonly string[] = [CONSENT_NOTICE_VERSION, IMPORT_CONSENT_NOTICE_VERSION];
+// The import notice for a written method (`in_invite`, `in_writing`, #3289): the importer confirms that every participant was told in writing, which is not the text of the platform's own notice above, so it has its own version
+// (the CHECK on consent_notice_version allows 20 characters). Changing a word of either text means a new string.
+export const IMPORT_WRITTEN_CONSENT_NOTICE_VERSION = '2026-12-impw-v1';
+// Every version only an import may record: the rule that a meeting holds only its imported recording keys on these (media-record.ts), and a live meeting refuses all of them.
+export const IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[] = [IMPORT_CONSENT_NOTICE_VERSION, IMPORT_WRITTEN_CONSENT_NOTICE_VERSION];
+export const KNOWN_CONSENT_NOTICE_VERSIONS: readonly string[] = [CONSENT_NOTICE_VERSION, ...IMPORT_CONSENT_NOTICE_VERSIONS];
 
 export const MEETING_VISIBILITIES = ['attendees', 'org'] as const;
 export type MeetingVisibility = (typeof MEETING_VISIBILITIES)[number];
@@ -177,7 +184,7 @@ export const zMeetingCreate = z.strictObject({
   consentMethod: zConsentMethod.exclude(['platform_notice']),
   // The version of the notice text the client showed (and the recorder may have copied); absent means the current one.
   // The import notice is for imports alone (zMeetingImportStart): a live meeting never records a text that was not shown.
-  consentNoticeVersion: z.string().max(20).refine((v) => v !== IMPORT_CONSENT_NOTICE_VERSION && KNOWN_CONSENT_NOTICE_VERSIONS.includes(v), 'Unknown notice version').optional(),
+  consentNoticeVersion: z.string().max(20).refine((v) => !IMPORT_CONSENT_NOTICE_VERSIONS.includes(v) && KNOWN_CONSENT_NOTICE_VERSIONS.includes(v), 'Unknown notice version').optional(),
   readerUserIds: z.array(zId).optional(),
   lengthSeconds: z.number().int().nonnegative().optional(),
   // A live recording says what it knows of the call, and the server refuses a second capture of the same call (ADR-0055 slice 1, #4123). An extension token is always a live capture, with or without this.
@@ -197,8 +204,12 @@ export const zMeetingImportStart = z.strictObject({
   readerUserIds: z.array(zId).optional(),
   summaryTemplate: zBuiltInSummaryTemplate.default('general'),
   consentMethod: zImportConsentMethod.default('platform_notice'),
-  consentNoticeVersion: z.literal(IMPORT_CONSENT_NOTICE_VERSION),
+  // The version is the text the importer confirmed, so it must be the one of the method (#5824): a platform notice version on a written method, or the other way round, is refused.
+  consentNoticeVersion: z.string().max(20),
   consentConfirmed: z.literal(true),
+}).refine((input) => input.consentNoticeVersion === importConsentNoticeVersionFor(input.consentMethod), {
+  path: ['consentNoticeVersion'],
+  message: 'The notice version must be the one of the consent method',
 });
 export type MeetingImportStart = z.infer<typeof zMeetingImportStart>;
 

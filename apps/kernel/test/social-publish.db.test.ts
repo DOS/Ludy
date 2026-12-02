@@ -1699,6 +1699,41 @@ suite('social publishing on PostgreSQL (S4)', () => {
     const tamperedStore = { get: async () => new Uint8Array([1, 2, 3]) } as unknown as BlobStore;
     await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: reader }, store: tamperedStore, callTimeoutMs: 2_000, integrityAlert }, o.orgId, reading.id, 'sandbox').catch(() => undefined);
     expect(alerts).toHaveLength(2);
+
+    // #2201: repeated mediaUrl calls for the same file within one publish call hit the per-call cache instead of re-hashing,
+    // pinnedOnly skips signing on an unpinned store, and a signed URL pointing to a private/internal host fails permanently.
+    const cachedPost = await due();
+    let presignCalls = 0;
+    const seenUrls: Array<string | null> = [];
+    const cachingPlatform = new FakePlatform();
+    const cachingPublish = cachingPlatform.publish.bind(cachingPlatform);
+    cachingPlatform.publish = async (input) => {
+      const f = input.content.media[0]?.fileId as string;
+      seenUrls.push(await input.mediaUrl(f));
+      seenUrls.push(await input.mediaUrl(f));
+      expect(await input.mediaUrl(f, { pinnedOnly: true })).toBeNull();
+      return cachingPublish(input);
+    };
+    const cachingStore = {
+      get: async (key: string) => stored.get(key) as Uint8Array,
+      fetchUrls: {
+        canPinVersion: () => false,
+        presign: async (ref: { sha256: string }) => {
+          presignCalls += 1;
+          return `https://files.example.test/${ref.sha256}`;
+        },
+      },
+    } as unknown as BlobStore;
+    expect(await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox: cachingPlatform }, store: cachingStore, callTimeoutMs: 2_000 }, o.orgId, cachedPost.id, 'sandbox')).toEqual({
+      action: 'call',
+      status: 'published',
+    });
+    expect(presignCalls).toBe(1);
+    expect(seenUrls[0]).toBe(seenUrls[1]);
+
+    const privatePost = await due();
+    expect(await runWith(privatePost.id, async () => 'https://127.0.0.1:9000/private-file')).toEqual({ action: 'call', status: 'failed' });
+    expect((await variant(o, privatePost.postId)).error).toMatchObject({ kind: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' });
   });
 
   it('asks one platform about two variants at a time at most, and totals every published channel in SQL (#397)', async () => {

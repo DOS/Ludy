@@ -59,7 +59,7 @@ import { hookCommands, hookQueries } from './hook.ts';
 import { liveNotesCommands } from './live-notes.ts';
 import { liveRunCommands, liveRunQueries } from './live-run.ts';
 import { liveCommands } from './live.ts';
-import { captureCommands, endCapture, openCapture } from './capture.ts';
+import { captureCommands, captureQueries, endCapture, openCapture } from './capture.ts';
 import { liveAssembleCommands, liveAssembleQueries } from './live-assemble.ts';
 import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
@@ -285,6 +285,8 @@ export const meetingCreate = defineCommand({
       liveNotes: input.liveNotes,
       summaryTemplate: input.summaryTemplate,
       ...(captureKind !== null ? { capture: captureKind } : {}),
+      // Ludy Desktop named a calendar event the person confirmed (checked by openCapture; an id that was not valid refused the start): the id is in the capture row, never a title or an address here.
+      ...(captureKind === 'desktop' && input.capture?.agendaId !== undefined ? { eventConfirmed: true } : {}),
     });
 
     return { meetingId };
@@ -1328,6 +1330,7 @@ export const meetingsQueries = [
   ...assigneeQueries,
   ...adherenceQueries,
   ...agendaQueries,
+  ...captureQueries,
   ...chatQueries,
   ...linkQueries,
   ...followupQueries,

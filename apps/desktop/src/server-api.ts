@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The desktop client's HTTP calls to the configured Ludy origin: public config, token identity/features, agenda preview,
+// The desktop client's HTTP calls to the configured Ludy origin: public config, token identity/features, capture event suggestion/detach,
 // meeting creation (which writes the consent record), capture heartbeat, live audio chunks, upload grants and final media.
 // Never sends the bearer token anywhere except ludyUrl (and presigned upload POSTs only to validated storage URLs).
 import type { FetchLike } from './exchange.ts';
@@ -37,18 +37,23 @@ export interface DesktopNotificationItem {
   read: boolean;
 }
 
+/** One calendar event the start window may offer (the recorder's own, running now or starting soon). */
 export interface AgendaEvent {
-  id?: string;
+  id: string;
   title: string;
   startsAt: string;
   endsAt: string;
   joinHost: string | null;
 }
 
-export interface AgendaNext {
+/** The answer of meetings.captureSuggest. `suggestedId` is the one event the window may ASK about, else null. */
+export interface CaptureSuggestion {
   enabled: boolean;
   events: AgendaEvent[];
+  suggestedId: string | null;
 }
+
+export const CAPTURE_EVENT_NOT_NEAR = 'CAPTURE_EVENT_NOT_NEAR';
 
 export type RecordingStopReason = 'user' | 'tab_closed' | 'mic_lost' | 'permission_lost' | 'storage_full' | 'left_screen' | 'unknown';
 export type ConsentMethod = 'told_at_start' | 'in_invite' | 'in_writing' | 'in_call_chat';
@@ -155,26 +160,33 @@ export function readDesktopNotifications(raw: unknown): DesktopNotificationItem[
   return out;
 }
 
-export function readAgendaNext(raw: unknown): AgendaNext | null {
+const MAX_SUGGESTED_EVENTS = 5;
+const MAX_EVENT_ID_LENGTH = 64;
+
+export function readCaptureSuggestion(raw: unknown): CaptureSuggestion | null {
   const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
   if (typeof body !== 'object' || body === null) return null;
-  const { enabled, events } = body as { enabled?: unknown; events?: unknown };
-  if (typeof enabled !== 'boolean' || !Array.isArray(events) || events.length > 5) return null;
+  const { enabled, events, suggestedId } = body as { enabled?: unknown; events?: unknown; suggestedId?: unknown };
+  if (typeof enabled !== 'boolean' || !Array.isArray(events) || events.length > MAX_SUGGESTED_EVENTS) return null;
   const out: AgendaEvent[] = [];
   for (const e of events) {
     if (typeof e !== 'object' || e === null) return null;
     const { id, title, startsAt, endsAt, joinHost } = e as Record<string, unknown>;
+    if (typeof id !== 'string' || id.length === 0 || id.length > MAX_EVENT_ID_LENGTH) return null;
     if (typeof title !== 'string' || typeof startsAt !== 'string' || typeof endsAt !== 'string' || Number.isNaN(Date.parse(startsAt)) || Number.isNaN(Date.parse(endsAt))) return null;
     if (joinHost !== null && typeof joinHost !== 'string') return null;
     out.push({
-      ...(typeof id === 'string' ? { id } : {}),
+      id,
       title: title.slice(0, 200),
       startsAt,
       endsAt,
       joinHost: joinHost === null ? null : joinHost.slice(0, 100),
     });
   }
-  return { enabled, events: out };
+  if (suggestedId !== null && suggestedId !== undefined && typeof suggestedId !== 'string') return null;
+  // The suggestion only counts when it names one of the listed events.
+  const suggested = typeof suggestedId === 'string' && out.some((e) => e.id === suggestedId) ? suggestedId : null;
+  return { enabled, events: out, suggestedId: suggested };
 }
 
 export function parseCaptureHeld(details: unknown): CaptureHeld | null {
@@ -237,8 +249,8 @@ export async function fetchDesktopMe(fetchImpl: FetchLike, ludyUrl: string, toke
   }
 }
 
-export async function fetchAgendaNext(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<AgendaNext | null> {
-  const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/agenda/next`, {
+export async function fetchCaptureSuggest(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<CaptureSuggestion | null> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/captureSuggest`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ json: {} }),
@@ -246,7 +258,21 @@ export async function fetchAgendaNext(fetchImpl: FetchLike, ludyUrl: string, tok
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw await readFailure(response);
-  return readAgendaNext(await response.json().catch(() => null));
+  return readCaptureSuggestion(await response.json().catch(() => null));
+}
+
+/** Takes the calendar event and address off the open capture of a meeting this token created; the capture keeps recording. True when the server answered: the event is off, or nothing was left to take off (the capture was ended or already detached), which is the same end state; an HTTP error throws. */
+export async function detachCaptureEvent(fetchImpl: FetchLike, ludyUrl: string, token: string, input: { meetingId: string }): Promise<boolean> {
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/captureDetachEvent`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ json: { meetingId: input.meetingId } }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw await readFailure(response);
+  const out = (await response.json().catch(() => null)) as { json?: { detached?: unknown } } | null;
+  return typeof out?.json?.detached === 'boolean';
 }
 
 export interface DesktopMeetingCreateInput {

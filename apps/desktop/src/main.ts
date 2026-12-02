@@ -32,7 +32,7 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron';
 import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts';
-import { createCaptureController, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
+import { createCaptureController, pillWindowHeight, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
 import { createRecordingSweeper } from './capture/recording-sweep.ts';
@@ -340,14 +340,14 @@ async function main(): Promise<void> {
   const ensurePillWindow = (state: PillViewState) => {
     lastPillView = state;
     if (pillWindow && !pillWindow.isDestroyed()) {
-      pillWindow.setSize(360, state.warning ? 112 : 68);
+      pillWindow.setSize(360, pillWindowHeight(state));
       pillWindow.webContents.send('desktop-capture:pill-update', state);
       return;
     }
     allowPillClose = false;
     pillWindow = new BrowserWindow({
       width: 360,
-      height: state.warning ? 112 : 68,
+      height: pillWindowHeight(state),
       frame: false,
       resizable: false,
       minimizable: false,
@@ -481,7 +481,7 @@ async function main(): Promise<void> {
       updatePill(state) {
         lastPillView = state;
         if (pillWindow && !pillWindow.isDestroyed()) {
-          pillWindow.setSize(360, state.warning ? 112 : 68);
+          pillWindow.setSize(360, pillWindowHeight(state));
           pillWindow.webContents.send('desktop-capture:pill-update', state);
         }
       },
@@ -518,7 +518,7 @@ async function main(): Promise<void> {
 
   ipcMain.handle('desktop-capture:consent-init', (ev) => (isConsentSender(ev) ? (lastConsentView ?? controller.openConsent()) : null));
   ipcMain.handle('desktop-capture:refresh-windows', (ev) => (isConsentSender(ev) ? controller.refreshWindows() : []));
-  ipcMain.handle('desktop-capture:refresh-agenda', (ev) => (isConsentSender(ev) ? controller.refreshAgenda() : []));
+  ipcMain.handle('desktop-capture:refresh-agenda', (ev) => (isConsentSender(ev) ? controller.refreshAgenda() : { events: [], suggestedId: null }));
   ipcMain.handle('desktop-capture:copy-notice', (ev, lang: RecordingNoticeLanguage) => {
     if (!isConsentSender(ev)) return;
     clipboard.writeText(noticeToCopy(lang === 'en' ? 'en' : 'vi').text);
@@ -536,6 +536,7 @@ async function main(): Promise<void> {
   });
   ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev) ? lastPillView : null));
   ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev) ? controller.stopCapture('user') : undefined));
+  ipcMain.handle('desktop-capture:pill-detach-event', (ev) => (isPillSender(ev) ? controller.detachEvent() : { ok: false }));
 
   const prefsStore = createPrefsStore({ file: join(userData, 'prefs.json'), io });
   let registeredAccelerator: string | null = null;

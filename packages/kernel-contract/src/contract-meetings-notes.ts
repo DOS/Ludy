@@ -27,7 +27,7 @@ import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
-import { zNotesMinutesAnswer, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
+import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
   zChaptersCopied,
@@ -313,7 +313,7 @@ import {
   zAdherenceRef,
   zAdherenceStatus,
 } from './meeting-adherence.ts';
-import { zCaptureHeartbeat, zCaptureHeartbeatDone } from './meeting-capture.ts';
+import { zCaptureDetachEvent, zCaptureDetached, zCaptureHeartbeat, zCaptureHeartbeatDone, zCaptureSuggest, zCaptureSuggestInput } from './meeting-capture.ts';
 import {
   zAgendaLink,
   zAgendaLinked,
@@ -469,6 +469,8 @@ export const meetingsContract = {
   recordingStopped: oc.input(zMeetingRecordingStopped).output(zMeetingRecordingStoppedDone),
   // The heartbeat of a running capture, from the extension and the app's recorder every 30 seconds, and its end when the person stops (ADR-0055 slice 1, #4123).
   captureHeartbeat: oc.input(zCaptureHeartbeat).output(zCaptureHeartbeatDone),
+  captureSuggest: oc.input(zCaptureSuggestInput).output(zCaptureSuggest),
+  captureDetachEvent: oc.input(zCaptureDetachEvent).output(zCaptureDetached),
   // The calling member's meeting the extension is recording right now, for the app's recording chip (A1, #3159).
   recordingNow: oc.input(zMeetingRecordingNowInput).output(zMeetingRecordingNow),
   // The recorder's own new title for a meeting (#3947): a pick from Vy's suggestions or a title they typed; audited, ids only.
@@ -653,6 +655,8 @@ export const meetingsContract = {
   notesMinutes: {
     status: oc.input(zMeetingRef).output(zNotesMinutesStatus),
     write: oc.input(zMeetingRef).output(zNotesMinutesAnswer),
+    // The recorder's click that puts the proposal into the draft: one transaction, written tainted (the model's text until the recorder reads it) (#5787, #5789).
+    apply: oc.input(zNotesMinutesApply).output(zNotesMinutesApplied),
   },
   // Sales call insights for a meeting linked to an open deal (#4920, L26): `status` feeds the button (recorder + linked open deal + transcript), `analyze` runs the recorder's own Vy once to extract
   // customer concerns, buying signals and agreed next steps citing existing transcript line IDs, plus code-computed customer talk-time share from mapped speakers. Results stay tainted and ephemeral.

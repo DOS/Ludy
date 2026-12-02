@@ -2316,6 +2316,8 @@ export function createRpcHandler(
       extensionStatus: os.meetings.extensionStatus.handler(meetingsQuery('meetings.meeting.extension_status')),
       recordingStopped: os.meetings.recordingStopped.handler(meetingsCommand('meetings.meeting.recording_stopped')),
       captureHeartbeat: os.meetings.captureHeartbeat.handler(meetingsCommand('meetings.capture.heartbeat')),
+      captureSuggest: os.meetings.captureSuggest.handler(meetingsQuery('meetings.capture.suggest')),
+      captureDetachEvent: os.meetings.captureDetachEvent.handler(meetingsCommand('meetings.capture.detach_event')),
       recordingNow: os.meetings.recordingNow.handler(meetingsQuery('meetings.meeting.recording_now')),
       create: os.meetings.create.handler(meetingsCommand('meetings.meeting.create')),
       importStart: os.meetings.importStart.handler(meetingsCommand('meetings.import.start')),
@@ -2632,6 +2634,7 @@ export function createRpcHandler(
         status: os.meetings.notesMinutes.status.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => notesMinutesStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
         ),
+        apply: os.meetings.notesMinutes.apply.handler(meetingsCommand('meetings.notes_minutes.apply')),
         write: os.meetings.notesMinutes.write.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingNotesMinutes({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingNotesMinutes, price: aiPrice }, orgId, actor, input.meetingId)),
         ),
@@ -5895,7 +5898,10 @@ export function createRpcHandler(
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
           if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được tài khoản quảng cáo');
           if (!channels || !Object.hasOwn(channels.adsPlatforms ?? {}, 'sandbox_ads')) throw new DomainError('ADS_SANDBOX_DISABLED', 404, 'Nền tảng quảng cáo thử nghiệm chưa được bật');
-          // The account derives from the request's key, so a retry of this call is the same account (the same connection, the same link).
+          // Sandbox-only: the external account id derives from the request's idempotency key so a retry of this call
+          // resolves to the same account (same connection, same link). A real adapter must NOT copy this: real
+          // external account ids come from the platform's own account directory during OAuth or credential exchange,
+          // never from an idempotency key.
           const login = sandboxAdPlatform().connect({ displayName: input.displayName, key: input.idempotencyKey, ...(input.currency ? { currency: input.currency } : {}) });
           const sealed = channels.broker.seal(login.secret, { orgId, provider: login.provider, externalAccountId: login.externalAccountId });
           const command: ChannelConnectInput = {
