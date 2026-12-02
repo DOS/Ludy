@@ -202,6 +202,68 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect(await view(link.token)).toBeNull();
   });
 
+  it('a revoke that is still open when a reader arrives is waited for: the reader gets no page and no open is counted (#5850)', async () => {
+    await setSwitch(true);
+    const id = await published();
+    const link = await makeLink(id);
+    // A revoke in a second connection, not yet committed: it holds the link row.
+    const revoker = new pg.Client({ connectionString: adminUrl });
+    await revoker.connect();
+    let reading: Promise<unknown> = Promise.resolve();
+    try {
+      await revoker.query('BEGIN');
+      // revoked_at and revoked_by are set together (a CHECK ties them), as the revoke command does.
+      await revoker.query('UPDATE ludy_meetings.minutes_link SET revoked_at = now(), revoked_by = $3 WHERE org_id = $1 AND id = $2', [orgId, link.linkId, users['rec']]);
+      reading = view(link.token);
+      // The reader is blocked on that row (a lock wait of the definer's own statement), not answered from a stale read.
+      let blocked = 0;
+      for (let i = 0; i < 100 && blocked < 1; i++) {
+        blocked = Number(
+          (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() AND query ILIKE '%minutes_link_view%'")).rows[0]!.n,
+        );
+        if (blocked < 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(blocked).toBeGreaterThanOrEqual(1);
+      await revoker.query('COMMIT');
+      // The revoke committed first: the reader sees it. Before the fix the reader read the old row, waited on the count's update, and still returned the page.
+      expect(await reading).toBeNull();
+    } finally {
+      await revoker.query('ROLLBACK').catch(() => undefined);
+      await revoker.end();
+      // Never leave the reader's promise unsettled if an assertion above failed.
+      await reading.catch(() => undefined);
+    }
+    const row = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>('SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId]);
+    expect(row.rows[0]).toEqual({ views: 0, first_viewed_at: null });
+    // Two readers that really contend: the row is held by a third connection, both readers are seen waiting, it lets go, and both are served (views 2). Each reader locks the row once and updates it under the same
+    // lock, so they take turns; with a shared lock followed by an update they would deadlock and one would fail.
+    const second = await makeLink(id);
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let readers: Promise<unknown[]> = Promise.resolve([]);
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, second.linkId]);
+      readers = Promise.all([view(second.token), view(second.token)]);
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting < 2; i++) {
+        waiting = Number(
+          (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() AND query ILIKE '%minutes_link_view%'")).rows[0]!.n,
+        );
+        if (waiting < 2) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(waiting).toBeGreaterThanOrEqual(2);
+      await holder.query('COMMIT');
+      const pages = await readers;
+      expect(pages.every((page) => page !== null)).toBe(true);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+      await readers.catch(() => undefined);
+    }
+    expect((await sqlAdmin<{ views: number }>('SELECT views FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, second.linkId])).rows[0]?.views).toBe(2);
+  });
+
   it('revokes with the switch off, by the recorder or an owner, not by another member, and a link cannot live longer than 30 days', async () => {
     await setSwitch(true);
     const id = await published();
