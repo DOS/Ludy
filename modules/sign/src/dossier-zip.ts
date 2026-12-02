@@ -248,7 +248,7 @@ export function buildDossierZipWithManifest(entries: readonly DossierZipEntryInp
   end.writeUInt32LE(offset, 16);
 
   return {
-    bytes: new Uint8Array(Buffer.concat([...parts, directory, end])),
+    bytes: Buffer.concat([...parts, directory, end]),
     entries: manifest,
     totalRawBytes,
   };

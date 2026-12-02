@@ -141,7 +141,8 @@ describe('buildDossierZip & path sanitization (#5965)', () => {
 
 describe('formula-safe CSV & README generation (#5965)', () => {
   it('neutralizes =, +, -, @, tab, CR, and LF formula prefixes with UTF-8 BOM and CRLF rows', () => {
-    expect(dossierCsvCell("=cmd|'/C calc'!A0")).toBe(`"'=cmd|'/C calc'!A0"`);
+    expect(dossierCsvCell("=cmd|'/C calc'!A0")).toBe("'=cmd|'/C calc'!A0");
+    expect(dossierCsvCell('=SUM("1,2")')).toBe(`"'=SUM(""1,2"")"`);
     expect(dossierCsvCell('+1+1')).toBe("'+1+1");
     expect(dossierCsvCell('-1+1')).toBe("'-1+1");
     expect(dossierCsvCell('@SUM(1+1)')).toBe("'@SUM(1+1)");
@@ -175,6 +176,7 @@ describe('formula-safe CSV & README generation (#5965)', () => {
         expiryDate: '2027-07-01',
         depositMemo: 'CK-AB12CD34',
         depositAmount: '3000000',
+        depositCurrency: 'VND',
         hasDepositProof: true,
         kycStatus: 'matched',
         hasChildFollowup: true,
@@ -260,9 +262,55 @@ describe('computeDossierReadiness deterministic checks (#5965)', () => {
     expect(res.issues.map((i) => i.code)).toEqual([
       'formula_value_mismatch',
       'kyc_mismatch',
-      'missing_followup_acceptance_or_termination',
+      'missing_followup_termination',
       'deposit_missing_proof',
     ]);
+  });
+
+  it('ignores subtotal/VAT-only formula fields, keeps pending KYC distinct from matched, and separates depositCurrency from USD contract currency', () => {
+    const res = computeDossierReadiness({
+      envelopeId: '01900000-0000-7000-8000-000000000012',
+      title: 'USD service contract with VAT-only formula',
+      status: 'completed',
+      sealStatus: 'sealed',
+      certificateCode: 'CS-2222-3333-4444',
+      sourceKind: 'standalone',
+      parentEnvelopeId: null,
+      sentAt: '2026-07-01T00:00:00.000Z',
+      completedAt: '2026-07-02T00:00:00.000Z',
+      obligation: {
+        status: 'confirmed',
+        counterpartyName: 'Acme Corp',
+        contractValue: '1000.00',
+        currency: 'USD',
+        effectiveDate: '2026-07-01',
+        expiryDate: '2026-12-31',
+      },
+      formulaFields: [
+        { fieldKey: 'subtotal', label: 'Subtotal', valueText: '900.00' },
+        { fieldKey: 'vat_10', label: 'Thue VAT 10%', valueText: '100.00' },
+      ],
+      taxCodeFields: [],
+      kycChecks: [
+        { status: 'matched', findingsJson: { expectedTaxCode: '0312345678' } },
+        { status: 'pending', findingsJson: {} },
+      ],
+      hasChildFollowup: true,
+      deposit: {
+        memoToken: 'CK-USDVND01',
+        amount: '5000000',
+        currency: 'VND',
+        signerProofFileId: '01900000-0000-7000-8000-000000000088',
+      },
+      restrictedCoreFiles: true,
+    });
+
+    expect(res.currency).toBe('USD');
+    expect(res.depositCurrency).toBe('VND');
+    expect(res.formulaTotal).toBeNull();
+    expect(res.kycStatus).toBe('pending');
+    expect(res.readinessStatus).toBe('incomplete');
+    expect(res.issues.map((i) => i.code)).toEqual(['kyc_pending', 'core_evidence_restricted']);
   });
 
   it('marks completed sealed envelope with matching Decimal formula, KYC, child link, and deposit proof as ready', () => {

@@ -3627,10 +3627,12 @@ export const SIGN_DOSSIER_READINESS_ISSUE_CODES = [
   'missing_contract_value',
   'formula_value_mismatch',
   'kyc_missing',
+  'kyc_pending',
   'kyc_mismatch',
   'kyc_needs_review',
-  'missing_followup_acceptance_or_termination',
+  'missing_followup_termination',
   'deposit_missing_proof',
+  'core_evidence_restricted',
 ] as const;
 export type SignDossierReadinessIssueCode = (typeof SIGN_DOSSIER_READINESS_ISSUE_CODES)[number];
 export const zSignDossierReadinessIssueCode = z.enum(SIGN_DOSSIER_READINESS_ISSUE_CODES);
@@ -3696,8 +3698,9 @@ export const zSignDossierEnvelopeReadiness = z.strictObject({
   expiryDate: z.string().nullable(),
   depositMemo: z.string().nullable(),
   depositAmount: z.string().nullable(),
+  depositCurrency: z.string().nullable(),
   hasDepositProof: z.boolean(),
-  kycStatus: zSignKycItemStatus.nullable(),
+  kycStatus: zSignKycCheckStatus.nullable(),
   hasChildFollowup: z.boolean(),
   readinessStatus: zSignDossierReadinessLevel,
   missingItems: z.array(z.string()),

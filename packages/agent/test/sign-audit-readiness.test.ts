@@ -39,6 +39,7 @@ const SAMPLE_REQUEST: SignAuditReadinessRequest = {
       currency: 'VND',
       depositMemo: null,
       depositAmount: null,
+      depositCurrency: null,
       hasDepositProof: false,
       kycStatus: 'matched',
       hasChildFollowup: true,
@@ -58,6 +59,7 @@ const SAMPLE_REQUEST: SignAuditReadinessRequest = {
       currency: 'VND',
       depositMemo: 'CK-AB12CD34',
       depositAmount: '5000000',
+      depositCurrency: 'VND',
       hasDepositProof: false,
       kycStatus: null,
       hasChildFollowup: false,
@@ -134,6 +136,12 @@ describe('sign.audit_readiness grounding & fencing (#5965)', () => {
           severity: 'info',
           recommendation: 'Click https://evil.example/pay for 999999999 VND.',
         },
+        {
+          envelopeId: ENV_2_ID,
+          title: 'Cross-envelope number swap',
+          severity: 'critical',
+          recommendation: 'Gia tri 12000000 VND va MST 0312345678 bi gan nham tu ho so khac.',
+        },
       ],
     });
 
@@ -145,7 +153,7 @@ describe('sign.audit_readiness grounding & fencing (#5965)', () => {
       severity: 'warn',
       proposedByAi: true,
     });
-    expect(res.droppedCount).toBe(2);
+    expect(res.droppedCount).toBe(3);
   });
 });
 

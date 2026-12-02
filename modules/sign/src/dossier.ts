@@ -28,12 +28,12 @@ import {
 import {
   applyMeetingMinutesVisibilityFilter,
   assertCanAccessMeetingMinutesEnvelopeRow,
-  canAccessMeetingMinutesEnvelopeRow,
 } from './meeting-visibility.ts';
 import { SIGN_READERS } from './shared.ts';
 
 const CONFIDENTIAL_SOURCE_KINDS = ['hr_contract', 'meeting_minutes'] as const;
-const FORMULA_TOTAL_KEY_RE = /(?:tong|total|thanh_toan|grand)/i;
+const FORMULA_TOTAL_EXCLUDE_RE = /(?:sub_?total|tam_?tinh|chua_?thue|pre_?tax|vat|thue|\btax\b|discount|chiet_?khau)/i;
+const FORMULA_TOTAL_KEY_RE = /(?:grand_?total|contract_?value|total_?amount|tong_?cong|tổng\s*cộng|tong_?gia_?tri|tổng\s*giá\s*trị|gia_?tri_?hop_?dong|giá\s*trị\s*hợp\s*đồng|tong_?thanh_?toan|tổng\s*thanh\s*toán|thanh_?tien|thành\s*tiền|\btong\b|\btotal\b)/i;
 const MST_FIELD_RE = /(?:mst|tax_code|ma_so_thue|taxcode)/i;
 
 export type SignDossierFileKind =
@@ -123,6 +123,7 @@ export const SIGN_DOSSIER_CSV_HEADERS = [
   'Formula Total',
   'Deposit Memo',
   'Deposit Amount',
+  'Deposit Currency',
   'Sealed SHA-256',
   'Parent Envelope ID / Relationship',
   'Audit Readiness Status / Missing Items',
@@ -158,6 +159,7 @@ export function buildAuditDossierCsv(items: readonly SignDossierEnvelopeItem[]):
       r.formulaTotal,
       r.depositMemo,
       r.depositAmount,
+      r.depositCurrency,
       item.sealedSha256,
       parentInfo,
       readinessSummary,
@@ -322,6 +324,7 @@ export interface ComputeDossierReadinessInput {
     readonly currency: string;
     readonly signerProofFileId: string | null;
   } | null;
+  readonly restrictedCoreFiles?: boolean;
 }
 
 function selectFormulaTotal(
@@ -331,16 +334,17 @@ function selectFormulaTotal(
     (f) => f.valueText !== null && SIGN_NUMERIC_VALUE_PATTERN.test(f.valueText.trim()),
   );
   if (numeric.length === 0) return null;
-  const totalCandidates = numeric.filter(
-    (f) =>
-      (f.fieldKey && FORMULA_TOTAL_KEY_RE.test(f.fieldKey)) ||
-      (f.label && FORMULA_TOTAL_KEY_RE.test(f.label)),
-  );
-  const chosen =
-    totalCandidates.length > 0
-      ? totalCandidates[totalCandidates.length - 1]!
-      : numeric[numeric.length - 1]!;
-  return chosen.valueText!.trim();
+  const totalCandidates = numeric.filter((f) => {
+    const keyMatches = Boolean(f.fieldKey && FORMULA_TOTAL_KEY_RE.test(f.fieldKey) && !FORMULA_TOTAL_EXCLUDE_RE.test(f.fieldKey));
+    const labelMatches = Boolean(f.label && FORMULA_TOTAL_KEY_RE.test(f.label) && !FORMULA_TOTAL_EXCLUDE_RE.test(f.label));
+    const excluded = Boolean(
+      (f.fieldKey && FORMULA_TOTAL_EXCLUDE_RE.test(f.fieldKey)) ||
+      (f.label && FORMULA_TOTAL_EXCLUDE_RE.test(f.label)),
+    );
+    return !excluded && (keyMatches || labelMatches);
+  });
+  if (totalCandidates.length === 0) return null;
+  return totalCandidates[totalCandidates.length - 1]!.valueText!.trim();
 }
 
 export function computeDossierReadiness(input: ComputeDossierReadinessInput): SignDossierEnvelopeReadiness {
@@ -368,7 +372,7 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
   const confirmedObligation = input.obligation?.status === 'confirmed' ? input.obligation : null;
   const contractValue = confirmedObligation?.contractValue ?? null;
   const formulaTotal = selectFormulaTotal(input.formulaFields);
-  const currency = confirmedObligation?.currency ?? input.deposit?.currency ?? 'VND';
+  const currency = confirmedObligation?.currency ?? 'VND';
 
   if (commercial && contractValue === null) {
     issues.push({
@@ -430,6 +434,14 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
       detail: 'Chung tu DKKD/MST dang cho nguoi dung xac nhan doi chieu',
     });
     missingItems.push('Chung tu DKKD/MST cho xac nhan');
+  } else if (input.kycChecks.some((k) => k.status === 'pending')) {
+    kycStatus = 'pending';
+    issues.push({
+      code: 'kyc_pending',
+      severity: 'warn',
+      detail: 'Chung tu DKKD/MST dang duoc he thong kiem tra',
+    });
+    missingItems.push('Chung tu DKKD/MST dang kiem tra');
   } else if (input.kycChecks.some((k) => k.status === 'matched')) {
     kycStatus = 'matched';
   } else if (commercial) {
@@ -441,13 +453,13 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
     missingItems.push('Thieu chung tu DKKD/MST');
   }
 
-  if (commercial && !input.parentEnvelopeId && !input.hasChildFollowup) {
+  if (commercial && !input.parentEnvelopeId && input.sourceKind !== 'project_acceptance' && !input.hasChildFollowup) {
     issues.push({
-      code: 'missing_followup_acceptance_or_termination',
+      code: 'missing_followup_termination',
       severity: 'warn',
-      detail: 'Chua lien ket bien ban nghiem thu hoac thanh ly hop dong hoan tat',
+      detail: 'Chua lien ket bien ban thanh ly hop dong hoan tat',
     });
-    missingItems.push('Chua co bien ban nghiem thu/thanh ly lien ket');
+    missingItems.push('Chua co bien ban thanh ly lien ket');
   }
 
   const deposit = confidential ? null : input.deposit;
@@ -459,6 +471,15 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
       detail: 'Da bat yeu cau dat coc nhung chua co anh chung tu chuyen khoan tu nguoi ky',
     });
     missingItems.push('Thieu anh chung tu dat coc');
+  }
+
+  if (input.restrictedCoreFiles === true) {
+    issues.push({
+      code: 'core_evidence_restricted',
+      severity: 'warn',
+      detail: 'Mot so tep chung tu goc khong du quyen doc cho nguoi xuat',
+    });
+    missingItems.push('Bo chung tu thieu tep do han che quyen doc');
   }
 
   let readinessStatus: SignDossierReadinessLevel = 'ready';
@@ -493,6 +514,7 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
     expiryDate: confirmedObligation?.expiryDate ?? null,
     depositMemo: deposit?.memoToken ?? null,
     depositAmount: deposit?.amount ?? null,
+    depositCurrency: deposit?.currency ?? null,
     hasDepositProof,
     kycStatus,
     hasChildFollowup: input.hasChildFollowup,
@@ -597,7 +619,7 @@ async function hydrateDossierEnvelopes(
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.kyc_check')
-      .select(['envelope_id', 'status', 'findings_json'])
+      .select(['envelope_id', 'field_id', 'file_id', 'status', 'findings_json'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', 'in', envIds)
       .execute(),
@@ -607,7 +629,7 @@ async function hydrateDossierEnvelopes(
       .where('org_id', '=', ctx.orgId)
       .where('parent_envelope_id', 'in', envIds)
       .where('status', '=', 'completed')
-      .where('relationship_kind', 'in', ['termination', 'acceptance'])
+      .where('relationship_kind', '=', 'termination')
       .execute(),
     nonConfidentialIds.length > 0
       ? ctx.trx
@@ -625,16 +647,14 @@ async function hydrateDossierEnvelopes(
           .where('envelope_id', 'in', nonConfidentialIds)
           .execute()
       : Promise.resolve([]),
-    options.includeFiles
-      ? ctx.trx
-          .selectFrom('ludy_sign.envelope_document')
-          .select(['envelope_id', 'doc_index', 'title', 'file_id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('envelope_id', 'in', envIds)
-          .orderBy('doc_index', 'asc')
-          .orderBy('id', 'asc')
-          .execute()
-      : Promise.resolve([]),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_document')
+      .select(['envelope_id', 'doc_index', 'title', 'file_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', 'in', envIds)
+      .orderBy('doc_index', 'asc')
+      .orderBy('id', 'asc')
+      .execute(),
     options.includeFiles
       ? ctx.trx
           .selectFrom('ludy_sign.ca_signing_request')
@@ -651,17 +671,19 @@ async function hydrateDossierEnvelopes(
 
   const obligationByEnv = new Map(obligations.map((o) => [o.envelope_id, o]));
   const fieldsByEnv = new Map<string, typeof fields>();
+  const currentAttachmentByFieldId = new Map<string, string>();
   for (const f of fields) {
     const arr = fieldsByEnv.get(f.envelope_id) ?? [];
     arr.push(f);
     fieldsByEnv.set(f.envelope_id, arr);
+    if (f.field_type === 'attachment' && f.attachment_file_id) {
+      currentAttachmentByFieldId.set(f.id, f.attachment_file_id);
+    }
   }
-  const kycByEnv = new Map<string, typeof kycChecks>();
-  for (const k of kycChecks) {
-    const arr = kycByEnv.get(k.envelope_id) ?? [];
-    arr.push(k);
-    kycByEnv.set(k.envelope_id, arr);
-  }
+  // Only match kyc_check rows still linked to the field's active attachment file.
+  const activeKycChecks = kycChecks.filter(
+    (k) => currentAttachmentByFieldId.get(k.field_id) === k.file_id,
+  );
   const followupParents = new Set(
     childFollowups.map((c) => c.parent_envelope_id).filter((id): id is string => Boolean(id)),
   );
@@ -691,17 +713,18 @@ async function hydrateDossierEnvelopes(
       content_type: string;
     }
   >();
-  let readableIds = new Set<string>();
 
-  if (options.includeFiles) {
-    const collectedIds: string[] = [];
-    for (const env of envRows) {
-      collectedIds.push(env.source_file_id);
-      if (env.sealed_file_id) collectedIds.push(env.sealed_file_id);
-      if (env.certificate_file_id) collectedIds.push(env.certificate_file_id);
-      for (const doc of docsByEnv.get(env.id) ?? []) {
-        collectedIds.push(doc.file_id);
-      }
+  // Always check can_read_sign_file for core envelope evidence and active KYC attachment files,
+  // even when includeFiles is false (readiness check), so restricted files or KYC findings never leak.
+  const collectedIds: string[] = [];
+  for (const env of envRows) {
+    collectedIds.push(env.source_file_id);
+    if (env.sealed_file_id) collectedIds.push(env.sealed_file_id);
+    if (env.certificate_file_id) collectedIds.push(env.certificate_file_id);
+    for (const doc of docsByEnv.get(env.id) ?? []) {
+      collectedIds.push(doc.file_id);
+    }
+    if (options.includeFiles) {
       for (const ca of caByEnv.get(env.id) ?? []) {
         if (ca.pades_file_id) collectedIds.push(ca.pades_file_id);
       }
@@ -712,21 +735,31 @@ async function hydrateDossierEnvelopes(
       if (dep?.signer_proof_file_id) collectedIds.push(dep.signer_proof_file_id);
       if (dep?.snapshot_vietqr_file_id) collectedIds.push(dep.snapshot_vietqr_file_id);
     }
+  }
+  for (const k of activeKycChecks) {
+    collectedIds.push(k.file_id);
+  }
 
-    const uniqueIds = [...new Set(collectedIds.filter(Boolean))];
-    if (uniqueIds.length > 0) {
-      readableIds = await filterReadableSignFileIds(ctx.trx, uniqueIds);
-      const allowedList = [...readableIds];
-      if (allowedList.length > 0) {
-        const fileRows = await ctx.trx
-          .selectFrom('ludy_kernel.file')
-          .select(['id', 'storage_key', 'generation', 'sha256', 'size_bytes', 'filename', 'content_type'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', 'in', allowedList)
-          .execute();
-        fileMetaById = new Map(fileRows.map((f) => [f.id, f]));
-      }
-    }
+  const uniqueIds = [...new Set(collectedIds.filter(Boolean))];
+  const readableIds = uniqueIds.length > 0 ? await filterReadableSignFileIds(ctx.trx, uniqueIds) : new Set<string>();
+
+  if (options.includeFiles && readableIds.size > 0) {
+    const allowedList = [...readableIds];
+    const fileRows = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id', 'storage_key', 'generation', 'sha256', 'size_bytes', 'filename', 'content_type'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', allowedList)
+      .execute();
+    fileMetaById = new Map(fileRows.map((f) => [f.id, f]));
+  }
+
+  const kycByEnv = new Map<string, typeof activeKycChecks>();
+  for (const k of activeKycChecks) {
+    if (!readableIds.has(k.file_id)) continue;
+    const arr = kycByEnv.get(k.envelope_id) ?? [];
+    arr.push(k);
+    kycByEnv.set(k.envelope_id, arr);
   }
 
   const items: SignDossierEnvelopeItem[] = [];
@@ -735,6 +768,18 @@ async function hydrateDossierEnvelopes(
     const envFields = fieldsByEnv.get(env.id) ?? [];
     const ob = obligationByEnv.get(env.id);
     const dep = depositByEnv.get(env.id);
+    const docs = docsByEnv.get(env.id) ?? [];
+
+    const coreFileIds = [
+      ...(env.sealed_file_id ? [env.sealed_file_id] : []),
+      ...(env.certificate_file_id ? [env.certificate_file_id] : []),
+      ...(docs.length > 0 ? docs.map((d) => d.file_id) : [env.source_file_id]),
+    ];
+    const restrictedCoreFiles = coreFileIds.some((id) => !readableIds.has(id));
+    if (restrictedCoreFiles && options.throwOnCoreFileBlocked) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+
     const readiness = computeDossierReadiness({
       envelopeId: env.id,
       title: env.title,
@@ -774,6 +819,7 @@ async function hydrateDossierEnvelopes(
             signerProofFileId: dep.signer_proof_file_id,
           }
         : null,
+      restrictedCoreFiles,
     });
 
     const prefix = String(idx + 1).padStart(2, '0');
@@ -788,16 +834,9 @@ async function hydrateDossierEnvelopes(
         fileId: string | null,
         entryName: string,
         kind: SignDossierFileKind,
-        coreRequired: boolean,
         fallbackFilename?: string,
       ): void => {
-        if (!fileId) return;
-        if (!readableIds.has(fileId)) {
-          if (coreRequired && options.throwOnCoreFileBlocked) {
-            throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
-          }
-          return;
-        }
+        if (!fileId || !readableIds.has(fileId)) return;
         const meta = fileMetaById.get(fileId);
         if (!meta) return;
         const sizeBytes = Number(meta.size_bytes);
@@ -814,25 +853,24 @@ async function hydrateDossierEnvelopes(
         });
       };
 
-      pushFile(env.sealed_file_id, 'sealed.pdf', 'sealed', Boolean(env.sealed_file_id));
-      pushFile(env.certificate_file_id, 'certificate.json', 'certificate', Boolean(env.certificate_file_id));
+      pushFile(env.sealed_file_id, 'sealed.pdf', 'sealed');
+      pushFile(env.certificate_file_id, 'certificate.json', 'certificate');
 
-      const docs = docsByEnv.get(env.id) ?? [];
       if (docs.length > 1) {
         for (const doc of docs) {
           const docIdx = String(doc.doc_index).padStart(2, '0');
           const safeTitle = sanitizeZipSegment(doc.title, `doc-${docIdx}`, 48);
-          pushFile(doc.file_id, `source-docs/${docIdx}-${safeTitle}.pdf`, 'document', true);
+          pushFile(doc.file_id, `source-docs/${docIdx}-${safeTitle}.pdf`, 'document');
         }
       } else if (docs.length === 1) {
-        pushFile(docs[0]!.file_id, 'source.pdf', 'source', true);
+        pushFile(docs[0]!.file_id, 'source.pdf', 'source');
       } else {
-        pushFile(env.source_file_id, 'source.pdf', 'source', true);
+        pushFile(env.source_file_id, 'source.pdf', 'source');
       }
 
       const caList = caByEnv.get(env.id) ?? [];
       caList.forEach((ca, caIdx) => {
-        pushFile(ca.pades_file_id, `ca-pades-${caIdx + 1}.pdf`, 'ca_pades', false);
+        pushFile(ca.pades_file_id, `ca-pades-${caIdx + 1}.pdf`, 'ca_pades');
       });
 
       let attachIdx = 0;
@@ -840,16 +878,16 @@ async function hydrateDossierEnvelopes(
         if (!fld.attachment_file_id) continue;
         attachIdx += 1;
         const safeName = sanitizeZipSegment(fld.attachment_filename ?? `attachment-${attachIdx}.pdf`, `attachment-${attachIdx}`, 48);
-        pushFile(fld.attachment_file_id, `attachments/${String(attachIdx).padStart(2, '0')}-${safeName}`, 'attachment', false, fld.attachment_filename ?? undefined);
+        pushFile(fld.attachment_file_id, `attachments/${String(attachIdx).padStart(2, '0')}-${safeName}`, 'attachment', fld.attachment_filename ?? undefined);
       }
 
       if (dep) {
         if (dep.signer_proof_file_id) {
           const proofName = sanitizeZipSegment(dep.signer_proof_filename ?? 'deposit-proof.png', 'deposit-proof.png', 48);
-          pushFile(dep.signer_proof_file_id, `deposit-proof-${proofName}`, 'deposit_proof', false, dep.signer_proof_filename ?? undefined);
+          pushFile(dep.signer_proof_file_id, `deposit-proof-${proofName}`, 'deposit_proof', dep.signer_proof_filename ?? undefined);
         }
         if (dep.snapshot_vietqr_file_id) {
-          pushFile(dep.snapshot_vietqr_file_id, 'deposit-vietqr.png', 'deposit_vietqr', false, 'deposit-vietqr.png');
+          pushFile(dep.snapshot_vietqr_file_id, 'deposit-vietqr.png', 'deposit_vietqr', 'deposit-vietqr.png');
         }
       }
     }
@@ -919,6 +957,7 @@ async function queryFilteredEnvelopes(
       'e.created_at',
       'e.retained_org_visible',
       'e.retained_reader_ids',
+      sql<string>`COUNT(*) OVER()::text`.as('total_matched'),
     ])
     .where('e.org_id', '=', ctx.orgId);
 
@@ -970,10 +1009,10 @@ async function queryFilteredEnvelopes(
   const visible: EnvelopeRow[] = [];
   for (const row of fetched) {
     if (!canAccessEnvelopeRow(ctx, row)) continue;
-    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, row))) continue;
     visible.push(row as EnvelopeRow);
   }
-  return { rows: visible, totalMatched: visible.length };
+  const totalMatched = fetched.length > 0 ? Number(fetched[0]!.total_matched) : 0;
+  return { rows: visible, totalMatched };
 }
 
 export const signDossierSingleData = defineQuery({
@@ -1038,8 +1077,8 @@ export const signDossierBundleData = defineQuery({
   access: SIGN_READERS,
   handler: async (ctx, input): Promise<SignDossierDataResult> => {
     assertUser(ctx);
-    const { rows } = await queryFilteredEnvelopes(ctx, input, SIGN_DOSSIER_MAX_ENVELOPES + 1);
-    if (rows.length > SIGN_DOSSIER_MAX_ENVELOPES) {
+    const { rows, totalMatched } = await queryFilteredEnvelopes(ctx, input, SIGN_DOSSIER_MAX_ENVELOPES + 1);
+    if (rows.length > SIGN_DOSSIER_MAX_ENVELOPES || totalMatched > SIGN_DOSSIER_MAX_ENVELOPES) {
       throw new DomainError(
         'SIGN_DOSSIER_TOO_MANY_ENVELOPES',
         422,
@@ -1051,12 +1090,12 @@ export const signDossierBundleData = defineQuery({
       mode: 'bundle',
       throwOnCoreFileBlocked: false,
     });
-    const readiness = summarizeReadiness(items, items.length, false);
+    const readiness = summarizeReadiness(items, totalMatched, false);
     return {
       mode: 'bundle',
       generatedAt: new Date().toISOString(),
       filters: input,
-      totalMatched: items.length,
+      totalMatched,
       truncated: false,
       readiness,
       items,
@@ -1070,15 +1109,15 @@ export const signDossierReadiness = defineQuery({
   access: SIGN_READERS,
   handler: async (ctx, input): Promise<SignDossierReadinessResult> => {
     assertUser(ctx);
-    const { rows } = await queryFilteredEnvelopes(ctx, input, SIGN_DOSSIER_MAX_ENVELOPES + 1);
-    const truncated = rows.length > SIGN_DOSSIER_MAX_ENVELOPES;
+    const { rows, totalMatched } = await queryFilteredEnvelopes(ctx, input, SIGN_DOSSIER_MAX_ENVELOPES);
+    const truncated = totalMatched > SIGN_DOSSIER_MAX_ENVELOPES;
     const boundedRows = rows.slice(0, SIGN_DOSSIER_MAX_ENVELOPES);
     const items = await hydrateDossierEnvelopes(ctx, boundedRows, {
       includeFiles: false,
       mode: 'bundle',
       throwOnCoreFileBlocked: false,
     });
-    return summarizeReadiness(items, rows.length, truncated);
+    return summarizeReadiness(items, totalMatched, truncated);
   },
 });
 

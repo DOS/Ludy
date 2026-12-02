@@ -22,6 +22,8 @@ import {
 import { contentGeneration, fileKey, Runtime, sha256Hex } from '@ludy/kernel-runtime';
 import {
   buildAuditDossierCsv,
+  generateCertificateCode,
+  hashSigningToken,
   signAiCommands,
   signAiQueries,
   signCommands,
@@ -60,17 +62,20 @@ suite('eSign audit dossier export security invariants (#5965)', () => {
     actor: { type: 'user'; userId: string; aal: 'aal1' } | { type: 'system'; component: string },
     targetOrgId: string,
     tag: string,
-    source: 'sign_document' | 'sign_attachment' = 'sign_document',
+    source: 'sign_document' | 'sign_attachment' | 'sign_sealed' | 'sign_certificate' = 'sign_document',
   ): Promise<{ fileId: string; sha256: string }> {
-    const body = `%PDF-1.4\n% dossier-inv-${tag}\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n`;
+    const body =
+      source === 'sign_certificate'
+        ? JSON.stringify({ tag })
+        : `%PDF-1.4\n% dossier-inv-${tag}\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n`;
     const bytes = Uint8Array.from(Buffer.from(body, 'utf8'));
     const sha256 = sha256Hex(bytes);
     const runner = actor.type === 'system' ? workerRuntime : runtime;
     const { fileId } = await runner.execute<{ fileId: string }>(
       'kernel.file.ingest',
       {
-        filename: `${tag}.pdf`,
-        contentType: 'application/pdf',
+        filename: source === 'sign_certificate' ? `${tag}.json` : `${tag}.pdf`,
+        contentType: source === 'sign_certificate' ? 'application/json' : 'application/pdf',
         sizeBytes: bytes.byteLength,
         sha256,
         storageKey: fileKey(targetOrgId, sha256),
@@ -80,6 +85,100 @@ suite('eSign audit dossier export security invariants (#5965)', () => {
       { actor, orgId: targetOrgId },
     );
     return { fileId, sha256 };
+  }
+
+  async function completeAndSealEnvelope(
+    targetOrgId: string,
+    actorUserId: string,
+    envelopeId: string,
+    tag: string,
+  ): Promise<void> {
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [],
+      },
+      { actor: asSystem('sign-worker'), orgId: targetOrgId },
+    );
+
+    const added = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId,
+        signerRole: 'signer',
+        roleLabel: 'Ben B',
+        name: 'Nguyen Van B',
+        email: 'signer-b@dossier.test',
+        deliveryMode: 'link',
+        requireEmailOtp: false,
+      },
+      { actor: asUser(actorUserId), orgId: targetOrgId },
+    );
+
+    const fieldSet = await runtime.execute<{ fieldIds: string[] }>(
+      'sign.field.set',
+      {
+        envelopeId,
+        fields: [
+          {
+            signerId: added.signerId,
+            fieldType: 'signature',
+            pageNumber: 1,
+            xNorm: 0.5,
+            yNorm: 0.7,
+            wNorm: 0.25,
+            hNorm: 0.08,
+            required: true,
+            proposedByAi: false,
+          },
+        ],
+      },
+      { actor: asUser(actorUserId), orgId: targetOrgId },
+    );
+
+    const sent = await runtime.execute<{ links: Array<{ signerId: string; token: string }> }>(
+      'sign.envelope.send',
+      { envelopeId },
+      { actor: asUser(actorUserId), orgId: targetOrgId },
+    );
+
+    const valid1x1Png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    for (const link of sent.links) {
+      await appPool!.query(
+        `SELECT ludy_sign.public_submit($1, true, 'type', 'Signer', $2::jsonb, $3, 'TestAgent/1.0', 'ludy.test') AS result`,
+        [
+          hashSigningToken(link.token),
+          JSON.stringify([
+            {
+              fieldId: fieldSet.fieldIds[0]!,
+              signaturePngBase64: valid1x1Png,
+              valueText: 'Signer',
+            },
+          ]),
+          sha256Hex(Uint8Array.from(Buffer.from('203.0.113.10', 'utf8'))),
+        ],
+      );
+    }
+
+    const sealedPdf = await ingestSignFile(asSystem('sign-worker'), targetOrgId, `${tag}-sealed`, 'sign_sealed');
+    const certJson = await ingestSignFile(asSystem('sign-worker'), targetOrgId, `${tag}-cert`, 'sign_certificate');
+    const certificateCode = generateCertificateCode(envelopeId, new Date().toISOString(), sealedPdf.sha256);
+    await workerRuntime.execute(
+      'sign.envelope.seal_complete',
+      {
+        envelopeId,
+        outcome: 'sealed',
+        certificateCode,
+        sealedFileId: sealedPdf.fileId,
+        certificateFileId: certJson.fileId,
+      },
+      { actor: asSystem('sign-worker'), orgId: targetOrgId },
+    );
   }
 
   beforeAll(async () => {
@@ -151,6 +250,17 @@ suite('eSign audit dossier export security invariants (#5965)', () => {
   });
 
   it('enforces cross-tenant 404, non-user 403, confidential exclusion, can_read_sign_file, CSV neutralization, and zero-PII audit', async () => {
+    await runtime.execute(
+      'sign.deposit_profile.upsert',
+      {
+        bankCode: 'VCB',
+        accountNumber: '0123456789',
+        accountHolder: 'CONG TY KIEM TOAN A',
+        isDefault: true,
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+
     const { fileId: stdFileId } = await ingestSignFile(asUser(ownerId), orgId, 'std-contract');
     const stdEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
@@ -162,24 +272,27 @@ suite('eSign audit dossier export security invariants (#5965)', () => {
       { actor: asUser(ownerId), orgId },
     );
 
+    // Deposit must be configured while draft, then envelope completed & sealed before obligation upsert.
+    await runtime.execute(
+      'sign.envelope.deposit.set',
+      {
+        envelopeId: stdEnv.envelopeId,
+        amount: '5000000',
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+
+    await completeAndSealEnvelope(orgId, ownerId, stdEnv.envelopeId, 'std-contract');
+
     await runtime.execute(
       'sign.obligation.upsert',
       {
         envelopeId: stdEnv.envelopeId,
         counterpartyName: '+Cong ty Doi tac ABC',
         contractValue: '25000000',
-        currency: 'VND',
+        currency: 'USD',
         effectiveDate: '2026-07-01',
         expiryDate: '2027-07-01',
-      },
-      { actor: asUser(ownerId), orgId },
-    );
-
-    await runtime.execute(
-      'sign.envelope.deposit.set',
-      {
-        envelopeId: stdEnv.envelopeId,
-        amount: '5000000',
       },
       { actor: asUser(ownerId), orgId },
     );
@@ -327,12 +440,16 @@ suite('eSign audit dossier export security invariants (#5965)', () => {
     );
     const leakItem = memberLeakBundle.items.find((i) => i.envelopeId === leakTestEnv.envelopeId);
     expect(leakItem?.files.some((f) => f.fileId === secretHrFileId)).toBe(false);
+    expect(leakItem?.readiness.issues.some((iss) => iss.code === 'core_evidence_restricted')).toBe(true);
+    expect(leakItem?.readiness.readinessStatus).toBe('incomplete');
 
-    // 6. CSV formula neutralization check
+    // 6. CSV formula neutralization and separated deposit currency check
     const csv = buildAuditDossierCsv(defaultBundle.items);
     expect(csv.startsWith('\uFEFF')).toBe(true);
-    expect(csv).toContain(`"'=cmd|'/C calc'!A0"`);
+    expect(csv).toContain("'=cmd|'/C calc'!A0");
     expect(csv).toContain("'+Cong ty Doi tac ABC");
+    expect(csv).toContain(',USD,25000000');
+    expect(csv).toContain(',5000000,VND,');
 
     // 7. sign.dossier.export writes audit_event with zero PII/titles
     await runtime.execute(

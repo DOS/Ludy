@@ -24,7 +24,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { AiMeter } from '../ai-meter.tsx';
 import { Empty, ErrorText } from '../ui.tsx';
-import { useFormat, useLocale } from '../../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
 import {
   SIGN_DOSSIER_MAX_ENVELOPES,
@@ -103,6 +103,9 @@ function kycBadgeMeta(
   if (item.kycStatus === 'matched') {
     return { variant: 'success', label: t('kycBadge.matched') };
   }
+  if (item.kycStatus === 'pending') {
+    return { variant: 'warning', label: t('kycBadge.pending') };
+  }
   if (item.kycStatus === 'mismatch') {
     return { variant: 'destructive', label: t('kycBadge.mismatch') };
   }
@@ -122,7 +125,7 @@ export function AuditDossierDialog({
   const tSign = useTranslations('sign');
   const common = useTranslations('common');
   const f = useFormat();
-  const locale = useLocale();
+  const { locale } = useLocaleSetting();
 
   const initialQuarter = vietnamQuarterRange(0);
   const [dateFrom, setDateFrom] = useState(initialQuarter.dateFrom);
@@ -130,7 +133,7 @@ export function AuditDossierDialog({
   const [status, setStatus] = useState<SignEnvelopeStatus | ''>('completed');
   const [search, setSearch] = useState('');
   const [includeConfidential, setIncludeConfidential] = useState(false);
-  const [vyResult, setVyResult] = useState<SignAuditReadinessAiResult | null>(null);
+  const [vyState, setVyState] = useState<{ key: string; result: SignAuditReadinessAiResult } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
@@ -141,6 +144,9 @@ export function AuditDossierDialog({
     ...(search.trim() ? { search: search.trim() } : {}),
     ...(includeConfidential ? { includeConfidential: true } : {}),
   };
+  const vyLanguage: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
+  const vyRequestKey = JSON.stringify({ orgSlug: orgSlug ?? '', ...filters, language: vyLanguage });
+  const vyResult = vyState?.key === vyRequestKey ? vyState.result : null;
 
   const readinessQuery = useQuery({
     queryKey: ['sign', 'dossier', 'readiness', orgSlug ?? '', filters],
@@ -149,13 +155,10 @@ export function AuditDossierDialog({
   });
 
   const vyMutation = useMutation({
-    mutationFn: () =>
-      signApi.analyzeDossierReadiness({
-        ...filters,
-        language: locale === 'en' ? 'en' : 'vi',
-      }),
-    onSuccess: (res) => {
-      setVyResult(res);
+    mutationFn: (req: { key: string; input: SignDossierFilterInput & { language: 'vi' | 'en' } }) =>
+      signApi.analyzeDossierReadiness(req.input),
+    onSuccess: (res, req) => {
+      setVyState({ key: req.key, result: res });
     },
     onError: (err) => {
       toast(errorMessage(err), 'error');
@@ -166,7 +169,7 @@ export function AuditDossierDialog({
     const q = vietnamQuarterRange(offset);
     setDateFrom(q.dateFrom);
     setDateTo(q.dateTo);
-    setVyResult(null);
+    setVyState(null);
   };
 
   const handleDownloadZip = async () => {
@@ -236,7 +239,7 @@ export function AuditDossierDialog({
                 value={dateFrom}
                 onChange={(e) => {
                   setDateFrom(e.target.value);
-                  setVyResult(null);
+                  setVyState(null);
                 }}
               />
             </div>
@@ -248,7 +251,7 @@ export function AuditDossierDialog({
                 value={dateTo}
                 onChange={(e) => {
                   setDateTo(e.target.value);
-                  setVyResult(null);
+                  setVyState(null);
                 }}
               />
             </div>
@@ -259,7 +262,7 @@ export function AuditDossierDialog({
                 value={status}
                 onChange={(e) => {
                   setStatus((e.target.value as SignEnvelopeStatus | '') || '');
-                  setVyResult(null);
+                  setVyState(null);
                 }}
               >
                 <NativeSelectOption value="">{t('statusAll')}</NativeSelectOption>
@@ -279,7 +282,7 @@ export function AuditDossierDialog({
                 placeholder={t('searchPlaceholder')}
                 onChange={(e) => {
                   setSearch(e.target.value);
-                  setVyResult(null);
+                  setVyState(null);
                 }}
               />
             </div>
@@ -292,7 +295,7 @@ export function AuditDossierDialog({
                 checked={includeConfidential}
                 onCheckedChange={(checked) => {
                   setIncludeConfidential(checked === true);
-                  setVyResult(null);
+                  setVyState(null);
                 }}
               />
               <Label htmlFor="sign-dossier-include-confidential" className="cursor-pointer text-xs font-normal">
@@ -318,7 +321,12 @@ export function AuditDossierDialog({
                   className="min-h-11"
                   loading={vyMutation.isPending}
                   disabled={!readiness || readiness.items.length === 0}
-                  onClick={() => vyMutation.mutate()}
+                  onClick={() =>
+                    vyMutation.mutate({
+                      key: vyRequestKey,
+                      input: { ...filters, language: vyLanguage },
+                    })
+                  }
                   data-testid="sign-audit-dossier-vy-btn"
                 >
                   {t('vyCheckButton')}
@@ -429,13 +437,13 @@ export function AuditDossierDialog({
                             <td className="px-3 py-2.5 align-top tabular-nums">
                               <div className="text-foreground">
                                 {item.contractValue
-                                  ? `${f.number(Number(item.contractValue))} ${item.currency}`
+                                  ? `${f.number(item.contractValue)} ${item.currency}`
                                   : '-'}
                               </div>
                               {item.formulaTotal ? (
                                 <div className="mt-0.5 text-muted-foreground">
                                   {t('formulaLabel', {
-                                    amount: `${f.number(Number(item.formulaTotal))} ${item.currency}`,
+                                    amount: `${f.number(item.formulaTotal)} ${item.currency}`,
                                   })}
                                 </div>
                               ) : null}
@@ -449,10 +457,10 @@ export function AuditDossierDialog({
                                   <Badge variant={kycBadge.variant}>{kycBadge.label}</Badge>
                                 ) : null}
                               </div>
-                              {item.missingItems.length > 0 ? (
+                              {item.issues.length > 0 ? (
                                 <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
-                                  {item.missingItems.map((missing, mIdx) => (
-                                    <li key={mIdx}>{missing}</li>
+                                  {item.issues.map((issue, iIdx) => (
+                                    <li key={`${issue.code}-${iIdx}`}>{t(`issues.${issue.code}`)}</li>
                                   ))}
                                 </ul>
                               ) : null}

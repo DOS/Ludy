@@ -641,6 +641,7 @@ export interface SignAuditReadinessCandidateInput {
   currency: string;
   depositMemo: string | null;
   depositAmount: string | null;
+  depositCurrency: string | null;
   hasDepositProof: boolean;
   kycStatus: string | null;
   hasChildFollowup: boolean;
@@ -5972,7 +5973,8 @@ export function signAuditReadinessPrompt(request: SignAuditReadinessRequest): st
       `  certificateCode=${c.certificateCode ? `<<<${fenced(oneLine(c.certificateCode, 40), 40)}>>>` : '(none)'}`,
       `  counterparty=${c.counterpartyName ? `<<<${fenced(oneLine(c.counterpartyName, 160), 160)}>>>` : '(none)'}`,
       `  taxCode=${c.taxCode ? `<<<${fenced(oneLine(c.taxCode, 32), 32)}>>>` : '(none)'}`,
-      `  contractValue=${c.contractValue ? `${c.contractValue} ${c.currency}` : '(none)'} formulaTotal=${c.formulaTotal ?? '(none)'}`,
+      `  contractValue=${c.contractValue ? `${c.contractValue} ${c.currency}` : '(none)'} formulaTotal=${c.formulaTotal ? `${c.formulaTotal} ${c.currency}` : '(none)'}`,
+      `  deposit=${c.depositAmount ? `${c.depositAmount} ${c.depositCurrency ?? 'VND'}` : '(none)'} memo=${c.depositMemo ?? '(none)'}`,
       `  kycStatus=${c.kycStatus ?? 'missing'} hasChildFollowup=${String(c.hasChildFollowup)} hasDepositProof=${String(c.hasDepositProof)}`,
       `  missingItems: ${missingLine}`,
     ].join('\n');
@@ -5997,6 +5999,14 @@ export function checkSignAuditReadiness(
   }
 
   const candidateById = new Map<string, SignAuditReadinessCandidateInput>();
+  const candidateGroundings = new Map<
+    string,
+    {
+      addresses: Set<string>;
+      numbers: ReturnType<typeof buildSourceNumberContext>;
+      isUnsafe: ReturnType<typeof createSignOutputTextChecker>;
+    }
+  >();
   const sourceChunks: string[] = [
     String(request.totalMatched),
     String(request.readyCount),
@@ -6005,23 +6015,24 @@ export function checkSignAuditReadiness(
     '0 1 2 3 4 5 6 7 8 9 10',
   ];
 
-  const pushDecimalVariants = (rawVal: string | null, cur: string) => {
+  const appendDecimalVariants = (target: string[], rawVal: string | null, cur: string) => {
     if (!rawVal) return;
     const trimmed = rawVal.trim();
     const norm = /^\d+\.\d+$/.test(trimmed)
       ? trimmed.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '')
       : trimmed;
-    sourceChunks.push(trimmed, norm, `${norm} ${cur}`);
+    target.push(trimmed, norm, `${norm} ${cur}`);
     if (/^\d+$/.test(norm)) {
       const groupedVnd = norm.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
       const groupedUsd = norm.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-      sourceChunks.push(groupedVnd, `${groupedVnd} ${cur}`, groupedUsd, `${groupedUsd} ${cur}`);
+      target.push(groupedVnd, `${groupedVnd} ${cur}`, groupedUsd, `${groupedUsd} ${cur}`);
     }
   };
 
   for (const c of request.candidates.slice(0, 50)) {
     candidateById.set(c.envelopeId, c);
-    sourceChunks.push(
+    const perCandidateChunks: string[] = [
+      '0 1 2 3 4 5 6 7 8 9 10',
       c.envelopeId,
       c.title,
       c.status,
@@ -6031,12 +6042,21 @@ export function checkSignAuditReadiness(
       c.taxCode ?? '',
       c.currency,
       c.depositMemo ?? '',
+      c.depositCurrency ?? '',
       c.kycStatus ?? '',
       ...c.missingItems,
-    );
-    pushDecimalVariants(c.contractValue, c.currency);
-    pushDecimalVariants(c.formulaTotal, c.currency);
-    pushDecimalVariants(c.depositAmount, c.currency);
+    ];
+    appendDecimalVariants(perCandidateChunks, c.contractValue, c.currency);
+    appendDecimalVariants(perCandidateChunks, c.formulaTotal, c.currency);
+    appendDecimalVariants(perCandidateChunks, c.depositAmount, c.depositCurrency ?? 'VND');
+
+    const candRaw = perCandidateChunks.join('\n');
+    candidateGroundings.set(c.envelopeId, {
+      addresses: new Set(extractAddressTokens(normalizeAddressText(candRaw))),
+      numbers: buildSourceNumberContext(candRaw),
+      isUnsafe: createSignOutputTextChecker([candRaw]),
+    });
+    sourceChunks.push(...perCandidateChunks);
   }
 
   const sourceRaw = sourceChunks.join('\n');
@@ -6071,8 +6091,9 @@ export function checkSignAuditReadiness(
     }
     const envelopeId = typeof item.envelopeId === 'string' ? stripFormatControl(item.envelopeId).trim() : '';
     const matched = candidateById.get(envelopeId);
+    const candGrounding = matched ? candidateGroundings.get(matched.envelopeId) : undefined;
     const severity = typeof item.severity === 'string' ? stripFormatControl(item.severity).trim().toLowerCase() : '';
-    if (!matched || !AUDIT_READINESS_SEVERITIES.has(severity)) {
+    if (!matched || !candGrounding || !AUDIT_READINESS_SEVERITIES.has(severity)) {
       droppedCount += 1;
       continue;
     }
@@ -6085,12 +6106,12 @@ export function checkSignAuditReadiness(
     if (
       hasPromptMarkupLeak(item.title) ||
       hasPromptMarkupLeak(item.recommendation) ||
-      hasUnsourcedLinkOrEmail(title, sourceAddresses) ||
-      hasUnsourcedLinkOrEmail(recommendation, sourceAddresses) ||
-      hasInventedNumbers(title, sourceNumbers, maxSmallCount) ||
-      hasInventedNumbers(recommendation, sourceNumbers, maxSmallCount) ||
-      isUnsafeText(title) ||
-      isUnsafeText(recommendation)
+      hasUnsourcedLinkOrEmail(title, candGrounding.addresses) ||
+      hasUnsourcedLinkOrEmail(recommendation, candGrounding.addresses) ||
+      hasInventedNumbers(title, candGrounding.numbers, 10) ||
+      hasInventedNumbers(recommendation, candGrounding.numbers, 10) ||
+      candGrounding.isUnsafe(title) ||
+      candGrounding.isUnsafe(recommendation)
     ) {
       droppedCount += 1;
       continue;

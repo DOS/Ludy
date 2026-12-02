@@ -2271,6 +2271,7 @@ export async function analyzeSignAuditReadiness(
           currency: item.currency,
           depositMemo: item.depositMemo,
           depositAmount: item.depositAmount,
+          depositCurrency: item.depositCurrency,
           hasDepositProof: item.hasDepositProof,
           kycStatus: item.kycStatus,
           hasChildFollowup: item.hasChildFollowup,
