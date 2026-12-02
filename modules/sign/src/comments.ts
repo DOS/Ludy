@@ -341,7 +341,7 @@ export const signCommentReply = defineCommand({
     }
     if (env.status !== 'sent' && env.status !== 'in_progress') {
       throw new DomainError(
-        'SIGN_COMMENT_RESOLVED',
+        'SIGN_ENVELOPE_NOT_ACTIVE',
         409,
         'Replies are only allowed while the envelope is active',
       );

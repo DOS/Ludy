@@ -6227,7 +6227,7 @@ function selectNegotiationPages(request: SignNegotiationAssistRequest): BoundedP
       kept.push(page);
       remaining -= page.text.length;
     } else if (kept.length === 0) {
-      kept.push({ ...page, text: page.text.slice(0, remaining) });
+      kept.push({ ...page, text: safeSlice(page.text, remaining) });
       remaining = 0;
       break;
     } else if (remaining <= 0) {
@@ -6235,7 +6235,7 @@ function selectNegotiationPages(request: SignNegotiationAssistRequest): BoundedP
     }
   }
 
-  return selectBoundedPages(kept, request.pageCount, SIGN_NEGOTIATION_ASSIST_TEXT_MAX);
+  return [...kept].sort((a, b) => a.page - b.page);
 }
 
 export function signNegotiationAssistInstructions(language?: 'vi' | 'en'): string {

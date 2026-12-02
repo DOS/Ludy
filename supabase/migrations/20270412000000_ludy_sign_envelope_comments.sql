@@ -416,7 +416,7 @@ BEGIN
   END IF;
 
   IF NEW.parent_comment_id IS NOT NULL THEN
-    SELECT c.envelope_id, c.signer_id
+    SELECT c.envelope_id, c.signer_id, c.signer_identity_hash
     INTO v_parent
     FROM ludy_sign.envelope_comment c
     WHERE c.org_id = NEW.org_id
@@ -436,6 +436,8 @@ BEGIN
     NEW.author_user_id := ludy_kernel.ctx_user_id();
     IF NEW.parent_comment_id IS NULL THEN
       NEW.signer_identity_hash := NULL;
+    ELSE
+      NEW.signer_identity_hash := v_parent.signer_identity_hash;
     END IF;
   END IF;
 
@@ -1478,7 +1480,7 @@ BEGIN
     ORDER BY s.id
   );
 
-  PERFORM pg_catalog.set_config('crove.sign_personal_erase', v_org::text, true);
+  PERFORM pg_catalog.set_config('ludy.sign_personal_erase', v_org::text, true);
 
   IF COALESCE(pg_catalog.array_length(v_signer_ids, 1), 0) > 0 THEN
     PERFORM 1 FROM ludy_sign.signing_token t WHERE t.org_id = v_org AND t.signer_id = ANY (v_signer_ids) ORDER BY t.id FOR UPDATE;
@@ -1608,7 +1610,7 @@ BEGIN
     FROM scrubbed;
   END IF;
 
-  PERFORM pg_catalog.set_config('crove.sign_personal_erase', '', true);
+  PERFORM pg_catalog.set_config('ludy.sign_personal_erase', '', true);
 
   v_touched_env_ids := ARRAY(
     SELECT DISTINCT x

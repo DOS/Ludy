@@ -286,6 +286,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                           onChange={(e) =>
                             setReplyDrafts((prev) => ({ ...prev, [root.id]: e.target.value }))
                           }
+                          aria-label={t('replyPlaceholder')}
                           placeholder={t('replyPlaceholder')}
                           data-testid={`envelope-comment-reply-input-${root.id}`}
                         />
@@ -298,6 +299,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                         onChange={(e) =>
                           setReplyDrafts((prev) => ({ ...prev, [root.id]: e.target.value }))
                         }
+                        aria-label={t('replyPlaceholder')}
                         placeholder={t('replyPlaceholder')}
                         data-testid={`envelope-comment-reply-input-${root.id}`}
                       />
