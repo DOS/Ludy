@@ -630,14 +630,20 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
   const activeDrains = new Map<string, Promise<MeetingRecordingDrainResult>>();
   const pendingRedrain = new Map<string, { force: boolean }>();
 
-  // True when an entry of this scope or of any other account names the file, or when the queue cannot be read to tell: the file is then kept, never deleted under an entry.
-  // `ownNames` is how many of the names the queue holds are the caller's own entry (an uploaded entry is still in the list).
-  async function fileNamedElsewhere(uri: string, remaining: readonly QueuedMeetingRecording[], ownNames = 0): Promise<boolean> {
-    if (fileStillNamed(uri, remaining)) return true;
+  // Of these files, the ones no entry of this scope or of any other account names. None when the queue cannot be read to tell: a file is kept, never deleted under an entry. One
+  // look at the queue serves all of them. `ownNames` is how many of the names the queue holds are the caller's own entry (an uploaded entry is still in the list).
+  async function unnamedFiles(uris: readonly (string | null)[], remaining: readonly QueuedMeetingRecording[], ownNames = 0): Promise<string[]> {
+    const candidates = uris.filter((uri): uri is string => Boolean(uri) && !fileStillNamed(uri as string, remaining));
+    if (candidates.length === 0) return [];
     const snapshot = await deps.store.snapshot();
-    if (!snapshot.readable) return true;
-    const key = fileKeyOf(uri);
-    return snapshot.names.filter((name) => fileKeyOf(name) === key).length > ownNames;
+    if (!snapshot.readable) return [];
+    const counts = new Map<string, number>();
+    for (const name of snapshot.names) counts.set(fileKeyOf(name), (counts.get(fileKeyOf(name)) ?? 0) + 1);
+    return candidates.filter((uri) => (counts.get(fileKeyOf(uri)) ?? 0) <= ownNames);
+  }
+
+  async function fileNamedElsewhere(uri: string, remaining: readonly QueuedMeetingRecording[], ownNames = 0): Promise<boolean> {
+    return (await unnamedFiles([uri], remaining, ownNames)).length === 0;
   }
 
   function emit(): void {
@@ -894,7 +900,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           deps.store.deleteMemoryBytes(scope, itemId);
           // The entry that was just uploaded still names its file (it stays in the list until it is cleared): only the other entries count, here and in the whole queue (one of
           // the names the queue holds is this entry's own).
-          if (uploadingItem.uri && deps.deleteLocalFile && !(await fileNamedElsewhere(uploadingItem.uri, applyRes.items.filter((i) => i.id !== itemId), 1))) {
+          if (uploadingItem.uri && deps.deleteLocalFile && !(await fileNamedElsewhere(uploadingItem.uri, applyRes.items.filter((i) => i.id !== itemId), applyRes.items.some((i) => i.id === itemId) ? 1 : 0))) {
             await deps.deleteLocalFile(uploadingItem.uri).catch(() => undefined);
           }
         } else if (applyRes.result === 'permanent') {
@@ -1069,10 +1075,10 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         return { ok: false, reason: 'invalid_scope' };
       }
 
-      for (const dropped of pruned) {
-        deps.store.deleteMemoryBytes(scope, dropped.id);
-        // The file went with the upload; this only covers a delete that failed then.
-        if (dropped.uri && deps.deleteLocalFile && !(await fileNamedElsewhere(dropped.uri, updateRes.items))) await deps.deleteLocalFile(dropped.uri).catch(() => undefined);
+      for (const dropped of pruned) deps.store.deleteMemoryBytes(scope, dropped.id);
+      // The file went with the upload; this only covers a delete that failed then.
+      if (deps.deleteLocalFile) {
+        for (const uri of await unnamedFiles(pruned.map((dropped) => dropped.uri), updateRes.items)) await deps.deleteLocalFile(uri).catch(() => undefined);
       }
 
       emit();
@@ -1171,10 +1177,10 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         writeOpts(scope, startEpoch),
       );
       if (res.saved) {
-        for (const entry of removed) {
-          deps.store.deleteMemoryBytes(scope, entry.id);
-          // The file went with the upload; this covers a delete that failed then (the entry is the only thing that names it).
-          if (entry.uri && deps.deleteLocalFile && !(await fileNamedElsewhere(entry.uri, res.items))) await deps.deleteLocalFile(entry.uri).catch(() => undefined);
+        for (const entry of removed) deps.store.deleteMemoryBytes(scope, entry.id);
+        // The file went with the upload; this covers a delete that failed then (the entry is the only thing that names it).
+        if (deps.deleteLocalFile) {
+          for (const uri of await unnamedFiles(removed.map((entry) => entry.uri), res.items)) await deps.deleteLocalFile(uri).catch(() => undefined);
         }
         emit();
       }

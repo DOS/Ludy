@@ -602,12 +602,12 @@ describe('a manifest rebuilt after it went invalid keeps every slot that is stil
     expect((await store.update(SCOPE_B_ORG, (current) => ({ items: [...current, makeRecording(9)], write: true, result: 'added' as const }))).saved).toBe(true);
   });
 
-  it('keeps the sweep off while a slot is on the store that the manifest does not list, and never hands its id to a new account', async () => {
+  it('lists the slots again when the manifest is missing, before anything is saved: the account\'s own old slot is found, not stranded, and its id is not handed out', async () => {
     const kv = memoryStore();
     const store = createMeetingRecordingQueueStore(kv);
     await store.save(SCOPE_A, [makeRecording(1)]);
     expect((await store.snapshot()).readable).toBe(true);
-    // The manifest goes missing (not invalid): the slot is still there, unlisted.
+    // The manifest goes missing (not invalid): the slot is still there, unlisted, and the sweep stands down.
     kv.data.delete('ludy.meetings.recqueue.manifest.v1');
     expect((await store.snapshot()).readable).toBe(false);
 
@@ -615,8 +615,106 @@ describe('a manifest rebuilt after it went invalid keeps every slot that is stil
     expect(await store.save(SCOPE_B_ORG, [makeRecording(2)])).toBe(true);
     expect(kv.data.get('ludy.meetings.recqueue.slot.meta.v1.1')).toBe(metaBefore);
     expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
-    // Slot 1 is still outside the manifest: the sweep stays off.
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
+    // The old slot is listed again, so nothing is outside the manifest any more.
+    expect((await store.snapshot()).readable).toBe(true);
+
+    // The same account saving after the manifest went missing finds its own slot: no second slot, no stranded entry.
+    kv.data.delete('ludy.meetings.recqueue.manifest.v1');
+    expect(await store.save(SCOPE_A, [makeRecording(1), makeRecording(5)])).toBe(true);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1', 'rec-5']);
+    expect([...kv.data.keys()].filter((key) => key.startsWith('ludy.meetings.recqueue.slot.meta.v1.'))).toHaveLength(2);
+  });
+
+  it('signs one account out of a manifest that cannot be read without forgetting the others', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    await store.save(SCOPE_B_ORG, [makeRecording(2)]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+
+    await store.clearScope(SCOPE_A);
+    expect((await store.listScopes()).map((s) => s.orgSlug)).toEqual(['cong-ty-b']);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+  });
+
+  it('takes back a slot the manifest does not list when the sweep asks for the accounts, and removes a duplicate that holds nothing unsent', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    await store.save(SCOPE_B_ORG, [makeRecording(2, { status: 'uploaded' })]);
+    // Slot 2 falls out of the manifest (a delete or a save cut short).
+    const listed = JSON.parse(kv.data.get('ludy.meetings.recqueue.manifest.v1') ?? '') as { slots: { slotId: number }[] };
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', JSON.stringify({ ...listed, slots: listed.slots.filter((slot) => slot.slotId === 1) }));
     expect((await store.snapshot()).readable).toBe(false);
+
+    expect((await store.listScopes()).map((s) => s.orgSlug)).toEqual(['cong-ty-a', 'cong-ty-b']);
+    expect((await store.snapshot()).readable).toBe(true);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+
+    // A second slot of account B (a copy of slot 2 under id 3, the next id the counter hands out): only uploaded entries, so it goes.
+    const copyTo = (slotId: number): void => {
+      for (const [key, value] of Array.from(kv.data.entries())) {
+        if (key === 'ludy.meetings.recqueue.slot.meta.v1.2') kv.data.set(`ludy.meetings.recqueue.slot.meta.v1.${slotId}`, JSON.stringify({ ...JSON.parse(value), slotId }));
+        else if (key.startsWith('ludy.meetings.recqueue.slot.v1.2.')) kv.data.set(key.replace('slot.v1.2.', `slot.v1.${slotId}.`), value);
+      }
+    };
+    copyTo(3);
+    expect((await store.snapshot()).readable).toBe(false);
+    await store.listScopes();
+    expect(kv.data.has('ludy.meetings.recqueue.slot.meta.v1.3')).toBe(false);
+    expect((await store.snapshot()).readable).toBe(true);
+  });
+
+  it('leaves a duplicate slot that holds a recording still waiting, and keeps the sweep off while it is there', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_B_ORG, [makeRecording(2)]);
+    for (const [key, value] of Array.from(kv.data.entries())) {
+      if (key === 'ludy.meetings.recqueue.slot.meta.v1.1') kv.data.set('ludy.meetings.recqueue.slot.meta.v1.2', JSON.stringify({ ...JSON.parse(value), slotId: 2 }));
+      else if (key.startsWith('ludy.meetings.recqueue.slot.v1.1.')) kv.data.set(key.replace('slot.v1.1.', 'slot.v1.2.'), value);
+    }
+    await store.listScopes();
+    expect(kv.data.has('ludy.meetings.recqueue.slot.meta.v1.2')).toBe(true);
+    expect((await store.snapshot()).readable).toBe(false);
+  });
+
+  it('keeps every slot id within the range every scan looks through, however high the counter stands', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    const stored = JSON.parse(kv.data.get('ludy.meetings.recqueue.manifest.v1') ?? '') as { nextSlotId: number };
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', JSON.stringify({ ...stored, nextSlotId: 500 }));
+
+    expect(await store.save(SCOPE_B_ORG, [makeRecording(2)])).toBe(true);
+    const ids = [...kv.data.keys()].map((key) => /^ludy\.meetings\.recqueue\.slot\.meta\.v1\.(\d+)$/.exec(key)?.[1]).filter((id): id is string => id !== undefined).map(Number);
+    expect(ids.sort((a, b) => a - b)).toEqual([1, 100]);
+
+    // The manifest is lost: the rebuild finds both, the high one included.
+    kv.data.delete('ludy.meetings.recqueue.manifest.v1');
+    expect(await store.save(SCOPE_B_USER, [makeRecording(3)])).toBe(true);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+  });
+
+  it('ends an unreadable episode with a healthy read: two flaky reads with healthy ones between them are not one long outage', async () => {
+    const kv = memoryStore();
+    const clock = { t: T0 };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    const good = kv.data.get('ludy.meetings.recqueue.manifest.v1') ?? '';
+
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{flaky');
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', good);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
+
+    // A day and a half later it flakes again: the day of protection starts now, so nothing is rebuilt or written over.
+    clock.t = T0 + 1.5 * DAY_;
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{flaky again');
+    expect(await store.save(SCOPE_A, [makeRecording(2)])).toBe(false);
+    expect(kv.data.get('ludy.meetings.recqueue.manifest.v1')).toBe('{flaky again');
   });
 
   it('wipes every slot on sign-out, those a lost manifest no longer lists included', async () => {

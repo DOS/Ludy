@@ -113,9 +113,29 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         const longGap = gap > FAILED_RECORDING_MAX_AGE_MS;
         let epoch = state.expiryEpoch;
         const expiredEntries: QueuedMeetingRecording[] = [];
+        // The entries that expired are gone from the queue whatever happens next (a recording that starts between two accounts stops the run): the screen is told, and their files
+        // follow, on every way out of this run.
+        const announceExpired = (): void => {
+          result.expired = expiredEntries.length;
+          if (result.expired > 0) deps.onChanged?.();
+        };
+        const deleteExpiredFiles = async (): Promise<void> => {
+          if (expiredEntries.length === 0) return;
+          // One look at the whole queue for all of them: a file any entry of any account still names stays, and so does every file when the queue cannot be read to tell.
+          const after = await deps.store.snapshot();
+          const stillNamed = new Set(after.names.map(fileKeyOf));
+          for (const { items } of after.scopes) for (const item of items) if (item.uri) stillNamed.add(fileKeyOf(item.uri));
+          for (const item of expiredEntries) {
+            if (item.uri && after.readable && !stillNamed.has(fileKeyOf(item.uri))) await removeFile(item.uri);
+          }
+        };
         if (!longGap) {
           for (const scope of scopes) {
-            if (deps.isBusy()) return { ...result, skipped: true };
+            if (deps.isBusy()) {
+              announceExpired();
+              await deleteExpiredFiles();
+              return { ...result, skipped: true };
+            }
             expiredEntries.push(...(await expireScope(scope, epoch)));
           }
         } else {
@@ -124,18 +144,9 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
           await deps.store.restartExpiry(epoch);
           log('recording sweep: no entry expired after a long gap');
         }
-        result.expired = expiredEntries.length;
-        if (result.expired > 0) deps.onChanged?.();
+        announceExpired();
         await deps.store.recordSweep(now());
-        if (expiredEntries.length > 0) {
-          // One look at the whole queue for all of them: a file any entry of any account still names stays, and so does every file when the queue cannot be read to tell.
-          const after = await deps.store.snapshot();
-          const stillNamed = new Set(after.names.map(fileKeyOf));
-          for (const { items } of after.scopes) for (const item of items) if (item.uri) stillNamed.add(fileKeyOf(item.uri));
-          for (const item of expiredEntries) {
-            if (item.uri && after.readable && !stillNamed.has(fileKeyOf(item.uri))) await removeFile(item.uri);
-          }
-        }
+        await deleteExpiredFiles();
 
         const port = deps.port;
         if (!port?.listFiles || !port.deleteFile) return result;

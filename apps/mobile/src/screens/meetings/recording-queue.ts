@@ -560,6 +560,24 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     await store.set(SWEEP_STATE_KEY, JSON.stringify(state));
   }
 
+  // The things that have an unreadable episode on the store (null until read once): a healthy read of one of them ends its episode, at the cost of one lookup in memory.
+  let episodeKeys: Set<string> | null = null;
+
+  // A thing that was unreadable and reads fine now starts no new episode with the next failure: two failed reads with healthy ones between them are not one long outage.
+  async function clearEpisode(what: string): Promise<void> {
+    try {
+      if (episodeKeys === null) episodeKeys = new Set(Object.keys((await readSweepState()).unreadable));
+      if (!episodeKeys.has(what)) return;
+      const state = await readSweepState();
+      const next = { ...state.unreadable };
+      delete next[what];
+      await writeSweepState({ ...state, unreadable: next });
+      episodeKeys.delete(what);
+    } catch {
+      // Best effort: the episode stays, which only keeps things protected for longer.
+    }
+  }
+
   // Something stored could not be read: the file sweep judges no file for a while, and the next save does not overwrite it at once. The day of protection is that of the thing found
   // ('manifest', or one slot): a new failure elsewhere starts its own day. Best effort (a locked store fails here too).
   async function markUnreadable(what: string): Promise<void> {
@@ -569,6 +587,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
       const known = state.unreadable[what];
       const sameEpisode = known !== undefined && now - known.at < UNREADABLE_EPISODE_GAP_MS;
       await writeSweepState({ ...state, unreadableAt: now, unreadable: { ...state.unreadable, [what]: { since: sameEpisode ? known.since : now, at: now } } });
+      episodeKeys?.add(what);
     } catch {
       // Nothing more to do.
     }
@@ -584,18 +603,23 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     }
   }
 
-  // The highest slot id that has a meta on the store (0 when none): a new manifest never hands out an id at or below it.
-  async function highestSlotWithMeta(): Promise<number> {
-    let highest = 0;
-    for (let slotId = 1; slotId <= SLOT_ID_SCAN_LIMIT; slotId += 1) {
-      if ((await readSlotMeta(slotId)) !== null) highest = slotId;
+  // A new slot takes the first id from the counter on that has no meta on the store and is not listed. Ids stay within the range every scan looks through, so no slot can sit
+  // out of reach of a rebuild, a wipe or the file sweep. A meta that is there but invalid still holds its id.
+  async function allocateSlotId(manifest: QueueManifest): Promise<number | null> {
+    const listed = new Set(manifest.slots.map((slot) => slot.slotId));
+    const start = ((manifest.nextSlotId - 1) % SLOT_ID_SCAN_LIMIT) + 1;
+    for (let i = 0; i < SLOT_ID_SCAN_LIMIT; i += 1) {
+      const slotId = ((start - 1 + i) % SLOT_ID_SCAN_LIMIT) + 1;
+      if (listed.has(slotId)) continue;
+      if ((await store.get(slotMetaKey(slotId))) === null) return slotId;
     }
-    return highest;
+    return null;
   }
 
   // The manifest lists every slot that is on the store. One that cannot be read is rebuilt from the slot metas (each names its own account), not started again empty: the slots stay
-  // readable and nothing forgets them. Two slots of one account: the newer one is listed.
-  async function repairManifest(): Promise<void> {
+  // readable and nothing forgets them. Two slots of one account: the newer one is listed (the other is adopted or removed by `adoptStrays`). A manifest that is not there is rebuilt
+  // the same way when a slot is; with no slot (`writeEmpty` false) nothing is written.
+  async function repairManifest(writeEmpty: boolean): Promise<void> {
     const found = new Map<string, { slot: ManifestSlotEntry; gen: number }>();
     let highest = 0;
     for (let slotId = 1; slotId <= SLOT_ID_SCAN_LIMIT; slotId += 1) {
@@ -612,16 +636,46 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
         });
       }
     }
+    if (found.size === 0 && !writeEmpty) return;
     const slots = [...found.values()].map((entry) => entry.slot).sort((a, b) => a.updatedAt - b.updatedAt);
-    await store.set(MANIFEST_KEY, JSON.stringify({ v: QUEUE_VERSION, nextSlotId: highest + 1, slots }));
+    // The same bound as every other write of the manifest (number of accounts, size of the value).
+    await writeManifest({ v: QUEUE_VERSION, nextSlotId: (highest % SLOT_ID_SCAN_LIMIT) + 1, slots });
   }
 
+  // The first look for stray slots in a run looks through every id; later ones only the ids the counter has handed out (a stray appears when a save or a delete is cut short).
+  let strayScanComplete = false;
+
   // A slot with a meta on the store that the manifest does not list: its entries may name files, and nothing knows them.
-  async function slotOutsideManifest(listed: ReadonlySet<number>): Promise<boolean> {
-    for (let slotId = 1; slotId <= SLOT_ID_SCAN_LIMIT; slotId += 1) {
+  async function slotOutsideManifest(listed: ReadonlySet<number>, nextSlotId: number): Promise<boolean> {
+    const bound = strayScanComplete ? Math.min(SLOT_ID_SCAN_LIMIT, nextSlotId) : SLOT_ID_SCAN_LIMIT;
+    for (let slotId = 1; slotId <= bound; slotId += 1) {
       if (!listed.has(slotId) && (await readSlotMeta(slotId)) !== null) return true;
     }
+    if (bound === SLOT_ID_SCAN_LIMIT) strayScanComplete = true;
     return false;
+  }
+
+  // A stray slot is taken back: listed when no slot of its account is, removed when its account has another slot and it holds nothing unsent. One that holds a recording still
+  // waiting while its account has another slot stays as it is (the file sweep stands down while it does).
+  async function adoptStrays(manifest: QueueManifest): Promise<QueueManifest> {
+    const listed = new Set(manifest.slots.map((slot) => slot.slotId));
+    let changed = false;
+    for (let slotId = 1; slotId <= SLOT_ID_SCAN_LIMIT; slotId += 1) {
+      if (listed.has(slotId)) continue;
+      const meta = await readSlotMeta(slotId);
+      if (!meta || !meta.serverUrl || !meta.orgId || !meta.userId) continue;
+      const owner = manifest.slots.find((slot) => slot.serverUrl === meta.serverUrl && slot.orgId === meta.orgId && slot.userId === meta.userId);
+      if (!owner) {
+        manifest.slots.push({ slotId, serverUrl: meta.serverUrl, orgId: meta.orgId, orgSlug: meta.orgSlug, userId: meta.userId, updatedAt: meta.updatedAt });
+        listed.add(slotId);
+        changed = true;
+      } else if (await slotIsDroppable(slotId)) {
+        reportDropped(await readSlotItems(slotId));
+        await deleteSlotStorage(slotId);
+      }
+    }
+    if (changed) await writeManifest(manifest);
+    return manifest;
   }
 
   async function readManifest(): Promise<QueueManifest> {
@@ -629,7 +683,10 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     if (!raw) return { v: QUEUE_VERSION, nextSlotId: 1, slots: [] };
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (isManifest(parsed)) return parsed;
+      if (isManifest(parsed)) {
+        await clearEpisode('manifest');
+        return parsed;
+      }
     } catch {
       // Invalid JSON: handled below like any other manifest that cannot be read.
     }
@@ -831,19 +888,26 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     // slot metas, so every slot still on the store stays listed; the file sweep stays off for 30 days from the day it was found.
     if (manifest.unreadable) {
       if (!(await mayOverwriteUnreadable('manifest'))) return { saved: false, fitted: [] };
-      await repairManifest();
+      await repairManifest(true);
       manifest = await readManifest();
     }
-    // A manifest with no slot (a new phone, or one that was wiped) still never hands out the id of a slot left on the store.
-    if (manifest.slots.length === 0) manifest.nextSlotId = Math.max(manifest.nextSlotId, (await highestSlotWithMeta()) + 1);
+    // A manifest with no slot may be a lost one with slots on the store: they are listed again before anything is saved, so the account's own old slot is found and no other account
+    // is forgotten. Nothing is written when no slot is there (a new phone).
+    if (manifest.slots.length === 0) {
+      await repairManifest(false);
+      manifest = await readManifest();
+    }
     let entry = manifest.slots.find(
       (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
     );
 
     const evictedSlots: number[] = [];
     if (!entry) {
-      const slotId = manifest.nextSlotId;
-      manifest.nextSlotId = (manifest.nextSlotId % 1_000_000) + 1;
+      const slotId = await allocateSlotId(manifest);
+      if (slotId === null) return { saved: false, fitted: [] };
+      manifest.nextSlotId = (slotId % SLOT_ID_SCAN_LIMIT) + 1;
+      // A slot id that is used again does not inherit the unreadable episode of its earlier owner.
+      await clearEpisode(`slot:${slotId}`);
       entry = {
         slotId,
         serverUrl: scope.serverUrl,
@@ -967,6 +1031,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
       return { items: [], unreadable: `slot:${entry.slotId}` };
     }
 
+    await clearEpisode(`slot:${entry.slotId}`);
     const clean = parsedSlot.items;
     const shouldRecover = !recoveredScopesOnStart.has(tuple);
     recoveredScopesOnStart.add(tuple);
@@ -1050,7 +1115,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
         let loaded = await loadSlotChecked(scope);
         // A manifest that has stayed unreadable for a day is rebuilt from the slot metas first, and the account's own entries are read again from the slot it lists.
         if (loaded.unreadable === 'manifest' && (await mayOverwriteUnreadable('manifest'))) {
-          await repairManifest();
+          await repairManifest(true);
           loaded = await loadSlotChecked(scope);
         }
         const current = loaded.items;
@@ -1091,11 +1156,11 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
           let readable = !(state.unreadableAt !== null && nowMs() - state.unreadableAt < UNREADABLE_HOLD_MS);
           const raw = await store.get(MANIFEST_KEY);
           // A manifest that was never written is an empty queue, unless a slot is on the store all the same; one that is there and cannot be parsed is not.
-          if (raw === null) return { readable: readable && !(await slotOutsideManifest(new Set())), scopes: [], names: [] };
+          if (raw === null) return { readable: readable && !(await slotOutsideManifest(new Set(), SLOT_ID_SCAN_LIMIT)), scopes: [], names: [] };
           const parsed: unknown = JSON.parse(raw);
           if (!isManifest(parsed)) return none;
           // A slot the manifest does not list may still name files, and nothing can say which: the sweep stands down while one is there.
-          if (await slotOutsideManifest(new Set(parsed.slots.map((slot) => slot.slotId)))) readable = false;
+          if (await slotOutsideManifest(new Set(parsed.slots.map((slot) => slot.slotId)), parsed.nextSlotId)) readable = false;
           const scopes: MeetingRecordingSnapshot['scopes'] = [];
           const names: string[] = [];
           for (const slot of parsed.slots) {
@@ -1139,7 +1204,9 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
 
     listScopes() {
       return serialize(async () => {
-        const manifest = await readManifest();
+        const read = await readManifest();
+        // The sweep asks for the accounts first: a stray slot is taken back here, so the queue it then reads is the whole one.
+        const manifest = read.unreadable ? read : await adoptStrays(read);
         return manifest.slots.map((s) => ({
           serverUrl: s.serverUrl,
           orgId: s.orgId,
@@ -1159,7 +1226,12 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
       deleteScopeMemory(scope.serverUrl, scope.orgId, scope.userId);
       recoveredScopesOnStart.delete(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
       return serialize(async () => {
-        const manifest = await readManifest();
+        let manifest = await readManifest();
+        // A manifest that cannot be read is rebuilt from the slot metas first (nothing is lost by it): writing the manifest without the account's slot over it would forget every other one.
+        if (manifest.unreadable) {
+          await repairManifest(true);
+          manifest = await readManifest();
+        }
         const matching = manifest.slots.filter(
           (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
         );
