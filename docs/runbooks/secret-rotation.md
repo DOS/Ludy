@@ -1,6 +1,6 @@
 # Runbook: rotate passwords and secrets
 
-How to replace the database login passwords, `INBOUND_SECRET`, the secrets in the alert and heartbeat URLs and the VAPID keys of browser push of a deployment that runs the `docker compose` stack (plan §7.10, "credential rotation", issue #1203). The other keys have their own runbooks: the context key in [context-key-rotation.md](context-key-rotation.md), the credential key in [credential-key.md](credential-key.md), and `AUTH_JWT_SECRET` in [incidents.md](incidents.md), section 5.
+How to replace the database login passwords, `INBOUND_SECRET`, the secrets in the alert and heartbeat URLs, the VAPID keys of browser push, and the Meta app secrets of a deployment that runs the `docker compose` stack (plan §7.10, "credential rotation", issue #1203, Meta data deletion rotation #2776). The other keys have their own runbooks: the context key in [context-key-rotation.md](context-key-rotation.md), the credential key in [credential-key.md](credential-key.md), and `AUTH_JWT_SECRET` in [incidents.md](incidents.md), section 5.
 
 ## When to rotate
 
@@ -204,6 +204,49 @@ Whoever holds the webhook can post into the alert chat (or, for Telegram, act as
 3. Check: `crove` (or `api` and `worker`) is up (`docker compose ps`; a bad key set stops it with a message in `docker compose logs`), and on **Social, Thông báo** the **Thông báo đẩy trên thiết bị này** switch shows.
 
 A browser subscribes with the public key, so a new pair ends every subscription: the push services refuse the old ones (the worker counts the failures and deletes each subscription after 10 in a row, or at once on 404 or 410), and members turn push on again on each device. There is no overlap period; rotate only when the private key may have leaked, and tell the members.
+
+## 5. Meta app secrets (Pages, Instagram, Threads, and Ads)
+
+Each Meta app secret signs OAuth token exchanges, Graph API `appsecret_proof` calls, webhooks (Pages, Instagram, and Threads), and Meta's data deletion callback (`POST /api/ads/meta/data-deletion`), and keys the stored `granted_by_hash` / `write_granted_by_hash` values on connections made while that secret was active (#2776):
+
+| Current secret | Previous secret (`*_PREVIOUS`) | App |
+|---|---|---|
+| `CHANNEL_META_APP_SECRET` | `CHANNEL_META_APP_SECRET_PREVIOUS` | Facebook Pages (and default Instagram) |
+| `CHANNEL_INSTAGRAM_APP_SECRET` | `CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS` | Separate Instagram app (#2212) |
+| `CHANNEL_THREADS_APP_SECRET` | `CHANNEL_THREADS_APP_SECRET_PREVIOUS` | Threads app (#3138) |
+| `CHANNEL_META_ADS_APP_SECRET` | `CHANNEL_META_ADS_APP_SECRET_PREVIOUS` | Meta Ads read app (#2218) |
+| `CHANNEL_META_ADS_WRITE_APP_SECRET` | `CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS` | Meta Ads write app (#2294, #2366) |
+
+### 5.1 Planned rotation order (no leak)
+
+Meta issues the new secret itself in the Meta App Dashboard (`rotate()` from "Before you start" generates local hex and does not apply here). Keep the old secret in `*_PREVIOUS` so in-flight webhooks still verify and post-rotation data deletion requests still match and erase connections granted before the rotation:
+
+1. **Before resetting in Meta (or immediately together):** note which `CHANNEL_*_APP_ID` settings share the same Meta app ID. `loadConfig` refuses a startup where two settings share the same Meta app ID with different secrets or different `*_PREVIOUS` values; update every shared pair together.
+2. **Reset the App Secret in Meta App Dashboard:** open **App Settings > Basic > App Secret > Reset** (for each Meta app being rotated) and copy the new App Secret into your secret store alongside the old one. Meta switches OAuth exchanges, `appsecret_proof`, and newly signed webhooks/deletion callbacks to the new secret immediately.
+3. **Update `.env` in exact order (`*_PREVIOUS` first, then current secret):** move the old `CHANNEL_*_APP_SECRET` value into `CHANNEL_*_APP_SECRET_PREVIOUS` and write the new secret into `CHANNEL_*_APP_SECRET` (edit `.env` with `umask 077`, e.g. `nano .env`, never in command arguments).
+4. **Apply and restart immediately:**
+   ```bash
+   docker compose up -d
+   ```
+   In the split layout, both `api` and `worker` read `.env` and restart together (`api` uses the current secret for OAuth and accepts both current and `*_PREVIOUS` on webhooks and data deletion callbacks; `worker` uses the current secret for Graph API `appsecret_proof` calls).
+5. **Check health and preflight:**
+   ```bash
+   curl -s http://127.0.0.1:${PORT:-8080}/readyz   # {"ready":true}
+   pnpm pilot:check                                 # passes; lists "Meta app secret rotation" as manual reminder
+   ```
+   Confirm outgoing Graph API / channel sync calls succeed without signature errors (`appsecret_proof`), and test a Page/IG/Threads webhook or Meta's Data Deletion Request test button if needed.
+6. **Retire `*_PREVIOUS` only after pre-rotation connections are gone:** unlike webhook-only rotation (which finishes within hours), keep `CHANNEL_*_APP_SECRET_PREVIOUS` set **until every connection granted before the rotation has either been reconnected** (which overwrites `granted_by_hash` / `write_granted_by_hash` using the current secret) **or erased**. Removing `*_PREVIOUS` earlier leaves pre-rotation connections unmatched by Meta's data deletion callback (those connections would then need to be reconnected or erased manually). Once all pre-rotation connections have been reconnected or erased, delete the `*_PREVIOUS` line from `.env`, run `docker compose up -d`, and remove the old secret from the secret store.
+
+**Going back.** If Meta's reset was not completed or you reverted in Meta, restore the old secret into `CHANNEL_*_APP_SECRET`, remove `CHANNEL_*_APP_SECRET_PREVIOUS`, and run `docker compose up -d`.
+
+### 5.2 Leaked Meta app secret
+
+**Never put a leaked secret in `*_PREVIOUS`.** Keeping a leaked secret in `*_PREVIOUS` lets anyone who holds it forge webhook deliveries and data deletion requests.
+
+1. Immediately reset the App Secret in Meta App Dashboard (**App Settings > Basic > App Secret > Reset**).
+2. Replace `CHANNEL_*_APP_SECRET` directly in `.env` with the new secret and **remove** (do not populate) `CHANNEL_*_APP_SECRET_PREVIOUS`.
+3. Run `docker compose up -d` right away, then follow [incidents.md](incidents.md), section 9.
+4. Let hourly comment/reply reconciliation (`CHANNEL_FACEBOOK_HISTORY=true`, `CHANNEL_THREADS_HISTORY=true`) recover any notices missed during the brief cutover, and have affected org owners reconnect pre-rotation channels/ad accounts (or handle deletion requests manually per [conversations-data-rights.md](conversations-data-rights.md)) so their `granted_by_hash` is re-keyed with the new secret.
 
 ## What was verified
 

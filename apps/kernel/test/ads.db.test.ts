@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import { sql } from 'kysely';
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdPlatformError, MetaAdsPlatform, SandboxAdActivator, SandboxAdManager, SandboxAdWriter, adActivators, adLaunchWriters, adPausers, adPlatforms, adStateReaders, launchWriterOf, managerOf, platformUserHash, revokerOf, sandboxWriteLogin, type AdManager, type AdPlatform, type AdStateReader, type LaunchWriter, type sandboxAdPlatform } from '@ludy/ad-platform';
 import { ConnectorError, type Fetch, type OAuthConnector } from '@ludy/channel';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -123,18 +123,20 @@ suite('ads on PostgreSQL (#2217)', () => {
   let worker: Runtime;
   let workerDb: Db;
   let vault: CredentialVault;
-  // The clock the sandbox platform and the worker's sync read (#2548). A test that compares what a sync stored with a "today" of its own freezes it at one instant
-  // (`freeze`), so the platform, the sync and the test all agree on the day of the account's zone, whatever the hour the suite runs at (a wall clock can roll over
-  // in the zone between the sync and the test's own reading); every other test runs on the wall clock. The API's own commands read the runtime's clock, which
-  // a test cannot move: what they decide from "today" is compared in the same instant by the test that reads it, with no sync between.
+  // The clock the sandbox platform, the worker's sync, and the runtime read (#2548, #2553). Freezing it pins `clock()`
+  // and `Date` (so `ctx.now` in `Runtime.execute()`, queries reading `new Date()`, and test assertions all share one
+  // instant, while `Runtime`'s `wallClock` keeps DB context tokens on real wall-clock time).
   let frozen: Date | null = null;
   const clock = (): Date => frozen ?? new Date();
   const freeze = (at: Date = new Date()): Date => {
     frozen = at;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
     return at;
   };
   afterEach(() => {
     frozen = null;
+    vi.useRealTimers();
   });
   const sandbox = adPlatforms({ sandbox: true, now: clock });
   const owner: Account = { subject: randomUUID(), email: 'owner@ads.test', session: randomUUID(), userId: '' };
@@ -291,6 +293,7 @@ suite('ads on PostgreSQL (#2217)', () => {
   });
 
   it('links a connected sandbox account for an owner, seals its secret, and leaves it out of the Social channels', async () => {
+    const at = freeze(new Date('2026-11-15T10:00:00Z'));
     const made = await connect('Quảng cáo chính');
     const account = await view(owner, made.adAccountId);
     expect(account).toMatchObject({
@@ -308,7 +311,7 @@ suite('ads on PostgreSQL (#2217)', () => {
       syncedThrough: null,
     });
     // 13 months of history, as the owner agreed (#2214 Q4).
-    const today = todayIn('UTC', new Date());
+    const today = todayIn('UTC', at);
     expect((account?.backfillFrom as string) <= today).toBe(true);
     // Exactly 13 calendar months back, clamped to a shorter month: a count of days varies with the month and the clock.
     expect(account?.backfillFrom).toBe(addMonths(today, -13));
@@ -372,7 +375,7 @@ suite('ads on PostgreSQL (#2217)', () => {
   });
 
   it("reads the credential in the worker and stores 13 months of the account's days in its own currency and time zone", async () => {
-    const at = freeze();
+    const at = freeze(new Date('2026-11-15T10:00:00Z'));
     const { connectionId, adAccountId } = await connect('Đồng');
     const done = await sync(connectionId);
     expect(done.rows).toBeGreaterThan(1000);
@@ -398,6 +401,7 @@ suite('ads on PostgreSQL (#2217)', () => {
   });
 
   it('rewrites a day inside the revision window in place, and never reads a final day again', async () => {
+    freeze(new Date('2026-11-15T10:00:00Z'));
     const { connectionId, adAccountId } = await connect('Đọc lại');
     await sync(connectionId);
     const before = await row<{ id: string; day: string; spend: string; fetched_at: Date; settled: boolean }>(
@@ -416,6 +420,7 @@ suite('ads on PostgreSQL (#2217)', () => {
       },
     };
     const target = await row<{ settled_through: string }>(`SELECT settled_through::text FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, adAccountId]);
+    freeze(new Date('2026-11-15T10:01:00Z'));
     await sync(connectionId, spy);
     const settledThrough = target[0]?.settled_through as string;
     expect(ranges).toHaveLength(1);
@@ -439,11 +444,10 @@ suite('ads on PostgreSQL (#2217)', () => {
     (await row<{ day: string }>(`SELECT day::text FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2 AND level = 'account' AND settled_at IS NULL ORDER BY day DESC`, [orgId, adAccountId])).map((r) => r.day);
   const daysCount = async (adAccountId: string, day: string) => Number((await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2 AND day = $3`, [orgId, adAccountId, day]))[0]?.n);
 
-  // The instants the platform's day and the account's day can disagree around (#2548): inside the window the flake was seen in (14:04 to 14:13 UTC, 21:04 to
-  // 21:13 in Ho Chi Minh City), the second before and after that zone's midnight (17:00 UTC), and the turn of the UTC date. Dated two days back from the real clock's UTC
-  // date: the account's history (13 months back from the real clock) reaches them, and none is ahead of the real day, which the API's own record command
-  // refuses (it judges a window against the runtime's clock, which a test cannot move).
-  const pinDay = addDays(new Date().toISOString().slice(0, 10), -2);
+  // The instants the platform's day and the account's day can disagree around (#2548, #2553): inside the window the flake was seen in (14:04 to 14:13 UTC, 21:04 to
+  // 21:13 in Ho Chi Minh City), the second before and after that zone's midnight (17:00 UTC), and the turn of the UTC date. `freeze` pins `ctx.now` as well as the
+  // sandbox and sync clocks, so a fixed calendar day stays valid across every command.
+  const pinDay = '2026-11-15';
   const PINS: Array<[string, string]> = [
     ['14:05Z', `${pinDay}T14:05:00Z`],
     ['16:59:59Z, a second before 17:00 UTC', `${pinDay}T16:59:59Z`],
@@ -464,6 +468,7 @@ suite('ads on PostgreSQL (#2217)', () => {
     expect(window.length).toBeGreaterThan(0);
     expect(window.every((d) => d <= today && d >= addDays(today, -3)), window.join(',')).toBe(true);
     const silent: Readonly<Record<string, AdPlatform>> = { sandbox_ads: { ...(sandbox.sandbox_ads as AdPlatform), readDaily: async () => [] } };
+    freeze(new Date(clock().getTime() + 1));
     await sync(connectionId, silent);
     expect(await unsettledDays(adAccountId)).toEqual([]);
     for (const day of window) expect(await daysCount(adAccountId, day), day).toBe(0);
@@ -476,7 +481,7 @@ suite('ads on PostgreSQL (#2217)', () => {
   // figure at all (the flake of #2548 was a test that expected yesterday to have one). A platform that reported nothing for a day is simulated here: the days
   // that were reported are the ones removed when the platform goes silent, and none is expected that was not.
   it('removes the days of the window that were reported when the platform goes silent, though no campaign ran on one of them', async () => {
-    const at = freeze();
+    const at = freeze(new Date('2026-11-15T14:05:00Z'));
     const { connectionId, adAccountId } = await connect('Một ngày không có số liệu');
     const today = todayIn('Asia/Ho_Chi_Minh', at);
     const yesterday = addDays(today, -1);
@@ -488,15 +493,17 @@ suite('ads on PostgreSQL (#2217)', () => {
     const window = await unsettledDays(adAccountId);
     expect(window.length).toBeGreaterThan(0);
     expect(window).not.toContain(yesterday);
+    freeze(new Date(clock().getTime() + 1));
     await sync(connectionId, { sandbox_ads: { ...(sandbox.sandbox_ads as AdPlatform), readDaily: async () => [] } });
     expect(await unsettledDays(adAccountId)).toEqual([]);
   });
 
   it('adds the days up in decimal, by month and campaign, and works the cost per result from the chosen action', async () => {
+    const at = freeze(new Date('2026-11-15T10:00:00Z'));
     const { connectionId, adAccountId } = await connect('Tổng hợp');
     await sync(connectionId);
-    const from = new Date(Date.now() - 60 * DAY_MS).toISOString().slice(0, 10);
-    const to = todayIn('Asia/Ho_Chi_Minh', new Date());
+    const from = addDays(at.toISOString().slice(0, 10), -60);
+    const to = todayIn('Asia/Ho_Chi_Minh', at);
     // No result chosen: no results and no cost per result.
     const plain = (await ok('ads/summary', member, { adAccountId, from, to })) as AdsSummary;
     expect(plain).toMatchObject({ currency: 'VND', resultKind: null, total: { results: null, costPerResult: null } });
@@ -532,11 +539,12 @@ suite('ads on PostgreSQL (#2217)', () => {
   });
 
   it('keeps dollars to the cent and never converts them', async () => {
+    const at = freeze(new Date('2026-11-15T10:00:00Z'));
     const { connectionId, adAccountId } = await connect('Đô la', { currency: 'USD' });
     await sync(connectionId);
     expect(await view(owner, adAccountId)).toMatchObject({ currency: 'USD', timeZone: 'America/Los_Angeles' });
     await ok('ads/configure', owner, { adAccountId, resultKind: 'lead', idempotencyKey: randomUUID() });
-    const summary = (await ok('ads/summary', owner, { adAccountId, from: new Date(Date.now() - 30 * DAY_MS).toISOString().slice(0, 10), to: todayIn('America/Los_Angeles', new Date()) })) as AdsSummary;
+    const summary = (await ok('ads/summary', owner, { adAccountId, from: addDays(at.toISOString().slice(0, 10), -30), to: todayIn('America/Los_Angeles', at) })) as AdsSummary;
     expect(summary.currency).toBe('USD');
     expect(summary.total.spend).toMatch(/^\d+\.\d{2}$/);
     expect(summary.total.costPerResult).toMatch(/^\d+\.\d{2}$/);
@@ -564,13 +572,14 @@ suite('ads on PostgreSQL (#2217)', () => {
   });
 
   it('reads an account in the entity the caller reads, and no other', async () => {
+    const at = freeze(new Date('2026-11-15T10:00:00Z'));
     const own = await connect('Chi nhánh', { legalEntityId: branch });
     const main = accounts.get('Đồng') as { adAccountId: string };
     expect((await view(owner, own.adAccountId))?.legalEntityId).toBe(branch);
     // The accountant limited to the branch sees the branch account and not the head office's.
     const seen = ((await ok('ads/accounts', accountant, undefined)) as AdAccountView[]).map((a) => a.id);
     expect(seen).toEqual([own.adAccountId]);
-    const from = new Date(Date.now() - 30 * DAY_MS).toISOString().slice(0, 10);
+    const from = addDays(at.toISOString().slice(0, 10), -30);
     expect((await rpc('ads/summary', await tokenFor(accountant), { adAccountId: main.adAccountId, from, to: from })).status).toBe(404);
     // Nor may they link or configure into an entity outside their scope.
     expect((await rpc('ads/configure', await tokenFor(accountant), { adAccountId: own.adAccountId, resultKind: 'lead', idempotencyKey: randomUUID() })).status).toBe(403);
@@ -669,7 +678,7 @@ suite('ads on PostgreSQL (#2217)', () => {
   });
 
   it('reads an answer with too many rows in halves of its days', async () => {
-    const at = freeze();
+    const at = freeze(new Date('2026-11-15T10:00:00Z'));
     const { connectionId, adAccountId } = await connect('Rất nhiều chiến dịch');
     // 40 days of history, so the first read is a 31-day slice and a shorter one: from the UTC date of the frozen instant, which the expectation below counts from too.
     const first = addDays(at.toISOString().slice(0, 10), -40);
@@ -730,8 +739,9 @@ suite('ads on PostgreSQL (#2217)', () => {
   });
 
   it('checks what a platform hands the record command, and lets only the system run it', async () => {
+    const at = freeze(new Date('2026-11-15T10:00:00Z'));
     const { adAccountId } = accounts.get('Đồng') as { adAccountId: string };
-    const today = todayIn('Asia/Ho_Chi_Minh', new Date());
+    const today = todayIn('Asia/Ho_Chi_Minh', at);
     const details = { currency: 'VND', timeZone: 'Asia/Ho_Chi_Minh' };
     const base = { externalObjectId: 'c1', objectName: 'x', spend: '1000', impressions: 1, clicks: 1, reach: null, results: {} };
     const record = (input: Record<string, unknown>) => worker.execute('ads.sync.record', { adAccountId, details, window: { from: today, to: today }, settleBefore: null, rows: [], ...input }, { actor: SYSTEM, orgId });
@@ -1169,6 +1179,57 @@ suite('ads on PostgreSQL (#2217)', () => {
         expect((await reject(adminAccount, unblock)).status).toBe(200);
       });
 
+      it('refuses a cap raise when the cap was lowered and brought back to the same amount, by cap id (#2352)', async () => {
+        await open();
+        const account = await connect('Hạn mức quay lại');
+        await sync(account.connectionId);
+        const base = { change: 'cap_set', scope: 'account', adAccountId: account.adAccountId, period: 'daily', currency: 'VND' };
+        expect((await approve(adminAccount, proposalId(await ask(owner, { ...base, amount: '100' })))).status).toBe(200);
+        const staleRaise = proposalId(await ask(owner, { ...base, amount: '500' }));
+        // Lowered during an incident, then raised back to 100 directly by the owner: a new cap row with the same amount supersedes the old cap id.
+        expect((await callAs(owner, 'ads/lowerCap', { idempotencyKey: key(), scope: 'account', adAccountId: account.adAccountId, period: 'daily', amount: '50' })).status).toBe(200);
+        await inContext(
+          owner,
+          (c) =>
+            c.query(`INSERT INTO ludy_ads.ad_spend_cap (org_id, scope, ad_account_id, period, amount, currency, set_by) VALUES ($1, 'account', $2, 'daily', '100', 'VND', $3)`, [
+              orgId,
+              account.adAccountId,
+              owner.userId,
+            ]),
+          true,
+        );
+        expect(await approve(adminAccount, staleRaise)).toMatchObject({ status: 409, body: { code: 'ADS_CAP_CHANGED' } });
+        const current = (await state()).caps.find((c) => c.adAccountId === account.adAccountId && c.period === 'daily');
+        expect(current).toMatchObject({ amount: '100' });
+        expect((await reject(adminAccount, staleRaise)).status).toBe(200);
+        // A fresh request made against the newer cap id passes.
+        expect((await approve(adminAccount, proposalId(await ask(owner, { ...base, amount: '500' })))).status).toBe(200);
+        expect((await state()).caps.find((c) => c.adAccountId === account.adAccountId && c.period === 'daily')).toMatchObject({ amount: '500' });
+        // Remove the temporary account so the shared test org stays well below the 200-account list cap.
+        expect((await rpc('channels/disconnect', await tokenFor(owner), { connectionId: account.connectionId, idempotencyKey: key() })).status).toBe(200);
+        expect(await ok('ads/deleteHistory', owner, { adAccountId: account.adAccountId, idempotencyKey: key() })).toMatchObject({ removed: true });
+      });
+
+      it('refuses an account enable request made before an org-level stop, even after reopening and unblocking (#2352)', async () => {
+        await open();
+        const account = await connect('Mở lại sau tắt');
+        const staleEnable = proposalId(await ask(owner, { change: 'account_enable', adAccountId: account.adAccountId }));
+        expect((await callAs(owner, 'ads/writeDisable', { idempotencyKey: key() })).status).toBe(200);
+        // Reopen org writing and unblock launches: the pre-disable account enable request must still be refused.
+        expect((await approve(adminAccount, proposalId(await ask(owner, { change: 'write_enable' })))).status).toBe(200);
+        expect((await approve(adminAccount, proposalId(await ask(owner, { change: 'launches_unblock' })))).status).toBe(200);
+        expect(await state()).toMatchObject({ writeEnabled: true, launchesBlocked: false });
+        expect(await approve(adminAccount, staleEnable)).toMatchObject({ status: 409, body: { code: 'ADS_SWITCH_CHANGED' } });
+        expect(await view(owner, account.adAccountId)).toMatchObject({ writeEnabled: false });
+        expect((await reject(adminAccount, staleEnable)).status).toBe(200);
+        // A fresh request made after reopening and unblocking passes.
+        const freshEnable = proposalId(await ask(owner, { change: 'account_enable', adAccountId: account.adAccountId }));
+        expect((await approve(adminAccount, freshEnable)).status).toBe(200);
+        expect(await view(owner, account.adAccountId)).toMatchObject({ writeEnabled: true });
+        expect((await rpc('channels/disconnect', await tokenFor(owner), { connectionId: account.connectionId, idempotencyKey: key() })).status).toBe(200);
+        expect(await ok('ads/deleteHistory', owner, { adAccountId: account.adAccountId, idempotencyKey: key() })).toMatchObject({ removed: true });
+      });
+
       it('lowers a cap even when the database clock is behind the newest cap id, and the lowered cap is the latest', async () => {
         await open();
         const account = await connect('Đồng hồ lùi');
@@ -1337,7 +1398,10 @@ suite('ads on PostgreSQL (#2217)', () => {
       // hash and the largest amount it can spend; approved in the Inbox like any money; in W1 an approved plan is only marked approved, nothing leaves Ludy.
       describe('campaign drafts (W1, #2295)', () => {
         const zone = 'Asia/Ho_Chi_Minh';
-        const inDays = (n: number) => addDays(todayIn(zone, new Date()), n);
+        beforeEach(() => {
+          freeze();
+        });
+        const inDays = (n: number) => addDays(todayIn(zone, clock()), n);
         // A Facebook Page of the org, which the ads run as (every ad needs one, whatever its objective: #3864).
         const pageConnection = async () => {
           const id = randomUUID();
@@ -1915,9 +1979,9 @@ suite('ads on PostgreSQL (#2217)', () => {
             return found.sort((a, b) => ORDER.indexOf(a.step) - ORDER.indexOf(b.step) || a.key.localeCompare(b.key, 'en', { numeric: true }));
           };
           const objectsOf = async (id: string) => (await row<{ slot: string; level: string; external_id: string; name: string; configured_status: string }>(`SELECT slot, level, external_id, name, configured_status FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2`, [orgId, id])).sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot));
-          // The clock of a call the job began, put back (a dead worker, a minute that passed), as the Social publish tests do.
+          // The clock of a call the job began, put back (a dead worker, a minute that passed) relative to the runtime's frozen clock.
           const age = (id: string, seconds: number) =>
-            row(`UPDATE ludy_kernel.external_call SET updated_at = updated_at - make_interval(secs => $3) WHERE org_id = $1 AND key LIKE $2 AND state IN ('started', 'ambiguous')`, [orgId, `ads.launch:${id}:%`, seconds]);
+            row(`UPDATE ludy_kernel.external_call SET updated_at = $3::timestamptz - make_interval(secs => $4) WHERE org_id = $1 AND key LIKE $2 AND state IN ('started', 'ambiguous')`, [orgId, `ads.launch:${id}:%`, clock().toISOString(), seconds]);
           // Writing is switched off again when these tests are done, which closes the write connections they made (the tests that follow count them).
           afterAll(async () => {
             await callAs(owner, 'ads/writeDisable', { idempotencyKey: key() });
@@ -2634,17 +2698,18 @@ suite('ads on PostgreSQL (#2217)', () => {
               // Move the launch's flight so it began two days ago and still has four days ahead (7 days total, matching amount; spend ran and is in flight today).
               await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, launch.id, inDays(-2), inDays(4)]);
               const stopped = await stopAs(owner, launch.id);
-              expect(stopped).toMatchObject({ status: 200, body: { launchId: launch.id, state: 'stopped', commitUntil: inDays(0) } });
-              expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'stopped', commit_until: inDays(0) });
+              const dbToday = (await row<{ d: string }>(`SELECT (finished_at AT TIME ZONE $3)::date::text AS d FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [orgId, launch.id, zone]))[0]?.d as string;
+              expect(stopped).toMatchObject({ status: 200, body: { launchId: launch.id, state: 'stopped', commitUntil: dbToday } });
+              expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'stopped', commit_until: dbToday });
               // While wind-down has not yet paused the objects at the platform, the full remaining flight stays held against caps.
-              const heldBeforeWindDown = await saved(owner, account, plan({ name: 'Chưa tạm dừng xong', dailyBudget: '150000', startOn: inDays(1), endOn: inDays(2) }));
+              const heldBeforeWindDown = await saved(owner, account, plan({ name: 'Chưa tạm dừng xong', dailyBudget: '150000', startOn: addDays(dbToday, 1), endOn: addDays(dbToday, 2) }));
               expect(await submit(owner, heldBeforeWindDown.id)).toMatchObject({ status: 409, body: { code: 'ADS_SPEND_CAP' } });
               // Once wind-down pauses the objects at the platform, today's 150 000 STILL stays committed against the 200 000 daily cap (ran / in-flight spend is never released).
               expect(await pauseRun(w, launch.id)).toEqual({ ran: true, ended: 'done' });
-              const blockedToday = await saved(owner, account, plan({ name: 'Trùng hôm nay', dailyBudget: '60000', startOn: inDays(0), endOn: inDays(0) }));
+              const blockedToday = await saved(owner, account, plan({ name: 'Trùng hôm nay', dailyBudget: '60000', startOn: dbToday, endOn: dbToday }));
               expect(await submit(owner, blockedToday.id)).toMatchObject({ status: 409, body: { code: 'ADS_SPEND_CAP' } });
               // Days after today were freed once wound down: a 150 000 plan starting tomorrow fits within the 200 000 daily cap.
-              const freeTomorrow = await saved(owner, account, plan({ name: 'Từ ngày mai', dailyBudget: '150000', startOn: inDays(1), endOn: inDays(2) }));
+              const freeTomorrow = await saved(owner, account, plan({ name: 'Từ ngày mai', dailyBudget: '150000', startOn: addDays(dbToday, 1), endOn: addDays(dbToday, 2) }));
               expect((await submit(owner, freeTomorrow.id)).status).toBe(200);
             });
 
@@ -2979,12 +3044,13 @@ suite('ads on PostgreSQL (#2217)', () => {
               const w = new SandboxAdWriter();
               const { launch, account } = await startedNow('Tạm dừng trễ L2', w, { dailyBudget: '150000' });
               // Flight ran 4 days ago to 4 days ahead; stopped 2 days ago (commit_until = inDays(-2)), wound down today (inDays(0)).
-              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '1350000', commit_until = $5, state = 'stopped', stop_reason = 'stopped', finished_at = now() - interval '2 days', wound_down_at = now() WHERE org_id = $1 AND id = $2`, [
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '1350000', commit_until = $5, state = 'stopped', stop_reason = 'stopped', finished_at = $6::timestamptz - interval '2 days', wound_down_at = $6::timestamptz WHERE org_id = $1 AND id = $2`, [
                 orgId,
                 launch.id,
                 inDays(-4),
                 inDays(4),
                 inDays(-2),
+                clock().toISOString(),
               ]);
               // Commitment holds through today (inDays(0), the wound-down day), while future days (inDays(1)..) are freed.
               const todayPlan = await saved(owner, account, plan({ name: 'Trùng ngày wound down', dailyBudget: '60000', startOn: inDays(0), endOn: inDays(0) }));
@@ -3286,7 +3352,8 @@ suite('ads on PostgreSQL (#2217)', () => {
               const closing = (await row<{ id: string }>(`SELECT write_connection_id AS id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, b.account]))[0];
               await api.execute('kernel.channel.disconnect', { connectionId: closing?.id }, { actor: asOwner(), orgId });
               expect(await activate(w, b.launch.id)).toEqual({ steps: 0, ended: 'connection_closed' });
-              expect(await launchNow(b.launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'connection_closed', commit_until: inDays(0) });
+              const bToday = (await row<{ d: string }>(`SELECT (finished_at AT TIME ZONE $3)::date::text AS d FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [orgId, b.launch.id, zone]))[0]?.d as string;
+              expect(await launchNow(b.launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'connection_closed', commit_until: bToday });
               expect((await events('ads.pause.queued', b.launch.id)).length).toBe(1);
               expect((await activations(b.launch.id)).length).toBe(0);
               // A cap of the account lowered below the launch after it was created: needs attention, nothing called.
@@ -3309,7 +3376,8 @@ suite('ads on PostgreSQL (#2217)', () => {
               await row(`INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, ad_account_id, period, amount, currency, set_by) VALUES ($1, '03bb2cc3-d800-7000-8000-000000000002', 'account', $2, 'daily', '90000', 'VND', $3)`, [orgId, account, owner.userId]);
               expect(await activate(w, launch.id)).toEqual({ steps: 0, ended: 'cap_lowered' });
               // Not needs attention: stopped, its commitment kept to today, and the pause is queued (ids only) for what may be on.
-              expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'cap_lowered', commit_until: inDays(0) });
+              const dbToday = (await row<{ d: string }>(`SELECT (finished_at AT TIME ZONE $3)::date::text AS d FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [orgId, launch.id, zone]))[0]?.d as string;
+              expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'cap_lowered', commit_until: dbToday });
               expect((await events('ads.pause.queued', launch.id)).length).toBe(1);
             });
 
@@ -3319,8 +3387,9 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect((await stopAs(owner, launch.id)).status).toBe(200);
               // The stop shortened the row's commitment to today, but its objects are not confirmed paused: the caps still count it to the last day of its flight, so a plan of
               // 150 000 a day against the org's 200 000 over days it covers is refused.
-              expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', commit_until: inDays(0) });
-              const next = await saved(owner, account, plan({ name: 'Cần chỗ', dailyBudget: '150000', startOn: inDays(1), endOn: inDays(3) }));
+              const dbToday = (await row<{ d: string }>(`SELECT (finished_at AT TIME ZONE $3)::date::text AS d FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [orgId, launch.id, zone]))[0]?.d as string;
+              expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', commit_until: dbToday });
+              const next = await saved(owner, account, plan({ name: 'Cần chỗ', dailyBudget: '150000', startOn: addDays(dbToday, 1), endOn: addDays(dbToday, 3) }));
               expect(await submit(owner, next.id)).toMatchObject({ status: 409, body: { code: 'ADS_SPEND_CAP' } });
               // The pause is done: the launch commits what its row says (until today), and the same plan fits.
               expect(await runAdsPause({ runtime: worker, broker: vault, pausers: adPausers({ sandbox: w }) }, { orgId, launchId: launch.id })).toEqual({ ran: true, ended: 'done' });
@@ -3592,7 +3661,7 @@ suite('ads on PostgreSQL (#2217)', () => {
             const commit = async (account: string) => (await commitAll(account)).at(-1);
             const queuedEvents = (changeId: string) => row<{ payload: Record<string, unknown> }>(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.manage.queued' AND payload ->> 'changeId' = $2`, [orgId, changeId]);
             // The clock of a call the job began, put back (a dead worker, a minute that passed).
-            const ageCall = (changeId: string, seconds: number) => row(`UPDATE ludy_kernel.external_call SET updated_at = updated_at - make_interval(secs => $3) WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${changeId}:apply`, seconds]);
+            const ageCall = (changeId: string, seconds: number) => row(`UPDATE ludy_kernel.external_call SET updated_at = $3::timestamptz - make_interval(secs => $4) WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${changeId}:apply`, clock().toISOString(), seconds]);
             const pause = (who: Account, launchId: string, slot: string) => callAs(who, 'ads/pauseObject', { launchId, slot, idempotencyKey: key() });
             const archive = (who: Account, launchId: string, slot: string) => callAs(who, 'ads/archiveObject', { launchId, slot, idempotencyKey: key() });
             const lower = (who: Account, launchId: string, dailyBudget: string) => callAs(who, 'ads/lowerBudget', { launchId, dailyBudget, idempotencyKey: key() });
@@ -4289,7 +4358,7 @@ suite('ads on PostgreSQL (#2217)', () => {
                 expect(await manage(rig, raise.id)).toEqual({ steps: 1, ended: 'unknowable' });
               }
               // Three calls asked (the call and two reads) is the limit: the next run says it stays unclear, makes no call, and the amount stays held.
-              await row(`UPDATE ludy_kernel.external_call SET calls = 3, updated_at = updated_at - interval '61 seconds' WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${raise.id}:apply`]);
+              await row(`UPDATE ludy_kernel.external_call SET calls = 3, updated_at = $3::timestamptz - interval '61 seconds' WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${raise.id}:apply`, clock().toISOString()]);
               expect(await manage(rig, raise.id)).toEqual({ steps: 0, ended: 'reconcile_unclear' });
               expect(await changesOf(launch.id)).toMatchObject([{ id: raise.id, state: 'unclear', code: 'reconcile_unclear' }]);
               expect(rig.manager.changes).toEqual([]);
@@ -4325,7 +4394,7 @@ suite('ads on PostgreSQL (#2217)', () => {
                 w.inject({ level: 'ad_set', when: 'read' });
                 expect(await manage(rig, raise.id)).toEqual({ steps: 1, ended: 'unknowable' });
               }
-              await row(`UPDATE ludy_kernel.external_call SET calls = 3, updated_at = updated_at - interval '61 seconds' WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${raise.id}:apply`]);
+              await row(`UPDATE ludy_kernel.external_call SET calls = 3, updated_at = $3::timestamptz - interval '61 seconds' WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${raise.id}:apply`, clock().toISOString()]);
               expect(await manage(rig, raise.id)).toEqual({ steps: 0, ended: 'reconcile_unclear' });
               expect(await changesOf(launchId)).toMatchObject([{ id: raise.id, state: 'unclear' }]);
               return { rig, raise };
@@ -4433,7 +4502,7 @@ suite('ads on PostgreSQL (#2217)', () => {
                 w.inject({ level: 'ad_set', when: 'read' });
                 expect(await manage(rig, paused)).toEqual({ steps: 1, ended: 'unknowable' });
               }
-              await row(`UPDATE ludy_kernel.external_call SET calls = 3, updated_at = updated_at - interval '700 seconds' WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${paused}:apply`]);
+              await row(`UPDATE ludy_kernel.external_call SET calls = 3, updated_at = $3::timestamptz - interval '700 seconds' WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${paused}:apply`, clock().toISOString()]);
               expect(await manage(rig, paused)).toEqual({ steps: 0, ended: 'reconcile_unclear' });
               expect(w.objects.get(adSet)?.status).toBe('paused');
               // No manager for its provider, no credential key: nothing is read.
@@ -4795,6 +4864,8 @@ suite('ads on PostgreSQL (#2217)', () => {
           describe('the platform\'s object states (#3301)', () => {
             const readerOf = (w: SandboxAdWriter) => adStateReaders({ sandbox: w });
             const stateSync = async (w: SandboxAdWriter, account: string, readers: Readonly<Record<string, AdStateReader>> = readerOf(w)) => {
+              // Each read keys its external_call row by ctx.now to the millisecond (stateReadKey), so advance by 1 ms per call under the frozen clock.
+              freeze(new Date(clock().getTime() + 1));
               const read = (await row<{ id: string }>(`SELECT channel_connection_id AS id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, account]))[0]?.id as string;
               return runAdsStateSync({ runtime: worker, broker: vault, readers }, { orgId, connectionId: read });
             };
@@ -4923,7 +4994,6 @@ suite('ads on PostgreSQL (#2217)', () => {
               // A read that failed (sandbox fault): the failure time, and the verdict false (the screen then says the state shown is the last known).
               const ad = w.objects.get(await idOf(launch.id, 'ad_1')) as NonNullable<ReturnType<SandboxAdWriter['objects']['get']>>;
               ad.effectiveStatus = 'DISAPPROVED';
-              await new Promise((r) => setTimeout(r, 15));
               w.inject({ level: 'ad', when: 'state' });
               expect(await stateSync(w, account)).toMatchObject({ failed: 1 });
               const failed = await viewOf(account, draft.id);
@@ -4935,7 +5005,6 @@ suite('ads on PostgreSQL (#2217)', () => {
               // The platform's answer is no part of the view: no error text, no code.
               expect(JSON.stringify(failed)).not.toMatch(/NETWORK|transient|error/i);
               // The next read that works says ok again.
-              await new Promise((r) => setTimeout(r, 15));
               expect(await stateSync(w, account)).toMatchObject({ failed: 0 });
               const recovered = await viewOf(account, draft.id);
               expect(recovered?.statesReadOk).toBe(true);
@@ -5253,9 +5322,9 @@ suite('ads on PostgreSQL (#2217)', () => {
                 // The change as the manage job leaves it (the table's owner puts it there: no command writes a settled change), a schedule extension to a day ahead.
                 await row(
                   `INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, launch_id, kind, slot, level, object_id, from_end_on, to_end_on, proposal_id, requested_by, state, settled_at, settled_on)
-                   SELECT l.org_id, l.ad_account_id, l.id, 'schedule_extend', 'ad_set', 'ad_set', 'set-extended', l.end_on, $3::date, gen_random_uuid(), l.created_by, $4::text, now(), CASE WHEN $4::text = 'applied' THEN current_date END
+                   SELECT l.org_id, l.ad_account_id, l.id, 'schedule_extend', 'ad_set', 'ad_set', 'set-extended', l.end_on, $3::date, gen_random_uuid(), l.created_by, $4::text, now(), $5::date
                    FROM ludy_ads.ad_launch l WHERE l.org_id = $1 AND l.draft_id = $2`,
-                  [orgId, made.draft.id, inDays(toDays), state],
+                  [orgId, made.draft.id, inDays(toDays), state, state === 'applied' ? inDays(0) : null],
                 );
                 return { account, post, made };
               };
@@ -5719,6 +5788,33 @@ suite('ads on PostgreSQL (#2217)', () => {
         await runAdsDeletions({ runtime: worker, workerDb });
         expect(await metaDeletionStatus(api, code)).toMatchObject({ completedAt: null });
       });
+
+      it('forgets a pre-rotation write grant via CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS without touching read data (#2776)', async () => {
+        const READ_APP = 'meta-read-app-secret-2776';
+        const WRITE_OLD = 'meta-write-old-secret-2776';
+        const WRITE_NEW = 'meta-write-new-secret-2776';
+        const apps = { ads: READ_APP, adsWrite: WRITE_NEW, adsWritePrevious: WRITE_OLD };
+        const form = (secret: string, userId: string) => {
+          const encoded = Buffer.from(JSON.stringify({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now() / 1000), user_id: userId })).toString('base64url');
+          return new URLSearchParams({ signed_request: `${createHmac('sha256', secret).update(encoded).digest('base64url')}.${encoded}` }).toString();
+        };
+        await open();
+        const made = await withWrite('Write before secret rotation');
+        await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, made.adAccountId, platformUserHash(READ_APP, '9502')]);
+        await api.execute('ads.account.link_write', { connectionId: made.writeConnectionId, grantedByHash: platformUserHash(WRITE_OLD, '9501') }, { actor: asOwner(), orgId });
+        await sync(made.connectionId);
+
+        const accepted = await acceptMetaDeletion(api, apps, form(WRITE_NEW, '9501'));
+        expect(accepted.status).toBe(200);
+        const code = (accepted as { code: string }).code;
+        expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(2);
+        expect(await status(made.writeConnectionId)).toBe('revoked');
+        expect(await sealed(made.writeConnectionId)).toBe('0');
+        expect(await attached(made.adAccountId)).toBeNull();
+        expect(await status(made.connectionId)).toBe('active');
+        expect(await metaDeletionStatus(api, code)).toMatchObject({ accounts: 0 });
+        expect((await metaDeletionStatus(api, code))?.completedAt).not.toBeNull();
+      });
     });
 
     // #2378: the deterministic spend flags. Owners and admins read them; the figures are seeded in the second org (so no other account
@@ -5949,6 +6045,8 @@ suite('ads on PostgreSQL (#2217)', () => {
     };
 
     it('pauses an account the platform refused, tells the owners and admins once, and resumes with no day lost after it is connected again', async () => {
+      const at = freeze();
+      const utcToday = at.toISOString().slice(0, 10);
       const { connectionId, adAccountId, key, secret } = await linkedAs(orgId, asOwner(), 'Hết hạn rồi nối lại', undefined);
       await sync(connectionId);
       const full = await daysOf(adAccountId);
@@ -5976,8 +6074,8 @@ suite('ads on PostgreSQL (#2217)', () => {
       // By the platform's id only: no name, no token.
       expect(told[0]?.detail).toEqual({ provider: 'sandbox_ads' });
       // Days pass while it is paused: the last ten of the stored figures are gone, as if the sync had missed them.
-      await row(`DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2 AND day > (now() AT TIME ZONE 'UTC')::date - 10`, [orgId, adAccountId]);
-      await row(`UPDATE ludy_ads.ad_account SET settled_through = (now() AT TIME ZONE 'UTC')::date - 40, synced_through = (now() AT TIME ZONE 'UTC')::date - 10 WHERE org_id = $1 AND id = $2`, [orgId, adAccountId]);
+      await row(`DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2 AND day > $3::date`, [orgId, adAccountId, addDays(utcToday, -10)]);
+      await row(`UPDATE ludy_ads.ad_account SET settled_through = $3::date, synced_through = $4::date WHERE org_id = $1 AND id = $2`, [orgId, adAccountId, addDays(utcToday, -40), addDays(utcToday, -10)]);
       // The owner connects the same platform account again: the row, its settings and its history stay, and the next sync
       // reads from the day after the last final one, so nothing between the pause and now is missing.
       const again = await linkedAs(orgId, asOwner(), 'Hết hạn rồi nối lại', undefined, key, secret);
@@ -6376,6 +6474,87 @@ suite('ads on PostgreSQL (#2217)', () => {
       await expect(workerPool.query('SELECT * FROM ludy_ads.deletion_request_hash')).rejects.toMatchObject({ code: '42501' });
       await expect(workerPool.query('SELECT * FROM ludy_ads.deletion_request_erased')).rejects.toMatchObject({ code: '42501' });
     });
+
+    it('erases pre-rotation and post-rotation Ads accounts via *_PREVIOUS, aggregates status, and refuses replays (#2776)', async () => {
+      const OLD_ADS = 'meta-ads-secret-before-rotation';
+      const NEW_ADS = 'meta-ads-secret-after-rotation1';
+      const preAccount = await linkedAs(orgId, asOwner(), 'Ads pre-rotation', '7780');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, preAccount.adAccountId, platformUserHash(OLD_ADS, '7780')]);
+      const postAccount = await linkedAs(orgId, asOwner(), 'Ads post-rotation', '7780');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, postAccount.adAccountId, platformUserHash(NEW_ADS, '7780')]);
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const apps = { ads: NEW_ADS, adsPrevious: OLD_ADS };
+      const req1 = form(signed('7780', NEW_ADS, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 90, user_id: '7780' }));
+      const accepted = await acceptMetaDeletion(api, apps, req1);
+      expect(accepted.status).toBe(200);
+      const code = (accepted as { code: string }).code;
+
+      const workerPool = workerPools[0] as pg.Pool;
+      // If only the primary request finishes while the previous-secret request is still open, metaDeletionStatus stays pending.
+      const prevRows = await row<{ code: string }>(`SELECT code FROM ludy_ads.deletion_request WHERE user_hash = $1 AND completed_at IS NULL`, [platformUserHash(OLD_ADS, '7780')]);
+      expect(prevRows).toHaveLength(1);
+      const prevCode = prevRows[0]?.code as string;
+      expect(prevCode).not.toBe(code);
+      await workerPool.query('SELECT ludy_ads.deletion_request_defer($1, 0)', [prevCode]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, postAccount.adAccountId])).toEqual([]);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, preAccount.adAccountId])).toHaveLength(1);
+      expect(await metaDeletionStatus(api, code)).toMatchObject({ completedAt: null, accounts: 1 });
+
+      // Now run the previous-secret request: both accounts are erased and status reports the combined count (2).
+      await row(`UPDATE ludy_ads.deletion_request SET next_attempt_at = pg_catalog.now() WHERE code = $1`, [prevCode]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, preAccount.adAccountId])).toEqual([]);
+      expect(await metaDeletionStatus(api, code)).toMatchObject({ accounts: 2 });
+      expect((await metaDeletionStatus(api, code))?.completedAt).not.toBeNull();
+
+      // Re-link under the old secret hash and replay req1: refused on BOTH secrets and erases nothing (#5508).
+      const relinked = await linkedAs(orgId, asOwner(), 'Ads relinked pre-rotation', '7780');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId, platformUserHash(OLD_ADS, '7780')]);
+      expect(await acceptMetaDeletion(api, apps, req1)).toEqual({ status: 200, code });
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toHaveLength(1);
+
+      // A fresh signed request (signed with OLD_ADS in-flight) is not a replay and erases the re-linked account.
+      const req2 = form(signed('7780', OLD_ADS, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 30, user_id: '7780' }));
+      const next = await acceptMetaDeletion(api, apps, req2);
+      expect(next.status).toBe(200);
+      expect((next as { code: string }).code).not.toBe(code);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(2);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toEqual([]);
+
+      // Cross-rotation replay refusal (sec-5849): SR_pre accepted and completed before rotation under { ads: OLD_ADS }
+      // must still be refused after rotating to { ads: NEW_ADS, adsPrevious: OLD_ADS }, opening 0 requests on NEW_ADS.
+      const crossPre = await linkedAs(orgId, asOwner(), 'Ads pre-rotation SR_pre', '7781');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, crossPre.adAccountId, platformUserHash(OLD_ADS, '7781')]);
+      const srPre = form(signed('7781', OLD_ADS, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 120, user_id: '7781' }));
+      const preAccepted = await acceptMetaDeletion(api, { ads: OLD_ADS }, srPre);
+      expect(preAccepted.status).toBe(200);
+      const cPre = (preAccepted as { code: string }).code;
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, crossPre.adAccountId])).toEqual([]);
+      // Rotate secrets, reconnect under NEW_ADS, and replay SR_pre within its 24h window.
+      const crossPost = await linkedAs(orgId, asOwner(), 'Ads post-rotation keep', '7781');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, crossPost.adAccountId, platformUserHash(NEW_ADS, '7781')]);
+      expect(await acceptMetaDeletion(api, apps, srPre)).toEqual({ status: 200, code: cPre });
+      expect(await row(`SELECT 1 FROM ludy_ads.deletion_request WHERE user_hash = $1`, [platformUserHash(NEW_ADS, '7781')])).toEqual([]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, crossPost.adAccountId])).toHaveLength(1);
+
+      // Permissions on new Ads lock, replay, linking, and family lookup functions (#2776).
+      const can = async (role: string, signature: string) =>
+        (await row<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
+      for (const fn of [
+        'ludy_ads.deletion_request_link(text, text)',
+        'ludy_ads.deletion_request_link_pair(text, text)',
+        'ludy_ads.deletion_request_family(text)',
+        'ludy_ads.deletion_request_lock(text)',
+        'ludy_ads.deletion_request_replay(text, text)',
+      ]) {
+        expect([await can('ludy_app', fn), await can('ludy_worker', fn), await can('ludy_tenant', fn), await can('public', fn)]).toEqual([true, false, false, false]);
+      }
+    });
   });
 
   // Meta (#2218): the OAuth grant connects each ad account and links it, the real adapter reads recorded Graph answers, a
@@ -6414,6 +6593,7 @@ suite('ads on PostgreSQL (#2217)', () => {
     };
 
     it('connects every ad account of a grant and links it to the books, for an owner or admin only, once per attempt', async () => {
+      freeze(new Date('2026-11-15T10:00:00Z'));
       expect((await grant(member)).started.status).toBe(403);
       expect((await grant(viewer)).started.status).toBe(403);
       const { started, finished } = await grant(owner);
@@ -6542,24 +6722,36 @@ suite('ads on PostgreSQL (#2217)', () => {
       const loose = await readingConnection('act_9102', ['ads_read'], null);
       const box = await readingConnection('sbxads-clean', [], null, 'sandbox_ads');
       await box.link();
-      // Switching writing off closes both write connections and drops their tokens. The reading connections of the platform close too: with
-      // the one Meta app, a permission belongs to the app and the person, so the person's read tokens (recorded as ads_read only) can change
-      // campaigns as well, and who the person is cannot be told for sure (another one, none named, never linked): the close fails safe.
-      const off = await metaRpc('ads/writeDisable', owner, { idempotencyKey: randomUUID() });
-      // Every write connection of the org, these two and any the tests before left open.
-      expect(off.status).toBe(200);
-      expect(off.body.connectionsClosed).toBeGreaterThanOrEqual(2);
-      expect(off.body.readConnectionsClosed).toBe(5);
-      const after = await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.credential c JOIN ludy_kernel.channel_connection k ON k.org_id = c.org_id AND k.id = c.connection_id WHERE c.org_id = $1 AND k.provider IN ('metawrite_ads')`, [orgId]);
-      expect(after[0]?.n).toBe('0');
-      expect(await openReading()).toEqual([]);
-      for (const id of [other.connectionId, unknown.connectionId, loose.connectionId]) expect(await statusOf(id), id).toMatchObject({ status: 'revoked', status_reason: 'spend_scopes', scopes: ['ads_read'], sealed: '0' });
-      expect((await readStatus('meta_ads')).filter((r) => r.status === 'revoked').map((r) => [r.external_account_id, r.status_reason, r.scopes, r.sealed]).slice(0, 2)).toEqual([
-        ['act_9001', 'spend_scopes', ['ads_read'], '0'],
-        ['act_9002', 'spend_scopes', ['ads_read', 'pages_manage_posts'], '0'],
-      ]);
-      // The offline sandbox holds no permission anywhere: its reading connection stays.
-      expect(await statusOf(box.connectionId, 'sandbox_ads')).toMatchObject({ status: 'active', sealed: '1' });
+      // A Social provider ending in `_ads` that carries `business_management` must stay active when running ads is switched off (#2249).
+      const socialAdsSealed = vault.seal(JSON.stringify({ accessToken: 'social-ads-token' }), { orgId, provider: 'social_ads', externalAccountId: 'social-ads-1' });
+      const socialAds = await api.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'social_ads', externalAccountId: 'social-ads-1', displayName: 'Social Ads', scopes: ['business_management'], expiresAt: null, credential: { keyId: socialAdsSealed.keyId, envelope: socialAdsSealed.envelope.toString('base64') } },
+        { actor: asOwner(), orgId },
+      );
+      try {
+        // Switching writing off closes both write connections and drops their tokens. The reading connections of the platform close too: with
+        // the one Meta app, a permission belongs to the app and the person, so the person's read tokens (recorded as ads_read only) can change
+        // campaigns as well, and who the person is cannot be told for sure (another one, none named, never linked): the close fails safe.
+        const off = await metaRpc('ads/writeDisable', owner, { idempotencyKey: randomUUID() });
+        // Every write connection of the org, these two and any the tests before left open.
+        expect(off.status).toBe(200);
+        expect(off.body.connectionsClosed).toBeGreaterThanOrEqual(2);
+        expect(off.body.readConnectionsClosed).toBe(5);
+        const after = await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.credential c JOIN ludy_kernel.channel_connection k ON k.org_id = c.org_id AND k.id = c.connection_id WHERE c.org_id = $1 AND k.provider IN ('metawrite_ads')`, [orgId]);
+        expect(after[0]?.n).toBe('0');
+        expect(await openReading()).toEqual([]);
+        for (const id of [other.connectionId, unknown.connectionId, loose.connectionId]) expect(await statusOf(id), id).toMatchObject({ status: 'revoked', status_reason: 'spend_scopes', scopes: ['ads_read'], sealed: '0' });
+        expect((await readStatus('meta_ads')).filter((r) => r.status === 'revoked').map((r) => [r.external_account_id, r.status_reason, r.scopes, r.sealed]).slice(0, 2)).toEqual([
+          ['act_9001', 'spend_scopes', ['ads_read'], '0'],
+          ['act_9002', 'spend_scopes', ['ads_read', 'pages_manage_posts'], '0'],
+        ]);
+        // The offline sandbox holds no permission anywhere, and the Social `_ads` channel is not an ad platform: both stay active.
+        expect(await statusOf(box.connectionId, 'sandbox_ads')).toMatchObject({ status: 'active', sealed: '1' });
+        expect(await statusOf(socialAds.connectionId, 'social_ads')).toMatchObject({ status: 'active', sealed: '1' });
+      } finally {
+        await api.execute('kernel.channel.disconnect', { connectionId: socialAds.connectionId }, { actor: asOwner(), orgId });
+      }
       // The screen says why and asks for a read-only reconnect; nothing else of the account is lost.
       expect(await view(owner, await adAccountOf('act_9001'))).toMatchObject({ connectionStatus: 'revoked', pausedReason: 'spend_scopes', canRunAds: false });
       // Switched off again: the person removed the app in Facebook, the login returns a token that holds ads_read only, and reading connects again.
@@ -6701,7 +6893,7 @@ suite('ads on PostgreSQL (#2217)', () => {
     });
 
     it('reads 13 months in the adapter\'s windows with only GET requests, and stores them in the account\'s currency and time zone', async () => {
-      const at = freeze();
+      const at = freeze(new Date('2026-11-15T10:00:00Z'));
       const listed = (await ok('ads/accounts', owner, undefined)) as AdAccountView[];
       const account = listed.find((a) => a.name === 'Meta act_9001') as AdAccountView;
       const result = await sync(account.connectionId, read('ok'));

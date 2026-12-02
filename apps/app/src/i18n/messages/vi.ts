@@ -20200,6 +20200,7 @@ export const vi = {
       ADS_CAP_NOT_LOWER: 'Hạn mức mới phải thấp hơn hạn mức đang áp dụng.',
       ADS_CAP_CHANGED: 'Hạn mức đã thay đổi từ lúc đề nghị này được tạo. Hãy từ chối đề nghị và tạo đề nghị mới.',
       ADS_BLOCK_CHANGED: 'Các lần chạy quảng cáo đã bị chặn lại từ lúc đề nghị này được tạo. Hãy từ chối đề nghị và tạo đề nghị mới.',
+      ADS_SWITCH_CHANGED: 'Các công tắc chạy quảng cáo của tổ chức đã thay đổi từ lúc đề nghị này được tạo. Hãy từ chối đề nghị và tạo đề nghị mới.',
       ADS_DRAFT_NOT_FOUND: 'Không tìm thấy bản nháp chiến dịch này.',
       ADS_DRAFT_ACCOUNT: 'Bản nháp này thuộc tài khoản quảng cáo khác.',
       ADS_DRAFT_REFERENCE: 'Trang hoặc tệp đã chọn không thuộc tổ chức này.',

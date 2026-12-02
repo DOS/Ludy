@@ -104,7 +104,8 @@ function Point({ kind, index, point, meetingId, onJump }: { kind: 'question' | '
         return null;
       }
       setFull(false);
-      return orpc.meetings.results.notesSave.call({ meetingId, body: next });
+      // The stamp of the notes it just read: a put into them (or an editor save) between this read and the save is refused as stale, and the click is made again on the new notes, not lost (#5881).
+      return orpc.meetings.results.notesSave.call({ meetingId, body: next, basedOn: notes.updatedAt });
     },
     onSuccess: (done) => {
       if (!done) return;

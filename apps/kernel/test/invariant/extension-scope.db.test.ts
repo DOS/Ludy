@@ -16,7 +16,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -160,6 +160,10 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     await insertToken(orgB, users.memberB, tokens.memberB);
   }, 300_000);
 
+  // Every extension start is a capture, and a recorder has one live capture at a time (ADR-0055, #5917): what a test leaves live must never refuse the next test's start. Ending them touches nothing this suite asserts, and holds under the rule before and after it.
+  const endCaptures = () => admin((c) => c.query("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE ended_at IS NULL"));
+  beforeEach(endCaptures);
+
   afterAll(async () => {
     for (const pool of pools) await pool.end();
     if (!ADMIN) return;
@@ -300,7 +304,10 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
   it('refuses a token on the next call when it is revoked, expired, or its member was removed, demoted or disabled', async () => {
     const standing = async (userId: string, tokenId: string, orgId = orgA) => {
       const attempt = runtime.execute('meetings.meeting.create', CREATE, { actor: ext(userId, tokenId), orgId });
-      return attempt.then(() => 'ok', (error: unknown) => (error instanceof DomainError ? `${error.status} ${error.code}` : String(error)));
+      const outcome = await attempt.then(() => 'ok', (error: unknown) => (error instanceof DomainError ? `${error.status} ${error.code}` : String(error)));
+      // A start that went through is a live capture: end it, so the next attempt of this test is judged on the token's standing alone.
+      await endCaptures();
+      return outcome;
     };
     expect(await standing(users.member, tokens.memberTwo)).toBe('ok');
     // Revoked, with the runtime already holding the token: the next call is refused.

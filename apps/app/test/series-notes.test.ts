@@ -27,4 +27,11 @@ describe('appendNoteLine', () => {
     expect(appendNoteLine('x'.repeat(95), '- Việc A', 100)).toBeNull();
     expect(appendNoteLine('x'.repeat(90), '- Việc A', 100)).toBe(`${'x'.repeat(90)}\n- Việc A`);
   });
+
+  it('counts the limit in code points, as the server does: emoji are not twice as long (#5881)', () => {
+    const emoji = '\u{1F600}';
+    // 40 emoji and a line of 8 characters are 49 code points (a newline joins them) but 89 UTF-16 units: room under 60, not "full".
+    expect(appendNoteLine(emoji.repeat(40), '- Việc A', 60)).toBe(`${emoji.repeat(40)}\n- Việc A`);
+    expect(appendNoteLine(emoji.repeat(52), '- Việc A', 60)).toBeNull();
+  });
 });

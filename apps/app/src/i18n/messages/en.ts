@@ -20201,6 +20201,7 @@ export const en = {
       ADS_CAP_NOT_LOWER: 'The new cap must be below the one in force.',
       ADS_CAP_CHANGED: 'The cap changed after this request was made. Reject the request and make a new one.',
       ADS_BLOCK_CHANGED: 'Ad launches were blocked again after this request was made. Reject the request and make a new one.',
+      ADS_SWITCH_CHANGED: 'The org’s running-ads switches changed after this request was made. Reject the request and make a new one.',
       ADS_DRAFT_NOT_FOUND: 'This campaign draft was not found.',
       ADS_DRAFT_ACCOUNT: 'This draft belongs to another ad account.',
       ADS_DRAFT_REFERENCE: 'The Page or the file chosen does not belong to this org.',
