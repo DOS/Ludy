@@ -299,9 +299,10 @@ export function platformUserHash(appSecret: string, userId: string): string {
 // - A read-only `meta_ads` connection (`ads_read` only, no spend scopes) does not retain a sealed copy for `DELETE /me/permissions`
 //   on disconnect, so the Meta user grant stays live at Meta until the person removes the app in Facebook settings (or until a
 //   spend-scoped `meta_ads` / `metawrite_ads` connection of the same grantor closes as the last live connection of that grant).
-// - When a spend-scoped `meta_ads` (`read_spend`) or `metawrite_ads` (`write`) connection closes, `ludy_ads.token_hold` holds a
-//   sealed copy and the `ads-revoke` sweep checks `ludy_ads.token_grant_shared`: while another live connection of the same grant
-//   exists it finishes as `shared_grant` without calling Meta, and when the last connection closes it calls `DELETE /me/permissions`.
+// - When a spend-scoped `meta_ads` (`read_spend`) or `metawrite_ads` (`write`) connection closes, the database holds a
+//   sealed copy and the `ads-revoke` sweep checks whether another live connection of the same grant exists across orgs:
+//   while one exists it finishes as `shared_grant` without calling Meta, and when the last connection closes it calls
+//   `DELETE /me/permissions`.
 export class MetaAdsConnector implements OAuthConnector {
   readonly provider = META_ADS_PROVIDER;
   readonly pkce = false;

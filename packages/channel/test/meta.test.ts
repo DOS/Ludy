@@ -242,19 +242,22 @@ describe('Graph', () => {
     let pulled = 0;
     let cancelled = false;
     const graph = new Graph(APP.appSecret, 'v24.0', async () => {
-      const stream = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          pulled++;
-          if (pulled === 1) {
-            controller.enqueue(new TextEncoder().encode('{"data":["' + 'a'.repeat(chunkSize - 10)));
-          } else {
-            controller.enqueue(new Uint8Array(chunkSize).fill(97));
-          }
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            if (pulled === 1) {
+              controller.enqueue(new TextEncoder().encode('{"data":["' + 'a'.repeat(chunkSize - 10)));
+            } else {
+              controller.enqueue(new Uint8Array(chunkSize).fill(97));
+            }
+          },
+          cancel() {
+            cancelled = true;
+          },
         },
-        cancel() {
-          cancelled = true;
-        },
-      });
+        new CountQueuingStrategy({ highWaterMark: 0 }),
+      );
       return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
     });
 
@@ -270,16 +273,19 @@ describe('Graph', () => {
     let pulled = 0;
     let cancelled = false;
     const graph = new Graph(APP.appSecret, 'v24.0', async () => {
-      const stream = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          pulled++;
-          controller.enqueue(new TextEncoder().encode('{"ok":true}'));
-          controller.close();
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            controller.enqueue(new TextEncoder().encode('{"ok":true}'));
+            controller.close();
+          },
+          cancel() {
+            cancelled = true;
+          },
         },
-        cancel() {
-          cancelled = true;
-        },
-      });
+        new CountQueuingStrategy({ highWaterMark: 0 }),
+      );
       return new Response(stream, {
         status: 200,
         headers: { 'content-type': 'application/json', 'content-length': String(META_GRAPH_MAX_BODY_BYTES + 1) },
