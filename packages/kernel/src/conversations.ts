@@ -771,9 +771,6 @@ async function addAttachments(ctx: CommandContext, messageId: string, connection
     .execute();
 }
 
-const customerLock = (ctx: CommandContext, provider: string, externalUserId: string) =>
-  sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.conversation.customer:${ctx.orgId}:${provider}:${externalUserId}`}, 0))`.execute(ctx.trx);
-
 // Acquires customer advisory locks in deterministic lexicographical order in a single round-trip so batch ingest and erasure never deadlock.
 async function lockCustomerKeys(ctx: CommandContext, provider: string, keys: readonly string[]): Promise<void> {
   const sorted = [...new Set(keys)].sort();
