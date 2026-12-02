@@ -250,6 +250,8 @@ describe('the sweep of audio files no entry names', () => {
       { uri: 'file:///var/mobile/Library/Caches/old-cache-audio.m4a', modifiedMs: OLD },
       { uri: 'file:///var/mobile/Library/Caches/Downloads/meeting-audio.m4a', modifiedMs: OLD },
       { uri: 'file:///var/mobile/Library/Caches/ExpoAudioExtra/x.m4a', modifiedMs: OLD },
+      { uri: 'file:///var/mobile/Library/Caches/Audio/sub/nested.m4a', modifiedMs: OLD },
+      { uri: 'file:///var/mobile/Library/Caches/audio/lowercase.m4a', modifiedMs: OLD },
       { uri: 'file:///var/mobile/Library/Caches/Audio/orphan.m4a', modifiedMs: OLD },
       { uri: 'file:///var/mobile/Library/Caches/ExpoAudio/orphan-2.m4a', modifiedMs: OLD },
     ]);

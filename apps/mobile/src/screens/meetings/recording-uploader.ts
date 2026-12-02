@@ -1189,21 +1189,20 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
     async clearScope(scope) {
       pendingRedrain.delete(scopeKey(scope));
-      if (deps.deleteLocalFile) {
-        const items = await deps.store.load({
-          serverUrl: scope.serverUrl,
-          orgId: scope.orgId,
-          orgSlug: scope.orgSlug ?? scope.orgId,
-          userId: scope.userId,
-        });
-        await Promise.all(
-          items
-            .map((i) => i.uri)
-            .filter((uri): uri is string => Boolean(uri))
-            .map((uri) => deps.deleteLocalFile!(uri).catch(() => undefined)),
-        );
-      }
+      const items = deps.deleteLocalFile
+        ? await deps.store.load({
+            serverUrl: scope.serverUrl,
+            orgId: scope.orgId,
+            orgSlug: scope.orgSlug ?? scope.orgId,
+            userId: scope.userId,
+          })
+        : [];
       await deps.store.clearScope(scope);
+      // The entries go first, then the files they named, except a file an entry of another account on the phone still names (or when the queue cannot be read to tell): a file with no entry
+      // left to name it is the sweep's, never lost to a delete under another account's entry.
+      if (deps.deleteLocalFile) {
+        for (const uri of await unnamedFiles(items.map((i) => i.uri), [])) await deps.deleteLocalFile(uri).catch(() => undefined);
+      }
       emit();
     },
 

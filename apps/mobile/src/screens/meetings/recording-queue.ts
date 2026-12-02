@@ -254,6 +254,8 @@ interface QueueManifest {
   slots: ManifestSlotEntry[];
   // Set in memory only: the stored manifest was there and could not be read.
   unreadable?: true;
+  // Set in memory only: there is no stored manifest (a new phone, or one that was lost).
+  missing?: true;
 }
 
 // What was found unreadable, by what: 'manifest', or 'slot:<id>'. `since` is when the current episode began, `at` the last time it was found.
@@ -642,6 +644,9 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     await writeManifest({ v: QUEUE_VERSION, nextSlotId: (highest % SLOT_ID_SCAN_LIMIT) + 1, slots });
   }
 
+  // Whether the slot metas were looked through once for a manifest that is not there: a phone with no queue at all is looked through once per start, not on every read.
+  let missingManifestScanned = false;
+
   // The first look for stray slots in a run looks through every id; later ones only up to the counter and the highest listed id (a stray appears when a save or a delete is cut short).
   let strayScanComplete = false;
 
@@ -680,7 +685,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
 
   async function readManifest(): Promise<QueueManifest> {
     const raw = await store.get(MANIFEST_KEY);
-    if (!raw) return { v: QUEUE_VERSION, nextSlotId: 1, slots: [] };
+    if (!raw) return { v: QUEUE_VERSION, nextSlotId: 1, slots: [], missing: true };
     try {
       const parsed: unknown = JSON.parse(raw);
       if (isManifest(parsed)) {
@@ -1010,7 +1015,14 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
   async function loadSlotChecked(scope: MeetingRecordingScope): Promise<{ items: QueuedMeetingRecording[]; unreadable: string | null }> {
     if (!isValidScope(scope)) return { items: [], unreadable: null };
     const tuple = scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId);
-    const manifest = await readManifest();
+    let manifest = await readManifest();
+    // No manifest, but slots may be on the store (it was lost): they are listed again BEFORE the account's entries are read, so an update that follows never starts from an empty list and
+    // writes over the account's old slot.
+    if (manifest.missing && !missingManifestScanned) {
+      await repairManifest(false);
+      missingManifestScanned = true;
+      manifest = await readManifest();
+    }
     if (manifest.unreadable) {
       recoveredScopesOnStart.add(tuple);
       return { items: [], unreadable: 'manifest' };

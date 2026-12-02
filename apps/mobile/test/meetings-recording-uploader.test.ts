@@ -810,6 +810,20 @@ describe('clearing the uploaded entries', () => {
     expect(deletedUris).toEqual(['file:///another/container/meeting-1.m4a']);
   });
 
+  it('signing an account out deletes the files only that account named, never one an entry of another account still names', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const other: MeetingRecordingScope = { ...SCOPE, orgId: '22222222-2222-4222-8222-222222222222', orgSlug: 'other-org' };
+    await store.save(SCOPE, [storedItem(1, 'queued'), storedItem(2, 'failed')]);
+    await store.save(other, [{ ...storedItem(3, 'failed'), uri: 'file:///another/container/meeting-1.m4a' }]);
+    const controller = queueTestController(store, deletedUris);
+
+    await controller.clearScope(SCOPE);
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-2.m4a']);
+    expect(await store.load(SCOPE)).toEqual([]);
+    expect((await store.load(other)).map((i) => i.id)).toEqual(['rec-3']);
+  });
+
   it('clears the uploaded entries with one look at the other accounts, keeping the file another account still names', async () => {
     const store = createMeetingRecordingQueueStore(memoryStore());
     const deletedUris: string[] = [];

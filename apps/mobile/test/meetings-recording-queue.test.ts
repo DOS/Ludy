@@ -626,6 +626,19 @@ describe('a manifest rebuilt after it went invalid keeps every slot that is stil
     expect([...kv.data.keys()].filter((key) => key.startsWith('ludy.meetings.recqueue.slot.meta.v1.'))).toHaveLength(2);
   });
 
+  it('keeps the account\'s entries when the manifest is missing and an update comes first: the old slot is listed again before the entries are read', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    kv.data.delete('ludy.meetings.recqueue.manifest.v1');
+
+    const res = await store.update(SCOPE_A, (current) => ({ items: [...current, makeRecording(2)], write: true, result: 'added' as const }));
+    expect(res.saved).toBe(true);
+    expect(res.items.map((i) => i.id)).toEqual(['rec-1', 'rec-2']);
+    expect([...kv.data.keys()].filter((key) => key.startsWith('ludy.meetings.recqueue.slot.meta.v1.'))).toHaveLength(1);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1', 'rec-2']);
+  });
+
   it('signs one account out of a manifest that cannot be read without forgetting the others', async () => {
     const kv = memoryStore();
     const store = createMeetingRecordingQueueStore(kv);
