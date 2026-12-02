@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Who answered a meeting's follow-up mail (Meetings #6102, step 1 of proposal 4 on #932) on PostgreSQL 17, driven by real MIME messages through the real inbound parser:
 // - a recipient whose verified reply names our Message-ID is listed with the day the platform received it and the Inbox thread to open;
-// - the same reply through Amazon SES, which rewrites the Message-ID to <providerId@region.amazonses.com>, is matched by the provider's id;
+// - the same reply through Amazon SES, which rewrites the Message-ID to the provider's id on its own host, is matched by the provider's id;
 // - a reply the receiving server did not vouch for is counted and never listed or linked; a reply from another address, a reply that names no mail of this meeting and a mail of another meeting match nothing;
 // - only the meeting's recorder reads it, the audit row names the meeting and no address or text, and no reply text is ever selected.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
@@ -192,7 +192,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
   it('matches the Amazon SES form of the Message-ID by the provider id the send recorded', async () => {
     const m = await seedMeeting();
     const sent = await seedSentMail(m, 'ses@mau.test');
-    // SES rewrites the Message-ID of the mail it sends, so the customer's reply names <providerId@region.amazonses.com>.
+    // SES rewrites the Message-ID of the mail it sends, so the customer's reply names the provider's id on the amazonses.com host.
     const rewritten = `<${sent.providerId}@eu-west-1.amazonses.com>`;
     await deliver(raw({ from: 'ses@mau.test', to: inboxAddress, inReplyTo: rewritten, references: rewritten }));
     const result = await replies('recorder', m);
@@ -200,7 +200,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     // Another provider id on the same host matches nothing.
     const m2 = await seedMeeting();
     await seedSentMail(m2, 'ses2@mau.test');
-    const wrong = '<ses-00000000000000000000000000000000@eu-west-1.amazonses.com>';
+    const wrong = `<${'ses-'.padEnd(36, '0')}@eu-west-1.amazonses.com>`;
     await deliver(raw({ from: 'ses2@mau.test', to: inboxAddress, inReplyTo: wrong, references: wrong }));
     expect((await replies('recorder', m2)).recipients).toEqual([{ address: 'ses2@mau.test', repliedAt: null, conversationId: null }]);
   });
