@@ -1458,6 +1458,7 @@ suite('meetings module database integration tests (#2576)', () => {
 
   // Meetings C1 (#3173): a recording a meeting platform finished is imported through meetings.import.start, a worker's staged bytes and the media route's importId.
   const IMPORT_NOTICE_VERSION = '2026-11-imp-v1';
+  const WRITTEN_IMPORT_NOTICE_VERSION = '2026-12-impw-v1';
   const asUser = (name: string) => ({ type: 'user' as const, userId: userIds.get(name)!, aal: 'aal1' as const, sessionId: accounts.get(name)!.session });
   const startImport = (who: string, input: Record<string, unknown>) =>
     runtime.execute<{ meetingId: string }>('meetings.import.start', { consentMethod: 'platform_notice', consentNoticeVersion: IMPORT_NOTICE_VERSION, consentConfirmed: true, ...input }, { actor: asUser(who), orgId });
@@ -1563,6 +1564,8 @@ suite('meetings module database integration tests (#2576)', () => {
 
   it('28b. #3289: a strict org accepts in_writing and in_invite on import with full server checks, rejects platform_notice and non-written methods, and enforces IMPORT_ONLY on the link row', async () => {
     const baseBody = { language: 'vi', visibility: 'attendees', consentNoticeVersion: IMPORT_NOTICE_VERSION, consentConfirmed: true };
+    // A written method records the written text's own version (#5824); the platform's version belongs to `platform_notice` alone.
+    const writtenBody = { ...baseBody, consentNoticeVersion: WRITTEN_IMPORT_NOTICE_VERSION };
     // Under standard policy, omitting consentMethod defaults to platform_notice, and in_writing / in_invite are also accepted.
     const stdDefaultId = await suggest('recorder');
     const stdDefault = await rpc('meetings/importStart', 'recorder', { recordingId: stdDefaultId, ...baseBody });
@@ -1587,10 +1590,13 @@ suite('meetings module database integration tests (#2576)', () => {
       for (const badMethod of ['told_at_start', 'in_call_chat']) {
         expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: badMethod })).status).toBe(400);
       }
-      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: 'in_writing', consentNoticeVersion: '2026-11-v1' })).status).toBe(400);
-      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: 'in_invite', consentConfirmed: false })).status).toBe(400);
-      expect((await rpc('meetings/importStart', 'viewer', { recordingId: refusedId, ...baseBody, consentMethod: 'in_writing' })).status).toBe(403);
-      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: 'in_writing', readerUserIds: [userIds.get('viewer')!] })).status).toBe(400);
+      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...writtenBody, consentMethod: 'in_writing', consentNoticeVersion: '2026-11-v1' })).status).toBe(400);
+      // The version must be the one of the method: the platform's text on a written method, or the written text on `platform_notice`, is refused before anything is made.
+      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...baseBody, consentMethod: 'in_writing' })).status).toBe(400);
+      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...writtenBody, consentMethod: 'platform_notice' })).status).toBe(400);
+      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...writtenBody, consentMethod: 'in_invite', consentConfirmed: false })).status).toBe(400);
+      expect((await rpc('meetings/importStart', 'viewer', { recordingId: refusedId, ...writtenBody, consentMethod: 'in_writing' })).status).toBe(403);
+      expect((await rpc('meetings/importStart', 'recorder', { recordingId: refusedId, ...writtenBody, consentMethod: 'in_writing', readerUserIds: [userIds.get('viewer')!] })).status).toBe(400);
       expect(await meetingCount()).toBe(before);
       expect((await recordingRow(refusedId)).status).toBe('suggested');
 
@@ -1599,7 +1605,7 @@ suite('meetings module database integration tests (#2576)', () => {
         const recId = await suggest('recorder');
         const started = await rpc('meetings/importStart', 'recorder', {
           recordingId: recId,
-          ...baseBody,
+          ...writtenBody,
           consentMethod: method,
           readerUserIds: [userIds.get('attendee')!],
         });
@@ -1611,7 +1617,7 @@ suite('meetings module database integration tests (#2576)', () => {
             [meetingId],
           )).rows[0],
         );
-        expect(row).toEqual({ consent_method: method, consent_notice_version: IMPORT_NOTICE_VERSION, consent_confirmed_by: userIds.get('recorder') });
+        expect(row).toEqual({ consent_method: method, consent_notice_version: WRITTEN_IMPORT_NOTICE_VERSION, consent_confirmed_by: userIds.get('recorder') });
         const audit = await admin(async (c) =>
           (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE command = 'meetings.import.start' AND detail->>'meetingId' = $1`, [meetingId])).rows[0]?.detail,
         );
@@ -1634,7 +1640,7 @@ suite('meetings module database integration tests (#2576)', () => {
 
       // Disconnecting the platform removes the recording link row, yet IMPORT_ONLY still holds for a written-consent imported meeting.
       const discRecId = await suggest('recorder');
-      const discStarted = await rpc('meetings/importStart', 'recorder', { recordingId: discRecId, ...baseBody, consentMethod: 'in_writing' });
+      const discStarted = await rpc('meetings/importStart', 'recorder', { recordingId: discRecId, ...writtenBody, consentMethod: 'in_writing' });
       expect(discStarted.status).toBe(200);
       const discMeetingId = String(discStarted.body.meetingId);
       const connId = await admin(async (c) => (await c.query<{ connection_id: string }>('SELECT connection_id FROM ludy_kernel.meeting_platform_recording WHERE id = $1', [discRecId])).rows[0]!.connection_id);

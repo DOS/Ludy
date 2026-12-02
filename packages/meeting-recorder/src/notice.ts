@@ -44,6 +44,24 @@ export const IMPORT_NOTICE: RecordingNotice = {
   },
 };
 
+// The notice of an import under a written consent method (`in_invite`, `in_writing`, #3289, #5824): the importer confirms that every participant was told in writing, so this text does not say that the platform
+// showed a notice; it says what Ludy does with the copy. Stored as `consent_notice_version` with that method. DRAFT, PENDING THE LAWYER'S READING (#2585). Changing a word means a new version string.
+export const IMPORT_WRITTEN_NOTICE: RecordingNotice = {
+  // Same string as the server's IMPORT_WRITTEN_CONSENT_NOTICE_VERSION (a test ties the two).
+  version: '2026-12-impw-v1',
+  reviewed: false,
+  reviewIssue: 2585,
+  text: {
+    vi: 'Mọi người trong cuộc họp đã được báo bằng văn bản về việc ghi hình. Ludy chỉ nhập bản ghi để lập biên bản, và tự phiên âm âm thanh. Bản gốc vẫn nằm ở nền tảng họp: Ludy không bao giờ xóa nó.',
+    en: "Everyone in the call was told about the recording in writing. Ludy imports the recording only to prepare the minutes and transcribes the audio on its own. The platform's copy stays where it is: Ludy never deletes it.",
+  },
+};
+
+// The notice an import of this method shows and records.
+export function importNoticeFor(method: string): RecordingNotice {
+  return method === 'platform_notice' ? IMPORT_NOTICE : IMPORT_WRITTEN_NOTICE;
+}
+
 // The meeting's language is the default; anything else (automatic, unknown) falls back to Vietnamese.
 export function noticeLanguageFor(meetingLanguage: string): RecordingNoticeLanguage {
   return meetingLanguage === 'en' ? 'en' : 'vi';
