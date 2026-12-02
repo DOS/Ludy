@@ -530,6 +530,27 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect((await captureApp.request(`/api/meetings/${meetingId}/audio`, { headers: asToken(scoped.token) })).status).toBe(403);
   });
 
+  it('answers /captureSuggest to a desktop token holding the agenda scope and refuses a browser extension token with it at the HTTP level (#5830)', async () => {
+    const captureApp = buildHttpApp('on', new DirectMemoryStore());
+    const scoped = await desktopSignIn('worker', ['meetings', 'agenda'], captureApp);
+    const ok = await rpc('meetings/captureSuggest', asToken(scoped.token), {}, captureApp);
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ enabled: false, events: [], suggestedId: null });
+    // A desktop token with the meetings scope alone does not reach it (the agenda scope opens it).
+    const meetingsOnly = await desktopSignIn('worker', ['meetings'], captureApp);
+    expect((await rpc('meetings/captureSuggest', asToken(meetingsOnly.token), {}, captureApp)).status).toBe(403);
+    // A browser extension token holding the agenda scope passes the edge and is refused by the handler: it is for Ludy Desktop and the app.
+    const issued = await authorize('worker', EXT_ID, ['meetings', 'agenda'], captureApp);
+    expect(issued.status).toBe(200);
+    const done = await exchange(issued.code, issued.verifier, { origin: `chrome-extension://${EXT_ID}`, client: null }, captureApp);
+    expect(done.status).toBe(200);
+    const refused = await rpc('meetings/captureSuggest', asToken(String(done.body.token)), {}, captureApp);
+    expect(refused.status).toBe(403);
+    expect(refused.body.code).toBe('FORBIDDEN');
+    // The same member's own session (the app) may ask.
+    expect((await rpc('meetings/captureSuggest', await asBrowser('worker'), {}, captureApp)).status).toBe(200);
+  });
+
   it('lets a desktop token with notifications and notes scopes read desktopFeed and quick-capture private tainted notes/todos while capture is off (#4886)', async () => {
     const d3 = await desktopSignIn('worker', ['notes', 'notifications']);
     expect(d3.scopes).toEqual(['notes', 'notifications']);

@@ -62,7 +62,8 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
   if (kind === 'desktop' && start?.agendaId !== undefined && ctx.actor.type === 'user') {
     // Ludy Desktop names an event only after the person confirmed it (ADR-0055 3.1 item 3, #5830): it must be one of the recorder's own that may be the call now. Anything else (another member's, gone, far,
     // already recorded, a whole-day block) is refused alike, so the answer tells nothing about events that are not theirs, and no meeting is left.
-    const near = await eventsNear(ctx, ctx.actor.userId, ctx.now, new Date(ctx.now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), 20);
+    // The same cap as the list the window was shown (meetings.capture.suggest): an event that was not offered is not accepted either. (A query has no ctx.now, so suggest reads the clock itself.)
+    const near = await eventsNear(ctx, ctx.actor.userId, ctx.now, new Date(ctx.now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
     const event = near.find((e) => e.id === start.agendaId);
     if (!event) throw new DomainError('CAPTURE_EVENT_NOT_NEAR', 422, 'This calendar event is not about to start');
     agendaId = event.id;

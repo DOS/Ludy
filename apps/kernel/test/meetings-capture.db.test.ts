@@ -36,7 +36,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
   let orgA = '';
   let orgB = '';
   const users = { ownerA: '', m1: '', m2: '', m3: '', m4: '', m5: '', m6: '', m7: '', ownerB: '', mB: '' };
-  const tokens = { m1: randomUUID(), m1Two: randomUUID(), m1Desktop: randomUUID(), m2: randomUUID(), m2Desktop: randomUUID(), m3: randomUUID(), m4: randomUUID(), m5: randomUUID(), m6: randomUUID(), m7: randomUUID() };
+  const tokens = { m1: randomUUID(), m1Two: randomUUID(), m1Desktop: randomUUID(), m2: randomUUID(), m2Desktop: randomUUID(), m3: randomUUID(), m3Two: randomUUID(), m4: randomUUID(), m5: randomUUID(), m6: randomUUID(), m7: randomUUID() };
 
   const app = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const ext = (userId: string, tokenId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', mfaAt: null, extension: { tokenId, scopes: ['meetings'], client: 'extension' } });
@@ -153,6 +153,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     await insertToken(orgA, users.m2, tokens.m2);
     await insertToken(orgA, users.m2, tokens.m2Desktop, 'desktop');
     for (const name of ['m3', 'm4', 'm5', 'm6', 'm7'] as const) await insertToken(orgA, users[name], tokens[name], 'desktop');
+    await insertToken(orgA, users.m3, tokens.m3Two, 'desktop');
   }, 300_000);
 
   afterAll(async () => {
@@ -580,9 +581,11 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     const wrong = await create(m3, orgA, { agendaId: mine });
     // The teammate's real capture of the same call is refused while the wrong one holds it.
     expect((await refusal(create(m4, orgA, { agendaId: theirs }))).code).toBe('CAPTURE_ALREADY_RUNNING');
-    // Only the recorder, and only through the token that created the meeting.
-    // Not the recorder: the meeting is hidden from them (attendees only), so it is answered as one that does not exist.
-    expect(['MEETING_NOT_FOUND', 'FORBIDDEN']).toContain((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: wrong }, { actor: m4, orgId: orgA }))).code);
+    // Only the recorder, and only through the token that created the meeting. Not the recorder: the meeting is hidden from them (attendees only), so it is answered as one that does not exist, and always so.
+    expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: wrong }, { actor: m4, orgId: orgA }))).code).toBe('MEETING_NOT_FOUND');
+    // The same recorder through another of their tokens: the same answer, and nothing is taken off.
+    expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: wrong }, { actor: desk(users.m3, tokens.m3Two), orgId: orgA }))).code).toBe('MEETING_NOT_FOUND');
+    expect((await sessionsOf(wrong))[0]).toMatchObject({ agenda_id: mine });
     expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: randomUUID() }, { actor: m3, orgId: orgA }))).code).toBe('MEETING_NOT_FOUND');
     const detached = await runtime.execute<{ meetingId: string; detached: boolean }>('meetings.capture.detach_event', { meetingId: wrong }, { actor: m3, orgId: orgA });
     expect(detached).toEqual({ meetingId: wrong, detached: true });
@@ -598,5 +601,17 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     // A capture that is not a desktop one, or is over, has nothing to detach.
     const viaExtension = await create(ext(users.m1, tokens.m1), orgA, { joinUrl: meetUrl(meet()) });
     expect((await runtime.execute<{ detached: boolean }>('meetings.capture.detach_event', { meetingId: viaExtension }, { actor: ext(users.m1, tokens.m1), orgId: orgA })).detached).toBe(false);
+  });
+
+  it('the recorder\'s own app session may take the event off a desktop capture too: it is the member\'s own capture, whichever client they are on (#5830)', async () => {
+    await endOpen(users.m3);
+    const code = meet();
+    const event = await agendaEvent(orgA, users.m3, meetUrl(code));
+    const meetingId = await create(desk(users.m3, tokens.m3), orgA, { agendaId: event });
+    expect((await sessionsOf(meetingId))[0]).toMatchObject({ agenda_id: event, meeting_key: keyOf(orgA, code) });
+    expect(await runtime.execute('meetings.capture.detach_event', { meetingId }, { actor: app(users.m3), orgId: orgA })).toEqual({ meetingId, detached: true });
+    expect((await sessionsOf(meetingId))[0]).toMatchObject({ agenda_id: null, meeting_key: null, ended_at: null });
+    // Another member's app session is not the recorder.
+    expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId }, { actor: app(users.m4), orgId: orgA }))).code).toBe('MEETING_NOT_FOUND');
   });
 });
