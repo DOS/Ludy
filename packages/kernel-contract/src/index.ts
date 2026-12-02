@@ -224,6 +224,7 @@ export * from './meeting-template-suggest.ts';
 export * from './meetings.ts';
 export * from './meeting-deal-update.ts';
 export * from './meeting-followup.ts';
+export * from './meeting-followup-replies.ts';
 export * from './meeting-hook.ts';
 export * from './meeting-hook-body.ts';
 export * from './meeting-zalo-draft.ts';
