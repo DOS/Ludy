@@ -142,7 +142,9 @@ describe.skipIf(!ADMIN)('conversation worker credential binding invariant (#2331
       sandboxNoticeBody({ accountId: o.primaryAccount, events: [event('c-cred-1', 'Question?', 'm-in-1')] }),
     ]);
     await runConversationIntake({ workerDb, runtime: worker, log: () => {} });
-    const [{ id: convId }] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [o.orgId, 'c-cred-1']);
+    const convRows = await rows<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [o.orgId, 'c-cred-1']);
+    const convId = convRows[0]?.id;
+    if (!convId) throw new Error('expected conversation row to be created');
     const detail = () => rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId }, { actor: asUser(o.owner), orgId: o.orgId });
 
     // Reply: job carries otherConnectionId, but message belongs to o.primaryConnectionId.

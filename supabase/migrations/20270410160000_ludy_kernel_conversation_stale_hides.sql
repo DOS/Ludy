@@ -19,54 +19,59 @@ BEGIN
   END IF;
 
   RETURN QUERY
-  WITH candidates AS (
-    SELECT m.org_id, m.id, m.hide_attempt
-    FROM ludy_kernel.conversation_message m
-    JOIN ludy_kernel.tenant t ON t.org_id = m.org_id AND t.status = 'active'
-    WHERE m.hide_request IS NOT NULL
-    ORDER BY m.org_id, m.id
-    LIMIT v_limit * 10
-  )
-  SELECT
-    cnd.org_id,
-    cnd.id,
-    cnd.hide_attempt,
-    COALESCE(jf.has_failed, false) AS dead_lettered
-  FROM candidates cnd
-  LEFT JOIN LATERAL (
+  WITH hide_jobs AS (
     SELECT
-      BOOL_OR(
-        j.state IN ('created', 'retry', 'active')
-        AND (j.data->>'hideAttempt' IS NULL OR j.data->>'hideAttempt' = cnd.hide_attempt::text)
-      ) AS has_live,
-      BOOL_OR(
+      j.data->>'orgId' AS org_id_text,
+      j.data->>'messageId' AS message_id_text,
+      j.data->>'hideAttempt' AS hide_attempt_text,
+      (j.state IN ('created', 'retry', 'active')) AS is_live,
+      (
         j.state = 'failed'
-        AND j.data->>'hideAttempt' = cnd.hide_attempt::text
+        AND j.singleton_key LIKE ((j.data->>'orgId') || ':kernel-conversation-reply:hide:' || (j.data->>'messageId') || ':%')
+        AND (j.group_id IS NULL OR j.group_id = (j.data->>'orgId') || ':kernel-conversation-reply:org')
         AND COALESCE(j.completed_on, j.created_on) < pg_catalog.now() - pg_catalog.make_interval(mins => 1)
-      ) AS has_failed
+      ) AS is_failed
     FROM ludy_jobs.job j
     WHERE v_jobs
       AND j.name = 'kernel-conversation-reply'
       AND j.state IN ('created', 'retry', 'active', 'failed')
-      AND j.singleton_key LIKE (cnd.org_id::text || ':kernel-conversation-reply:hide:' || cnd.id::text || ':%')
-      AND (j.group_id IS NULL OR j.group_id = cnd.org_id::text || ':kernel-conversation-reply:org')
-      AND j.data->>'orgId' = cnd.org_id::text
       AND j.data->>'action' = 'hide'
-      AND j.data->>'messageId' = cnd.id::text
-  ) jf ON true
-  WHERE NOT COALESCE(jf.has_live, false)
+  ),
+  job_flags AS (
+    SELECT
+      hj.org_id_text,
+      hj.message_id_text,
+      BOOL_OR(hj.is_live AND hj.hide_attempt_text IS NULL) AS any_legacy_live,
+      ARRAY_AGG(hj.hide_attempt_text) FILTER (WHERE hj.is_live AND hj.hide_attempt_text IS NOT NULL) AS live_attempts,
+      ARRAY_AGG(hj.hide_attempt_text) FILTER (WHERE hj.is_failed AND hj.hide_attempt_text IS NOT NULL) AS failed_attempts
+    FROM hide_jobs hj
+    GROUP BY hj.org_id_text, hj.message_id_text
+  )
+  SELECT
+    m.org_id,
+    m.id,
+    m.hide_attempt,
+    COALESCE(m.hide_attempt::text = ANY(jf.failed_attempts), false) AS dead_lettered
+  FROM ludy_kernel.conversation_message m
+  JOIN ludy_kernel.tenant t ON t.org_id = m.org_id AND t.status = 'active'
+  LEFT JOIN job_flags jf
+    ON jf.org_id_text = m.org_id::text
+   AND jf.message_id_text = m.id::text
+  WHERE m.hide_request IS NOT NULL
+    AND NOT COALESCE(jf.any_legacy_live, false)
+    AND NOT COALESCE(m.hide_attempt::text = ANY(jf.live_attempts), false)
     AND (
       EXISTS (
         SELECT 1
         FROM ludy_kernel.external_call c
-        WHERE c.org_id = cnd.org_id
-          AND c.key = 'conversation.hide:' || cnd.id::text || ':' || cnd.hide_attempt::text
+        WHERE c.org_id = m.org_id
+          AND c.key = 'conversation.hide:' || m.id::text || ':' || m.hide_attempt::text
           AND c.state IN ('started', 'ambiguous')
           AND c.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10)
       )
-      OR COALESCE(jf.has_failed, false)
+      OR COALESCE(m.hide_attempt::text = ANY(jf.failed_attempts), false)
     )
-  ORDER BY cnd.org_id, cnd.id
+  ORDER BY m.org_id, m.id
   LIMIT v_limit;
 END $$;
 

@@ -1261,7 +1261,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               {m.hidden ? t('unhide') : t('hide')}
             </Button>
           )}
-          {canHide && !m.hideRequest && m.hideErrorCode && (
+          {canHide && !m.hideRequest && m.hideUncertain && (
             <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={hide.isPending} data-testid="conversation-hide-reverse" onClick={() => hide.mutate(m.hidden)}>
               {m.hidden ? t('hide') : t('unhide')}
             </Button>

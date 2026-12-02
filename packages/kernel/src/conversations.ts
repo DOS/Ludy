@@ -1503,12 +1503,13 @@ export const conversationGet = defineQuery({
     if (!row) throw notFound();
     const messages = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'platform_removed_at'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_error_code', 'platform_removed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('seq', 'desc')
       .limit(CONVERSATION_MESSAGES_MAX)
       .execute();
+    const uncertainHides = await hideUncertainForMessages(ctx, messages);
     const privateReplies = new Map<string, string>();
     if (row.kind === 'comment_thread' && messages.length > 0) {
       const children = await ctx.trx
@@ -1652,6 +1653,7 @@ export const conversationGet = defineQuery({
           hidden: m.hidden_at !== null,
           hideRequest: m.hide_request as ConversationDetail['messages'][number]['hideRequest'],
           hideErrorCode: m.hide_error_code,
+          ...(uncertainHides.has(m.id) ? { hideUncertain: true } : {}),
           removed: m.platform_removed_at !== null,
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
@@ -2464,16 +2466,8 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       }
       const already = input.hidden ? message.hidden_at !== null : message.hidden_at === null;
       if (already && message.hide_request === null) {
-        const lastCall =
-          message.hide_error_code !== null && message.hide_attempt > 0
-            ? await ctx.trx
-                .selectFrom('ludy_kernel.external_call')
-                .select('error_kind')
-                .where('org_id', '=', ctx.orgId)
-                .where('key', '=', hideCallKey(message.id, message.hide_attempt))
-                .executeTakeFirst()
-            : undefined;
-        if (lastCall?.error_kind !== 'unknown') return { messageId: message.id };
+        const uncertain = await hideUncertainForMessages(ctx, [message]);
+        if (!uncertain.has(message.id)) return { messageId: message.id };
       }
       // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent or the org's daily cap is reached.
       if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
@@ -2504,6 +2498,50 @@ export interface HideWork {
 }
 
 const hideCallKey = (messageId: string, attempt: number): string => `conversation.hide:${messageId}:${attempt}`;
+
+// Messages whose hide state on the platform is uncertain: an unresolved hide error exists AND an earlier hide/unhide
+// attempt ended with error_kind = 'unknown' after the most recent succeeded hide call (if any), even if an intervening
+// retry was deterministically rejected before reaching the platform.
+async function hideUncertainForMessages(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  messages: ReadonlyArray<{ id: string; hide_error_code: string | null; hide_request: string | null; hide_attempt: number }>,
+): Promise<Set<string>> {
+  const candidates = messages.filter((m) => m.hide_error_code !== null && m.hide_request === null && m.hide_attempt > 0);
+  if (candidates.length === 0) return new Set();
+  const keys: string[] = [];
+  const keyToMessage = new Map<string, string>();
+  for (const m of candidates) {
+    const start = Math.max(1, m.hide_attempt - 19);
+    for (let attempt = start; attempt <= m.hide_attempt; attempt++) {
+      const k = hideCallKey(m.id, attempt);
+      keys.push(k);
+      keyToMessage.set(k, m.id);
+    }
+  }
+  const calls = await ctx.trx
+    .selectFrom('ludy_kernel.external_call')
+    .select(['key', 'state', 'error_kind', 'started_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('key', 'in', keys)
+    .execute();
+  const lastSucceeded = new Map<string, number>();
+  for (const c of calls) {
+    if (c.state !== 'succeeded') continue;
+    const msgId = keyToMessage.get(c.key);
+    if (!msgId) continue;
+    const t = c.started_at.getTime();
+    if (t > (lastSucceeded.get(msgId) ?? -1)) lastSucceeded.set(msgId, t);
+  }
+  const uncertain = new Set<string>();
+  for (const c of calls) {
+    if (c.error_kind !== 'unknown') continue;
+    const msgId = keyToMessage.get(c.key);
+    if (!msgId) continue;
+    const succeededAt = lastSucceeded.get(msgId);
+    if (succeededAt === undefined || c.started_at.getTime() > succeededAt) uncertain.add(msgId);
+  }
+  return uncertain;
+}
 
 // Records the hide call as started (or, for a call made again, one more time: hiding is idempotent on the platform).
 export function conversationHideBeginCommand(options: ConversationQuotaOptions = {}) {

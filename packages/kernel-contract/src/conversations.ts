@@ -271,6 +271,7 @@ export const zConversationMessage = z.strictObject({
   hidden: z.boolean(),
   hideRequest: z.enum(HIDE_REQUESTS).nullable(),
   hideErrorCode: z.string().nullable(),
+  hideUncertain: z.boolean().optional(),
   removed: z.boolean(),
   // The private-reply conversation started from this comment (CV4, #2308), when the reader may see it.
   privateReplyConversationId: zId.nullable().optional(),

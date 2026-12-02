@@ -454,7 +454,7 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     // Once the live job is gone (retries exhausted / removed), m1 is swept with its original TIMEOUT error code preserved.
     await rows('DELETE FROM ludy_jobs.job WHERE id = $1', [liveJobId]);
     expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
-    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'TIMEOUT' });
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'TIMEOUT', hideUncertain: true });
     expect(await rows('SELECT hidden_by FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id', [o.orgId, [m1, m2]])).toEqual([
       { hidden_by: null },
       { hidden_by: null },
@@ -464,13 +464,24 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       { state: 'failed', finished: true },
     ]);
 
-    // A person can reverse an uncertain hide (unhide even when hidden_at stayed null after TIMEOUT), and an older hideAttempt job does nothing.
+    // If a subsequent unhide attempt is rejected deterministically, hideUncertain stays true so the person can still retry unhide later.
+    await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const rejectedHide: ConversationAdapter = {
+      provider: 'sandbox',
+      reply: platform.reply.bind(platform),
+      hide: async () => ({ kind: 'rejected', error: 'rate_limited', code: 'RATE_LIMITED' }),
+    };
+    expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('rejected');
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true });
+
+    // A person can still reverse the uncertain hide (unhide even when hidden_at stayed null), and an older hideAttempt job does nothing.
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'unhide', hideErrorCode: null });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })).toBe('none');
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'unhide' });
-    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('done');
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 3 })).toBe('done');
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: null });
+    expect((await detail(o, t1)).messages[0]?.hideUncertain).toBeUndefined();
 
     // A person can also request hide again and succeed once swept.
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
