@@ -127,11 +127,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
         ),
         ads_enq AS MATERIALIZED (
           SELECT s.i,
-                 CASE
-                   WHEN (SELECT code FROM replayed) IS NULL
-                     THEN ludy_ads.deletion_request_enqueue(s.fresh, s.uhash, s.rhash)
-                   ELSE NULL
-                 END AS code
+                 ludy_ads.deletion_request_enqueue(s.fresh, s.uhash, s.rhash) AS code
           FROM (SELECT i, fresh, uhash, rhash FROM ads_in WHERE (SELECT code FROM replayed) IS NULL ORDER BY i) s
         ),
         ads_primary AS (
@@ -147,11 +143,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
         ),
         conv_enq AS MATERIALIZED (
           SELECT s.i,
-                 CASE
-                   WHEN (SELECT code FROM replayed) IS NULL
-                     THEN ludy_kernel.conversation_deletion_enqueue(s.fresh, s.uhash, s.rhash)
-                   ELSE NULL
-                 END AS code
+                 ludy_kernel.conversation_deletion_enqueue(s.fresh, s.uhash, s.rhash) AS code
           FROM (SELECT i, fresh, uhash, rhash FROM conv_in WHERE (SELECT code FROM replayed) IS NULL AND (SELECT pg_catalog.count(*) FROM ads_linked) >= 0 ORDER BY i) s
         ),
         conv_primary AS (
