@@ -137,6 +137,22 @@ describe('payroll-coworker Stage 6B large advance & adjustment anomalies (#4527)
     );
     expect(figures.bonus).toBe('500000');
     expect(figures.retro_pay).toBe('800000');
+    expect(figures.expense_reimbursement).toBeUndefined();
+
+    // Fallback when inputs is passed with missing/null/fractional expenseReimbursement (#5734)
+    const emptyInputsFigures = payrollFiguresOf(
+      { gross: '11300000', employeeInsurance: '1050000', pit: '0', net: '10050000' },
+      { pay: { baseWage: '10000000', allowances: [], otherRegularPay: '0', overtime: [], nightWork: '0', bonus: '500000' } },
+      { expenseReimbursement: undefined, otherField: null },
+    );
+    expect(emptyInputsFigures.expense_reimbursement).toBeUndefined();
+
+    const fallbackInputsFigures = payrollFiguresOf(
+      { gross: '11300000', employeeInsurance: '1050000', pit: '0', net: '11550001' },
+      { pay: { baseWage: '10000000', allowances: [], otherRegularPay: '0', overtime: [], nightWork: '0', bonus: '500000' } },
+      { expenseReimbursement: '1500000.6' },
+    );
+    expect(fallbackInputsFigures.expense_reimbursement).toBe('1500001');
 
     const viExplain = explainFactsText({ language: 'vi', figures, dependentsCounted: 0 });
     expect(viExplain).toContain('Truy lĩnh: 800.000');

@@ -437,11 +437,19 @@ function detectReasons(args: {
   }
 
   if (reasons.size === 0) {
-    if (workingDaysChanged && nonZeroMoney(grossDelta)) reasons.add('salary_change');
-    else if (nonZeroMoney(grossDelta) || nonZeroMoney(employerCostDelta)) reasons.add('salary_change');
-    else if (nonZeroMoney(expenseReimbursementDelta) && money(employeeDeductionDelta).isZero()) {
-      reasons.add('expense_reimbursement');
-    } else if (nonZeroMoney(employeeDeductionDelta) || nonZeroMoney(netDelta)) reasons.add('deduction_change');
+    if (workingDaysChanged && nonZeroMoney(grossDelta)) {
+      reasons.add('salary_change');
+    } else if (nonZeroMoney(grossDelta) || nonZeroMoney(employerCostDelta)) {
+      reasons.add('salary_change');
+    } else {
+      if (nonZeroMoney(expenseReimbursementDelta)) {
+        reasons.add('expense_reimbursement');
+      }
+      const netExReimbDelta = money(netDelta).minus(money(expenseReimbursementDelta));
+      if (nonZeroMoney(employeeDeductionDelta) || !netExReimbDelta.isZero()) {
+        reasons.add('deduction_change');
+      }
+    }
   }
 
   return HR_PAYROLL_DIFF_REASONS.filter((tag) => reasons.has(tag));

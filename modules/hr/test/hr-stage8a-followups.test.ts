@@ -178,6 +178,59 @@ describe('Stage 8A follow-ups pure unit tests (#5734)', () => {
     expect(row2.otherDeductionDelta).toBe('500000');
     expect(row2.expenseReimbursementDelta).toBe('500000');
     expect(row2.netDelta).toBe('0');
+
+    // Fallback branch (e.g., adjustment-only prior vs pay current with both statutory deduction & reimbursement deltas)
+    // emits BOTH deduction_change and expense_reimbursement together.
+    const fallbackPrior = makeSnapshot('2026-09', [
+      makeLine({
+        employeeId: 'e3',
+        kind: 'adjustment',
+        figures: {
+          gross: '20000000',
+          employeeInsurance: '2000000',
+          employerInsurance: '4300000',
+          unionFee: '400000',
+          taxableIncome: '20000000',
+          pit: '300000',
+          net: '17700000',
+          employerCost: '24700000',
+        },
+        breakdown: null,
+      }),
+    ]);
+    const fallbackCurr = makeSnapshot('2026-10', [
+      makeLine({
+        employeeId: 'e3',
+        inputs: zHrPayrollInputs.parse({ expenseReimbursement: '1000000' }),
+        figures: {
+          gross: '0',
+          employeeInsurance: '0',
+          employerInsurance: '0',
+          unionFee: '0',
+          taxableIncome: '0',
+          pit: '0',
+          net: '1000000',
+          employerCost: '0',
+        },
+        breakdown: {
+          baseWage: '0',
+          dependentsCounted: 0,
+          taxMode: 'progressive',
+          expenseReimbursement: '1000000',
+        },
+      }),
+    ]);
+    const fallbackDiff = computePayrollDiff({
+      mode: 'draft_run',
+      legalEntityId: 'entity-1',
+      legalEntityName: 'Công ty Mẫu',
+      month: '2026-10',
+      current: fallbackCurr,
+      prior: fallbackPrior,
+      employees: new Map([['e3', { displayName: 'Nhân viên 3', erased: false }]]),
+      includeUnchanged: false,
+    });
+    expect(fallbackDiff.rows[0]?.reasons).toContain('expense_reimbursement');
   });
 
   it('flags soft duplicate-receipt matches on unrejected claims while ignoring rejected, cancelled, and blank-invoice rows', () => {

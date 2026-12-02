@@ -642,13 +642,15 @@ export function payrollFiguresOf(
     }
   }
   const bonus = bonusDec.toFixed();
+  const inputReimbRaw =
+    inputs !== undefined && inputs !== null ? rec(inputs).expenseReimbursement : undefined;
   const rawReimb =
-    pay.expenseReimbursement !== undefined
-      ? new Decimal(str(pay.expenseReimbursement))
-      : inputs !== undefined && inputs !== null
-        ? new Decimal(str(rec(inputs).expenseReimbursement)).toDecimalPlaces(0)
+    pay.expenseReimbursement !== undefined && pay.expenseReimbursement !== null
+      ? new Decimal(str(pay.expenseReimbursement)).toDecimalPlaces(0)
+      : inputReimbRaw !== undefined && inputReimbRaw !== null
+        ? new Decimal(str(inputReimbRaw)).toDecimalPlaces(0)
         : new Decimal(0);
-  const expenseReimbursement = rawReimb.greaterThan(0) ? rawReimb.toFixed() : undefined;
+  const expenseReimbursement = rawReimb.greaterThan(0) ? rawReimb.toFixed(0) : undefined;
   return {
     base_wage: str(pay.baseWage),
     allowances: sum(list(pay.allowances).map((a) => rec(a).paid)),

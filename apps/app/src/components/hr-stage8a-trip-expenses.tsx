@@ -181,6 +181,15 @@ export function HrSelfTripExpensesCard() {
   const [ocrSuggested, setOcrSuggested] = useState(false);
   const [ocrClientError, setOcrClientError] = useState<string | null>(null);
   const [submitDuplicateCount, setSubmitDuplicateCount] = useState<number | null>(null);
+  const skipSubmitDupClearRef = useRef(false);
+
+  useEffect(() => {
+    if (skipSubmitDupClearRef.current) {
+      skipSubmitDupClearRef.current = false;
+      return;
+    }
+    setSubmitDuplicateCount(null);
+  }, [invoiceNumber, amount, expenseOn, receipt]);
 
   const listQuery = useQuery({
     ...orpc.hr.self.businessTripExpenses.list.queryOptions({ input: { limit: 100 } }),
@@ -254,15 +263,15 @@ export function HrSelfTripExpensesCard() {
         saveAsDraft,
       }),
     onSuccess: async (res) => {
+      const hasDup = res.duplicateWarning === true;
+      skipSubmitDupClearRef.current = hasDup;
       setVendorName('');
       setInvoiceNumber('');
       setDescription('');
       setReceipt(null);
       setOcrResult(null);
       setOcrSuggested(false);
-      setSubmitDuplicateCount(
-        res.duplicateWarning ? Math.max(1, res.duplicateMatchCount ?? 1) : null,
-      );
+      setSubmitDuplicateCount(hasDup ? Math.max(1, res.duplicateMatchCount ?? 1) : null);
       await invalidateHr();
     },
   });
