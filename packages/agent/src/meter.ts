@@ -424,7 +424,8 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
       await settle(cutOffUsage);
     } else {
       // A call cut off with nothing to settle at is released to zero: named here (the feature key only, never a prompt or an answer) so a feature that still passes neither `cutOff` nor `expected` shows up (#5816).
-      if (isCutOff(error) && requestSent) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
+      // A call that passes neither never says it was sent, so it is named whenever it is cut off; one that passes one of them is named only when its request went out.
+      if (isCutOff(error) && (requestSent || (!cutOff && !expected))) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
       await release();
     }
     throw error;

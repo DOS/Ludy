@@ -192,6 +192,10 @@ describe('metered', () => {
         expect(events).toEqual(['release:res-cut']);
         expect(warn).toHaveBeenCalledTimes(1);
         expect(String(warn.mock.calls[0]?.[0])).toContain('social.draft');
+        // A call that passes neither never says it was sent, so it is named when it is cut off all the same.
+        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', neverSent(timeout())))).rejects.toHaveProperty('name', 'TimeoutError');
+        expect(events).toEqual(['release:res-cut', 'release:res-cut']);
+        expect(warn).toHaveBeenCalledTimes(2);
       } finally {
         warn.mockRestore();
       }
