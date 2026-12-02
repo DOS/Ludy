@@ -3101,7 +3101,12 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect((await row<{ state: string }>(`SELECT state FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND id = $2`, [orgId, revokeId]))[0]?.state).toBe('pending');
               await admin(async (c) => {
                 await c.query(`UPDATE ludy_kernel.external_call SET state = 'failed', finished_at = now() WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${changeId}:apply`]);
-                await c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'failed', code = 'stopped', settled_at = now() WHERE org_id = $1 AND id = $2`, [orgId, changeId]);
+                await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+                try {
+                  await c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'failed', code = 'stopped', settled_at = now() WHERE org_id = $1 AND id = $2`, [orgId, changeId]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+                }
                 await c.query(`UPDATE ludy_ads.ad_token_revoke SET next_attempt_at = now() WHERE org_id = $1 AND id = $2`, [orgId, revokeId]);
               });
               await runAdsRevoke({ runtime: worker, workerDb, broker: vault, revokers: { sandboxwrite_ads: revokerOf(wManage) } });
@@ -3116,14 +3121,14 @@ suite('ads on PostgreSQL (#2217)', () => {
               const extMeta = (await row<{ legal_entity_id: string; channel_connection_id: string }>(`SELECT legal_entity_id, channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, ext.account]))[0] as { legal_entity_id: string; channel_connection_id: string };
               const extSet = (await row<{ external_id: string }>(`SELECT external_id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set'`, [orgId, ext.launch.id]))[0]?.external_id as string;
               await row(`UPDATE ludy_ads.ad_account SET time_zone = 'America/Los_Angeles' WHERE org_id = $1 AND id = $2`, [orgId, ext.account]);
-              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '500000', commit_until = $4, state = 'stopped', stop_reason = 'stopped', finished_at = now(), wound_down_at = now() - interval '2 days' WHERE org_id = $1 AND id = $2`, [orgId, ext.launch.id, inDays(-5), inDays(-1)]);
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '400000', commit_until = $4, state = 'stopped', stop_reason = 'stopped', finished_at = now(), wound_down_at = now() - interval '3 days' WHERE org_id = $1 AND id = $2`, [orgId, ext.launch.id, inDays(-6), inDays(-3)]);
               await admin((c) =>
-                c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_end_on, to_end_on, proposal_id, settled_on, requested_by, settled_at) VALUES ($1, $2, $3, $4, 'schedule_extend', 'ad_set', 'ad_set', $5, 'applied', $6, $7, $8, $6, $9, now() - interval '1 day')`, [orgId, ext.account, extMeta.legal_entity_id, ext.launch.id, extSet, inDays(-1), inDays(2), randomUUID(), owner.userId]),
+                c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_end_on, to_end_on, proposal_id, settled_on, requested_by, settled_at) VALUES ($1, $2, $3, $4, 'schedule_extend', 'ad_set', 'ad_set', $5, 'applied', $6, $7, $8, $6, $9, now() - interval '3 days')`, [orgId, ext.account, extMeta.legal_entity_id, ext.launch.id, extSet, inDays(-3), inDays(2), randomUUID(), owner.userId]),
               );
               await callAs(owner, 'channels/disconnect', { connectionId: extMeta.channel_connection_id, idempotencyKey: key() });
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: ext.account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
               await admin((c) =>
-                c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_end_on, to_end_on, settled_on, requested_by, settled_at) VALUES ($1, $2, $3, $4, 'schedule_shorten', 'ad_set', 'ad_set', $5, 'applied', $6, $7, $7, $8, now())`, [orgId, ext.account, extMeta.legal_entity_id, ext.launch.id, extSet, inDays(2), inDays(-1), owner.userId]),
+                c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_end_on, to_end_on, settled_on, requested_by, settled_at) VALUES ($1, $2, $3, $4, 'schedule_shorten', 'ad_set', 'ad_set', $5, 'applied', $6, $7, $7, $8, now())`, [orgId, ext.account, extMeta.legal_entity_id, ext.launch.id, extSet, inDays(2), inDays(-3), owner.userId]),
               );
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: ext.account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
 
@@ -3140,7 +3145,14 @@ suite('ads on PostgreSQL (#2217)', () => {
               });
               await callAs(owner, 'channels/disconnect', { connectionId: archMeta.channel_connection_id, idempotencyKey: key() });
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: arch.account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
-              await admin((c) => c.query(`UPDATE ludy_ads.ad_manage_change SET settled_on = $3 WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set' AND kind = 'archive'`, [orgId, arch.launch.id, inDays(-1)]));
+              await admin(async (c) => {
+                await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+                try {
+                  await c.query(`UPDATE ludy_ads.ad_manage_change SET settled_on = $3 WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set' AND kind = 'archive'`, [orgId, arch.launch.id, inDays(-1)]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+                }
+              });
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: arch.account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
 
               // Concurrent stop racing with ads.pause.begin winds down cleanly instead of returning not_stopped.
