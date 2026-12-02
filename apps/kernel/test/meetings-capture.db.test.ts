@@ -78,6 +78,23 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
   }
   // Ends every capture still open for these recorders, so what an earlier test left live never decides a later one.
   const endOpen = (...userIds: string[]) => rows("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE recorder_user_id = ANY($1::uuid[]) AND ended_at IS NULL", [userIds]);
+  // Sessions waiting for the recorder's advisory lock (the one capture_open, capture_beat and capture_detach take), counted by its key so another waiter in the cluster never counts; polled until `want` or 10 s.
+  async function waitersOnLock(userId: string, want: number): Promise<number> {
+    let waiting = 0;
+    for (let i = 0; i < 100 && waiting < want; i++) {
+      waiting = Number(
+        (
+          await rows<{ n: string }>(
+            `SELECT count(*)::text AS n FROM pg_locks
+              WHERE locktype = 'advisory' AND NOT granted AND ((classid::bigint << 32) | objid::bigint) = pg_catalog.hashtextextended('meetings.capture_open:' || $1::text || ':' || $2::text, 0)`,
+            [orgA, userId],
+          )
+        )[0]!.n,
+      );
+      if (waiting < want) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return waiting;
+  }
   const silence = (meetingId: string, seconds = 120) => rows("UPDATE ludy_meetings.capture_session SET last_seen_at = now() - ($2 || ' seconds')::interval WHERE meeting_id = $1", [meetingId, String(seconds)]);
 
   async function insertToken(orgId: string, userId: string, id: string, client: 'extension' | 'desktop' = 'extension') {
@@ -408,12 +425,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
       await holder.query('BEGIN');
       await holder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meetings.capture_open:' || $1::text || ':' || $2::text, 0))`, [orgA, users.m1]);
       const starts = [create(m1, orgA).then(() => 'opened' as const, (e: unknown) => e as DomainError), create(m1, orgA).then(() => 'opened' as const, (e: unknown) => e as DomainError)];
-      let waiting = 0;
-      for (let i = 0; i < 100 && waiting < 2; i++) {
-        waiting = Number((await rows<{ n: string }>("SELECT count(*)::text AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))[0]!.n);
-        if (waiting < 2) await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      expect(waiting).toBe(2);
+      expect(await waitersOnLock(users.m1, 2)).toBe(2);
       await holder.query('COMMIT');
       const results = await Promise.all(starts);
       expect(results.filter((r) => r === 'opened')).toHaveLength(1);
@@ -438,12 +450,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
       await holder.query('BEGIN');
       await holder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meetings.capture_open:' || $1::text || ':' || $2::text, 0))`, [orgA, users.m1]);
       const heartbeat = beat(m1, orgA, live);
-      let waiting = 0;
-      for (let i = 0; i < 100 && waiting < 1; i++) {
-        waiting = Number((await rows<{ n: string }>("SELECT count(*)::text AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))[0]!.n);
-        if (waiting < 1) await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      expect(waiting).toBe(1);
+      expect(await waitersOnLock(users.m1, 1)).toBe(1);
       await holder.query('COMMIT');
       expect(await heartbeat).toEqual({ open: true });
     } finally {
