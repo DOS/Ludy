@@ -22597,6 +22597,7 @@ export const en = {
       },
       capture: {
         heartbeat: 'Tell Ludy a meeting recording is still running, or that it has ended',
+        detach_event: 'Take the calendar event off a meeting recording that is running (it keeps recording)',
       },
       chat: {
         channel_remove: 'Removing a channel for minutes (Slack or Teams)',

@@ -22597,6 +22597,7 @@ export const vi = {
       },
       capture: {
         heartbeat: 'Báo cuộc ghi âm cuộc họp vẫn đang chạy, hoặc đã kết thúc',
+        detach_event: 'Gỡ sự kiện lịch khỏi bản ghi cuộc họp đang chạy (bản ghi vẫn tiếp tục)',
       },
       chat: {
         channel_remove: 'Xóa một kênh nhận biên bản (Slack hoặc Teams)',
