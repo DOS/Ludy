@@ -66,6 +66,8 @@ describe('MeetingReminder', () => {
     expect(html).toContain('01/12/2026');
     expect(html).toContain('20/11/2026');
     expect(html).toContain(en.meetings.reminder.write);
+    // Each button names its item, so a screen reader can tell the rows apart.
+    expect(html).toContain(`aria-label="${en.meetings.reminder.write}: Gửi báo giá đợt hai"`);
     expect(html).not.toContain('data-testid="meeting-reminder-draft"');
     expect(html).not.toContain('data-testid="meeting-reminder-open"');
   });
@@ -106,7 +108,7 @@ describe('the reminder text in the two languages', () => {
       expect(draft.text).toContain('"Gửi báo giá đợt hai"');
       expect(draft.text).toContain('01/12/2026');
       expect(draft.text).not.toContain('{');
-      expect(draft.text).not.toMatch(/[—–]/u);
+      for (const dash of [String.fromCharCode(0x2014), String.fromCharCode(0x2013)]) expect(draft.text.includes(dash)).toBe(false);
       expect(draft.text).not.toMatch(/\b(Vy|Ly|Dy|Uy)\b/u);
     });
   }

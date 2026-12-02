@@ -21,8 +21,8 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 // The window can close between two looks: the thread is read again when the panel is seen, never trusted for long.
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
 const WINDOW_POLL_MS = 60_000;
-// The list of overdue items is a sensitive read that records an audit row: no refetch on window focus or remount within a few minutes.
-const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+// The list of overdue items is a sensitive read that records an audit row: no refetch on window focus, and none on a remount within two minutes (an item finished since is still offered at most that long).
+const READ_ONCE = { staleTime: 2 * 60_000, refetchOnWindowFocus: false } as const;
 
 const installed = (): boolean => {
   const modules = installedModules();
@@ -34,12 +34,13 @@ const dayText = (day: string): string => day.split('-').reverse().join('/');
 export function MeetingReminder({ meetingId }: { meetingId: string }) {
   useModulesVersion(); // the apps of the org can change while this screen is open
   const on = installed();
-  // Not for a viewer: the read refuses them, and a refusal is not shown on a panel that is only an offer.
-  const overdue = useQuery({ ...orpc.meetings.reminder.overdueItems.queryOptions({ input: { meetingId } }), enabled: on, ...READ_ONCE, retry: false });
-  const links = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), enabled: on && overdue.data !== undefined && overdue.data.items.length > 0 });
+  // The meeting's contacts and their Zalo threads first, as B5 does; the audited read of the overdue items only when there is a thread to remind on, so a meeting nobody can be reminded about leaves no audit row.
+  const links = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), enabled: on });
   const partyIds = (links.data ?? []).filter((l) => l.kind === 'party').map((l) => l.targetId);
   const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, retry: false })) });
   const threads = zaloThreadsOf(lists.map((q) => q.data));
+  // Not for a viewer: the read refuses them, and a refusal is not shown on a panel that is only an offer.
+  const overdue = useQuery({ ...orpc.meetings.reminder.overdueItems.queryOptions({ input: { meetingId } }), enabled: on && threads.length > 0, ...READ_ONCE, retry: false });
   const items = overdue.data?.items ?? [];
   if (!on || items.length === 0 || threads.length === 0) return null;
   return <ReminderPanel items={items} threads={threads} />;
@@ -58,10 +59,11 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
   const [opening, setOpening] = useState(false);
 
   const item = items.find((i) => i.itemId === pickedItem) ?? null;
-  const index = Math.max(0, threads.findIndex((th) => th.id === pickedThread));
-  const thread = threads[index];
-  const detail = details[index]?.data as ConversationDetail | undefined;
-  const failed = details[index]?.error;
+  // One thread is the thread; with several the person picks, and nothing is offered before they do (the newest is not guessed).
+  const index = threads.length === 1 ? 0 : threads.findIndex((th) => th.id === pickedThread);
+  const thread = index >= 0 ? threads[index] : undefined;
+  const detail = (index >= 0 ? details[index]?.data : undefined) as ConversationDetail | undefined;
+  const failed = index >= 0 ? details[index]?.error : undefined;
 
   const draft = item
     ? buildMeetingReminderDraft({
@@ -108,14 +110,14 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
               {it.title}
               <span className="text-muted-foreground">{` (${t('due', { date: dayText(it.dueOn) })})`}</span>
             </span>
-            <Button type="button" size="sm" variant={pickedItem === it.itemId ? 'default' : 'outline'} aria-pressed={pickedItem === it.itemId} onClick={() => setPickedItem(pickedItem === it.itemId ? null : it.itemId)} data-testid="meeting-reminder-write">
+            <Button type="button" size="sm" variant={pickedItem === it.itemId ? 'default' : 'outline'} aria-pressed={pickedItem === it.itemId} aria-label={`${t('write')}: ${it.title}`} onClick={() => setPickedItem(pickedItem === it.itemId ? null : it.itemId)} data-testid="meeting-reminder-write">
               {t('write')}
             </Button>
           </li>
         ))}
       </ul>
       {item && draft && (
-        <div className="space-y-3" data-testid="meeting-reminder-draft">
+        <div className="space-y-3" aria-live="polite" data-testid="meeting-reminder-draft">
           <p className="text-xs text-muted-foreground">{t('forWhom')}</p>
           {threads.length > 1 && (
             <div className="space-y-1">
@@ -123,6 +125,9 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
                 {t('thread')}
               </label>
               <NativeSelect id="reminder-thread" value={thread?.id ?? ''} onChange={(e) => setPickedThread(e.target.value)}>
+                <NativeSelectOption value="" disabled>
+                  {t('pickThread')}
+                </NativeSelectOption>
                 {threads.map((th, i) => (
                   <NativeSelectOption key={th.id} value={th.id}>
                     {name(i)}
@@ -137,9 +142,10 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
             </label>
             <Textarea id="reminder-preview" readOnly rows={Math.min(10, Math.max(4, draft.text.split('\n').length))} value={draft.text} />
             <p className={draft.fits ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{t('count', { count: String(draft.length), max: String(MEETING_REMINDER_DRAFT_MAX) })}</p>
+            {!draft.ok && <ErrorText>{t('cannotWrite')}</ErrorText>}
             {!draft.fits && <ErrorText>{t('tooLong')}</ErrorText>}
           </div>
-          {!detail && !failed && <p className="text-xs text-muted-foreground">{t('loading')}</p>}
+          {thread !== undefined && !detail && !failed && <p className="text-xs text-muted-foreground">{t('loading')}</p>}
           {reason !== null && (
             <p className="text-xs text-foreground" role="status" data-testid="meeting-reminder-closed">
               {t('closed', { reason: tc(`replyBlocked.${reason}` as never) })}

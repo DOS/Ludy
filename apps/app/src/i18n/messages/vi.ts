@@ -7139,6 +7139,8 @@ export const vi = {
       write: 'Soạn nhắc việc',
       due: 'hạn {date}',
       thread: 'Cuộc trò chuyện Zalo',
+      pickThread: 'Chọn cuộc trò chuyện',
+      cannotWrite: 'Không thể biến tên việc này thành tin nhắn. Hãy tự soạn lời nhắc.',
       threadOption: '{name} ({channel})',
       noName: 'Khách Zalo',
       forWhom: 'Chỉ chọn việc mà khách nợ. Ludy không biết việc đó của ai.',

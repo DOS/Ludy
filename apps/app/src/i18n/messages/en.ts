@@ -7140,6 +7140,8 @@ export const en = {
       write: 'Write a reminder',
       due: 'due {date}',
       thread: 'Zalo conversation',
+      pickThread: 'Pick the conversation',
+      cannotWrite: 'This item\'s title cannot be turned into a message. Write the reminder by hand.',
       threadOption: '{name} ({channel})',
       noName: 'Zalo customer',
       forWhom: 'Only pick an item the customer owes. Ludy cannot tell who owns an item.',
