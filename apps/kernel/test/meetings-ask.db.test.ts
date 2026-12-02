@@ -649,6 +649,27 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
     }
   });
 
+  it('the audit row of a customer ask names the party, the deal or the thread by type and id, and nothing of the question (#5980)', async () => {
+    const party = await newParty('Khách nhật ký');
+    const deal = randomUUID();
+    const thread = await newThread('comment_thread', party);
+    const m = await meeting('recorder', 'Họp nhật ký khách', 'attendees', ['attendee']);
+    await linkTo(m, 'party', party);
+    await linkTo(m, 'deal', deal);
+    await line(m, 'Auditcustomer chốt giá 6 triệu', 'published', 12);
+    await askAbout('attendee', 'party', party, 'Auditcustomer chốt giá bao nhiêu?');
+    await askAbout('attendee', 'deal', deal, 'Auditcustomer chốt giá bao nhiêu?');
+    await askThread('attendee', thread, 'Auditcustomer chốt giá bao nhiêu?');
+    const rows = async (id: string) => (await sqlAdmin<{ target_type: string; text: string }>(`SELECT target_type, audit_event::text AS text FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.ask.lines' AND target_id = $2`, [orgId, id])).rows;
+    expect((await rows(party)).map((r) => r.target_type)).toContain('kernel.party');
+    expect((await rows(deal)).map((r) => r.target_type)).toContain('crm.deal');
+    // For a thread the row names the conversation, not the customer found behind it.
+    const named = await rows(thread);
+    expect(named.map((r) => r.target_type)).toContain('kernel.conversation');
+    expect(named.every((r) => !r.text.includes(party))).toBe(true);
+    for (const r of [...(await rows(party)), ...named]) expect(r.text).not.toContain('Auditcustomer');
+  });
+
   it('the plain list of a thread takes a thread or a meeting, never both (#5980)', async () => {
     const party = await newParty('Khách thread danh sách');
     const m = await meeting('recorder', 'Họp thread danh sách', 'attendees', ['attendee']);

@@ -55,6 +55,9 @@ export function pickLines(found: ReadonlyArray<MeetingSearchHit>, words: readonl
   return picked;
 }
 
+// The audit target type of a customer ask by what it names: the kernel's party and conversation and the CRM's deal.
+const ASK_TARGET_ENTITY = { party: 'kernel.party', deal: 'crm.deal', thread: 'kernel.conversation' } as const;
+
 // The most lines of one meeting read to pick the question's lines from (a transcript of an hour is a few hundred; the limit keeps one read bounded).
 const MEETING_LINES_READ_MAX = 4000;
 
@@ -171,7 +174,9 @@ export const askLines = defineQuery({
   input: zAskInput,
   access: ROLES,
   sensitive: true,
-  target: (input) => (input.meetingId ? { type: 'meetings.meeting', id: input.meetingId } : null),
+  // The record the read is about, ids only (never the question): the meeting, or the customer asked about (#5980): a party, a deal, or for an Inbox thread the conversation (the party of a thread is found
+  // later, on the server, and is not an input). The types are the entities their own modules declare.
+  target: (input) => (input.meetingId ? { type: 'meetings.meeting', id: input.meetingId } : input.target ? { type: ASK_TARGET_ENTITY[input.target.kind], id: input.target.targetId } : null),
   handler: async (ctx, input): Promise<AskLines> => {
     userOf(ctx.actor);
     const words = askKeywords(input.question);
