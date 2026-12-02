@@ -188,6 +188,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage8d_offboarding_pulse.sql',
       // #5888 (a procedure saved as a note from a meeting): ludy_meetings.personal_erase is restated with the one call that drops the notes made from the meeting's transcript, so the migration names the table in its translation DELETE; its body is the previous one, never read as a source.
       'ludy_meetings_procedure_note_derived_erasure.sql',
+      // #6004 (live_line personal-data erasure): ludy_meetings.personal_erase is restated to redact live_line.text in-place, retaining the unchanged translation DELETE; its body is never read as a source.
+      'ludy_meetings_live_line_personal_erase.sql',
       // #6023 (eSign Slice 7c-4): org_purge restates the full table list with ludy_sign.envelope_page_text added.
       'ludy_kernel_org_purge_sign_vault_pages.sql',
     ]);
