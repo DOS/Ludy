@@ -309,6 +309,126 @@ describe('InstagramPublisher', () => {
     ).toEqual({ kind: 'accepted', externalId: '18000000000000402', url: 'https://www.instagram.com/stories/quan.a/2/' });
     expect(storyServer.calls[0]?.form).toEqual({ media_type: 'STORIES', upload_type: 'resumable' });
   });
+
+  it('re-fetches an unpinned Reel cover URL after reading the video so slow reads do not expire cover_url (#5847)', async () => {
+    const reelContent = { body: 'Cover freshness', title: null, linkUrl: null, media: [{ fileId: 'v-1', mime: 'video/mp4', sizeBytes: 4096, altText: null }] };
+    const reelRoutes = () =>
+      graph({
+        [`POST /${IG}/media`]: [{ body: { id: '9310' } }],
+        'POST /ig-api-upload/9310': [{ body: { success: true } }],
+        'GET /9310': [{ body: { status_code: 'FINISHED' } }],
+        [`POST /${IG}/media_publish`]: [{ body: { id: '18000000000000410' } }],
+        'GET /18000000000000410': [{ body: { permalink: 'https://www.instagram.com/reel/fresh/' } }],
+      });
+
+    // Helper mimicking mediaUrlOf's 30s per-call cache with an injectable clock.
+    const cachedUnpinned = (advanceOnReadMs: number) => {
+      const events: string[] = [];
+      let now = 1_000;
+      let presignCalls = 0;
+      const cache = new Map<string, { url: string; issuedAt: number }>();
+      const mediaUrl: PublishInput['mediaUrl'] = async (fileId, options) => {
+        if (options?.pinnedOnly) {
+          events.push(`pinned:${fileId}`);
+          return null;
+        }
+        const hit = cache.get(fileId);
+        if (hit && now - hit.issuedAt < 30_000) {
+          events.push(`cover-cache-hit:${fileId}`);
+          return hit.url;
+        }
+        presignCalls += 1;
+        const url = `https://bucket.example/${fileId}?sig=${presignCalls}`;
+        cache.set(fileId, { url, issuedAt: now });
+        events.push(`presign:${fileId}:${presignCalls}`);
+        return url;
+      };
+      const readMedia: PublishInput['readMedia'] = async (fileId) => {
+        events.push(`readMedia:${fileId}`);
+        now += advanceOnReadMs;
+        return new Uint8Array(4096);
+      };
+      return { events, getPresignCalls: () => presignCalls, mediaUrl, readMedia };
+    };
+
+    // Fast read (< 30s): re-asks right before container create, reusing the 30s cache (1 presign total).
+    const fastRead = cachedUnpinned(5_000);
+    const fastServer = reelRoutes();
+    expect(
+      await new InstagramPublisher(APP, fastServer.fetchImpl, fast).publish(
+        input({ content: reelContent, settings: { cover: { fileId: 'c-1' } }, mediaUrl: fastRead.mediaUrl, readMedia: fastRead.readMedia }),
+      ),
+    ).toEqual({ kind: 'accepted', externalId: '18000000000000410', url: 'https://www.instagram.com/reel/fresh/' });
+    expect(fastRead.getPresignCalls()).toBe(1);
+    expect(fastRead.events).toEqual(['pinned:v-1', 'presign:c-1:1', 'readMedia:v-1', 'cover-cache-hit:c-1']);
+    expect(fastServer.calls[0]?.form.cover_url).toBe('https://bucket.example/c-1?sig=1');
+
+    // Slow read (>= 30s): pre-read cache expired, so a fresh signed URL is minted and sent to Instagram.
+    const slowRead = cachedUnpinned(31_000);
+    const slowServer = reelRoutes();
+    expect(
+      await new InstagramPublisher(APP, slowServer.fetchImpl, fast).publish(
+        input({ content: reelContent, settings: { cover: { fileId: 'c-1' } }, mediaUrl: slowRead.mediaUrl, readMedia: slowRead.readMedia }),
+      ),
+    ).toEqual({ kind: 'accepted', externalId: '18000000000000410', url: 'https://www.instagram.com/reel/fresh/' });
+    expect(slowRead.getPresignCalls()).toBe(2);
+    expect(slowRead.events).toEqual(['pinned:v-1', 'presign:c-1:1', 'readMedia:v-1', 'presign:c-1:2']);
+    expect(slowServer.calls[0]?.form.cover_url).toBe('https://bucket.example/c-1?sig=2');
+
+    // Unavailable cover before readMedia: refuses without reading up to 100 MB of video or calling Meta.
+    let readCount = 0;
+    const preFail = graph({});
+    expect(
+      await new InstagramPublisher(APP, preFail.fetchImpl, fast).publish(
+        input({
+          content: reelContent,
+          settings: { cover: { fileId: 'c-1' } },
+          mediaUrl: async () => null,
+          readMedia: async () => {
+            readCount += 1;
+            return new Uint8Array(4096);
+          },
+        }),
+      ),
+    ).toEqual({ kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' });
+    expect(readCount).toBe(0);
+    expect(preFail.calls).toEqual([]);
+
+    // Unavailable cover after readMedia: refuses with MEDIA_URL_UNAVAILABLE before creating any container.
+    const postFail = graph({});
+    let coverLookups = 0;
+    expect(
+      await new InstagramPublisher(APP, postFail.fetchImpl, fast).publish(
+        input({
+          content: reelContent,
+          settings: { cover: { fileId: 'c-1' } },
+          mediaUrl: async (_fileId, options) => (options?.pinnedOnly ? null : ++coverLookups === 1 ? 'https://bucket.example/c-1?sig=1' : null),
+          readMedia: async () => new Uint8Array(4096),
+        }),
+      ),
+    ).toEqual({ kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' });
+    expect(coverLookups).toBe(2);
+    expect(postFail.calls).toEqual([]);
+
+    // Pinned Reel (uploaded === false): readMedia is skipped and the cover URL is only asked once.
+    const pinnedServer = reelRoutes();
+    let pinnedCoverLookups = 0;
+    expect(
+      await new InstagramPublisher(APP, pinnedServer.fetchImpl, fast).publish(
+        input({
+          content: reelContent,
+          settings: { cover: { fileId: 'c-1' } },
+          mediaUrl: async (fileId) => {
+            if (fileId === 'c-1') pinnedCoverLookups += 1;
+            return `https://bucket.example/${fileId}?sig=1`;
+          },
+        }),
+      ),
+    ).toEqual({ kind: 'accepted', externalId: '18000000000000410', url: 'https://www.instagram.com/reel/fresh/' });
+    expect(pinnedCoverLookups).toBe(1);
+    expect(pinnedServer.calls[0]?.form.cover_url).toBe('https://bucket.example/c-1?sig=1');
+  });
+
   it('posts a Story of one image or video with no caption, and never guesses which Story a container became (#644)', async () => {
     const { fetchImpl, calls } = graph({
       [`POST /${IG}/media`]: [{ body: { id: '9201' } }, { body: { id: '9202' } }],
