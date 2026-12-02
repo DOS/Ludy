@@ -56,6 +56,8 @@ const ALL_SECRET_TOKENS = [
   '1900123456789012',
   '0999 888',
   '888 777',
+  '0911 111',
+  '111 222',
 ];
 
 suite('meeting draft redaction commands (#4001 Slice 2)', () => {
@@ -306,7 +308,7 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
         whenDate: '2026-11-30',
         transcriptSeconds: 0,
       });
-      // Create and accept a draft action item into a team task: must NOT be proposed or redacted.
+      // Create and accept a draft action item into a team task (#6039): it is a draft item like any other for the scan, since the follow-up mail and the draft translations read it; its task keeps the title.
       const posId = randomUUID();
       await sqlAdmin(
         `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id)
@@ -354,29 +356,14 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
         `meeting_result.decision:national_id:0:${CCCD_PII}`,
         `meeting_result.decision:bank_account:1:${BANK_PII}`,
         `action_item.title:phone::${PHONE_PII}`,
+        'action_item.title:phone::0911 111 222',
         `action_item.who_drafted:email::${WHO_EMAIL}`,
         `action_item.when_drafted:phone::${WHEN_PHONE}`,
         `meeting_chapter.title:phone::${CHAPTER_PHONE}`,
       ]);
-      // Near-misses and accepted action items were not proposed.
-      expect(scan.candidates.some((c) => c.matchText.includes('1.250.000') || c.matchText.includes('2026') || c.matchText.includes('0911'))).toBe(false);
-
-      // Accepted draft action item cannot be targeted directly either.
-      const acceptedVer = (
-        await sqlAdmin<{ v: string }>(
-          `SELECT pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS v FROM ludy_meetings.action_item WHERE id = $1`,
-          [acceptedItemId],
-        )
-      )[0]!.v;
-      expect(
-        await refuses(
-          exec('recorder', 'meetings.transcript.redact', {
-            meetingId,
-            confirmed: true,
-            items: [{ surface: 'action_item.title', targetId: acceptedItemId, decisionIndex: null, kind: 'phone', startPos: 9, version: acceptedVer }],
-          }),
-        ),
-      ).toBe('REDACTION_PUBLISHED_IMMUTABLE');
+      // Near-misses were not proposed; the accepted draft item was (it is listed above, and it is the one candidate that belongs to the accepted item).
+      expect(scan.candidates.some((c) => c.matchText.includes('1.250.000') || c.matchText.includes('2026'))).toBe(false);
+      expect(scan.candidates.filter((c) => c.targetId === acceptedItemId).map((c) => c.matchText)).toEqual(['0911 111 222']);
 
       // Selectively confirm ALL EXCEPT the chapter phone first.
       const confirmedItems = scan.candidates.slice(0, -1).map((c) => ({
@@ -392,10 +379,12 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
         confirmed: true,
         items: confirmedItems,
       });
-      expect(firstPass.redactedCount).toBe(10);
+      expect(firstPass.redactedCount).toBe(11);
+      // The accepted item's task was made from the title as it was, and keeps it: the result says so.
+      expect(firstPass.tasksKeepTitle).toBe(1);
       expect(firstPass.countsByKind).toEqual({
         email: 3,
-        phone: 4,
+        phone: 5,
         national_id: 1,
         tax_code: 1,
         bank_account: 1,
@@ -491,9 +480,9 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
       redactAudit.some(
         (r) =>
           r.detail.meetingId === meetingId &&
-          r.detail.redactedCount === 10 &&
+          r.detail.redactedCount === 11 &&
           r.detail.emailCount === 3 &&
-          r.detail.phoneCount === 4 &&
+          r.detail.phoneCount === 5 &&
           r.detail.nationalIdCount === 1 &&
           r.detail.taxCodeCount === 1 &&
           r.detail.bankAccountCount === 1 &&
@@ -507,7 +496,7 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
          SELECT m.title,
                 (SELECT json_agg(s.text || ' ' || s.speaker_label) FROM ludy_meetings.transcript_segment s WHERE s.meeting_id = m.id) AS segs,
                 (SELECT json_agg(r.summary || ' ' || r.decisions::text) FROM ludy_meetings.meeting_result r WHERE r.meeting_id = m.id) AS res,
-                (SELECT json_agg(i.title || ' ' || i.who_drafted || ' ' || i.when_drafted) FROM ludy_meetings.action_item i WHERE i.meeting_id = m.id AND i.status = 'suggested') AS items,
+                (SELECT json_agg(i.title || ' ' || i.who_drafted || ' ' || i.when_drafted) FROM ludy_meetings.action_item i WHERE i.meeting_id = m.id) AS items,
                 (SELECT json_agg(c.title) FROM ludy_meetings.meeting_chapter c WHERE c.meeting_id = m.id) AS chaps
          FROM ludy_meetings.meeting m WHERE m.id = $1
        ) t`,
@@ -1318,35 +1307,83 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     expect((await sqlAdmin<{ body: string }>('SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2', [orgId, otherId]))[0]?.body).toContain(PHONE_PII);
   });
 
-  // Accepted action items are not scanned on purpose, and this pins the reason: publishing moves only the items that are still suggested, so an accepted draft item stays a draft, and a draft row is read by the
-  // recorder alone (action_item_read). Its text is never shared; the task made from it keeps its own title (that copy is the Tasks side's, not the meeting's).
-  it('an accepted draft action item is never shared: publish leaves it a draft, a reader never reads it, and the scan lists only what can still be shared (#6039)', async () => {
+  // An accepted draft action item is scanned like any other draft item (#6039): publishing moves only the suggested ones, but the follow-up mail drafted from the draft and the draft translations read EVERY
+  // draft item whatever its status, so a value left in it would go out. Its task was made from the title as it was and keeps it; the result says how many.
+  it('scans and redacts an accepted draft action item, so the follow-up draft no longer carries the value, and says its task keeps the title (#6039)', async () => {
     const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có việc đã nhận' });
-    const suggested = randomUUID();
-    const accepted = randomUUID();
+    const withTask = randomUUID();
+    const taskId = randomUUID();
+    const noTask = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', 'todo')`, [orgId, taskId, `Gửi báo giá cho ${EMAIL_PII}`]);
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status)
-       VALUES ($1, $2, $4, $5, 'draft', 'suggested'), ($1, $3, $4, $6, 'draft', 'accepted')`,
-      [orgId, suggested, accepted, meetingId, `Gọi khách ${PHONE_PII}`, `Gửi báo giá cho ${EMAIL_PII}`],
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status, task_id) VALUES ($1, $2, $3, $4, 'draft', 'accepted', $5)`,
+      [orgId, withTask, meetingId, `Gửi báo giá cho ${EMAIL_PII}`, taskId],
     );
-    // Only the suggested item is a candidate: the accepted one is not a surface that can be shared.
+    await sqlAdmin(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status) VALUES ($1, $2, $3, $4, 'draft', 'accepted')`, [orgId, noTask, meetingId, `Gọi lại ${PHONE_PII}`]);
+    const draft = () => query<{ facts: unknown }>('recorder', 'meetings.followup.draft', { meetingId, stage: 'draft' });
+    // The path the review found: the follow-up draft of the unpublished draft carries both titles, accepted or not.
+    const before = JSON.stringify(await draft());
+    expect(before).toContain(EMAIL_PII);
+    expect(before).toContain(PHONE_PII);
+
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
-    expect(scan.candidates.map((c) => `${c.surface}:${c.matchText}`)).toEqual([`action_item.title:${PHONE_PII}`]);
-    await exec('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(scan.candidates) });
-    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
-    const rows = await sqlAdmin<{ id: string; stage: string; status: string }>('SELECT id, stage, status FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2 ORDER BY status', [orgId, meetingId]);
-    expect(rows.find((r) => r.id === accepted)).toMatchObject({ stage: 'draft', status: 'accepted' });
-    expect(rows.find((r) => r.id === suggested)).toMatchObject({ stage: 'published', status: 'suggested' });
-    // The reader reads the published item (redacted) and never the accepted one; the recorder reads both.
-    const asReader = await query<{ items: Array<{ id: string; title: string }> }>('attendee', 'meetings.result.get', { meetingId });
-    expect(asReader.items.map((i) => i.id)).toEqual([suggested]);
-    expect(JSON.stringify(asReader)).not.toContain(EMAIL_PII);
-    expect(JSON.stringify(asReader)).not.toContain(PHONE_PII);
-    const asRecorder = await query<{ items: Array<{ id: string }> }>('recorder', 'meetings.result.get', { meetingId });
-    expect(asRecorder.items.map((i) => i.id).sort()).toEqual([accepted, suggested].sort());
+    expect(scan.candidates.map((c) => `${c.surface}:${c.matchText}`).sort()).toEqual([`action_item.title:${EMAIL_PII}`, `action_item.title:${PHONE_PII}`].sort());
+    const done = await exec<TranscriptRedacted>('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(scan.candidates) });
+    expect(done.redactedCount).toBe(2);
+    // Only the item that has a task counts: the task keeps its title.
+    expect(done.tasksKeepTitle).toBe(1);
+
+    const after = JSON.stringify(await draft());
+    expect(after).not.toContain(EMAIL_PII);
+    expect(after).not.toContain(PHONE_PII);
+    expect(after).toContain(REDACTION_MARK_BY_KIND.email);
+    const rows = await sqlAdmin<{ id: string; title: string; status: string; task_id: string | null }>('SELECT id, title, status, task_id FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+    expect(rows.find((r) => r.id === withTask)).toMatchObject({ title: `Gửi báo giá cho ${REDACTION_MARK_BY_KIND.email}`, status: 'accepted', task_id: taskId });
+    expect(rows.find((r) => r.id === noTask)).toMatchObject({ title: `Gọi lại ${REDACTION_MARK_BY_KIND.phone}`, status: 'accepted', task_id: null });
+    // The task made from the item is another module's row and is left as it was.
+    expect((await sqlAdmin<{ title: string }>('SELECT title FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, taskId]))[0]?.title).toContain(EMAIL_PII);
+    // A published item stays immutable: an accepted item that was published (a reader accepted it) is refused.
+    const published = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status) VALUES ($1, $2, $3, $4, 'published', 'accepted')`, [orgId, published, meetingId, `Đã công bố ${PHONE_PII}`]);
+    const publishedVer = (await sqlAdmin<{ v: string }>(`SELECT pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS v FROM ludy_meetings.action_item WHERE id = $1`, [published]))[0]!.v;
+    expect(await refuses(exec('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: [{ surface: 'action_item.title', targetId: published, decisionIndex: null, kind: 'phone', startPos: 11, version: publishedVer }] }))).toBe(
+      'REDACTION_PUBLISHED_IMMUTABLE',
+    );
   });
 
-  // Labels are not scanned on purpose: a label refuses an "@" and seven digits, so nothing the scan finds can be in one. This pins that for the forms the scan reports, so a change to either side shows here.
+  // Labels saved before the digit rule was tightened can hold a number the scan finds, and every reader of the meeting reads them (#6039): the scan lists them and a confirmed one comes back redacted, at the same place
+  // in the list, as a new row (a label is never edited). A redacted text that is another label of the meeting is not put back twice.
+  it('lists a label saved under the old rule that holds a number, replaces it with the redacted text at the same place, and keeps the others (#6039)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có nhãn cũ' });
+    const label = (text: string) => sqlAdmin<{ id: string }>('INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4) RETURNING id', [orgId, meetingId, text, users.recorder]);
+    await label('Khách Hưng Phát');
+    const old = (await label('Gọi +84 (912) 345 678'))[0]!.id;
+    await label('Quý 4');
+    const labels = async (who: string) => (await query<{ labels: Array<{ id: string; label: string }> }>(who, 'meetings.label.list', { meetingId })).labels;
+    expect((await labels('attendee')).map((l) => l.label)).toEqual(['Khách Hưng Phát', 'Gọi +84 (912) 345 678', 'Quý 4']);
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    const found = surfaceOf(scan, 'meeting_label.label');
+    expect(found.map((c) => `${c.targetId === old}:${c.kind}`)).toEqual(['true:phone']);
+    const done = await exec<TranscriptRedacted>('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(found) });
+    expect(done.redactedCount).toBe(1);
+    // The reader reads the redacted label in the same place, and the other labels are as they were.
+    expect((await labels('attendee')).map((l) => l.label)).toEqual(['Khách Hưng Phát', `Gọi ${REDACTION_MARK_BY_KIND.phone}`, 'Quý 4']);
+    expect((await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId })).candidates.filter((c) => c.surface === 'meeting_label.label')).toEqual([]);
+    // The old label is gone (its row was replaced), so the same selection is stale.
+    expect(await refuses(exec('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(found) }))).toBe('REDACTION_STALE');
+    // A redacted text that is already a label of the meeting (the same in any case) is kept once.
+    const other = await seedMeeting({ readers: ['attendee'], title: 'Họp có hai nhãn gần giống' });
+    const put = (text: string) => sqlAdmin('INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4)', [orgId, other, text, users.recorder]);
+    await put(`gọi ${REDACTION_MARK_BY_KIND.phone}`);
+    await put('Gọi +84 (912) 345 678');
+    const scanOther = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId: other });
+    await exec('recorder', 'meetings.transcript.redact', { meetingId: other, confirmed: true, items: itemsOf(surfaceOf(scanOther, 'meeting_label.label')) });
+    const left = await sqlAdmin<{ label: string }>('SELECT label FROM ludy_meetings.meeting_label WHERE org_id = $1 AND meeting_id = $2', [orgId, other]);
+    expect(left.map((r) => r.label)).toEqual([`gọi ${REDACTION_MARK_BY_KIND.phone}`]);
+  });
+
+  // A label saved from now on cannot hold what the scan finds: it refuses an "@" and seven digits across any separators. This pins that for the forms the scan reports, so a change to either side shows here
+  // (the labels saved under the older rule are scanned, above).
   it('a label can hold nothing the scan finds: every form the scan reports is one a label refuses (#6039)', async () => {
     const forms = [
       EMAIL_PII,

@@ -3,6 +3,7 @@
 // typed non-value marks; no undo store; recorder-only; drops private Vy results and draft translations and blanks the live preview so redacted text cannot return.
 import { sql } from 'kysely';
 import {
+  MEETING_LABEL_LENGTH_MAX,
   NOTES_BODY_MAX,
   REDACTION_CANDIDATES_MAX,
   REDACTION_MARK_BY_KIND,
@@ -40,6 +41,8 @@ const MAX_LENGTH_BY_SURFACE: Readonly<Record<RedactionSurface, number>> = {
   'meeting.place': 200,
   // The notes box's own limit (the table holds 8000), so a redacted note never ends up longer than the recorder can save again.
   'meeting_note.body': NOTES_BODY_MAX,
+  // A label's own limit (code points, as the database counts them): a redacted label that would not fit is refused whole, like any other field.
+  'meeting_label.label': MEETING_LABEL_LENGTH_MAX,
 };
 
 interface LockedSegment {
@@ -62,6 +65,7 @@ interface LockedActionItem {
   id: string;
   stage: string;
   status: string;
+  task_id: string | null;
   title: string;
   who_drafted: string;
   when_drafted: string;
@@ -80,6 +84,14 @@ interface LockedNote {
   id: string;
   body: string;
   version: string;
+}
+
+interface TakenLabel {
+  id: string;
+  label: string;
+  version: string;
+  // The creation time as the database writes it, microseconds and all, so the label comes back at the same place in the list.
+  created_at: string;
 }
 
 async function meetingHasPublished(trx: Trx, orgId: string, meetingId: string): Promise<boolean> {
@@ -165,7 +177,7 @@ async function lockResults(trx: Trx, orgId: string, meetingId: string, ids: read
 async function lockActionItems(trx: Trx, orgId: string, meetingId: string, ids: readonly string[]): Promise<Map<string, LockedActionItem>> {
   if (ids.length === 0) return new Map();
   const { rows } = await sql<LockedActionItem>`
-    SELECT id, stage, status, title, who_drafted, when_drafted, flags,
+    SELECT id, stage, status, task_id, title, who_drafted, when_drafted, flags,
            pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
     FROM ludy_meetings.action_item
     WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND id = ANY(${sql.val(ids)}::uuid[])
@@ -197,6 +209,19 @@ async function lockNotes(trx: Trx, orgId: string, meetingId: string, ids: readon
     WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND id = ANY(${sql.val(ids)}::uuid[])
     ORDER BY id
     FOR NO KEY UPDATE`.execute(trx);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+// The meeting's labels named by a redaction. A label is never edited (the table gives the tenant role no UPDATE, hence no row lock either), so a selection is a label by its id and the stamp of its creation
+// (`version`); the rows are taken out with DELETE ... RETURNING, which locks and reads them in one statement, and the redacted text is put back below in the same transaction, with the creation time it had, so a
+// refusal anywhere rolls the whole redaction back and the labels stay as they were. Only the recorder deletes a label (the table's policy), which is who redacts.
+async function takeLabels(trx: Trx, orgId: string, meetingId: string, ids: readonly string[]): Promise<Map<string, TakenLabel>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await sql<TakenLabel>`
+    DELETE FROM ludy_meetings.meeting_label
+    WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND id = ANY(${sql.val(ids)}::uuid[])
+    RETURNING id, label, created_at::text AS created_at,
+              pg_catalog.to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version`.execute(trx);
   return new Map(rows.map((r) => [r.id, r]));
 }
 
@@ -426,7 +451,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.title) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
 
         UNION ALL
 
@@ -438,7 +463,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.who_drafted) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
 
         UNION ALL
 
@@ -450,7 +475,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.when_drafted) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
 
         UNION ALL
 
@@ -489,6 +514,19 @@ export const transcriptRedactCandidates = defineQuery({
         FROM ludy_meetings.meeting_note n
         CROSS JOIN LATERAL ludy_kernel.text_detect(n.body) d
         WHERE n.org_id = ${ctx.orgId}::uuid AND n.meeting_id = ${input.meetingId}::uuid
+
+        UNION ALL
+
+        -- The labels (#6039): read by every reader of the meeting. A label saved before the digit rule was tightened can hold a number the scan finds.
+        SELECT
+          11, 0::double precision, l.created_at, l.id, 0,
+          'meeting_label.label', l.id, NULL::integer,
+          d.kind, d.start_pos, d.end_pos, d.match_text,
+          pg_catalog.to_char(l.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+          NULL::double precision
+        FROM ludy_meetings.meeting_label l
+        CROSS JOIN LATERAL ludy_kernel.text_detect(l.label) d
+        WHERE l.org_id = ${ctx.orgId}::uuid AND l.meeting_id = ${input.meetingId}::uuid
       )
       SELECT surface, target_id, decision_index, kind, start_pos, end_pos, match_text, version, start_seconds
       FROM raw_hits
@@ -578,6 +616,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     const itemIds = idsFor(['action_item.title', 'action_item.who_drafted', 'action_item.when_drafted']);
     const chapIds = idsFor(['meeting_chapter.title']);
     const noteIds = idsFor(['meeting_note.body']);
+    const labelIds = idsFor(['meeting_label.label']);
 
     const { segStage, resStage, itemState, chapStage } = await findExistingStages(ctx.trx, ctx.orgId, input.meetingId, segIds, resIds, itemIds, chapIds);
     const hasPublished = await meetingHasPublished(ctx.trx, ctx.orgId, input.meetingId);
@@ -589,8 +628,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       } else if (item.surface === 'meeting.place') {
         // Not a published surface: only the meeting itself can be named.
         if (item.targetId !== input.meetingId) throw staleError();
-      } else if (item.surface === 'meeting_note.body') {
-        // The row is read and held below; a note that is not there any more is stale.
+      } else if (item.surface === 'meeting_note.body' || item.surface === 'meeting_label.label') {
+        // The row is read and held below; a note or a label that is not there any more is stale.
       } else if (item.surface === 'transcript_segment.text' || item.surface === 'transcript_segment.speaker_label') {
         const st = segStage.get(item.targetId);
         if (st && st !== 'draft') throw publishedError();
@@ -599,7 +638,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         if (st && st !== 'draft') throw publishedError();
       } else if (item.surface === 'action_item.title' || item.surface === 'action_item.who_drafted' || item.surface === 'action_item.when_drafted') {
         const st = itemState.get(item.targetId);
-        if (st && (st.stage !== 'draft' || st.status !== 'suggested')) throw publishedError();
+        // An accepted draft item is scanned like any other draft item (#6039): the follow-up mail and the draft translations read it. Only a published item is immutable.
+        if (st && st.stage !== 'draft') throw publishedError();
       } else {
         const st = chapStage.get(item.targetId);
         if (st && st !== 'draft') throw publishedError();
@@ -611,6 +651,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     const itemMap = await lockActionItems(ctx.trx, ctx.orgId, input.meetingId, itemIds);
     const chapMap = await lockChapters(ctx.trx, ctx.orgId, input.meetingId, chapIds);
     const noteMap = await lockNotes(ctx.trx, ctx.orgId, input.meetingId, noteIds);
+    const labelMap = await takeLabels(ctx.trx, ctx.orgId, input.meetingId, labelIds);
 
     for (const item of input.items) {
       if (item.surface === 'meeting.title') {
@@ -622,6 +663,9 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         if (lockedMeeting.place === null || lockedMeeting.version !== item.version) throw staleError();
       } else if (item.surface === 'meeting_note.body') {
         const row = noteMap.get(item.targetId);
+        if (!row || row.version !== item.version) throw staleError();
+      } else if (item.surface === 'meeting_label.label') {
+        const row = labelMap.get(item.targetId);
         if (!row || row.version !== item.version) throw staleError();
       } else if (item.surface === 'transcript_segment.text' || item.surface === 'transcript_segment.speaker_label') {
         const row = segMap.get(item.targetId);
@@ -642,7 +686,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       } else if (item.surface === 'action_item.title' || item.surface === 'action_item.who_drafted' || item.surface === 'action_item.when_drafted') {
         const row = itemMap.get(item.targetId);
         if (!row) throw staleError();
-        if (row.stage !== 'draft' || row.status !== 'suggested') throw publishedError();
+        if (row.stage !== 'draft') throw publishedError();
         if (row.version !== item.version) throw staleError();
       } else {
         const row = chapMap.get(item.targetId);
@@ -682,6 +726,18 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         key: `note.body:${noteId}`,
         text: (noteMap.get(noteId) as LockedNote).body,
         maxLen: MAX_LENGTH_BY_SURFACE['meeting_note.body'],
+        selections: list,
+      });
+    }
+    const labelGroups = groupBy(
+      input.items.filter((i) => i.surface === 'meeting_label.label'),
+      (i) => i.targetId,
+    );
+    for (const [labelId, list] of labelGroups) {
+      fieldTasks.push({
+        key: `label:${labelId}`,
+        text: (labelMap.get(labelId) as TakenLabel).label,
+        maxLen: MAX_LENGTH_BY_SURFACE['meeting_label.label'],
         selections: list,
       });
     }
@@ -887,6 +943,15 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
             updated_at = pg_catalog.now()
         WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND id = ${noteId}::uuid`.execute(ctx.trx);
     }
+    // The labels: each was taken out above and comes back with its redacted text, in the recorder's name and with the creation time it had (so its place in the list does not move). A redacted text that is
+    // another label of the meeting by the table's unique index (the same text in any case) is simply not put back twice.
+    for (const [labelId] of labelGroups) {
+      const taken = labelMap.get(labelId) as TakenLabel;
+      await sql`
+        INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by, created_at)
+        VALUES (${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${redactedByKey.get(`label:${labelId}`)!}, ${userId}::uuid, ${taken.created_at}::timestamptz)
+        ON CONFLICT DO NOTHING`.execute(ctx.trx);
+    }
     if (segmentUpdates.size > 0) {
       const ids = [...segmentUpdates.keys()];
       const texts = ids.map((id) => segmentUpdates.get(id)!.text);
@@ -976,6 +1041,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       else bankAccountCount += 1;
     }
     const redactedCount = input.items.length;
+    // The items whose title was redacted and that already have a task: the task was made from the title as it was and keeps it (#6039).
+    const tasksKeepTitle = [...actionGroups].filter(([itemId, list]) => list.some((i) => i.surface === 'action_item.title') && itemMap.get(itemId)?.task_id != null).length;
     const targetIds = [...new Set(input.items.map((i) => i.targetId))].sort();
 
     // Audit records target IDs and counts only; never raw text or hidden values.
@@ -994,6 +1061,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       clearedLiveLines,
       mailPayloads,
       droppedQueuedMails,
+      tasksKeepTitle,
     });
 
     const countsByKind: RedactionCountsByKind = {
@@ -1012,6 +1080,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       droppedQueuedMails,
+      tasksKeepTitle,
     });
   },
   });

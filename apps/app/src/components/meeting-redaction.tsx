@@ -42,6 +42,7 @@ const SURFACE_ORDER: readonly RedactionSurface[] = [
   'meeting_chapter.title',
   'meeting.place',
   'meeting_note.body',
+  'meeting_label.label',
 ];
 
 const SURFACE_KEYS = {
@@ -56,6 +57,7 @@ const SURFACE_KEYS = {
   'meeting_chapter.title': 'chapterTitle',
   'meeting.place': 'meetingPlace',
   'meeting_note.body': 'roughNotes',
+  'meeting_label.label': 'meetingLabel',
 } as const satisfies Record<RedactionSurface, string>;
 
 const RELOADABLE_ERROR_CODES = new Set([
@@ -67,7 +69,7 @@ const RELOADABLE_ERROR_CODES = new Set([
 
 export interface RedactionSurfaceSources {
   meetingTitle?: string | undefined;
-  // The place the recorder set (#6039). The rough notes have no source here: their candidates show the match and its mark alone.
+  // The place the recorder set (#6039). The rough notes and the labels have no source here: their candidates show the match and its mark alone.
   place?: string | null | undefined;
   segments?: readonly TranscriptSegment[] | undefined;
   draftResult?: MeetingResults['draft'] | undefined;
@@ -195,6 +197,7 @@ function resolveFromLookup(
     case 'meeting.place':
       return lookup.place ? { text: lookup.place } : {};
     case 'meeting_note.body':
+    case 'meeting_label.label':
       return {};
     case 'transcript_segment.text': {
       const seg = lookup.getSegment(candidate.targetId);
@@ -325,6 +328,7 @@ export function RedactionNudge({
               {lastRedacted.cancelledVyRuns > 0 && <p>{t('doneVyCancelled', { count: lastRedacted.cancelledVyRuns })}</p>}
               {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
               {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
+              {lastRedacted.tasksKeepTitle > 0 && <p>{t('doneTasks', { count: lastRedacted.tasksKeepTitle })}</p>}
             </div>
           </Notice>
         </div>

@@ -7877,6 +7877,7 @@ export const en = {
       doneVyCancelled: 'Stopped {count, plural, one {# running Vy job} other {# running Vy jobs}}.',
       doneTranslations: 'Removed {count, plural, one {# draft translation} other {# draft translations}}.',
       doneMails: '{count, plural, one {# follow-up mail was not sent yet: it will not go out} other {# follow-up mails were not sent yet: they will not go out}}.',
+      doneTasks: '{count, plural, one {# task made from a redacted action item keeps the title it had: edit it in the task.} other {# tasks made from redacted action items keep the titles they had: edit them in the tasks.}}',
       dialogTitle: 'Review sensitive details in draft',
       dialogDesc: 'Choose each item you want to replace with a fixed mark before sharing with attendees. Nothing changes until you confirm.',
       rescan: 'Re-scan',
@@ -7898,7 +7899,7 @@ export const en = {
       disclosureDropsCopies: 'Confirming also drops your own private Vy results and draft translations for this meeting so old numbers or emails cannot return via re-copy (other members and published translations are unaffected).',
       disclosureMedia: 'Audio and video recordings are not edited by text redaction; delete the recording itself if the spoken audio must be removed.',
       disclosureCodeOnly: 'Deterministic code checks (no AI) look for emails, phone numbers, national IDs, tax codes, and long account or card digit runs; spoken names, street addresses, salaries, and spelled-out numbers (such as "zero nine...") are not detected automatically.',
-      disclosureNotScanned: 'Not scanned: meeting labels (they cannot hold an email address or a long number), action items you already accepted (they are never shared, and the task made from one keeps its own title), published text, and other members\' private drafts.',
+      disclosureNotScanned: 'Not scanned: text that is already published (it cannot be changed), and private brief drafts (yours and other members\'). A task made from an action item keeps its own title.',
       kinds: {
         email: 'Email',
         phone: 'Phone number',
@@ -7918,6 +7919,7 @@ export const en = {
         chapterTitle: 'Draft chapter',
         meetingPlace: 'Meeting place',
         roughNotes: 'My notes',
+        meetingLabel: 'Meeting label',
       },
     },
     detail: {

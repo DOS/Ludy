@@ -69,6 +69,7 @@ const UUID_RES = '01950000-0000-7000-8000-000000000003';
 const UUID_ITEM = '01950000-0000-7000-8000-000000000004';
 const UUID_CHAP = '01950000-0000-7000-8000-000000000005';
 const UUID_NOTE = '01950000-0000-7000-8000-000000000006';
+const UUID_LABEL = '01950000-0000-7000-8000-000000000007';
 const VERSION = '2026-11-22T10:00:00.000000Z';
 
 function makeCandidate(over: Partial<RedactionCandidate> = {}): RedactionCandidate {
@@ -183,6 +184,7 @@ describe('meeting redaction helpers (#4001 Slice 3)', () => {
     expect(resolveCandidateSource(makeCandidate({ surface: 'meeting.place', targetId: UUID_MEETING }), sources)).toEqual({ text: 'Quán 0912 345 678' });
     expect(resolveCandidateSource(makeCandidate({ surface: 'meeting.place', targetId: UUID_MEETING }), { ...sources, place: null })).toEqual({});
     expect(resolveCandidateSource(makeCandidate({ surface: 'meeting_note.body', targetId: UUID_NOTE }), sources)).toEqual({});
+    expect(resolveCandidateSource(makeCandidate({ surface: 'meeting_label.label', targetId: UUID_LABEL }), sources)).toEqual({});
   });
 
   it('caps default selection at 500, preserves unchanged toggles on rescan, and emits strict selection items', () => {
@@ -346,6 +348,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       makeCandidate({ surface: 'meeting_result.decision', targetId: UUID_RES, decisionIndex: 0, kind: 'tax_code', startPos: 5, endPos: 15, matchText: '5900000018', mark: REDACTION_MARK_BY_KIND.tax_code, startSeconds: null }),
       makeCandidate({ surface: 'meeting.place', targetId: UUID_MEETING, kind: 'phone', startPos: 6, endPos: 18, matchText: '0912 345 678', mark: REDACTION_MARK_BY_KIND.phone, startSeconds: null }),
       makeCandidate({ surface: 'meeting_note.body', targetId: UUID_NOTE, kind: 'email', startPos: 4, endPos: 17, matchText: 'a@example.com', mark: REDACTION_MARK_BY_KIND.email, startSeconds: null }),
+      makeCandidate({ surface: 'meeting_label.label', targetId: UUID_LABEL, kind: 'phone', startPos: 6, endPos: 22, matchText: '+84 (912) 345 678', mark: REDACTION_MARK_BY_KIND.phone, startSeconds: null }),
     ];
     const data: TranscriptRedactCandidates = {
       meetingId: UUID_MEETING,
@@ -389,6 +392,8 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureNotScanned));
     expect(htmlVi).toContain('data-testid="redaction-group-meeting.place"');
     expect(htmlVi).toContain('data-testid="redaction-group-meeting_note.body"');
+    expect(htmlVi).toContain('data-testid="redaction-group-meeting_label.label"');
+    expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.surfaces.meetingLabel));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.surfaces.meetingPlace));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.surfaces.roughNotes));
     expect(htmlVi).toContain('data-testid="redaction-title-locked"');
