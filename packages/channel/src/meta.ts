@@ -44,6 +44,11 @@ export const META_VIDEO_HOST = 'graph-video.facebook.com';
 // Where a Reel's or a video Story's bytes go (#644): Meta's resumable upload host, one request for the whole file.
 export const META_RUPLOAD_HOST = 'rupload.facebook.com';
 export const META_DEFAULT_GRAPH_VERSION = 'v24.0';
+// Bound Graph API JSON bodies so a malformed or hostile response cannot exhaust worker memory.
+export const META_GRAPH_MAX_BODY_BYTES = 4 * 1024 * 1024;
+// Upper bound for Meta's x-business-use-case-usage `estimated_time_to_regain_access` header (24 hours, in minutes).
+export const META_BUC_MAX_RETRY_MINUTES = 24 * 60;
+const BUC_HEADER_MAX_CHARS = 64 * 1024;
 // What a Page connection needs: list the Pages, post to them, read posts back to reconcile and for metrics, and
 // comment under its own posts (pages_manage_engagement, the first comment of #609).
 export const FACEBOOK_PAGE_SCOPES = ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'] as const;
@@ -74,13 +79,71 @@ export class GraphError extends Error {
   readonly code: number | undefined;
   readonly subcode: number | undefined;
   readonly type: string | undefined;
-  constructor(status: number, body: GraphErrorBody | undefined) {
+  readonly retryAfterMs: number | undefined;
+  constructor(status: number, body: GraphErrorBody | undefined, retryAfterMs?: number) {
     super(body?.message ?? `Graph API answered ${status}`);
     this.name = 'GraphError';
     this.status = status;
     this.code = body?.code;
     this.subcode = body?.error_subcode;
     this.type = body?.type;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+// Extracts the longest `estimated_time_to_regain_access` wait (in ms) from Meta's `x-business-use-case-usage` header.
+function businessUseCaseRetryMs(headers: Headers): number | undefined {
+  const raw = headers.get('x-business-use-case-usage');
+  if (!raw || raw.length > BUC_HEADER_MAX_CHARS) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  let maxMinutes = 0;
+  for (const entries of Object.values(parsed as Record<string, unknown>)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (entry === null || typeof entry !== 'object') continue;
+      const minutes = (entry as { estimated_time_to_regain_access?: unknown }).estimated_time_to_regain_access;
+      if (typeof minutes === 'number' && Number.isFinite(minutes) && minutes > maxMinutes) {
+        maxMinutes = minutes;
+      }
+    }
+  }
+  if (maxMinutes <= 0) return undefined;
+  return Math.round(Math.min(maxMinutes, META_BUC_MAX_RETRY_MINUTES) * 60_000);
+}
+
+async function readGraphJson<T>(response: Response, retryAfterMs: number | undefined, maxBytes: number = META_GRAPH_MAX_BODY_BYTES): Promise<T | null> {
+  const contentLength = response.headers.get('content-length');
+  if (contentLength !== null && contentLength.trim() !== '') {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new GraphError(response.status, { message: 'Graph API response body too large' }, retryAfterMs);
+    }
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const piece = await reader.read();
+    if (piece.done) break;
+    total += piece.value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new GraphError(response.status, { message: 'Graph API response body too large' }, retryAfterMs);
+    }
+    chunks.push(piece.value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
+  } catch {
+    return null;
   }
 }
 
@@ -129,8 +192,9 @@ export class Graph {
       ...(body === undefined ? {} : { body }),
       ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
     });
-    const json = (await response.json().catch(() => null)) as ({ error?: GraphErrorBody } & Record<string, unknown>) | null;
-    if (!response.ok || !json || json.error) throw new GraphError(response.status, json?.error);
+    const retryAfterMs = businessUseCaseRetryMs(response.headers);
+    const json = await readGraphJson<{ error?: GraphErrorBody } & Record<string, unknown>>(response, retryAfterMs);
+    if (!response.ok || !json || json.error) throw new GraphError(response.status, json?.error, retryAfterMs);
     return json as T;
   }
 
@@ -145,8 +209,9 @@ export class Graph {
       body: new Uint8Array(bytes),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const json = (await response.json().catch(() => null)) as { success?: unknown; error?: GraphErrorBody } | null;
-    if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error);
+    const retryAfterMs = businessUseCaseRetryMs(response.headers);
+    const json = await readGraphJson<{ success?: unknown; error?: GraphErrorBody }>(response, retryAfterMs);
+    if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error, retryAfterMs);
   }
 
   // The bytes of a video started with upload_phase=start (#644), to Meta's upload host, in one request. The address is
@@ -159,8 +224,9 @@ export class Graph {
       body: new Uint8Array(bytes),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const json = (await response.json().catch(() => null)) as { success?: unknown; error?: GraphErrorBody } | null;
-    if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error);
+    const retryAfterMs = businessUseCaseRetryMs(response.headers);
+    const json = await readGraphJson<{ success?: unknown; error?: GraphErrorBody }>(response, retryAfterMs);
+    if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error, retryAfterMs);
   }
 }
 

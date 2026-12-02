@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@ludy/channel": "workspace:*"
+    "@ludy/channel": "workspace:*",
+    "decimal.js": "catalog:"
   }
 }
