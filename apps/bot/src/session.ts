@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// One Zoom Realtime Media Streams (RTMS) audio stream for one meeting (L4b-4, #6082, ADR-0052). It connects to the signaling server of the grant, completes the signaling and the media handshake, reads the audio,
+// cuts it into pieces of PIECE_SECONDS, wraps each in a WAV file and hands it to the sink (the kernel's chunk endpoint, #6081, behind an interface here). Nothing is stored, and nothing but numbers and fixed words
+// is ever logged: never an address, a stream id, a meeting id, a signature or the grant.
+//
+// The wire is read from Zoom's own pages (read 2026-12-02, developers.zoom.us/docs/rtms/meetings/work-with-streams and /media): a signaling WebSocket and a media WebSocket, JSON text frames, `msg_type` numbers, audio as
+// base64 in `content.data`, a keep-alive every 10 seconds. What the pages do not say is marked below and has to be confirmed on a real account (#6084): whether `signature` is hex or base64 (the kernel computes it, so
+// this reader treats it as an opaque string), the media address's lifetime, and the real frame sizes.
+//
+// What bounds it: a message larger than MAX_MESSAGE_CHARS ends the session; the audio waiting for the sink is held to MAX_BUFFERED_BYTES and the session ends (BACKPRESSURE) when the sink cannot keep up; a grant that
+// expires, a maximum length, an abort signal and a sink that refuses the grant all end it. A refused grant ends the stream at once: both sockets are closed and nothing more is sent.
+import { hostAllowed } from './grant.ts';
+import type { BotGrant } from './grant.ts';
+import { WAV_HEADER_BYTES, wavOfPcm16 } from './wav.ts';
+
+const MSG = {
+  SIGNALING_REQ: 1,
+  SIGNALING_RESP: 2,
+  MEDIA_REQ: 3,
+  MEDIA_RESP: 4,
+  READY_ACK: 7,
+  STREAM_STATE: 8,
+  SESSION_STATE: 9,
+  KEEP_ALIVE_REQ: 12,
+  KEEP_ALIVE_RESP: 13,
+  AUDIO: 14,
+} as const;
+
+// Audio as asked of Zoom: mixed (data_opt 1), mono, 16 kHz (sample_rate 1), raw (content_type 2), L16 (codec 1), one message a second (send_rate 1000; the page allows multiples of 20 up to 1000).
+export const SAMPLE_RATE = 16_000;
+const BYTES_PER_SECOND = SAMPLE_RATE * 2;
+const PIECE_SECONDS = 15;
+export const PIECE_BYTES = PIECE_SECONDS * BYTES_PER_SECOND;
+// A message of L16 audio is at most 128 KiB before base64 (Zoom's page); with the base64 and the JSON around it, anything above this is not Zoom's.
+const MAX_MESSAGE_CHARS = 256 * 1024;
+// Eight pieces: two minutes of audio waiting for the sink.
+const MAX_BUFFERED_BYTES = 8 * PIECE_BYTES;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+// Zoom's reconnect window for a lost signaling connection is about a minute; the backoff starts at 3 seconds, doubles and stops at 30.
+const RECONNECT_WINDOW_MS = 60_000;
+const RECONNECT_FIRST_MS = 3_000;
+const RECONNECT_CAP_MS = 30_000;
+// Zoom sends a keep-alive every 10 seconds; 65 seconds of silence on a started stream is a lost one (the page's own figure).
+const SILENCE_MS = 65_000;
+const SINK_RETRY_FIRST_MS = 1_000;
+const SINK_RETRY_CAP_MS = 8_000;
+const SINK_ATTEMPTS = 5;
+// A sink that does not answer a piece in this time has failed it (a retry): a hung endpoint must not hold the session, or its end, forever.
+const SINK_TIMEOUT_MS = 15_000;
+// Fatal handshake answers: invalid stream id (2), invalid signature (3), invalid message type (1), invalid payload (4), audio not supported (9), invalid media parameters (14, 17 to 24), a handshake before signaling (51)
+// and a mismatch of format (52). 8, 16, 45 and the rest are tried again.
+const FATAL_STATUS = new Set([1, 2, 3, 4, 9, 14, 17, 18, 19, 20, 21, 22, 23, 24, 51, 52]);
+
+export type EndReason =
+  | 'STREAM_ENDED'
+  | 'STREAM_LOST'
+  | 'GRANT_REFUSED'
+  | 'GRANT_EXPIRED'
+  | 'MAX_DURATION'
+  | 'HANDSHAKE_REFUSED'
+  | 'BAD_SERVER_URL'
+  | 'BACKPRESSURE'
+  | 'MESSAGE_TOO_LARGE'
+  | 'SINK_FAILED'
+  | 'ABORTED';
+
+// What the sink says of a piece: stored (or already there: a retry of the same sequence number), refused (the grant is spent, revoked or the meeting is closed: stop), or a failure worth trying again.
+export type SinkAnswer = 'stored' | 'duplicate' | 'refused' | 'retry';
+export interface Piece {
+  seq: number;
+  lengthSeconds: number;
+  // A self-contained WAV file.
+  bytes: Uint8Array;
+}
+export interface ChunkSink {
+  send(piece: Piece): Promise<SinkAnswer>;
+}
+
+// The one socket shape the session needs; the real one wraps the runtime's global WebSocket (realSocket), the tests use a scripted one.
+export interface SocketLike {
+  send(data: string): void;
+  close(): void;
+  onopen: (() => void) | null;
+  onmessage: ((text: string) => void) | null;
+  onclose: (() => void) | null;
+}
+type Connect = (address: string) => SocketLike;
+
+export interface Clock {
+  now(): number;
+  setTimer(fn: () => void, ms: number): unknown;
+  clearTimer(handle: unknown): void;
+}
+const realClock: Clock = {
+  now: () => Date.now(),
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+export function realSocket(address: string): SocketLike {
+  const socket = new WebSocket(address);
+  const wrapped: SocketLike = {
+    send: (data) => socket.send(data),
+    close: () => socket.close(),
+    onopen: null,
+    onmessage: null,
+    onclose: null,
+  };
+  socket.onopen = () => wrapped.onopen?.();
+  // Binary frames are not part of the audio path (it is JSON text); they are dropped.
+  socket.onmessage = (event) => {
+    if (typeof event.data === 'string') wrapped.onmessage?.(event.data);
+  };
+  socket.onclose = () => wrapped.onclose?.();
+  socket.onerror = () => wrapped.onclose?.();
+  return wrapped;
+}
+
+// The only things that are ever logged: a fixed word and a number.
+type LogEvent = 'connecting' | 'handshake_ok' | 'streaming' | 'reconnect' | 'piece_stored' | 'frame_dropped' | 'ended';
+export interface SessionDeps {
+  connect: Connect;
+  sink: ChunkSink;
+  allowedHosts: readonly string[];
+  clock?: Clock;
+  signal?: AbortSignal;
+  log?: (event: LogEvent, value?: number) => void;
+}
+export interface SessionResult {
+  reason: EndReason;
+  piecesStored: number;
+  framesDropped: number;
+  bytesReceived: number;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<SessionResult> {
+  const clock = deps.clock ?? realClock;
+  const log = deps.log ?? (() => undefined);
+  let ended: EndReason | null = null;
+  let finish: (reason: EndReason) => void = () => undefined;
+  const done = new Promise<EndReason>((resolve) => {
+    finish = resolve;
+  });
+  let signaling: SocketLike | null = null;
+  let media: SocketLike | null = null;
+  const timers = new Set<unknown>();
+  let streaming = false;
+  let attempts = 0;
+  let lostSince: number | null = null;
+  let reconnectTimer: unknown = null;
+  let handshakeTimer: unknown = null;
+  let silenceTimer: unknown = null;
+  let sigSeq = 0;
+  let medSeq = 0;
+  // Audio: the piece being filled, the pieces waiting for the sink, and the counters.
+  let current: Uint8Array[] = [];
+  let currentBytes = 0;
+  let queue: Piece[] = [];
+  let queuedBytes = 0;
+  let nextSeq = 0;
+  let pumping = false;
+  let pumpDone: Promise<void> = Promise.resolve();
+  let wake: (() => void) | null = null;
+  let stored = 0;
+  let dropped = 0;
+  let received = 0;
+
+  const timer = (fn: () => void, ms: number): unknown => {
+    const handle = clock.setTimer(() => {
+      timers.delete(handle);
+      fn();
+    }, ms);
+    timers.add(handle);
+    return handle;
+  };
+  const clear = (handle: unknown): void => {
+    if (handle !== null) {
+      clock.clearTimer(handle);
+      timers.delete(handle);
+    }
+  };
+  const detach = (socket: SocketLike | null): void => {
+    if (!socket) return;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch {
+      // A socket that cannot be closed is already gone.
+    }
+  };
+  const closeSockets = (): void => {
+    detach(signaling);
+    detach(media);
+    signaling = null;
+    media = null;
+  };
+  const end = (reason: EndReason): void => {
+    if (ended) return;
+    ended = reason;
+    wake?.();
+    closeSockets();
+    for (const handle of timers) clock.clearTimer(handle);
+    timers.clear();
+    finish(reason);
+  };
+
+  const send = (socket: SocketLike | null, body: Record<string, unknown>): void => {
+    try {
+      socket?.send(JSON.stringify(body));
+    } catch {
+      // A socket that cannot send is closing; its close is handled.
+    }
+  };
+  const nextSigSeq = () => (sigSeq += 1);
+  const nextMedSeq = () => (medSeq += 1);
+
+  // ---- The sink side: one piece at a time, in order.
+  const sendPiece = (piece: Piece): Promise<SinkAnswer> =>
+    new Promise<SinkAnswer>((resolve) => {
+      const handle = clock.setTimer(() => resolve('retry'), SINK_TIMEOUT_MS);
+      const settle = (answer: SinkAnswer): void => {
+        clock.clearTimer(handle);
+        resolve(answer);
+      };
+      deps.sink.send(piece).then(settle, () => settle('retry'));
+    });
+  const sleep = (ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const handle = timer(resolve, ms);
+      wake = () => {
+        clear(handle);
+        resolve();
+      };
+    });
+  const pump = (): void => {
+    if (pumping) return;
+    pumping = true;
+    pumpDone = (async () => {
+      try {
+        while (queue.length > 0 && !ended) {
+          const piece = queue[0] as Piece;
+          let answer: SinkAnswer = 'retry';
+          for (let attempt = 0; attempt < SINK_ATTEMPTS && answer === 'retry' && !ended; attempt += 1) {
+            if (attempt > 0) await sleep(Math.min(SINK_RETRY_FIRST_MS * 2 ** (attempt - 1), SINK_RETRY_CAP_MS));
+            if (ended) return;
+            answer = await sendPiece(piece);
+          }
+          if (answer === 'refused') return end('GRANT_REFUSED');
+          if (answer === 'retry') return ended ? undefined : end('SINK_FAILED');
+          // Stored or already there: counted even if the session ended while the piece was on its way, so the last flush does not send it again.
+          queue.shift();
+          queuedBytes -= piece.bytes.byteLength;
+          stored += 1;
+          log('piece_stored', piece.seq);
+        }
+      } finally {
+        pumping = false;
+      }
+    })();
+  };
+  const cutPiece = (pcm: Uint8Array): void => {
+    const bytes = wavOfPcm16(pcm, SAMPLE_RATE);
+    queue.push({ seq: nextSeq, lengthSeconds: Math.round(pcm.byteLength / BYTES_PER_SECOND), bytes });
+    nextSeq += 1;
+    queuedBytes += bytes.byteLength;
+    pump();
+  };
+  const takeCurrent = (): Uint8Array => {
+    const all = new Uint8Array(currentBytes);
+    let offset = 0;
+    for (const part of current) {
+      all.set(part, offset);
+      offset += part.byteLength;
+    }
+    current = [];
+    currentBytes = 0;
+    return all;
+  };
+  const addAudio = (bytes: Uint8Array): void => {
+    received += bytes.byteLength;
+    current.push(bytes);
+    currentBytes += bytes.byteLength;
+    while (currentBytes >= PIECE_BYTES) {
+      const all = takeCurrent();
+      cutPiece(all.subarray(0, PIECE_BYTES));
+      const rest = all.subarray(PIECE_BYTES);
+      if (rest.byteLength > 0) {
+        current = [rest];
+        currentBytes = rest.byteLength;
+      }
+    }
+    if (queuedBytes + currentBytes > MAX_BUFFERED_BYTES) end('BACKPRESSURE');
+  };
+
+  // ---- The stream side.
+  const armSilence = (): void => {
+    clear(silenceTimer);
+    silenceTimer = timer(() => lost(), SILENCE_MS);
+  };
+  const lost = (): void => {
+    if (ended) return;
+    streaming = false;
+    closeSockets();
+    clear(handshakeTimer);
+    clear(silenceTimer);
+    const now = clock.now();
+    lostSince ??= now;
+    if (now - lostSince >= RECONNECT_WINDOW_MS) return end('STREAM_LOST');
+    const wait = Math.min(RECONNECT_FIRST_MS * 2 ** attempts, RECONNECT_CAP_MS);
+    attempts += 1;
+    log('reconnect', attempts);
+    reconnectTimer = timer(() => connectSignaling(), wait);
+  };
+  const keepAlive = (socket: SocketLike | null, message: Record<string, unknown>): void => {
+    if (typeof message.timestamp === 'number') send(socket, { msg_type: MSG.KEEP_ALIVE_RESP, timestamp: message.timestamp });
+  };
+  const parse = (text: string): Record<string, unknown> | null => {
+    if (text.length > MAX_MESSAGE_CHARS) {
+      end('MESSAGE_TOO_LARGE');
+      return null;
+    }
+    try {
+      const value: unknown = JSON.parse(text);
+      return isRecord(value) ? value : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const onSignaling = (text: string): void => {
+    const message = parse(text);
+    if (!message || ended) return;
+    if (streaming) armSilence();
+    switch (message.msg_type) {
+      case MSG.SIGNALING_RESP: {
+        const status = typeof message.status_code === 'number' ? message.status_code : -1;
+        if (status !== 0) return FATAL_STATUS.has(status) ? end('HANDSHAKE_REFUSED') : lost();
+        const servers = isRecord(message.media_server) && isRecord(message.media_server.server_urls) ? message.media_server.server_urls : {};
+        const address = servers.audio;
+        // The address Zoom answers with is held to the same allowlist as the grant's own.
+        if (typeof address !== 'string' || !hostAllowed(address, deps.allowedHosts)) return end('BAD_SERVER_URL');
+        log('handshake_ok');
+        connectMedia(address);
+        return;
+      }
+      case MSG.KEEP_ALIVE_REQ:
+        return keepAlive(signaling, message);
+      case MSG.STREAM_STATE:
+        // Terminated (4): the stream is over.
+        if (message.state === 4) end('STREAM_ENDED');
+        return;
+      case MSG.SESSION_STATE:
+        // Stopped (5): the meeting's streaming session is over.
+        if (message.state === 5) end('STREAM_ENDED');
+        return;
+      default:
+    }
+  };
+  const onMedia = (text: string): void => {
+    const message = parse(text);
+    if (!message || ended) return;
+    if (streaming) armSilence();
+    switch (message.msg_type) {
+      case MSG.MEDIA_RESP: {
+        const status = typeof message.status_code === 'number' ? message.status_code : -1;
+        if (status !== 0) return FATAL_STATUS.has(status) ? end('HANDSHAKE_REFUSED') : lost();
+        streaming = true;
+        attempts = 0;
+        lostSince = null;
+        clear(handshakeTimer);
+        armSilence();
+        send(signaling, { msg_type: MSG.READY_ACK, rtms_stream_id: grant.stream.streamId });
+        log('streaming');
+        return;
+      }
+      case MSG.KEEP_ALIVE_REQ:
+        return keepAlive(media, message);
+      case MSG.AUDIO: {
+        const content = isRecord(message.content) ? message.content : null;
+        const data = content?.data;
+        if (typeof data !== 'string' || data.length === 0 || data.length > MAX_MESSAGE_CHARS) {
+          dropped += 1;
+          log('frame_dropped', dropped);
+          return;
+        }
+        const bytes = new Uint8Array(Buffer.from(data, 'base64'));
+        // `length` is the size before base64: a frame that disagrees with it, or is not whole 16-bit samples, is dropped.
+        if ((typeof content?.length === 'number' && content.length !== bytes.byteLength) || bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) {
+          dropped += 1;
+          log('frame_dropped', dropped);
+          return;
+        }
+        addAudio(bytes);
+        return;
+      }
+      default:
+    }
+  };
+
+  const connectMedia = (address: string): void => {
+    detach(media);
+    medSeq = 0;
+    const socket = deps.connect(address);
+    media = socket;
+    socket.onopen = () => {
+      send(socket, {
+        msg_type: MSG.MEDIA_REQ,
+        protocol_version: 2,
+        sequence: nextMedSeq(),
+        meeting_uuid: grant.stream.meetingUuid,
+        rtms_stream_id: grant.stream.streamId,
+        signature: grant.stream.signature,
+        media_type: 1,
+        media_params: { audio: { content_type: 2, sample_rate: 1, channel: 1, codec: 1, data_opt: 1, send_rate: 1000 } },
+      });
+    };
+    socket.onmessage = onMedia;
+    socket.onclose = () => lost();
+  };
+  const connectSignaling = (): void => {
+    if (ended) return;
+    closeSockets();
+    sigSeq = 0;
+    log('connecting');
+    const socket = deps.connect(grant.stream.serverUrl);
+    signaling = socket;
+    socket.onopen = () => {
+      // buffer_data false: Zoom keeps up to 60 seconds of audio from before a client connects; none of it is wanted (nothing is taken before the recorder's notice was confirmed).
+      send(socket, {
+        msg_type: MSG.SIGNALING_REQ,
+        protocol_version: 2,
+        sequence: nextSigSeq(),
+        meeting_uuid: grant.stream.meetingUuid,
+        rtms_stream_id: grant.stream.streamId,
+        signature: grant.stream.signature,
+        buffer_data: false,
+      });
+    };
+    socket.onmessage = onSignaling;
+    socket.onclose = () => lost();
+    clear(handshakeTimer);
+    handshakeTimer = timer(() => lost(), HANDSHAKE_TIMEOUT_MS);
+  };
+
+  // ---- Start.
+  const expiry = grant.expiresAtMs - clock.now();
+  if (expiry <= 0) return { reason: 'GRANT_EXPIRED', piecesStored: 0, framesDropped: 0, bytesReceived: 0 };
+  timer(() => end('GRANT_EXPIRED'), expiry);
+  timer(() => end('MAX_DURATION'), grant.maxSeconds * 1000);
+  if (deps.signal) {
+    if (deps.signal.aborted) end('ABORTED');
+    else deps.signal.addEventListener('abort', () => end('ABORTED'), { once: true });
+  }
+  if (!hostAllowed(grant.stream.serverUrl, deps.allowedHosts)) end('BAD_SERVER_URL');
+  else connectSignaling();
+
+  const reason = await done;
+  clear(reconnectTimer);
+  // A stream that ended, was lost or reached its length leaves its audio so far: a piece still on its way is let finish, the last, shorter piece is cut and what waits is sent once each, in order. After a refusal, an
+  // expiry, an abort, a failed sink or a full buffer nothing more is sent (and a sink that may be hung is not waited for).
+  if (reason === 'STREAM_ENDED' || reason === 'STREAM_LOST' || reason === 'MAX_DURATION') {
+    await pumpDone;
+    if (currentBytes >= BYTES_PER_SECOND) {
+      const bytes = wavOfPcm16(takeCurrent(), SAMPLE_RATE);
+      queue.push({ seq: nextSeq, lengthSeconds: Math.round((bytes.byteLength - WAV_HEADER_BYTES) / BYTES_PER_SECOND), bytes });
+      nextSeq += 1;
+    }
+    for (const piece of queue) {
+      const answer = await sendPiece(piece);
+      if (answer === 'refused') break;
+      if (answer === 'stored' || answer === 'duplicate') {
+        stored += 1;
+        log('piece_stored', piece.seq);
+      }
+    }
+  }
+  log('ended');
+  return { reason, piecesStored: stored, framesDropped: dropped, bytesReceived: received };
+}

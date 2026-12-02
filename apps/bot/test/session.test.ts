@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// crove-bot's stream reader against a scripted Zoom RTMS server (L4b-4, #6082): the signaling and media handshakes, the audio cut into WAV pieces, keep-alives, a dropped stream and its reconnect, a refused grant, a
+// sink that fails or hangs, and every bound (message size, buffered audio, silence, grant length). No network, no Zoom account; the wire is the one Zoom's pages describe.
+import { describe, expect, it } from 'vitest';
+import { PIECE_BYTES, runSession, type SessionDeps, type SessionResult } from '../src/session.ts';
+import { FakeRtms, FakeSink, ManualClock, MEDIA_URL, MEETING_UUID, SECRETS, SIGNALING_URL, SIGNATURE, STREAM_ID, audioMessage, grantOf, second, settle } from './fake-rtms.ts';
+import type { BotGrant } from '../src/grant.ts';
+
+async function start(grantOver: Partial<BotGrant> = {}, deps: Partial<SessionDeps> = {}) {
+  const clock = new ManualClock();
+  const server = new FakeRtms();
+  const sink = new FakeSink();
+  const logs: string[] = [];
+  const abort = new AbortController();
+  const promise: Promise<SessionResult> = runSession(grantOf(clock.now(), grantOver), {
+    connect: server.connect,
+    sink,
+    allowedHosts: ['.zoom.us'],
+    clock,
+    signal: abort.signal,
+    log: (event, value) => logs.push(value === undefined ? event : `${event} ${value}`),
+    ...deps,
+  });
+  await settle();
+  return { clock, server, sink, logs, abort, promise };
+}
+const feed = async (server: FakeRtms, from: number, seconds: number) => {
+  for (let i = from; i < from + seconds; i += 1) server.last('media').deliver(audioMessage(second(i)));
+  await settle();
+};
+const endStream = (server: FakeRtms) => server.last('signaling').deliver({ msg_type: 9, state: 5, stop_reason: 0 });
+
+describe('the handshakes', () => {
+  it('connects to the grant, signs both handshakes as Zoom documents, asks for mixed mono 16 kHz L16 audio with no pre-buffered audio and no payload encryption, and acknowledges the stream', async () => {
+    const { server, promise } = await start();
+    expect(server.addresses).toEqual([SIGNALING_URL, MEDIA_URL]);
+    expect(server.last('signaling').sent).toEqual([
+      { msg_type: 1, protocol_version: 2, sequence: 1, meeting_uuid: MEETING_UUID, rtms_stream_id: STREAM_ID, signature: SIGNATURE, buffer_data: false },
+      { msg_type: 7, rtms_stream_id: STREAM_ID },
+    ]);
+    expect(server.last('media').sent).toEqual([
+      {
+        msg_type: 3,
+        protocol_version: 2,
+        sequence: 1,
+        meeting_uuid: MEETING_UUID,
+        rtms_stream_id: STREAM_ID,
+        signature: SIGNATURE,
+        media_type: 1,
+        media_params: { audio: { content_type: 2, sample_rate: 1, channel: 1, codec: 1, data_opt: 1, send_rate: 1000 } },
+      },
+    ]);
+    endStream(server);
+    expect((await promise).reason).toBe('STREAM_ENDED');
+  });
+
+  it('answers a keep-alive on each connection with its own timestamp', async () => {
+    const { server, promise } = await start();
+    server.last('signaling').deliver({ msg_type: 12, timestamp: 111 });
+    server.last('media').deliver({ msg_type: 12, timestamp: 222 });
+    expect(server.last('signaling').sent.at(-1)).toEqual({ msg_type: 13, timestamp: 111 });
+    expect(server.last('media').sent.at(-1)).toEqual({ msg_type: 13, timestamp: 222 });
+    endStream(server);
+    await promise;
+  });
+
+  it('refuses a stream address of the grant that is not on the allowlist, and a media address Zoom answers with that is not, before any socket is opened for it', async () => {
+    const badGrant = await start({ stream: { serverUrl: 'wss://evil.example.invalid/x', meetingUuid: MEETING_UUID, streamId: STREAM_ID, signature: SIGNATURE } });
+    expect((await badGrant.promise).reason).toBe('BAD_SERVER_URL');
+    expect(badGrant.server.sockets).toHaveLength(0);
+    const server = new FakeRtms();
+    server.script = { mediaAddress: 'wss://evil.example.invalid:443/media' };
+    const started = await start({}, { connect: server.connect });
+    expect((await started.promise).reason).toBe('BAD_SERVER_URL');
+    expect(server.media()).toHaveLength(0);
+    expect(server.signaling()).toHaveLength(1);
+  });
+
+  it('ends on a handshake Zoom refuses for good (a bad signature), and tries again after one it may accept later', async () => {
+    const refused = new FakeRtms();
+    refused.script = { signalingStatus: 3 };
+    const a = await start({}, { connect: refused.connect });
+    expect((await a.promise).reason).toBe('HANDSHAKE_REFUSED');
+    expect(refused.signaling()).toHaveLength(1);
+    const again = new FakeRtms();
+    again.script = { signalingStatus: 45 };
+    const b = await start({}, { connect: again.connect });
+    expect(again.signaling()).toHaveLength(1);
+    await b.clock.advance(3000);
+    expect(again.signaling()).toHaveLength(2);
+    b.abort.abort();
+    expect((await b.promise).reason).toBe('ABORTED');
+  });
+});
+
+describe('the audio', () => {
+  it('cuts the stream into 15 second WAV pieces in order, sends the last short one when the stream ends, and logs only fixed words and numbers', async () => {
+    const { server, sink, logs, promise } = await start();
+    await feed(server, 0, 31);
+    endStream(server);
+    const result = await promise;
+    expect(result).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 3, framesDropped: 0, bytesReceived: 31 * 32_000 });
+    expect(sink.pieces.map((p) => [p.seq, p.lengthSeconds])).toEqual([
+      [0, 15],
+      [1, 15],
+      [2, 1],
+    ]);
+    const first = sink.pieces[0]?.bytes as Uint8Array;
+    expect(Buffer.from(first.subarray(0, 4)).toString()).toBe('RIFF');
+    expect(Buffer.from(first.subarray(8, 12)).toString()).toBe('WAVE');
+    expect(first.byteLength).toBe(44 + PIECE_BYTES);
+    // The seconds are in order inside a piece, and the second piece starts where the first ended.
+    expect(first[44]).toBe(0);
+    expect(first[44 + 32_000]).toBe(1);
+    expect(sink.pieces[1]?.bytes[44]).toBe(15);
+    // Nothing of the grant, an address, an id or a signature is in what was logged.
+    for (const secret of SECRETS) expect(logs.join('\n')).not.toContain(secret);
+    expect(logs.every((line) => /^[a-z_]+( \d+)?$/.test(line))).toBe(true);
+  });
+
+  it('drops a frame that disagrees with its own length, is not whole samples, or has no data, and ignores text that is not JSON', async () => {
+    const { server, sink, promise } = await start();
+    const media = server.last('media');
+    media.deliver(audioMessage(second(1), { length: 5 }));
+    media.deliver(audioMessage(new Uint8Array(3)));
+    media.deliver(audioMessage(second(2), { data: 5 }));
+    media.deliver('not json');
+    // Fewer than a second of audio is no piece.
+    media.deliver(audioMessage(new Uint8Array(1000)));
+    await settle();
+    endStream(server);
+    const result = await promise;
+    expect(result.framesDropped).toBe(3);
+    expect(result.bytesReceived).toBe(1000);
+    expect(sink.pieces).toHaveLength(0);
+  });
+
+  it('ends when a message is larger than Zoom could send', async () => {
+    const { server, promise } = await start();
+    server.last('media').deliver(`{"x":"${'a'.repeat(300_000)}"}`);
+    expect((await promise).reason).toBe('MESSAGE_TOO_LARGE');
+  });
+
+  it('ends when the stream is terminated, by the stream state as well as by the session state', async () => {
+    const { server, promise } = await start();
+    server.last('signaling').deliver({ msg_type: 8, state: 4, reason: 0 });
+    expect((await promise).reason).toBe('STREAM_ENDED');
+  });
+});
+
+describe('a dropped stream', () => {
+  it('reconnects after the first backoff, keeps the audio so far, and goes on filling the same piece', async () => {
+    const { server, sink, clock, promise } = await start();
+    await feed(server, 0, 10);
+    server.last('media').drop();
+    await clock.advance(2999);
+    expect(server.signaling()).toHaveLength(1);
+    await clock.advance(1);
+    expect(server.signaling()).toHaveLength(2);
+    expect(server.media()).toHaveLength(2);
+    await feed(server, 10, 5);
+    endStream(server);
+    expect((await promise).reason).toBe('STREAM_ENDED');
+    expect(sink.pieces.map((p) => p.lengthSeconds)).toEqual([15]);
+    expect(sink.pieces[0]?.bytes[44 + 9 * 32_000]).toBe(9);
+    expect(sink.pieces[0]?.bytes[44 + 10 * 32_000]).toBe(10);
+  });
+
+  it('gives up after about a minute of failed reconnects and still sends the audio it has', async () => {
+    const { server, sink, clock, promise } = await start();
+    await feed(server, 0, 20);
+    server.script = { silent: true };
+    server.last('media').drop();
+    await clock.advance(100_000);
+    const result = await promise;
+    expect(result.reason).toBe('STREAM_LOST');
+    // The first 15 seconds were a piece already; the 5 left are cut and sent at the end.
+    expect(sink.pieces.map((p) => p.lengthSeconds)).toEqual([15, 5]);
+  });
+
+  it('counts 65 seconds without a message on a started stream as a lost one', async () => {
+    const { server, clock, abort, promise } = await start();
+    await clock.advance(65_000);
+    await clock.advance(3000);
+    expect(server.signaling()).toHaveLength(2);
+    abort.abort();
+    await promise;
+  });
+});
+
+describe('the sink and the grant', () => {
+  it('stops at once, with both sockets closed and nothing more sent, when the sink refuses the grant', async () => {
+    const { server, sink, promise } = await start();
+    sink.default = 'refused';
+    await feed(server, 0, 15);
+    const result = await promise;
+    expect(result.reason).toBe('GRANT_REFUSED');
+    expect(sink.calls).toBe(1);
+    expect(server.sockets.every((socket) => socket.closed)).toBe(true);
+    server.last('media').deliver(audioMessage(second(1)));
+    await settle();
+    expect(sink.calls).toBe(1);
+  });
+
+  it('tries a piece again with a backoff when the sink fails, and ends when it keeps failing', async () => {
+    const ok = await start();
+    ok.sink.answers.push('retry', 'retry');
+    await feed(ok.server, 0, 15);
+    await ok.clock.advance(1000);
+    await ok.clock.advance(2000);
+    endStream(ok.server);
+    const done = await ok.promise;
+    expect(ok.sink.calls).toBe(3);
+    expect(done).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 1 });
+    const failing = await start();
+    failing.sink.default = 'retry';
+    await feed(failing.server, 0, 15);
+    await failing.clock.advance(1000 + 2000 + 4000 + 8000);
+    expect((await failing.promise).reason).toBe('SINK_FAILED');
+    expect(failing.sink.calls).toBe(5);
+  });
+
+  it('does not wait for a sink that never answers: each piece times out, and the session ends', async () => {
+    const { server, sink, clock, promise } = await start();
+    sink.hang = true;
+    await feed(server, 0, 15);
+    await clock.advance(120_000);
+    expect((await promise).reason).toBe('SINK_FAILED');
+  });
+
+  it('ends, without waiting for the sink, when the audio waiting for it passes two minutes', async () => {
+    const { server, sink, promise } = await start();
+    sink.hang = true;
+    await feed(server, 0, 125);
+    const result = await promise;
+    expect(result.reason).toBe('BACKPRESSURE');
+    expect(sink.calls).toBe(1);
+  });
+
+  it('ends at the grant expiry without sending what is left, and at its maximum length sending it', async () => {
+    const expiring = await start({ expiresAtMs: 1_800_000_000_000 + 30_000 });
+    await feed(expiring.server, 0, 5);
+    await expiring.clock.advance(30_000);
+    expect((await expiring.promise).reason).toBe('GRANT_EXPIRED');
+    expect(expiring.sink.pieces).toHaveLength(0);
+    const capped = await start({ maxSeconds: 30 });
+    await feed(capped.server, 0, 5);
+    await capped.clock.advance(30_000);
+    expect((await capped.promise).reason).toBe('MAX_DURATION');
+    expect(capped.sink.pieces.map((p) => p.lengthSeconds)).toEqual([5]);
+  });
+
+  it('refuses a grant that has already expired, and ends on an abort without touching the sink', async () => {
+    const clock = new ManualClock();
+    const expired = await runSession(grantOf(clock.now(), { expiresAtMs: clock.now() - 1 }), { connect: new FakeRtms().connect, sink: new FakeSink(), allowedHosts: ['.zoom.us'], clock });
+    expect(expired.reason).toBe('GRANT_EXPIRED');
+    const { server, sink, abort, promise } = await start();
+    await feed(server, 0, 3);
+    abort.abort();
+    expect((await promise).reason).toBe('ABORTED');
+    expect(sink.calls).toBe(0);
+    expect(server.sockets.every((socket) => socket.closed)).toBe(true);
+  });
+});
