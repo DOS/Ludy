@@ -234,8 +234,10 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
 
   it('still shows the menu of the app a screen belongs to, and marks that app', () => {
     const html = shell('/o/acme/my-work');
-    expect(html).toContain('Việc của tôi');
-    expect(html).toContain('Việc nhóm');
+    // Việc (lean nav F4, #4794) is the one item for the tasks; Cả nhóm and Của tôi are tabs over the screens, not menu items.
+    expect(html).toContain('>Việc</span>');
+    expect(html).not.toContain('Việc của tôi');
+    expect(html).not.toContain('Việc nhóm');
     expect(html).toMatch(/aria-current="true"[^>]*class="[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span>Cộng tác<\/span>/s);
   });
 
@@ -256,10 +258,10 @@ describe('SH-2: the phone drawer scrolls as one column', () => {
     expect(html).toContain('flex min-w-0 flex-1 max-md:min-h-full md:contents');
   });
 
-  it('lists every group of the Tài chính menu, the last one included', () => {
+  it('lists every item of the Tài chính menu, the last one (under "Thêm") included', () => {
     const html = shell('/o/acme/journal');
-    for (const group of ['Bán hàng', 'Mua hàng', 'Sổ sách &amp; Thuế']) expect(html).toContain(group);
-    for (const item of ['Thuế', 'Tài sản', 'Sổ sách', 'Bút toán']) expect(html).toContain(`>${item}</span>`);
+    for (const item of ['Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Thêm', 'Hàng hóa', 'Sổ sách']) expect(html).toContain(`>${item}</span>`);
+    expect(html).not.toContain('Sổ sách &amp; Thuế');
   });
 });
 
@@ -441,7 +443,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['documents', 'signSettings', 'signTemplates', 'signVerify', 'tax']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'journal', 'myWork', 'salesInvoices', 'signSettings', 'signTemplates', 'signVerify', 'tasks', 'tax', 'vendors']);
   });
 
   it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {

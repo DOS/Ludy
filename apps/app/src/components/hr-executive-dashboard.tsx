@@ -3,7 +3,7 @@
 // Displays 4 deterministic KPIs, 3 department trend series (6 or 12 months),
 // formula-safe Excel (.xlsx) & PDF exports, and read-only Ly executive digest (`hr.executive_digest`).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Decimal } from '@ludy/l10n-vn';
 import type {
@@ -26,9 +26,20 @@ const NUM = 'text-right tabular-nums';
 const PHONE_TARGET = 'max-md:min-h-11';
 const PHONE_SELECT = 'max-md:[&_select]:min-h-11';
 
-type TrendTab = 'payroll' | 'overtime' | 'headcount';
+export type TrendTab = 'payroll' | 'overtime' | 'headcount';
+export const TREND_TABS: readonly TrendTab[] = ['payroll', 'overtime', 'headcount'];
 
-function isForbiddenQueryError(error: unknown): boolean {
+export function nextTrendTab(current: TrendTab, key: string): TrendTab | null {
+  const index = TREND_TABS.indexOf(current);
+  if (index === -1) return null;
+  if (key === 'ArrowRight') return TREND_TABS[(index + 1) % TREND_TABS.length]!;
+  if (key === 'ArrowLeft') return TREND_TABS[(index - 1 + TREND_TABS.length) % TREND_TABS.length]!;
+  if (key === 'Home') return TREND_TABS[0]!;
+  if (key === 'End') return TREND_TABS[TREND_TABS.length - 1]!;
+  return null;
+}
+
+export function isForbiddenQueryError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const err = error as { status?: unknown; code?: unknown; data?: { code?: unknown } };
   return err.status === 403 || err.code === 'FORBIDDEN' || err.data?.code === 'FORBIDDEN';
@@ -70,9 +81,15 @@ function shareWidthClass(value: string, maxVal: InstanceType<typeof Decimal>): s
 export function HrExecutiveDashboard({
   dashboardOverride,
   digestOverride,
+  errorOverride,
+  entitiesOverride,
+  selectedEntityOverride,
 }: {
-  dashboardOverride?: HrExecutiveDashboardResult;
-  digestOverride?: HrExecutiveDigestResult;
+  dashboardOverride?: HrExecutiveDashboardResult | undefined;
+  digestOverride?: HrExecutiveDigestResult | undefined;
+  errorOverride?: unknown;
+  entitiesOverride?: ReadonlyArray<{ id: string; name: string }> | undefined;
+  selectedEntityOverride?: string | undefined;
 }) {
   const t = useTranslations('hrPayroll.executive');
   const tc = useTranslations('hrPayroll.coworker');
@@ -83,10 +100,15 @@ export function HrExecutiveDashboard({
   const [legalEntityId, setLegalEntityId] = useState('');
   const [trendTab, setTrendTab] = useState<TrendTab>('payroll');
   const [digestResult, setDigestResult] = useState<HrExecutiveDigestResult | null>(digestOverride ?? null);
+  const tabRefs = useRef<Record<TrendTab, HTMLButtonElement | null>>({
+    payroll: null,
+    overtime: null,
+    headcount: null,
+  });
 
   const entitiesQuery = useQuery({
     ...orpc.legalEntities.list.queryOptions(),
-    enabled: dashboardOverride === undefined,
+    enabled: dashboardOverride === undefined && entitiesOverride === undefined,
     ...ONCE,
   });
 
@@ -97,13 +119,14 @@ export function HrExecutiveDashboard({
         ...(legalEntityId ? { legalEntityId } : {}),
       },
     }),
-    enabled: dashboardOverride === undefined,
+    enabled: dashboardOverride === undefined && errorOverride === undefined,
     ...ONCE,
   });
 
   const exportFile = useMutation({
     mutationFn: async (format: 'xlsx' | 'pdf') => {
-      const targetEntity = legalEntityId || dashboardOverride?.legalEntityId || dashboardQuery.data?.legalEntityId;
+      const targetEntity =
+        legalEntityId || selectedEntityOverride || dashboardOverride?.legalEntityId || dashboardQuery.data?.legalEntityId;
       const res = await client.hr.executive.exportFile({
         months,
         format,
@@ -118,7 +141,8 @@ export function HrExecutiveDashboard({
 
   const askDigest = useMutation({
     mutationFn: async () => {
-      const targetEntity = legalEntityId || dashboardOverride?.legalEntityId || dashboardQuery.data?.legalEntityId;
+      const targetEntity =
+        legalEntityId || selectedEntityOverride || dashboardOverride?.legalEntityId || dashboardQuery.data?.legalEntityId;
       return client.hr.executive.digest({
         months,
         lang: locale,
@@ -129,15 +153,23 @@ export function HrExecutiveDashboard({
     onSuccess: (res) => setDigestResult(res),
   });
 
-  const data = dashboardOverride ?? dashboardQuery.data;
+  const entities = entitiesOverride ?? entitiesQuery.data ?? [];
+  const activeLegalEntityId = legalEntityId || selectedEntityOverride || '';
+  const queryError = errorOverride ?? (dashboardOverride === undefined ? dashboardQuery.error : null);
+  const data = errorOverride !== undefined ? undefined : (dashboardOverride ?? dashboardQuery.data);
   const activeDigest = digestOverride ?? digestResult;
 
-  if (dashboardOverride === undefined && dashboardQuery.error && isForbiddenQueryError(dashboardQuery.error)) {
+  if (
+    dashboardOverride === undefined &&
+    queryError &&
+    isForbiddenQueryError(queryError) &&
+    !activeLegalEntityId &&
+    entities.length <= 1
+  ) {
     return null;
   }
 
-  const entities = entitiesQuery.data ?? [];
-  const selectedEntity = legalEntityId || data?.legalEntityId || '';
+  const selectedEntity = activeLegalEntityId || data?.legalEntityId || '';
   const maxDeptCost = (data?.departments ?? []).reduce(
     (max, d) => (new Decimal(d.windowEmployerCost).gt(max) ? new Decimal(d.windowEmployerCost) : max),
     new Decimal(0),
@@ -151,6 +183,14 @@ export function HrExecutiveDashboard({
   const handleMonthsChange = (nextMonths: HrExecutiveWindowMonths) => {
     setMonths(nextMonths);
     setDigestResult(null);
+  };
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: TrendTab) => {
+    const next = nextTrendTab(current, e.key);
+    if (!next) return;
+    e.preventDefault();
+    setTrendTab(next);
+    tabRefs.current[next]?.focus();
   };
 
   return (
@@ -183,6 +223,9 @@ export function HrExecutiveDashboard({
                   onChange={(e) => handleEntityChange(e.target.value)}
                   data-testid="hr-exec-entity-select"
                 >
+                  {!selectedEntity && (
+                    <NativeSelectOption value="">{t('selectLegalEntity')}</NativeSelectOption>
+                  )}
                   {entities.map((ent) => (
                     <NativeSelectOption key={ent.id} value={ent.id}>
                       {ent.name}
@@ -197,6 +240,7 @@ export function HrExecutiveDashboard({
                 type="button"
                 size="sm"
                 variant={months === 6 ? 'default' : 'outline'}
+                aria-pressed={months === 6}
                 className={PHONE_TARGET}
                 onClick={() => handleMonthsChange(6)}
                 data-testid="hr-exec-window-6"
@@ -207,6 +251,7 @@ export function HrExecutiveDashboard({
                 type="button"
                 size="sm"
                 variant={months === 12 ? 'default' : 'outline'}
+                aria-pressed={months === 12}
                 className={PHONE_TARGET}
                 onClick={() => handleMonthsChange(12)}
                 data-testid="hr-exec-window-12"
@@ -248,13 +293,13 @@ export function HrExecutiveDashboard({
           </div>
         )}
 
-        {dashboardOverride === undefined && dashboardQuery.isPending ? (
+        {dashboardOverride === undefined && errorOverride === undefined && dashboardQuery.isPending ? (
           <div className="mt-4">
             <TableSkeleton columns={4} rows={2} />
           </div>
-        ) : dashboardOverride === undefined && dashboardQuery.error ? (
-          <div className="mt-4">
-            <ErrorText>{errorMessage(dashboardQuery.error)}</ErrorText>
+        ) : queryError ? (
+          <div className="mt-4" role="alert" data-testid="hr-exec-error">
+            <ErrorText>{errorMessage(queryError)}</ErrorText>
           </div>
         ) : !data ? null : (
           <div className="mt-4 space-y-4">
@@ -287,7 +332,14 @@ export function HrExecutiveDashboard({
               </Card>
 
               <Card className="min-w-0 p-3" data-testid="hr-exec-kpi-payroll">
-                <p className="text-xs text-muted-foreground">{t('kpiPayrollEmployerCost')}</p>
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <p className="text-xs text-muted-foreground">{t('kpiPayrollEmployerCost')}</p>
+                  {data.kpis.latestPayrollStatus === 'draft' && (
+                    <Badge variant="outline" data-testid="hr-exec-kpi-payroll-draft">
+                      {t('kpiPayrollDraftBadge')}
+                    </Badge>
+                  )}
+                </div>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
                   {f.money(data.kpis.payrollEmployerCostTotal, 'VND')}
                 </p>
@@ -343,94 +395,139 @@ export function HrExecutiveDashboard({
             <div className="space-y-3" data-testid="hr-exec-trends">
               <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t('trendsLabel')}>
                 <Button
+                  ref={(el) => {
+                    tabRefs.current.payroll = el;
+                  }}
+                  id="hr-exec-tab-payroll"
                   type="button"
                   role="tab"
                   aria-selected={trendTab === 'payroll'}
+                  aria-controls="hr-exec-tabpanel-payroll"
+                  tabIndex={trendTab === 'payroll' ? 0 : -1}
                   size="sm"
                   variant={trendTab === 'payroll' ? 'default' : 'outline'}
                   className={PHONE_TARGET}
                   onClick={() => setTrendTab('payroll')}
+                  onKeyDown={(e) => handleTabKeyDown(e, 'payroll')}
                   data-testid="hr-exec-tab-payroll"
                 >
                   {t('tabPayroll')}
                 </Button>
                 <Button
+                  ref={(el) => {
+                    tabRefs.current.overtime = el;
+                  }}
+                  id="hr-exec-tab-overtime"
                   type="button"
                   role="tab"
                   aria-selected={trendTab === 'overtime'}
+                  aria-controls="hr-exec-tabpanel-overtime"
+                  tabIndex={trendTab === 'overtime' ? 0 : -1}
                   size="sm"
                   variant={trendTab === 'overtime' ? 'default' : 'outline'}
                   className={PHONE_TARGET}
                   onClick={() => setTrendTab('overtime')}
+                  onKeyDown={(e) => handleTabKeyDown(e, 'overtime')}
                   data-testid="hr-exec-tab-overtime"
                 >
                   {t('tabOvertime')}
                 </Button>
                 <Button
+                  ref={(el) => {
+                    tabRefs.current.headcount = el;
+                  }}
+                  id="hr-exec-tab-headcount"
                   type="button"
                   role="tab"
                   aria-selected={trendTab === 'headcount'}
+                  aria-controls="hr-exec-tabpanel-headcount"
+                  tabIndex={trendTab === 'headcount' ? 0 : -1}
                   size="sm"
                   variant={trendTab === 'headcount' ? 'default' : 'outline'}
                   className={PHONE_TARGET}
                   onClick={() => setTrendTab('headcount')}
+                  onKeyDown={(e) => handleTabKeyDown(e, 'headcount')}
                   data-testid="hr-exec-tab-headcount"
                 >
                   {t('tabHeadcount')}
                 </Button>
               </div>
 
-              {trendTab === 'payroll' && (
-                <DataTable
-                  head={[t('colMonth'), t('colDepartment'), t('colPaid'), t('colGross'), t('colNet'), t('colEmployerCost')]}
-                  numeric={[2, 3, 4, 5]}
-                >
-                  {data.trends.payrollByDepartment.map((p) => (
-                    <TableRow key={`${p.month}:${p.departmentId ?? 'unassigned'}`} data-testid="hr-exec-payroll-row">
-                      <TableCell>{p.month}</TableCell>
-                      <TableCell>{p.departmentId === null ? t('unassignedDept') : p.departmentName}</TableCell>
-                      <TableCell className={NUM}>{p.headcount}</TableCell>
-                      <TableCell className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
-                      <TableCell className={NUM}>{f.money(p.net, 'VND')}</TableCell>
-                      <TableCell className={NUM}>{f.money(p.employerCost, 'VND')}</TableCell>
-                    </TableRow>
-                  ))}
-                </DataTable>
-              )}
+              <div
+                id="hr-exec-tabpanel-payroll"
+                role="tabpanel"
+                aria-labelledby="hr-exec-tab-payroll"
+                hidden={trendTab !== 'payroll'}
+                data-testid="hr-exec-tabpanel-payroll"
+              >
+                {trendTab === 'payroll' && (
+                  <DataTable
+                    head={[t('colMonth'), t('colDepartment'), t('colPaid'), t('colGross'), t('colNet'), t('colEmployerCost')]}
+                    numeric={[2, 3, 4, 5]}
+                  >
+                    {data.trends.payrollByDepartment.map((p) => (
+                      <TableRow key={`${p.month}:${p.departmentId ?? 'unassigned'}`} data-testid="hr-exec-payroll-row">
+                        <TableCell>{p.month}</TableCell>
+                        <TableCell>{p.departmentId === null ? t('unassignedDept') : p.departmentName}</TableCell>
+                        <TableCell className={NUM}>{p.headcount}</TableCell>
+                        <TableCell className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(p.net, 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(p.employerCost, 'VND')}</TableCell>
+                      </TableRow>
+                    ))}
+                  </DataTable>
+                )}
+              </div>
 
-              {trendTab === 'overtime' && (
-                <DataTable
-                  head={[t('colMonth'), t('colDepartment'), t('colOtHours'), t('colOtRequests')]}
-                  numeric={[2, 3]}
-                >
-                  {data.trends.overtimeByDepartment.map((o) => (
-                    <TableRow key={`${o.month}:${o.departmentId ?? 'unassigned'}`} data-testid="hr-exec-overtime-row">
-                      <TableCell>{o.month}</TableCell>
-                      <TableCell>{o.departmentId === null ? t('unassignedDept') : o.departmentName}</TableCell>
-                      <TableCell className={NUM}>{o.overtimeHours}</TableCell>
-                      <TableCell className={NUM}>{o.requestCount}</TableCell>
-                    </TableRow>
-                  ))}
-                </DataTable>
-              )}
+              <div
+                id="hr-exec-tabpanel-overtime"
+                role="tabpanel"
+                aria-labelledby="hr-exec-tab-overtime"
+                hidden={trendTab !== 'overtime'}
+                data-testid="hr-exec-tabpanel-overtime"
+              >
+                {trendTab === 'overtime' && (
+                  <DataTable
+                    head={[t('colMonth'), t('colDepartment'), t('colOtHours'), t('colOtRequests')]}
+                    numeric={[2, 3]}
+                  >
+                    {data.trends.overtimeByDepartment.map((o) => (
+                      <TableRow key={`${o.month}:${o.departmentId ?? 'unassigned'}`} data-testid="hr-exec-overtime-row">
+                        <TableCell>{o.month}</TableCell>
+                        <TableCell>{o.departmentId === null ? t('unassignedDept') : o.departmentName}</TableCell>
+                        <TableCell className={NUM}>{o.overtimeHours}</TableCell>
+                        <TableCell className={NUM}>{o.requestCount}</TableCell>
+                      </TableRow>
+                    ))}
+                  </DataTable>
+                )}
+              </div>
 
-              {trendTab === 'headcount' && (
-                <DataTable
-                  head={[t('colMonth'), t('colDepartment'), t('colActive'), t('colNewHires'), t('colLeavers'), t('colTurnover')]}
-                  numeric={[2, 3, 4, 5]}
-                >
-                  {data.trends.headcountByDepartment.map((h) => (
-                    <TableRow key={`${h.month}:${h.departmentId ?? 'unassigned'}`} data-testid="hr-exec-headcount-row">
-                      <TableCell>{h.month}</TableCell>
-                      <TableCell>{h.departmentId === null ? t('unassignedDept') : h.departmentName}</TableCell>
-                      <TableCell className={NUM}>{h.activeHeadcount}</TableCell>
-                      <TableCell className={NUM}>{h.newHires}</TableCell>
-                      <TableCell className={NUM}>{h.leavers}</TableCell>
-                      <TableCell className={NUM}>{formatDecimalPct(h.turnoverRatePct, locale)}</TableCell>
-                    </TableRow>
-                  ))}
-                </DataTable>
-              )}
+              <div
+                id="hr-exec-tabpanel-headcount"
+                role="tabpanel"
+                aria-labelledby="hr-exec-tab-headcount"
+                hidden={trendTab !== 'headcount'}
+                data-testid="hr-exec-tabpanel-headcount"
+              >
+                {trendTab === 'headcount' && (
+                  <DataTable
+                    head={[t('colMonth'), t('colDepartment'), t('colActive'), t('colNewHires'), t('colLeavers'), t('colTurnover')]}
+                    numeric={[2, 3, 4, 5]}
+                  >
+                    {data.trends.headcountByDepartment.map((h) => (
+                      <TableRow key={`${h.month}:${h.departmentId ?? 'unassigned'}`} data-testid="hr-exec-headcount-row">
+                        <TableCell>{h.month}</TableCell>
+                        <TableCell>{h.departmentId === null ? t('unassignedDept') : h.departmentName}</TableCell>
+                        <TableCell className={NUM}>{h.activeHeadcount}</TableCell>
+                        <TableCell className={NUM}>{h.newHires}</TableCell>
+                        <TableCell className={NUM}>{h.leavers}</TableCell>
+                        <TableCell className={NUM}>{formatDecimalPct(h.turnoverRatePct, locale)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </DataTable>
+                )}
+              </div>
             </div>
 
             {/* AI Coworker Ly Executive Digest */}
@@ -457,21 +554,23 @@ export function HrExecutiveDashboard({
                 </Button>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">{tc('executiveDigestNote')}</p>
-              {askDigest.error && (
-                <div className="mt-2">
-                  <ErrorText>{errorMessage(askDigest.error)}</ErrorText>
-                </div>
-              )}
-              {activeDigest && (
-                <div className="mt-3 space-y-2 text-sm" data-testid="hr-exec-digest-body">
-                  <p className="font-medium text-foreground">{activeDigest.summary}</p>
-                  <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-                    {activeDigest.highlights.map((item, idx) => (
-                      <li key={idx}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <div aria-live="polite" aria-atomic="true" data-testid="hr-exec-digest-live">
+                {askDigest.error && (
+                  <div className="mt-2">
+                    <ErrorText>{errorMessage(askDigest.error)}</ErrorText>
+                  </div>
+                )}
+                {activeDigest && (
+                  <div className="mt-3 space-y-2 text-sm" data-testid="hr-exec-digest-body">
+                    <p className="font-medium text-foreground">{activeDigest.summary}</p>
+                    <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+                      {activeDigest.highlights.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
             </Card>
           </div>
         )}

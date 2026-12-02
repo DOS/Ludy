@@ -230,7 +230,8 @@ describe('draftProbationSummary kernel orchestration (#4448)', () => {
     expect(out.status).toBe('used');
     expect(execute).toHaveBeenCalledWith(
       'kernel.ai.budget.reserve_member',
-      { module: 'hr', agentId: null, feature: 'hr.probation_summary', projectedCost: '0' },
+      // The call passes no expected usage: the check is asked for the default projection of a text call, (4000 x 2 + 8192 x 6) / 1e6 (#5823).
+      { module: 'hr', agentId: null, feature: 'hr.probation_summary', projectedCost: '0.057152' },
       { actor: ACTOR, orgId: ORG_ID },
     );
     expect(execute).toHaveBeenCalledWith(

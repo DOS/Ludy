@@ -103,11 +103,12 @@ const CAPTURE_KIND_KEYS = {
 function captureRunningMessage(error: unknown): string | null {
   const e = error as { code?: unknown; data?: unknown } | null;
   if (e?.code !== 'CAPTURE_ALREADY_RUNNING') return null;
-  const { kind, since } = (e.data ?? {}) as { kind?: unknown; since?: unknown };
+  const { kind, since, own } = (e.data ?? {}) as { kind?: unknown; since?: unknown; own?: unknown };
   const at = typeof since === 'string' ? new Date(since) : null;
   const key = typeof kind === 'string' && Object.hasOwn(CAPTURE_KIND_KEYS, kind) ? CAPTURE_KIND_KEYS[kind as keyof typeof CAPTURE_KIND_KEYS] : null;
   if (!key || at === null || Number.isNaN(at.getTime())) return null;
-  return translate('record.captureRunning', {
+  // The capture that holds it is the caller's own, of another meeting (the recorder rule, #5917): one person is in one call at a time.
+  return translate(own === true ? 'record.captureRunningOwn' : 'record.captureRunning', {
     kind: translate(key),
     time: at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   });

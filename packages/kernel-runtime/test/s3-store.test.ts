@@ -21,6 +21,7 @@ import {
   BlobStoreVersioningError,
   BlobTooLargeError,
   DOWNLOAD_TTL_SECONDS,
+  EgressError,
   RETENTION_TAG_KEY,
   RETENTION_TAG_VALUE,
   S3BlobStore,
@@ -29,6 +30,7 @@ import {
   createS3Client,
   fileKey,
   inboundKey,
+  isPublicPlatformUrl,
   newInboundBlobId,
   newStagingKey,
   readVerified,
@@ -828,7 +830,7 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     expect(S3BlobStore.connect(r2).fetchUrls).toBeDefined();
     expect(S3BlobStore.connect({ ...r2, platformFetchUrls: false }).fetchUrls).toBeUndefined();
     expect(S3BlobStore.connect({ ...r2, platformFetchUrls: true }).fetchUrls).toBeDefined();
-    // An https endpoint that is an internal host passes the reachability test, so only the opt-out keeps a signed address from a platform; browser transfers are separate.
+    // An external-looking https endpoint that is still internal uses the explicit opt-out to keep a signed address from a platform; browser transfers are separate.
     expect(S3BlobStore.connect({ bucket: 'b', region: 'ap-southeast-1', presign: true, platformFetchUrls: false }).fetchUrls).toBeUndefined();
     expect(S3BlobStore.connect({ bucket: 'b', region: 'ap-southeast-1', presign: true, platformFetchUrls: false }).direct).toBeDefined();
   });
@@ -979,6 +981,48 @@ describe('platform fetch URLs (#2192), signed offline', () => {
       await expect(store.fetchUrls?.presign({ key: other, generation: `content:${sha256}`, sha256 }, file, { orgId })).rejects.toThrow();
     }
     expect(sent).toHaveLength(0);
+  });
+
+  it('refuses private, loopback, link-local and internal hosts on platform fetch endpoints and signed URLs (#2201)', async () => {
+    for (const internal of [
+      'https://127.0.0.1:9000',
+      'https://10.0.0.5',
+      'https://169.254.169.254',
+      'https://172.16.0.1',
+      'https://192.168.1.1',
+      'https://100.64.0.1',
+      'https://0.0.0.0',
+      'https://[::1]',
+      'https://[fe80::1]',
+      'https://[fc00::1]',
+      'https://[::ffff:127.0.0.1]',
+      'https://localhost',
+      'https://sub.localhost',
+      'https://minio',
+      'https://minio.internal',
+      'https://s3.local',
+      'https://s3.home.arpa',
+    ]) {
+      expect(isPublicPlatformUrl(internal), internal).toBe(false);
+      expect(S3BlobStore.connect({ ...r2, endpoint: internal }).fetchUrls, internal).toBeUndefined();
+      expect(S3BlobStore.connect({ ...r2, endpoint: 'http://minio:9000', publicEndpoint: internal }).fetchUrls, internal).toBeUndefined();
+    }
+    expect(isPublicPlatformUrl('https://files.example.test')).toBe(true);
+    // Even if a store is constructed directly with a fetchSigner targeting an internal host, presign fails closed.
+    const internalSigner = createS3Client({ bucket: 'ludy-files', region: 'auto', endpoint: 'https://127.0.0.1:9000', accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'example-secret', forcePathStyle: true });
+    const directStore = new S3BlobStore({ send: async () => ({ Body: body(bytes) }) } as unknown as S3Sender, 'ludy-files', { versioning: 'required', fetchSigner: internalSigner });
+    await expect(directStore.fetchUrls?.presign({ key, generation: 's3:v1', sha256 }, file, { orgId })).rejects.toBeInstanceOf(EgressError);
+  });
+
+  it('reports whether a file can be version-pinned without streaming (#2201)', () => {
+    const versioned = S3BlobStore.connect({ ...r2, versioning: 'required' });
+    expect(versioned.fetchUrls?.canPinVersion?.({ key, generation: 's3:v1', sha256 })).toBe(true);
+    expect(versioned.fetchUrls?.canPinVersion?.({ key, generation: `content:${sha256}`, sha256 })).toBe(false);
+    expect(versioned.fetchUrls?.canPinVersion?.({ key, generation: null, sha256 })).toBe(false);
+
+    const unversioned = S3BlobStore.connect(r2);
+    expect(unversioned.fetchUrls?.canPinVersion?.({ key, generation: 's3:v1', sha256 })).toBe(false);
+    expect(unversioned.fetchUrls?.canPinVersion?.({ key, generation: `content:${sha256}`, sha256 })).toBe(false);
   });
 });
 

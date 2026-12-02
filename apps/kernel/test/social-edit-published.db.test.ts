@@ -5,7 +5,7 @@
 // and says so; members and viewers, blocked words and channels whose policy needs several people are refused with
 // nothing queued.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,7 +13,7 @@ import { SandboxPublisher, type EditInput, type EditResult, type Publisher } fro
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { CredentialVault, Runtime, parseVaultKey } from '@ludy/kernel-runtime';
+import { BlobIntegrityError, CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
 import { runEditJob, runPublishJob, runRemoveJob, socialCommands, socialQueries, type ActivityItem, type PostView, type VersionView } from '@ludy/mod-social';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -470,5 +470,79 @@ suite('correcting a published post on PostgreSQL (#1223)', () => {
     await exec(o, 'social.variant.edit_published', { variantId: other.id, revision: 1, body: 'Giá 46.000đ' });
     expect(await runEditJob(deps(checking(false)), o.orgId, other.id, 'sandbox', null)).toEqual({ action: 'call', state: 'failed' });
     expect(asked).toEqual([expect.objectContaining({ message: 'not an image of this variant' }), null]);
+  });
+
+  it('retries an edit whose media URL failed for a store outage, and fails after exhausting attempts or on integrity mismatch (#2201)', async () => {
+    const o = await org();
+    const sandbox = new SandboxPublisher();
+    const publishedWithImage = async () => {
+      const account = `acct-${randomUUID().slice(0, 8)}`;
+      const { connectionId } = await connect(o, account);
+      const bytes = new Uint8Array(Buffer.from(`anh-${randomUUID()}`));
+      const sha = createHash('sha256').update(bytes).digest('hex');
+      const fileId = randomUUID();
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [o.orgId, fileId, sha, `org/${o.orgId}/${sha}`, `content:${sha}`, 'anh.png', 'image/png', bytes.byteLength, 'social'],
+        ),
+      );
+      const { postId } = await exec<{ postId: string }>(o, 'social.post.create', { body: 'Phở bò giá 54.000đ', media: [{ fileId }], channels: [{ connectionId }] });
+      await exec(o, 'social.post.submit', { postId });
+      const post = await get(o, postId);
+      await exec(o, 'social.variant.decide', { postId, decision: 'approved', variants: post.variants.map((v) => ({ variantId: v.id, revision: v.revision, contentHash: v.contentHash })) });
+      await exec(o, 'social.variant.schedule', { postId, at: new Date(Date.now() + 3_600_000).toISOString() });
+      await admin((c) => c.query("UPDATE ludy_social.post_variant SET scheduled_at = now() - interval '1 second' WHERE post_id = $1", [postId]));
+      const id = post.variants[0]?.id as string;
+      expect(await runPublishJob({ runtime: worker, broker: vault, publishers: { sandbox }, callTimeoutMs: 2_000 }, o.orgId, id, 'sandbox')).toMatchObject({ status: 'published' });
+      return { postId, id, fileId, account };
+    };
+    const editingAdapter: Publisher = {
+      provider: 'sandbox',
+      publishSafety: sandbox.publishSafety,
+      publish: (i) => sandbox.publish(i),
+      edit: async (i: EditInput) => {
+        const url = await i.mediaUrl?.(i.content.media[0]?.fileId as string).catch(() => null);
+        return url ? sandbox.edit(i) : { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
+      },
+    };
+    const runWith = (id: string, presign: () => Promise<string>, after: string | null = null) => {
+      const store = { fetchUrls: { presign } } as unknown as BlobStore;
+      return runEditJob({ ...deps(editingAdapter), store }, o.orgId, id, 'sandbox', after);
+    };
+
+    // Outage on first attempt stays pending and yields a retryable callKey, then a pg-boss retry (same `after: null`) succeeds once the store recovers.
+    const { postId, id, account } = await publishedWithImage();
+    await exec(o, 'social.variant.edit_published', { variantId: id, revision: 1, body: 'Phở bò giá 45.000đ' });
+    const outageErr = () => Promise.reject(Object.assign(new Error('ServiceUnavailable'), { name: 'ServiceUnavailable' }));
+    const first = await runWith(id, outageErr);
+    expect(first).toEqual({ action: 'call', state: 'pending', callKey: `social.publish:${id}:1:1:edit`, retryAfterSeconds: 15 });
+    expect(await variant(o, postId)).toMatchObject({ revision: 1, liveEdit: { state: 'pending' } });
+    expect(await events(o, 'social.variant.edit_failed')).toEqual([]);
+
+    expect(await runWith(id, async () => 'https://files.example.test/ok', null)).toEqual({ action: 'call', state: 'succeeded' });
+    expect(sandbox.posts(account).map((p) => p.body)).toEqual(['Phở bò giá 45.000đ']);
+    expect(await variant(o, postId)).toMatchObject({ revision: 2, liveEdit: null });
+
+    // Exhausting all 5 attempts on a persistent store outage marks the edit as failed.
+    const persistent = await publishedWithImage();
+    await exec(o, 'social.variant.edit_published', { variantId: persistent.id, revision: 1, body: 'Giá mới' });
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const res = await runWith(persistent.id, outageErr, null);
+      expect(res.state).toBe('pending');
+      expect(res.retryAfterSeconds).toBeGreaterThan(0);
+    }
+    expect(await runWith(persistent.id, outageErr, null)).toEqual({ action: 'call', state: 'failed' });
+    expect(await variant(o, persistent.postId)).toMatchObject({ revision: 1, liveEdit: { state: 'failed', code: 'MEDIA_URL_UNAVAILABLE' } });
+
+    // Integrity mismatch is permanent and fails on the very first attempt without scheduling a retry.
+    const swapped = await publishedWithImage();
+    await exec(o, 'social.variant.edit_published', { variantId: swapped.id, revision: 1, body: 'Giá mới' });
+    expect(await runWith(swapped.id, async () => Promise.reject(new BlobIntegrityError({ key: 'org/x/y', generation: null, sha256: 'z' })))).toEqual({
+      action: 'call',
+      state: 'failed',
+    });
+    expect(await variant(o, swapped.postId)).toMatchObject({ revision: 1, liveEdit: { state: 'failed', code: 'MEDIA_URL_UNAVAILABLE' } });
   });
 });

@@ -419,7 +419,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           ...prev,
           [item.id]: { tone: 'danger', text: message },
         }));
-        if (outcome.reason === 'already-accepted') {
+        if (outcome.reason === 'already-accepted' || outcome.reason === 'stale') {
           await qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
         }
         return;

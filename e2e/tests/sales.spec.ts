@@ -7,6 +7,7 @@ import ExcelJS from 'exceljs';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 // The fixture's synthetic tax codes: checksum-invalid on purpose (#157). The org is the fixture's seller here.
@@ -73,7 +74,7 @@ test('set the tax code, upload a sales e-invoice, approve it, then find it in th
     await expect(document.getByRole('cell')).toHaveText(['15/09/2026', 'C26TAB-1234', 'Bán ra', BUYER, /^1\.800\.000/, /^180\.000/, /^1\.980\.000/, 'Đã ghi sổ', 'Xem nhanhGhi chú']);
 
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Bút toán' }).click();
+    await openMoreItem(page, 'Sổ sách');
     await expect(page.getByText(MEMO)).toBeVisible();
     const line = (account: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: new RegExp(`^${account} `) }) });
     await expect(line('131').getByRole('cell')).toHaveText([/^131 /, /^1\.980\.000/, '']);

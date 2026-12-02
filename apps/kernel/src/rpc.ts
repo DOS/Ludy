@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
@@ -15,7 +15,7 @@ import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -34,7 +34,7 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { CalDavAdapter, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
+import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -56,6 +56,7 @@ import {
   TODAY_WEEKLY_READ,
   TaxLookupLimiter,
   TaxLookupUpstreamError,
+  caldavUrlHashes,
   clientOverviews,
   createOrg,
   isHouseholdTaxLookupResult,
@@ -176,9 +177,11 @@ import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectG
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { quoteAi, suggestQuoteLines } from './quote-ai.ts';
 import {
+  analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
   askSignVault,
   compareSignPdfVersions,
+  draftEnvelopePostSealSummary,
   evaluateEnvelopePlaybook,
   prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
@@ -191,7 +194,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -651,50 +654,56 @@ export function createRpcHandler(
   store?: BlobStore,
   // Optional offline ludy-extract client (used for PDPL-safe memory-only CCCD/BHXH OCR autofill).
   extract?: ExtractClient,
+  // API replica count (LUDY_API_REPLICAS, #6044) used to scale in-process DraftBudget per-minute caps.
+  apiReplicas: number = drafts.replicas,
 ) {
   const os = implement(contract).$context<RpcContext>();
+  const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
+    new DraftBudget({ perUserPerMinute, perOrgPerMinute, replicas: apiReplicas });
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
   // deployment a few more, so a loop of made-up credentials cannot use up the budget the workers' syncs share.
   const connectClock = channels?.connectClock ? { now: channels.connectClock } : {};
   const tingeeConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const tingeeConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
-  // Connecting a CalDAV calendar makes calls from this server's address to a server the member names (C6d, #2126): a few tries a minute for a member, so it cannot be used to knock on a host.
-  const caldavConnects = new RateLimiter({ perMinute: 5 });
+  // Connecting a CalDAV calendar makes calls from this server's address to a server the member names (C6d, #2126, #5521):
+  // a few tries a minute per member and a deployment-wide cap (like Tingee/SePay), so connecting cannot exhaust outbound capacity or knock on hosts.
+  const caldavConnectsPerMember = new RateLimiter({ perMinute: 5, ...connectClock });
+  const caldavConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
-  const briefs = new DraftBudget();
+  const briefs = draftBucket();
   // "Tuần này" has a rate limit of its own, apart from the brief's, so the two cards of Home never make each other wait.
-  const weeklies = new DraftBudget();
+  const weeklies = draftBucket();
   // Its model calls have a budget of their own (a few a minute for each member and for the org, one at a time for a member), apart from the reply drafts'.
   // A summary is a long call a member waits for: one at a time for a member, a few a minute.
-  const summaries = new DraftBudget({ perUserPerMinute: 4, perOrgPerMinute: 20 });
+  const summaries = draftBucket(4, 20);
   // A translation is a shorter call than a summary and any reader may ask: its own budget, apart from the summaries'.
-  const translations = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const translations = draftBucket(6, 30);
   // The transcript is translated a chunk a request, the page asking again while it is open: its own, higher rate, so a one-hour transcript is not stopped by the summary's.
-  const transcriptTranslations = new DraftBudget({ perUserPerMinute: 20, perOrgPerMinute: 60 });
+  const transcriptTranslations = draftBucket(20, 60);
   // A question across meetings (A3, #3161) is one model call over at most 40 lines and any member may ask: its own budget, apart from the summaries' and the translations'.
-  const asks = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
-  const meetingBriefs = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const asks = draftBucket(6, 30);
+  const meetingBriefs = draftBucket(6, 30);
   // The weekly digest (#3949) is one call per click: its own budget, so it never makes a brief or a question wait.
-  const meetingDigests = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const meetingDigests = draftBucket(6, 30);
   // Naming who an action item belongs to (#3921) is one short call per click: its own budget, so it never makes a brief or a question wait.
-  const meetingAssignees = new DraftBudget({ perUserPerMinute: 12, perOrgPerMinute: 60 });
+  const meetingAssignees = draftBucket(12, 60);
   // Checking a meeting's agenda against its transcript (#3959) reads a whole transcript: its own budget, a few a minute, so it never makes a summary or a question wait.
-  const meetingAdherence = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const meetingAdherence = draftBucket(6, 30);
   // Drafting minutes from typed notes for an unrecorded meeting (#5129): one call per click, own budget so it does not contend with other Vy calls.
-  const meetingNotesMinutes = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const meetingNotesMinutes = draftBucket(6, 30);
   // Proposing project tasks from a note (#2598): one call per click, own budget so it does not contend with meetings.
-  const noteTaskProposals = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const noteTaskProposals = draftBucket(6, 30);
   // Notes N8 (#1677): independent budgets for summarizing notes and suggesting personal to-dos.
-  const noteSummaryBudget = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
-  const noteSuggestBudget = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
+  const noteSummaryBudget = draftBucket(6, 30);
+  const noteSuggestBudget = draftBucket(6, 30);
   // Notes v2 (#3563): independent budgets for Vy daily planner and unfiled inbox organizer.
-  const noteTodoPlanBudget = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
-  const noteOrganizeBudget = new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 });
-  const suggestionBudget = () => new DraftBudget({ perUserPerMinute: 12, perOrgPerMinute: 60 });
+  const noteTodoPlanBudget = draftBucket(6, 30);
+  const noteOrganizeBudget = draftBucket(6, 30);
+  const suggestionBudget = () => draftBucket(12, 60);
   const conversationAi: ConversationAi = { reader: conversationReader ?? null, intentBudget: suggestionBudget(), contactBudget: suggestionBudget(), cache: new IntentCache() };
   // The sales coworker's guess at the company a person works at (#2438) has a budget of its own, and the same reader and model.
   const companyAi: CompanyAi = { reader: conversationReader ?? null, budget: suggestionBudget() };
@@ -941,18 +950,18 @@ export function createRpcHandler(
   );
   const signCoworker = signAi(
     signAiReader ?? null,
-    new DraftBudget({ perUserPerMinute: 4, perOrgPerMinute: 20 }),
-    new DraftBudget({ perUserPerMinute: 4, perOrgPerMinute: 20 }),
-    new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    draftBucket(4, 20),
+    draftBucket(4, 20),
+    draftBucket(6, 30),
   );
   const signAcceptanceCoworker = signAcceptanceAi(
     conversationReader?.signAcceptanceDraft ? { signAcceptanceDraft: conversationReader.signAcceptanceDraft.bind(conversationReader) } : null,
     suggestionBudget(),
   );
-  const signDiffCoworker = signAi(signAiReader ?? null, new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }));
-  const signDrafterCoworker = signAi(signAiReader ?? null, new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }));
-  const signVaultCoworker = signAi(signAiReader ?? null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 40 }));
-  const signPlaybookCoworker = signAi(signAiReader ?? null, new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }));
+  const signDiffCoworker = signAi(signAiReader ?? null, draftBucket(6, 30));
+  const signDrafterCoworker = signAi(signAiReader ?? null, draftBucket(6, 30));
+  const signVaultCoworker = signAi(signAiReader ?? null, draftBucket(10, 40));
+  const signPlaybookCoworker = signAi(signAiReader ?? null, draftBucket(6, 30));
 
   const guard = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
@@ -1102,6 +1111,15 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inMeetings(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
+  // A command whose caller may send its own key for a repeat of the call (meetings.create from a phone whose answer was lost): the key goes to the runtime, never into the command's input.
+  // The key space is the member's (`user:<id>`), not the token's: a client that sends a key must keep one key per call, and not reuse it under a rotated token.
+  const meetingsOptionalKeyCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inMeetings(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
   const meetingsQuery =
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
@@ -1683,6 +1701,9 @@ export function createRpcHandler(
         },
         businessTripExpenses: {
           list: os.hr.self.businessTripExpenses.list.handler(hrQuery('hr.self.business_trip_expense.list')),
+          checkDuplicate: os.hr.self.businessTripExpenses.checkDuplicate.handler(
+            hrQuery('hr.self.business_trip_expense.check_duplicate'),
+          ),
           submit: os.hr.self.businessTripExpenses.submit.handler(hrCommand('hr.self.business_trip_expense.submit')),
           submitDraft: os.hr.self.businessTripExpenses.submitDraft.handler(hrCommand('hr.self.business_trip_expense.submit_draft')),
           cancel: os.hr.self.businessTripExpenses.cancel.handler(hrCommand('hr.self.business_trip_expense.cancel')),
@@ -2316,8 +2337,10 @@ export function createRpcHandler(
       extensionStatus: os.meetings.extensionStatus.handler(meetingsQuery('meetings.meeting.extension_status')),
       recordingStopped: os.meetings.recordingStopped.handler(meetingsCommand('meetings.meeting.recording_stopped')),
       captureHeartbeat: os.meetings.captureHeartbeat.handler(meetingsCommand('meetings.capture.heartbeat')),
+      captureSuggest: os.meetings.captureSuggest.handler(meetingsQuery('meetings.capture.suggest')),
+      captureDetachEvent: os.meetings.captureDetachEvent.handler(meetingsCommand('meetings.capture.detach_event')),
       recordingNow: os.meetings.recordingNow.handler(meetingsQuery('meetings.meeting.recording_now')),
-      create: os.meetings.create.handler(meetingsCommand('meetings.meeting.create')),
+      create: os.meetings.create.handler(meetingsOptionalKeyCommand('meetings.meeting.create')),
       importStart: os.meetings.importStart.handler(meetingsCommand('meetings.import.start')),
       importDiscardEmpty: os.meetings.importDiscardEmpty.handler(meetingsCommand('meetings.import.discard_empty')),
       setTemplate: os.meetings.setTemplate.handler(meetingsCommand('meetings.minutes.set_template')),
@@ -2399,6 +2422,7 @@ export function createRpcHandler(
         remove: os.meetings.links.remove.handler(meetingsCommand('meetings.link.remove')),
         list: os.meetings.links.list.handler(meetingsQuery('meetings.link.list')),
         byTarget: os.meetings.links.byTarget.handler(meetingsQuery('meetings.link.by_target')),
+        projectCard: os.meetings.links.projectCard.handler(meetingsQuery('meetings.link.project_card')),
         suggest: os.meetings.links.suggest.handler(meetingsQuery('meetings.link.suggest')),
       },
       template: {
@@ -2552,9 +2576,10 @@ export function createRpcHandler(
       ask: {
         status: os.meetings.ask.status.handler(({ context }) => inMeetings(context, (orgId, actor) => askStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor))),
         ask: os.meetings.ask.ask.handler(({ context, input }) =>
-          inMeetings(context, (orgId, actor) => runMeetingAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input.question, input.meetingId)),
+          inMeetings(context, (orgId, actor) => runMeetingAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input.question, input.meetingId, input.target)),
         ),
-        lines: os.meetings.ask.lines.handler(meetingsQuery('meetings.ask.lines')),
+        // The plain list of one meeting or of one customer's meetings takes a ticket of the question's budget (plainAskLines): it makes no model call, so no AI meter stops a loop.
+        lines: os.meetings.ask.lines.handler(({ context, input }) => inMeetings(context, (orgId, actor) => plainAskLines({ runtime, budget: asks }, orgId, actor, input))),
       },
       // Vy's brief before a meeting (#3543): the facts are read as the member (no model); the click has the member's own Vy write two or three sentences from them, each citing facts, and a sentence whose figure no
       // cited fact writes is refused; nothing is stored or sent. See member-vy-ports.ts.
@@ -2607,6 +2632,15 @@ export function createRpcHandler(
         list: os.meetings.openPoints.list.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingOpenPoints({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
+      },
+      // "Viết thành quy trình" (#5888): `status` feeds the button, `propose` runs the recorder's own Vy once, stores the checked proposal in the run's private result and returns it, with the run's id, to the browser.
+      // `save` is the recorder's second click and takes the run only: the stored proposal is read, refused if the transcript changed since, and one private note linked to the meeting is written. See member-vy-ports.ts.
+      procedure: {
+        status: os.meetings.procedure.status.handler(meetingsQuery('meetings.procedure.status')),
+        propose: os.meetings.procedure.propose.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingProcedure({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
+        save: os.meetings.procedure.save.handler(meetingsCommand('meetings.procedure.save')),
       },
       // Catch-up summary for a member who missed a meeting (#5130, L33): `status` returns whether Vy is available plus code-built `yourItems` (works with AI off),
       // `write` runs the reader's own Vy once over published minutes only (never transcript, draft or notes) and stores counts only.
@@ -3745,7 +3779,7 @@ export function createRpcHandler(
       oauthStart: os.channels.oauthStart.handler(({ context, input }) =>
         guard(async () => {
           const { orgId, actor, connector } = await oauthConnector(context, input.provider);
-          const attempt = newOAuthAttempt(connector.pkce);
+          const attempt = newOAuthAttempt(connector.pkce, input.comments ? { comments: true } : {});
           const begun = await runtime.execute<{ attemptId: string; expiresAt: string }>(
             'kernel.channel.oauth_begin',
             { provider: input.provider, stateHash: attempt.stateHash, codeVerifier: attempt.codeVerifier },
@@ -3780,7 +3814,15 @@ export function createRpcHandler(
             const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
             if (role === 'owner') spendScopesAllowed = (await runtime.query<{ writeEnabled: boolean }>('ads.write.state', {}, { actor, orgId })).writeEnabled;
           }
-          const accounts = await connector.exchange({ code: input.code, redirectUri: oauthRedirectUri(input.provider), codeVerifier, ...(spendScopesAllowed ? { spendScopesAllowed } : {}) }).catch((error: unknown) => {
+          const accounts = await connector
+            .exchange({
+              code: input.code,
+              redirectUri: oauthRedirectUri(input.provider),
+              codeVerifier,
+              ...(spendScopesAllowed ? { spendScopesAllowed } : {}),
+              ...(oauthStateComments(input.state) ? { comments: true } : {}),
+            })
+            .catch((error: unknown) => {
             throw connectorFailure(error);
           });
           if (accounts.length === 0) {
@@ -3966,11 +4008,15 @@ export function createRpcHandler(
         guard(async () => {
           const { orgId, actor, adapter, broker } = await calendarAdapter(context, 'caldav');
           if (!(adapter instanceof CalDavAdapter)) throw new DomainError('CALENDAR_PROVIDER_DISABLED', 404, 'Loại lịch này chưa được cấu hình trên máy chủ');
-          const decision = caldavConnects.take(`${orgId}:${actor.userId}`);
-          if (!decision.allowed) throw new DomainError('CALDAV_CONNECT_LIMIT', 429, 'Bạn vừa thử kết nối nhiều lần; hãy đợi một phút rồi thử lại', { retryAfterSeconds: decision.retryAfterSeconds });
+          // The member's ticket first: a refused member must not spend the deployment's budget. Both limits are per process.
+          const own = caldavConnectsPerMember.take(actor.userId);
+          const ticket = own.allowed ? [caldavConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('CALDAV_CONNECT_LIMIT', 429, 'Bạn vừa thử kết nối nhiều lần; hãy đợi một phút rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
           const account = await adapter.connect(input).catch((error: unknown) => {
             throw caldavFailure(error);
           });
+          const parsedSecret = calDavSecretOf(account.secret);
+          const urlHashes = parsedSecret ? caldavUrlHashes(broker, orgId, parsedSecret.url) : undefined;
           const sealed = broker.seal(account.secret, calendarBinding(orgId, adapter.provider, account.externalAccount));
           const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
             'kernel.calendar.connect',
@@ -3981,6 +4027,7 @@ export function createRpcHandler(
               scopes: account.scopes,
               expiresAt: account.expiresAt.toISOString(),
               credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+              ...(urlHashes ? { urlHash: urlHashes.current, urlHashMatches: urlHashes.matchSet } : {}),
             },
             { actor, orgId },
           );
@@ -5887,7 +5934,10 @@ export function createRpcHandler(
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
           if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được tài khoản quảng cáo');
           if (!channels || !Object.hasOwn(channels.adsPlatforms ?? {}, 'sandbox_ads')) throw new DomainError('ADS_SANDBOX_DISABLED', 404, 'Nền tảng quảng cáo thử nghiệm chưa được bật');
-          // The account derives from the request's key, so a retry of this call is the same account (the same connection, the same link).
+          // Sandbox-only: the external account id derives from the request's idempotency key so a retry of this call
+          // resolves to the same account (same connection, same link). A real adapter must NOT copy this: real
+          // external account ids come from the platform's own account directory during OAuth or credential exchange,
+          // never from an idempotency key.
           const login = sandboxAdPlatform().connect({ displayName: input.displayName, key: input.idempotencyKey, ...(input.currency ? { currency: input.currency } : {}) });
           const sealed = channels.broker.seal(login.secret, { orgId, provider: login.provider, externalAccountId: login.externalAccountId });
           const command: ChannelConnectInput = {
@@ -6937,6 +6987,40 @@ export function createRpcHandler(
           }),
         ),
       },
+      portal: {
+        linkList: os.projects.portal.linkList.handler(projectsQuery('projects.portal.link.list')),
+        linkCreate: os.projects.portal.linkCreate.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            // Generate capability token & hash at the RPC edge so plaintext tokens are never stored in idempotency_key.
+            const token = randomBytes(32).toString('base64url');
+            const tokenHash = sha256Hex(token);
+            const { link } = await runtime.execute<ProjectPortalLinkMutateResult>(
+              'projects.portal.link.create',
+              { ...input, tokenHash },
+              { actor, orgId },
+            );
+            return { link, token, portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` };
+          }),
+        ),
+        linkUpdate: os.projects.portal.linkUpdate.handler(projectsCommand('projects.portal.link.update')),
+        linkRotate: os.projects.portal.linkRotate.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const token = randomBytes(32).toString('base64url');
+            const tokenHash = sha256Hex(token);
+            const { link } = await runtime.execute<ProjectPortalLinkMutateResult>(
+              'projects.portal.link.rotate',
+              { ...input, tokenHash },
+              { actor, orgId },
+            );
+            return { link, token, portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` };
+          }),
+        ),
+        linkRevoke: os.projects.portal.linkRevoke.handler(projectsCommand('projects.portal.link.revoke')),
+        taskAdd: os.projects.portal.taskAdd.handler(projectsCommand('projects.portal.task.add')),
+        taskUpdate: os.projects.portal.taskUpdate.handler(projectsCommand('projects.portal.task.update')),
+        taskRemove: os.projects.portal.taskRemove.handler(projectsCommand('projects.portal.task.remove')),
+        taskReorder: os.projects.portal.taskReorder.handler(projectsCommand('projects.portal.task.reorder')),
+      },
     },
     sign: {
       envelope: {
@@ -7025,6 +7109,20 @@ export function createRpcHandler(
               actor,
               envelopeId: input.envelopeId,
               meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        post_seal_draft: os.sign.ai.post_seal_draft.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftEnvelopePostSealSummary({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              envelopeId: input.envelopeId,
+              ...(input.language ? { language: input.language } : {}),
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             }),
           ),
@@ -7270,6 +7368,7 @@ export function createRpcHandler(
       },
       vault: {
         search: os.sign.vault.search.handler(signQuery('sign.vault.search')),
+        portfolio_summary: os.sign.vault.portfolio_summary.handler(signQuery('sign.vault.portfolio_summary')),
         ask: os.sign.vault.ask.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             askSignVault({
@@ -7521,6 +7620,22 @@ export function createRpcHandler(
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),
         clear: os.sign.deposit.clear.handler(signNoIdempotencyCommand('sign.envelope.deposit.clear')),
+      },
+      dossier: {
+        readiness: os.sign.dossier.readiness.handler(signQuery('sign.dossier.readiness')),
+        ai_readiness: os.sign.dossier.ai_readiness.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            analyzeSignAuditReadiness({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
     },
   });

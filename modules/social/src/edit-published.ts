@@ -35,6 +35,10 @@ export const EDIT_STEP = 'edit';
 // recorded (the worker died mid-call): either way a person may ask again.
 export const EDIT_STALE_MS = COMMENT_STALE_MS;
 export const EDIT_BODY_MAX = 100_000;
+// Automatic retries for a transient pre-call rejection (for example a store outage signing a media URL, #2201),
+// spaced so all retries fit comfortably inside EDIT_STALE_MS.
+export const MAX_EDIT_AUTO_ATTEMPTS = 5;
+const EDIT_RETRY_DELAYS_SECONDS = [15, 30, 60, 120] as const;
 
 export type EditWork =
   | { action: 'none'; reason: string }
@@ -46,7 +50,7 @@ type EditVariant = Pick<VariantRow, 'id' | 'revision' | 'published_revision' | '
 const editPrefix = (v: EditVariant) => publishCallKey(v.id, callRevision(v), v.attempt, EDIT_STEP);
 
 // request_hash: the content hash the call sent, which names the ask it was made for.
-export type EditCall = CommentCall & { finished_at: Date | null; request_hash: string | null };
+export type EditCall = CommentCall & { finished_at: Date | null; request_hash: string | null; error_kind: string | null };
 
 // The edit calls of each variant's publish, oldest first, in one query.
 export async function editCallsOf(trx: Trx, orgId: string, variants: readonly EditVariant[]): Promise<Map<string, EditCall[]>> {
@@ -54,7 +58,7 @@ export async function editCallsOf(trx: Trx, orgId: string, variants: readonly Ed
   if (variants.length === 0) return out;
   const prefixes = variants.map(editPrefix);
   const { rows } = await sql<EditCall>`
-    SELECT key, state, external_ref, error_code, started_at, finished_at, request_hash FROM ludy_kernel.external_call
+    SELECT key, state, external_ref, error_kind, error_code, started_at, finished_at, request_hash FROM ludy_kernel.external_call
     WHERE org_id = ${orgId}::uuid
       AND (key = ANY(${prefixes}::text[]) OR key LIKE ANY(${prefixes.map((p) => `${p}\\_%`)}::text[]))
     ORDER BY started_at, key`.execute(trx);
@@ -78,6 +82,12 @@ export function editState(calls: readonly CommentCall[], v: { edit_state: string
   if (v.edit_state === 'failed') return { state: 'failed', code: v.edit_error_code ?? asked?.error_code ?? null };
   if (v.edit_state === 'unknown') return { state: 'unknown', code: v.edit_error_code ?? asked?.error_code ?? 'OUTCOME_UNKNOWN' };
   if (!asked) return now.getTime() - v.edit_requested_at.getTime() > EDIT_STALE_MS ? { state: 'failed', code: 'EDIT_NOT_RUN' } : { state: 'pending', code: null };
+  if (asked.state === 'failed') {
+    // Align with editBegin/editRecord's edit_requested_at + EDIT_STALE_MS cutoff so a late transient retry does not appear pending after expiration.
+    return now.getTime() - v.edit_requested_at.getTime() > EDIT_STALE_MS
+      ? { state: 'failed', code: v.edit_error_code ?? asked.error_code ?? 'EDIT_NOT_RUN' }
+      : { state: 'pending', code: null };
+  }
   return now.getTime() - asked.started_at.getTime() > EDIT_STALE_MS ? { state: 'unknown', code: 'OUTCOME_UNKNOWN' } : { state: 'pending', code: null };
 }
 
@@ -254,7 +264,20 @@ export const editBegin = defineCommand({
     if (editRefusal(v.provider, settingsOf(v), mediaKinds(post, v))) return { action: 'none', reason: 'not_supported' };
     if (v.edit_state !== 'pending' || v.edit_body === null || v.edit_content_hash === null || v.edit_requested_at === null) return { action: 'none', reason: 'not_asked' };
     const calls = (await editCallsOf(ctx.trx, ctx.orgId, [v])).get(v.id) ?? [];
-    if ((calls.at(-1)?.key ?? null) !== input.after) return { action: 'none', reason: 'stale' };
+    const afterIndex = input.after === null ? -1 : calls.findIndex((c) => c.key === input.after);
+    if (input.after !== null && afterIndex < 0) return { action: 'none', reason: 'stale' };
+    const trailing = calls.slice(afterIndex + 1);
+    const transientRetriesOnly =
+      trailing.length > 0 &&
+      trailing.length < MAX_EDIT_AUTO_ATTEMPTS &&
+      trailing.every(
+        (c) =>
+          c.request_hash === v.edit_content_hash &&
+          c.started_at.getTime() >= (v.edit_requested_at as Date).getTime() &&
+          c.state === 'failed' &&
+          c.error_kind === 'transient',
+      );
+    if (trailing.length > 0 && !transientRetriesOnly) return { action: 'none', reason: 'stale' };
     // Checked again now, as the publish checks its approvals again: the ask fails with its reason, nothing is sent, and a
     // person asks again (unlike a scheduled post, an edit has no time to go out at after a release).
     const next = withBody(v, v.edit_body);
@@ -380,6 +403,13 @@ export const editRecord = defineCommand({
         }
         await confirm(ctx, post, v, v.edit_body as string, by);
         return { recorded: true as const, state, status: v.status, revision: v.revision + 1 };
+      }
+      const askCalls = calls.filter((c) => c.request_hash === v.edit_content_hash && c.started_at.getTime() >= (v.edit_requested_at as Date).getTime());
+      if (r.kind === 'rejected' && r.error === 'transient' && askCalls.length < MAX_EDIT_AUTO_ATTEMPTS && ctx.now.getTime() - (v.edit_requested_at as Date).getTime() <= EDIT_STALE_MS) {
+        const retryAfterSeconds = EDIT_RETRY_DELAYS_SECONDS[Math.min(askCalls.length - 1, EDIT_RETRY_DELAYS_SECONDS.length - 1)] ?? 60;
+        // post_variant_edit_error_code requires edit_error_code to be NULL while edit_state = 'pending'; the call error_code records the transient failure.
+        await setVariant(ctx, v.id, { edit_state: 'pending', edit_error_code: null });
+        return { recorded: true as const, state: 'pending' as const, status: v.status, retryAfterSeconds };
       }
       await setVariant(ctx, v.id, { edit_state: r.kind === 'unknown' ? 'unknown' : 'failed', edit_error_code: errorCode });
       await ctx.emit('social.variant.edit_failed', { post_id: post.id, variant_id: v.id, provider: v.provider, code: errorCode, unclear: r.kind === 'unknown', by });

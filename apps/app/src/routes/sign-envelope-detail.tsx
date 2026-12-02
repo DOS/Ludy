@@ -42,6 +42,7 @@ import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dia
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
+import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-panel.tsx';
@@ -56,6 +57,7 @@ import {
   SignSessionMismatchError,
   canManageEnvelopeLinks,
   canVoidEnvelope,
+  downloadSignEnvelopeDossierZip,
   downloadSignFile,
   downloadSignPdfBytes,
   fetchUserScopeForSession,
@@ -1630,6 +1632,8 @@ export function SignEnvelopeDetailPage() {
     }
   };
 
+  const [downloadingDossierZip, setDownloadingDossierZip] = useState(false);
+
   const handleDownload = async (fileId: string | null, filename: string) => {
     if (!fileId) return;
     try {
@@ -1637,6 +1641,20 @@ export function SignEnvelopeDetailPage() {
       triggerDownload(blob, filename);
     } catch (err) {
       toast(errorMessage(err), 'error');
+    }
+  };
+
+  const handleDownloadDossierZip = async () => {
+    if (!envelope || downloadingDossierZip) return;
+    setDownloadingDossierZip(true);
+    try {
+      const blob = await downloadSignEnvelopeDossierZip(envelope.id, slug || undefined);
+      triggerDownload(blob, `${envelope.certificateCode ?? envelope.id}-dossier.zip`);
+      toast(t('dossier.singleDownloadToast'));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setDownloadingDossierZip(false);
     }
   };
 
@@ -2258,8 +2276,21 @@ export function SignEnvelopeDetailPage() {
             sourceKind={envelope.sourceKind}
             canEditDraft={canEditDraft}
             deposit={detailQuery.data?.deposit ?? null}
+            fields={draftFields}
             onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
           />
+
+          {envelope.status === 'completed' &&
+          envelope.sealStatus === 'sealed' &&
+          envelope.sourceKind !== 'hr_contract' &&
+          envelope.sourceKind !== 'meeting_minutes' ? (
+            <PostSealBridgeCard
+              slug={slug}
+              envelope={envelope}
+              deposit={detailQuery.data?.deposit ?? null}
+              canEdit={Boolean(roleHere && roleHere !== 'viewer')}
+            />
+          ) : null}
 
           {envelope.status === 'completed' ? (
             <EnvelopeObligationsCard
@@ -2594,6 +2625,17 @@ export function SignEnvelopeDetailPage() {
                       {t('actions.downloadCertificate')}
                     </Button>
                   ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    loading={downloadingDossierZip}
+                    onClick={() => void handleDownloadDossierZip()}
+                    data-testid="sign-download-dossier-zip-btn"
+                  >
+                    {t('actions.downloadDossierZip')}
+                  </Button>
                 </div>
 
                 {isCompletedAndSealed && (activeCaConnection || latestCaRequest) ? (

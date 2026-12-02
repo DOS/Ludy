@@ -12,7 +12,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { isAdProviderId, isAdWriteProviderId, zId } from '@ludy/kernel-contract';
+import { AD_PROVIDERS, isAdProviderId, isAdWriteProviderId, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireChannelLocks, acquireChannelLocksForStoredRow } from './advisory-lock.ts';
@@ -101,6 +101,23 @@ export const channelConnect = defineCommand({
   access: ADMINS,
   handler: async (ctx, input) => {
     const userId = requireUser(ctx);
+    // For Ads write providers, lock the caller's membership row FOR SHARE before acquiring channel locks so
+    // concurrent kernel.member.change_role / kernel.member.remove (tenant_member FOR UPDATE -> channel advisory
+    // lock -> channel_connection FOR UPDATE) shares the exact tenant_member -> channel lock order and cannot miss
+    // an uncommitted connect/reconnect, without stalling member management during cross-org WhatsApp/GitHub App
+    // handover waits (#5970).
+    if (isAdWriteProviderId(input.provider)) {
+      const member = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select('role')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', userId)
+        .forShare()
+        .executeTakeFirst();
+      if (!member || (member.role !== 'owner' && member.role !== 'admin')) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được kênh');
+      }
+    }
     await acquireChannelLocks(ctx.trx, ctx.orgId, input.provider, input.externalAccountId);
     // Reconnecting a live connection of the same account keeps its row; a revoked one is history and stays. The
     // member who reconnects becomes its connector, so the credential lives on their membership from now on.
@@ -743,8 +760,9 @@ export const channelsList = defineQuery({
       // module's, listed with its accounts by finance.bank_feed.accounts. Left out before the limit, so they never
       // crowd a channel out.
       .where('provider', 'not like', 'bank\\_%')
-      // Nor an ad account's (provider ..._ads, ADR-0040): the ads module lists it with its settings.
-      .where('provider', 'not like', '%\\_ads')
+      // Nor an ad account's (AD_PROVIDERS, ADR-0040 / ADR-0043): the ads module lists it with its settings; using the
+      // explicit list instead of `%\_ads` keeps any Social provider whose id ends in `_ads` visible (#2249).
+      .where('provider', 'not in', [...AD_PROVIDERS])
       // Nor an e-invoice provider's (provider einvoice_..., ADR-0044): its external account id holds the seller's tax code and the legal entity, which only the
       // finance module's list shows, to the members of that entity.
       .where('provider', 'not like', 'einvoice\\_%')
@@ -797,6 +815,10 @@ export interface SealedChannelCredential {
 
 // The sealed credential of an active connection, for provider jobs in the worker. The caller opens it with the
 // credential broker for the binding returned here and drops the plaintext after the call.
+// Note (#5970): ludy_kernel.credential_get intentionally checks `status = 'active'` and NOT `expires_at < now()`
+// because channel_connection.expires_at records access-token expiry for refreshable channels while the sealed
+// credential holds the longer-lived refresh token (channel_refresh_due / channel-refresh.ts / credential-reseal.ts).
+// Ads and other non-refreshable connections transition `status` to `'expired'` via kernel.channel.mark_expired.
 export const channelCredential = defineQuery({
   name: 'kernel.channel.credential',
   input: z.strictObject({ connectionId: zId }),

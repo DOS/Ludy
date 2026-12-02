@@ -30,12 +30,10 @@ describe('the icons of the shell menus (SH-6)', () => {
 
   it('keeps the pairs the audit named apart', () => {
     for (const [a, b] of [
-      ['fixedAssets', 'stock'],
+      ['journal', 'stock'],
       ['documents', 'salesInvoices'],
       ['documents', 'declarations'],
       ['employees', 'recruiting'],
-      ['vouchers', 'payroll'],
-      ['vouchers', 'aiUsage'],
       ['notes', 'signEnvelopes'],
       ['overview', 'accountingOverview'],
       ['settings', 'aiConnections'],

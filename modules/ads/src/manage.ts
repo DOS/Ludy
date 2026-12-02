@@ -46,7 +46,7 @@ import { contextBase } from './campaign-draft.ts';
 import { todayIn } from './domain.ts';
 import { committedLaunches, lockedLaunch, ownCommitments } from './launch-ledger.ts';
 import { committedProblems } from './launch-caps.ts';
-import { launchAccountOf, launchSelect, requireSystem, type Db } from './launch-run.ts';
+import { applyConnectionNote, launchAccountOf, launchSelect, requireSystem, zConnectionNote, type Db } from './launch-run.ts';
 import { STARTED_STALE_SECONDS, UNCLEAR_GIVE_UP_SECONDS, UNCLEAR_MAX_CALLS, dayAfter, stepAction, zoneKnown, zonedMidnight } from './launch-steps.ts';
 import {
   OPENING_KINDS,
@@ -561,6 +561,7 @@ export type ManageBegin =
       slot: AdsManageSlot;
       objectId: string;
       connectionId: string;
+      connectionUpdatedAt: string;
       provider: string;
       account: { externalAccountId: string; currency: string };
       // What the change sets, for the call and for the read that settles a lost answer: the status, the budget, or the end time (the first moment after the last day).
@@ -611,7 +612,7 @@ export interface ManageRecorded {
 function workOf(
   action: 'call' | 'reconcile' | 'settle',
   change: ChangeRecord,
-  connection: { id: string; provider: string },
+  connection: { id: string; provider: string; updated_at: Date },
   object: { externalId: string },
   account: { externalAccountId: string; currency: string },
   zone: string | null,
@@ -626,6 +627,7 @@ function workOf(
     slot: change.slot,
     objectId: object.externalId,
     connectionId: connection.id,
+    connectionUpdatedAt: connection.updated_at.toISOString(),
     provider: connection.provider,
     account,
     toStatus: kindStatus,
@@ -751,9 +753,20 @@ export const adsManageBegin = defineCommand({
   },
 });
 
+async function writeConnectionForAccount(ctx: Db, adAccountId: string) {
+  const row = await ctx.trx
+    .selectFrom('ludy_ads.ad_account as a')
+    .innerJoin('ludy_kernel.channel_connection as c', (j) => j.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.write_connection_id'))
+    .select(['c.id', 'c.status', 'c.updated_at'])
+    .where('a.org_id', '=', ctx.orgId)
+    .where('a.id', '=', adAccountId)
+    .executeTakeFirst();
+  return row ?? null;
+}
+
 export const adsManageRecord = defineCommand({
   name: 'ads.manage.record',
-  input: z.strictObject({ changeId: zId, callKey: z.string().min(1).max(200), phase: z.enum(['call', 'reconcile', 'settle']), result: zManageResult }),
+  input: z.strictObject({ changeId: zId, callKey: z.string().min(1).max(200), phase: z.enum(['call', 'reconcile', 'settle']), result: zManageResult, connection: zConnectionNote.optional() }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -783,6 +796,7 @@ export const adsManageRecord = defineCommand({
       if (result.kind === 'unknowable') {
         // The read could not be made: the change stays unclear and what it holds stays held (never under-counted). Only the ledger row's clock moves, so the next read waits its turn.
         await settleRow({ state: 'ambiguous' });
+        if (input.connection) await applyConnectionNote(ctx, await writeConnectionForAccount(ctx, change.ad_account_id), result, input.connection);
         ctx.audit({ changeId: change.id, launchId: change.launch_id, adAccountId: change.ad_account_id, kind: change.kind, slot: change.slot, phase: input.phase, outcome: result.kind, code: result.code ?? 'UNKNOWN' });
         return { recorded: true, state: 'unclear', next: 'stop' };
       }
@@ -836,6 +850,7 @@ export const adsManageRecord = defineCommand({
       // An answer that cannot be told: the change may have landed, so the row is unclear until a read shows it. The sweep asks again.
       const code = result.code ?? 'UNKNOWN';
       await settleRow({ state: 'ambiguous', error_kind: result.kind === 'unknown' ? result.error : 'unknown', error_code: code });
+      if (input.connection) await applyConnectionNote(ctx, await writeConnectionForAccount(ctx, change.ad_account_id), result, input.connection);
       ctx.audit({ changeId: change.id, launchId: change.launch_id, adAccountId: change.ad_account_id, kind: change.kind, slot: change.slot, phase: input.phase, outcome: result.kind, code });
       return { recorded: true, state: 'queued', next: 'stop' };
     }
@@ -849,6 +864,9 @@ export const adsManageRecord = defineCommand({
     } else {
       await settleRow({ state: 'failed', error_kind: /token|expired/.test(result.code.toLowerCase()) ? 'token_expired' : 'permission', error_code: result.code, finished_at: ctx.now });
       await setChange('failed', result.code);
+    }
+    if (input.connection || result.kind === 'token' || (result.kind === 'rejected' && result.error === 'permission') || (result.kind === 'blocked' && result.code === 'CHANNEL_OWNER_LEFT')) {
+      await applyConnectionNote(ctx, await writeConnectionForAccount(ctx, change.ad_account_id), result, input.connection);
     }
     ctx.audit({ changeId: change.id, launchId: change.launch_id, adAccountId: change.ad_account_id, kind: change.kind, slot: change.slot, phase: input.phase, outcome: result.kind });
     return { recorded: true, state: 'failed', next: 'stop' };

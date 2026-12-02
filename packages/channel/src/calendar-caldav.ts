@@ -77,7 +77,8 @@ const EVENT_NAME = /^[A-Za-z0-9_-]{5,128}$/;
 // How long one request may take, how long a whole connect may take, and how long a busy read may take when the caller names no limit. The egress guard has a deadline of its own but does not read an
 // AbortSignal, so these are enforced here: a call past its time is given up on (the request itself ends at the guard's own deadline, which the kernel sets to the same order).
 const CALL_MS = 15_000;
-const CONNECT_BUDGET_MS = 45_000;
+// Connect runs a single 1-day free-busy-query REPORT check, so 10 s bounds interactive connects well below CALL_MS and the egress guard's 20 s timeout (#5521).
+export const CALDAV_CONNECT_BUDGET_MS = 10_000;
 const BUSY_BUDGET_MS = 30_000;
 
 // The promise's value, or a CalDavRefusal('TIMEOUT') once `ms` have passed. The promise is left to end on its own (its late answer or failure is ignored).
@@ -255,7 +256,7 @@ export class CalDavAdapter implements CalendarAdapter {
   constructor(fetchImpl: Fetch, times: { callMs?: number; connectBudgetMs?: number } = {}) {
     this.fetch = fetchImpl;
     this.callMs = times.callMs ?? CALL_MS;
-    this.connectBudgetMs = times.connectBudgetMs ?? CONNECT_BUDGET_MS;
+    this.connectBudgetMs = times.connectBudgetMs ?? CALDAV_CONNECT_BUDGET_MS;
   }
 
   authorizeUrl(_input: CalendarAuthorizeInput): string {

@@ -18,6 +18,7 @@ import {
   zId,
   zLocalDate,
   zLookupHint,
+  AD_WRITE_PROVIDERS,
   zProposalSignature,
   zPurchaseProposal,
   zRole,
@@ -33,6 +34,7 @@ import {
   type Runtime,
   type UserActor,
 } from '@ludy/kernel-runtime';
+import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
 import { agentCommands } from './agents.ts';
 import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
@@ -141,6 +143,47 @@ const PROPOSAL_COMMANDS = new Set([
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
+
+// Ads write connections require an active owner; demoting or removing their connector closes them synchronously so the
+// sealed revoke path runs immediately and canRunAds stops without waiting for the orphan sweep (#2365).
+// Canonical lock order across membership and channel commands (#5970):
+//   lockChartChanges -> tenant_member (FOR UPDATE here, FOR SHARE in kernel.channel.connect)
+//   -> channel advisory locks in (provider, external_account_id) order -> channel_connection FOR UPDATE (by id).
+// Plain-reads candidates in canonical (provider, external_account_id, id) order, acquires channel advisory locks
+// before any channel_connection FOR UPDATE lock (preventing AB-BA deadlocks with connect/disconnect), and re-checks
+// `connected_by` under FOR UPDATE so a concurrent reconnect by another owner is never closed.
+async function closeMemberAdWriteConnections(ctx: Pick<CommandContext, 'orgId' | 'trx' | 'run'>, userId: string): Promise<void> {
+  const candidates = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['id', 'provider', 'external_account_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('connected_by', '=', userId)
+    .where('provider', 'in', [...AD_WRITE_PROVIDERS])
+    .where('status', '!=', 'revoked')
+    .orderBy('provider', 'asc')
+    .orderBy('external_account_id', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  const lockedKeys = new Set<string>();
+  for (const row of candidates) {
+    const key = `${row.provider}\0${row.external_account_id}`;
+    if (lockedKeys.has(key)) continue;
+    lockedKeys.add(key);
+    await acquireChannelLocksForStoredRow(ctx.trx, ctx.orgId, row.provider, row.external_account_id);
+  }
+  for (const row of candidates) {
+    const stillOwned = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .where('connected_by', '=', userId)
+      .where('status', '!=', 'revoked')
+      .forUpdate()
+      .executeTakeFirst();
+    if (stillOwned) await ctx.run('kernel.channel.disconnect', { connectionId: row.id });
+  }
+}
 // Approving executes an R3 command that posts to the ledger, so only roles that may post approve: owner and admin,
 // and a member holding the approval permission through an org-wide role assignment (the commands' `permission`,
 // #1279). This is the coarse gate; the approval policy in approval.ts (snapshot, live role or permission, four-eyes)
@@ -249,6 +292,7 @@ export const changeMemberRole = defineCommand({
     // A viewer holds vy.use only through a grant or a role: the live runs of a member made a viewer end first, while the caller is still an owner (the definer answers
     // owners and admins only, and a self-demotion would otherwise lock the caller out of it).
     if (input.role === 'viewer') await cancelMemberVyRuns(ctx, { userId: input.userId }, 'ROLE_CHANGED');
+    if (input.role !== 'owner') await closeMemberAdWriteConnections(ctx, input.userId);
     await keepingChiefAccountant(() =>
       ctx.trx.updateTable('ludy_kernel.tenant_member').set({ role: input.role }).where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute(),
     );
@@ -320,10 +364,12 @@ export const removeMember = defineCommand({
     const seats = await positionsHeldBy(ctx, input.userId);
     // Their live runs of Vy end with their membership (ADR-0049 decision 1): the run policy hides them from every other context.
     const cancelledVyRuns = await cancelMemberVyRuns(ctx, { userId: input.userId }, 'MEMBER_REMOVED');
+    await closeMemberAdWriteConnections(ctx, input.userId);
     // Removing the last chief accountant under the accountant preset is refused (#1402).
     await keepingChiefAccountant(() => ctx.trx.deleteFrom('ludy_kernel.tenant_member').where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute());
-    // Drop the removed member's non-disconnecting calendar connections in this org (cascades credentials, busy blocks,
-    // event links, and agenda cache) so no orphaned sealed tokens remain and a re-add never resumes on an old grant (#2135).
+    // Retire the removed member's non-disconnecting calendar connections in this org (#2135, #5839): deletes expired
+    // and credential-less connections directly, and moves credentialed active connections to disconnecting (clearing busy
+    // blocks, event links, and agenda cache immediately so the worker revokes the provider grant before deleting).
     const droppedCalendarConnections = await dropMemberCalendarConnections(ctx, input.userId);
     // The removed member's pending invites go with them (they already stop working at acceptance while the inviter is
     // not a member; revoking them keeps them from coming back if the person is invited again later).

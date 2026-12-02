@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The "Thêm" group at the foot of an app menu (lean navigation F1, #4790). The real manifests flag no item yet (the per-app trims are F2 to F9), so a fixture flags two:
-// Thuế in Tài chính and Tuyển dụng in Nhân sự. Everything else here is the real shell code: the menus, the current-item marker, the palette's list, the role filter.
+// The "Thêm" group at the foot of an app menu (lean navigation F1, #4790). The real manifests flag Hàng hóa and Sổ sách in Tài chính (F2, #4792) and Xác minh tệp in eSign (F7, #4797); the other per-app trims are
+// still to come, so a fixture flags Tuyển dụng in Nhân sự. Everything else here is the real shell code: the menus, the current-item marker, the palette's list, the role filter.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -13,11 +13,11 @@ const state = vi.hoisted(() => ({ client: null as unknown as QueryClient, pathna
 
 vi.mock('@ludy/kernel-contract', async (importOriginal) => {
   const real = await importOriginal<typeof import('@ludy/kernel-contract')>();
-  const flag = (module: 'finance' | 'hr', path: string) => ({
+  const flag = (module: 'hr', path: string) => ({
     ...real.MODULE_SCREENS[module],
     nav: real.MODULE_SCREENS[module].nav.map((nav) => (nav.path === path ? { ...nav, more: true as const } : nav)),
   });
-  return { ...real, MODULE_SCREENS: { ...real.MODULE_SCREENS, finance: flag('finance', 'vat'), hr: flag('hr', 'hr/recruiting') } };
+  return { ...real, MODULE_SCREENS: { ...real.MODULE_SCREENS, hr: flag('hr', 'hr/recruiting') } };
 });
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -51,7 +51,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), client: node([]), clientForOrg: () => node([]), queryClient: state.client, errorMessage: String };
 });
 
-const { ALL_NAV, APPS, NAV_KEYWORDS, appOfPath, currentMenuItem, installedApps, visibleApps } = await import('../src/lib/apps.ts');
+const { ALL_NAV, APPS, NAV_KEYWORDS, TAB_GROUPS, appOfPath, currentMenuItem, installedApps, paletteName, tabGroupOfPath, visibleApps } = await import('../src/lib/apps.ts');
 const { ShellNav } = await import('../src/components/app-nav.tsx');
 const { filterPalette } = await import('../src/lib/palette.ts');
 
@@ -59,7 +59,7 @@ const ALL_MODULES = ['kernel', 'finance', 'hr', 'social', 'crm', 'ads', 'notes',
 const apps = installedApps(ALL_MODULES);
 const owner = { manager: true, hrMember: true, showAiConnections: true };
 
-function shell(pathname: string, locale: 'vi' | 'en' = 'vi', mode: 'sidebar' | 'drawer' = 'sidebar', shown = apps, badges: Record<string, number> = {}): string {
+function shell(pathname: string, locale: 'vi' | 'en' = 'vi', mode: 'sidebar' | 'drawer' = 'sidebar', shown = apps, badges: Record<string, number> = {}, appDots: Record<string, boolean> = {}): string {
   state.pathname = pathname;
   state.client.clear();
   setActiveLocale(locale);
@@ -72,6 +72,7 @@ function shell(pathname: string, locale: 'vi' | 'en' = 'vi', mode: 'sidebar' | '
             apps={shown}
             app={appOfPath(pathname)}
             badges={badges}
+            appDots={appDots}
             orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
             email="chu@example.com"
             onOpenPalette={() => undefined}
@@ -93,32 +94,37 @@ const moreList = (html: string) => html.match(/<ul id="[^"]*-more-list"[^>]*>/)?
 describe('the data: a flagged item moves to the foot group, an app with none gets none', () => {
   it('ends an app with a flagged item with a `more` group that holds it, and takes it out of its own group', () => {
     const finance = APPS.find((a) => a.id === 'finance');
-    expect(finance?.groups.map((g) => g.id)).toEqual(['books', 'sell', 'buy', 'ledger', 'more']);
-    expect(finance?.groups.at(-1)?.items.map((i) => [i.to, i.label, i.more])).toEqual([['/o/$slug/vat', 'tax', true]]);
-    expect(finance?.groups.find((g) => g.id === 'ledger')?.items.map((i) => i.label)).toEqual(['journal', 'ledger', 'fixedAssets']);
+    expect(finance?.groups.map((g) => g.id)).toEqual(['books', 'more']);
+    expect(finance?.groups.at(-1)?.items.map((i) => [i.to, i.label, i.more])).toEqual([
+      ['/o/$slug/stock', 'stock', true],
+      ['/o/$slug/journal', 'journal', true],
+    ]);
+    expect(finance?.groups[0]?.items.map((i) => i.label)).toEqual(['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax']);
     expect(APPS.find((a) => a.id === 'hr')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'recruiting' }] });
     expect(APPS.find((a) => a.id === 'sign')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'signVerify' }] });
   });
 
   it('draws no `more` group in an app with no flagged item', () => {
-    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'hr' && a.id !== 'sign')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
+    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'engage' && a.id !== 'hr' && a.id !== 'sign')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
   });
 
   it('keeps the address, the app and the current-item marker of a flagged item', () => {
-    expect(appOfPath('/o/acme/vat')).toBe('finance');
+    expect(appOfPath('/o/acme/journal')).toBe('finance');
     expect(appOfPath('/o/acme/hr/recruiting')).toBe('hr');
-    expect(currentMenuItem('/o/acme/vat')).toBe('/o/$slug/vat');
-    expect(currentMenuItem('/o/acme/vat/')).toBe('/o/$slug/vat');
-    expect(currentMenuItem('/o/acme/portal-invoices')).toBe('/o/$slug/vat'); // its tab keeps its menu item
+    expect(currentMenuItem('/o/acme/journal')).toBe('/o/$slug/journal');
+    expect(currentMenuItem('/o/acme/journal/')).toBe('/o/$slug/journal');
+    expect(currentMenuItem('/o/acme/ledger')).toBe('/o/$slug/journal'); // its tab keeps its menu item
+    expect(currentMenuItem('/o/acme/marketplace')).toBe('/o/$slug/stock');
     expect(currentMenuItem('/o/acme/hr/recruiting')).toBe('/o/$slug/hr/recruiting');
   });
 
   it('keeps a flagged item in Ctrl K, found by its name and its keywords', () => {
-    expect(ALL_NAV.map((i) => i.to)).toContain('/o/$slug/vat');
+    expect(ALL_NAV.map((i) => i.to)).toContain('/o/$slug/journal');
     expect(ALL_NAV.map((i) => i.to)).toContain('/o/$slug/hr/recruiting');
     const entries = ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: viMessages.nav[item.label as 'tax'], ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) }));
-    expect(filterPalette(entries, 'thuế').map((e) => e.id)).toContain('go:/o/$slug/vat');
-    expect(filterPalette(entries, 'gtgt').map((e) => e.id)).toContain('go:/o/$slug/vat');
+    expect(filterPalette(entries, 'bút toán').map((e) => e.id)).toContain('go:/o/$slug/journal');
+    expect(filterPalette(entries, 'so sach').map((e) => e.id)).toContain('go:/o/$slug/journal');
+    expect(filterPalette(entries, 'hàng hóa').map((e) => e.id)).toContain('go:/o/$slug/stock');
     expect(filterPalette(entries, 'tuyển dụng').map((e) => e.id)).toContain('go:/o/$slug/hr/recruiting');
   });
 
@@ -147,17 +153,17 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
     expect(html).toContain('<span>Thêm</span>');
     expect(moreList(html)).toContain('hidden');
     // The flagged item is in the document (the list is hidden, not removed) and is the last link of the menu.
-    expect(html.lastIndexOf('href="/o/acme/vat"')).toBeGreaterThan(html.indexOf('href="/o/acme/ledger"'));
-    expect(html.indexOf('<span>Thêm</span>')).toBeGreaterThan(html.indexOf('href="/o/acme/fixed-assets"'));
-    expect(html.indexOf('<span>Thêm</span>')).toBeLessThan(html.indexOf('href="/o/acme/vat"'));
+    expect(html.lastIndexOf('href="/o/acme/journal"')).toBeGreaterThan(html.indexOf('href="/o/acme/stock"'));
+    expect(html.indexOf('<span>Thêm</span>')).toBeGreaterThan(html.indexOf('href="/o/acme/vat"'));
+    expect(html.indexOf('<span>Thêm</span>')).toBeLessThan(html.indexOf('href="/o/acme/stock"'));
   });
 
   it('opens the group on one of its screens, with that item marked current', () => {
-    for (const path of ['/o/acme/vat', '/o/acme/portal-invoices']) {
+    for (const [path, item] of [['/o/acme/stock', 'stock'], ['/o/acme/marketplace', 'stock'], ['/o/acme/journal', 'journal'], ['/o/acme/ledger', 'journal'], ['/o/acme/fixed-assets', 'journal'], ['/o/acme/journal/opening-balances', 'journal']] as const) {
       const html = shell(path);
       expect(moreButton(html), path).toContain('aria-expanded="true"');
       expect(moreList(html), path).not.toContain('hidden');
-      expect(html, path).toMatch(/<a href="\/o\/acme\/vat"[^>]*aria-current="page"/);
+      expect(html, path).toMatch(new RegExp(`<a href="/o/acme/${item}"[^>]*aria-current="page"`));
     }
   });
 
@@ -172,17 +178,18 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
 
   it('has 44px targets on a phone: the button and the rows, in the drawer too', () => {
     for (const mode of ['sidebar', 'drawer'] as const) {
-      const html = shell('/o/acme/vat', 'vi', mode);
+      const html = shell('/o/acme/journal', 'vi', mode);
       expect(moreButton(html), mode).toMatch(/class="[^"]*\bmin-h-11\b[^"]*\bmd:min-h-0\b/);
-      expect(html, mode).toMatch(/<a href="\/o\/acme\/vat"[^>]*class="[^"]*\bmin-h-11\b/);
+      expect(html, mode).toMatch(/<a href="\/o\/acme\/journal"[^>]*class="[^"]*\bmin-h-11\b/);
+      expect(html, mode).toMatch(/<a href="\/o\/acme\/stock"[^>]*class="[^"]*\bmin-h-11\b/);
       expect(moreButton(html), mode).toContain('focus-visible:ring-3');
     }
   });
 
   it('draws one icon for the toggle, none extra on the flagged item beyond its own', () => {
-    const html = shell('/o/acme/vat');
+    const html = shell('/o/acme/journal');
     const section = html.slice(html.indexOf('-more"'), html.indexOf('</section>', html.indexOf('-more"')));
-    expect(section.match(/<svg/g)?.length).toBe(2); // the chevron and the item's icon
+    expect(section.match(/<svg/g)?.length).toBe(3); // the chevron and one icon for each of the two items
   });
 
   it('draws no group in an app with no flagged item, and none on the rail', () => {
@@ -192,14 +199,14 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
     // On the rail (an org screen with no app menu) there is no group either: the rail lists apps only.
     const railOnly = shell('/o/acme/overview');
     expect(railOnly).not.toContain('<span>Thêm</span>');
-    expect(railOnly).not.toContain('href="/o/acme/vat"');
+    expect(railOnly).not.toContain('href="/o/acme/journal"');
   });
 
   it('puts a dot on the closed button when a folded item has a count, and none once it is open', () => {
-    const closed = shell('/o/acme/accounting', 'vi', 'sidebar', apps, { tax: 3 });
+    const closed = shell('/o/acme/accounting', 'vi', 'sidebar', apps, { stock: 3 });
     expect(closed).toMatch(/<span>Thêm<\/span><span class="ml-auto size-2 rounded-full bg-primary"/);
     expect(shell('/o/acme/accounting')).not.toContain('ml-auto size-2');
-    expect(shell('/o/acme/vat', 'vi', 'sidebar', apps, { tax: 3 })).not.toContain('ml-auto size-2');
+    expect(shell('/o/acme/stock', 'vi', 'sidebar', apps, { stock: 3 })).not.toContain('ml-auto size-2');
   });
 
   it('says "More" in English', () => {
@@ -234,5 +241,151 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
     expect(moreButton(verify)).toContain('aria-expanded="true"');
     expect(moreList(verify)).not.toContain('hidden');
     expect(verify).toMatch(/<a href="\/o\/acme\/sign\/verify"[^>]*aria-current="page"/);
+  });
+});
+
+// Tài chính (lean nav F2, #4792): the menu names the money jobs, with the old screens as tabs and in Ctrl K.
+describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng, Ngân hàng, Thuế, and "Thêm" (Hàng hóa, Sổ sách)', () => {
+  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+
+  it('draws one group of the jobs by name (six, the vouchers being a tab of Chứng từ), then "Thêm" with the goods and the books, and no group heading', () => {
+    const html = shell('/o/acme/accounting');
+    expect(menuNames(html)).toEqual(['Tổng quan tài chính', 'Chứng từ', 'Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Hàng hóa', 'Sổ sách']);
+    expect(html).not.toMatch(/<p id="[^"]*-(sell|buy|ledger)"/);
+    expect(html).not.toContain('Sổ sách &amp; Thuế');
+    for (const gone of ['customers', 'ledger', 'fixed-assets', 'payment-reminders', 'vouchers']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
+    expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
+    expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
+  });
+
+  it('names them in English too', () => {
+    expect(menuNames(shell('/o/acme/accounting', 'en'))).toEqual(['Finance overview', 'Documents', 'Sales', 'Purchases', 'Bank', 'Tax', 'Stock', 'Ledgers']);
+  });
+
+  it('opens Bán hàng on the sales invoices and Sổ sách on the journal, and marks them current for every tab and screen under them', () => {
+    const menu = (path: string) => currentMenuItem(`/o/acme/${path}`);
+    for (const path of ['sales-invoices', 'sales-invoices/0190-abc', 'customers', 'customers/0190-abc', 'payment-reminders']) expect(menu(path), path).toBe('/o/$slug/sales-invoices');
+    for (const path of ['journal', 'journal/opening-balances', 'ledger', 'fixed-assets']) expect(menu(path), path).toBe('/o/$slug/journal');
+    // Phiếu thu chi is the third tab of Chứng từ (F3, #4793): the item stays current on it, and it keeps its address and its app.
+    for (const path of ['inbox', 'documents', 'vouchers']) expect(menu(path), path).toBe('/o/$slug/inbox');
+    expect(TAB_GROUPS.find((g) => g.menu === 'inbox')?.tabs.map((tab) => tab.path)).toEqual(['inbox', 'documents', 'vouchers']);
+    expect(appOfPath('/o/acme/vouchers')).toBe('finance');
+    expect(menu('vendors')).toBe('/o/$slug/vendors');
+    expect(menu('bank')).toBe('/o/$slug/bank');
+    expect(menu('bank/matched')).toBe('/o/$slug/bank');
+    for (const [group, tabs] of [['sales-invoices', ['sales-invoices', 'customers', 'payment-reminders']], ['journal', ['journal', 'ledger', 'fixed-assets']]] as const) {
+      expect(TAB_GROUPS.find((g) => g.menu === group)?.tabs.map((tab) => tab.path)).toEqual(tabs);
+      for (const tab of tabs) expect(tabGroupOfPath(`/o/acme/${tab}`)?.menu, tab).toBe(group);
+    }
+    // The drawer shows the same menu, and the tab strip's links are the screens' own addresses.
+    expect(menuNames(shell('/o/acme/customers', 'vi', 'drawer'))).toContain('Bán hàng');
+  });
+
+  it('finds every moved screen in Ctrl K by its old name, and the jobs by the new names', () => {
+    const entriesIn = (messages: Record<string, string>) =>
+      ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: paletteName(item.label, (key) => messages[key] ?? key), ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) }));
+    const entries = entriesIn(viMessages.nav as unknown as Record<string, string>);
+    const finds = (query: string) => filterPalette(entries, query).map((e) => e.id);
+    expect(finds('phiếu thu chi')).toContain('go:/o/$slug/vouchers');
+    expect(finds('khách hàng')).toContain('go:/o/$slug/customers');
+    expect(finds('nhắc thu nợ')).toContain('go:/o/$slug/payment-reminders');
+    expect(finds('nhà cung cấp')).toContain('go:/o/$slug/vendors');
+    expect(finds('bút toán')).toContain('go:/o/$slug/journal');
+    expect(finds('sổ sách')).toEqual(expect.arrayContaining(['go:/o/$slug/ledger', 'go:/o/$slug/journal']));
+    expect(finds('tài sản')).toContain('go:/o/$slug/fixed-assets');
+    expect(finds('hóa đơn bán ra')).toContain('go:/o/$slug/sales-invoices');
+    expect(finds('sao kê')).toContain('go:/o/$slug/bank');
+    expect(finds('ngân hàng')).toContain('go:/o/$slug/bank');
+    expect(finds('bán hàng')).toContain('go:/o/$slug/sales-invoices');
+    expect(finds('mua hàng')).toContain('go:/o/$slug/vendors');
+    // The Settings page of the same name (Bán hàng, the deal board) does not take the first place from the menu item of that name, and the old English name still finds the bank.
+    expect(finds('bán hàng')[0]).toBe('go:/o/$slug/sales-invoices');
+    expect(finds('mua hàng')[0]).toBe('go:/o/$slug/vendors');
+    expect(filterPalette(entriesIn(enMessages.nav as unknown as Record<string, string>), 'bank statements').map((e) => e.id)).toContain('go:/o/$slug/bank');
+  });
+
+  it('keeps the role and module filter: no Tài chính without finance, and the items of "Thêm" stay with it', () => {
+    expect(installedApps(['kernel']).some((a) => a.id === 'finance')).toBe(false);
+    const finance = installedApps(['kernel', 'finance']).find((a) => a.id === 'finance');
+    expect(finance?.groups.map((g) => g.id)).toEqual(['books', 'more']);
+    expect(visibleApps(apps, { manager: false, hrMember: true, showAiConnections: false }).find((a) => a.id === 'finance')?.groups.at(-1)?.items.map((i) => i.label)).toEqual(['stock', 'journal']);
+  });
+});
+
+// Cộng tác (lean nav F4, #4794): one Việc item, with Cả nhóm and Của tôi as tabs.
+describe('the Cộng tác menu: Việc, Dự án, Ghi chú, Cuộc họp', () => {
+  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const finds = (messages: Record<string, string>, query: string) =>
+    filterPalette(
+      ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: paletteName(item.label, (key) => messages[key] ?? key), ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) })),
+      query,
+    ).map((e) => e.id);
+
+  it('draws four items, with no Việc của tôi or Việc nhóm link, and Việc current on both screens and in any case', () => {
+    expect(menuNames(shell('/o/acme/tasks'))).toEqual(['Việc', 'Dự án', 'Ghi chú', 'Cuộc họp']);
+    expect(menuNames(shell('/o/acme/tasks', 'en'))).toEqual(['Tasks', 'Projects', 'Notes', 'Meetings']);
+    for (const path of ['tasks', 'tasks/0190-abc', 'my-work', 'MY-WORK', 'My-Work/']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/tasks');
+    expect(appOfPath('/o/acme/my-work')).toBe('teamwork');
+    expect(TAB_GROUPS.find((g) => g.menu === 'tasks')?.tabs.map((tab) => tab.path)).toEqual(['tasks', 'my-work']);
+    expect(shell('/o/acme/my-work')).not.toContain('href="/o/acme/my-work"');
+  });
+
+  it('finds both screens by their old names and by their tab names, in both languages', () => {
+    const vi = viMessages.nav as unknown as Record<string, string>;
+    const en = enMessages.nav as unknown as Record<string, string>;
+    expect(finds(vi, 'việc nhóm')).toContain('go:/o/$slug/tasks');
+    expect(finds(vi, 'cả nhóm')).toContain('go:/o/$slug/tasks');
+    expect(finds(vi, 'việc của tôi')).toContain('go:/o/$slug/my-work');
+    expect(finds(vi, 'của tôi')).toContain('go:/o/$slug/my-work');
+    expect(finds(en, 'mine')).toContain('go:/o/$slug/my-work');
+    expect(finds(en, 'my work')).toContain('go:/o/$slug/my-work');
+  });
+});
+
+// Engage (lean nav F5, #4795): one list of four items and "Thêm" with three; Liên hệ and Bài đăng carry their tabs.
+describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, and "Thêm" (Lịch hẹn, Quảng cáo, Báo cáo)', () => {
+  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const finds = (query: string) =>
+    filterPalette(
+      ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: paletteName(item.label, (key) => (viMessages.nav as unknown as Record<string, string>)[key] ?? key), ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) })),
+      query,
+    ).map((e) => e.id);
+
+  it('draws one list with no group heading and no item named like the app, the last three folded', () => {
+    const html = shell('/o/acme/social/inbox');
+    expect(menuNames(html)).toEqual(['Hội thoại', 'Liên hệ', 'Cơ hội', 'Bài đăng', 'Lịch hẹn', 'Quảng cáo', 'Báo cáo']);
+    expect(menuNames(shell('/o/acme/social/inbox', 'en'))).not.toContain('Engage');
+    expect(html).not.toMatch(/<p id="[^"]*-(inbox|crm|marketing)"/);
+    expect(moreButton(html)).toContain('aria-expanded="false"');
+    for (const gone of ['companies', 'social/notifications']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
+    expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
+  });
+
+  it('marks Liên hệ and Bài đăng current on their tabs and sub-screens, and Thêm open on its own screens', () => {
+    for (const path of ['contacts', 'contacts/import', 'companies']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/contacts');
+    for (const path of ['social', 'social/new', 'social/notifications']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/social');
+    expect(currentMenuItem('/o/acme/social/inbox')).toBe('/o/$slug/social/inbox');
+    expect(TAB_GROUPS.find((g) => g.menu === 'contacts')?.tabs.map((tab) => tab.path)).toEqual(['contacts', 'companies']);
+    expect(TAB_GROUPS.find((g) => g.menu === 'social')?.tabs.map((tab) => tab.path)).toEqual(['social', 'social/notifications']);
+    for (const path of ['/o/acme/bookings', '/o/acme/ads', '/o/acme/ads/campaigns', '/o/acme/reports']) expect(moreButton(shell(path)), path).toContain('aria-expanded="true"');
+    expect(appOfPath('/o/acme/companies')).toBe('engage');
+    expect(appOfPath('/o/acme/social/notifications')).toBe('engage');
+  });
+
+  it('keeps the dot on the Engage rail icon for unread post updates, which now sit on a tab', () => {
+    const dot = (html: string) => html.split('absolute top-1.5 right-2.5 size-2 rounded-full bg-primary').length - 1;
+    expect(dot(shell('/o/acme/tasks'))).toBe(0);
+    expect(dot(shell('/o/acme/tasks', 'vi', 'sidebar', apps, {}, { engage: true }))).toBe(1);
+  });
+
+  it('finds every moved screen in Ctrl K by its old name', () => {
+    expect(finds('người liên hệ')).toContain('go:/o/$slug/contacts');
+    expect(finds('công ty')).toContain('go:/o/$slug/companies');
+    expect(finds('cập nhật bài đăng')).toContain('go:/o/$slug/social/notifications');
+    expect(finds('engage')).toContain('go:/o/$slug/social');
+    expect(finds('bài đăng')).toContain('go:/o/$slug/social');
+    expect(finds('lịch hẹn')).toContain('go:/o/$slug/bookings');
+    expect(finds('quảng cáo')).toContain('go:/o/$slug/ads');
+    expect(finds('báo cáo')).toContain('go:/o/$slug/reports');
   });
 });

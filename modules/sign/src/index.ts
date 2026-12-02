@@ -120,13 +120,19 @@ export {
   signProfileQueries,
 } from './profiles.ts';
 export {
+  buildVaultPortfolioSummary,
   foldVaultSearchText,
   parseSignVaultQuery,
   scoreSignVaultCandidates,
   signVaultQueries,
+  vaultPortfolioSummary,
   vaultSearch,
   type ParsedVaultQuery,
+  type PortfolioAggregationInputs,
   type SignVaultCandidateInput,
+  type SignVaultKycFindingInput,
+  type SignVaultPageTextInput,
+  type SignVaultPlaybookFindingInput,
 } from './vault.ts';
 export {
   signTemplateCommands,
@@ -140,6 +146,7 @@ export {
   addDaysIso,
   dayEpochDays,
   parseContractValueDecimal,
+  resolveSealedContractValueFromFields,
   signObligationCommands,
   signObligationQueries,
   signObligationsToday,
@@ -164,6 +171,7 @@ export {
   type SignAiRiskClause,
   type SignAiSource,
   type SignLogicSuggestSource,
+  type SignPostSealSource,
 } from './ai.ts';
 export {
   SIGN_COMPLETED_MAIL_SOURCE,
@@ -324,3 +332,14 @@ export {
   trimDepositDecimalString,
   type SignDepositMatchCandidate,
 } from './deposit.ts';
+export {
+  buildDossierZipWithManifest,
+  sanitizeZipSegment,
+  type DossierZipEntryInput,
+} from './dossier-zip.ts';
+export {
+  buildAuditDossierCsv,
+  buildAuditDossierReadme,
+  buildAuditReadinessJson,
+  type SignDossierDataResult,
+} from './dossier.ts';

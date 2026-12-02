@@ -16,6 +16,7 @@ import { titleCommands, titleQueries } from './title.ts';
 import { commitmentsCommands, commitmentsQueries } from './commitments.ts';
 import { templateSuggestCommands, templateSuggestQueries } from './template-suggest.ts';
 import { openPointsCommands, openPointsQueries } from './open-points.ts';
+import { procedureCommands, procedureQueries } from './procedure.ts';
 import { catchUpCommands, catchUpQueries } from './catch-up.ts';
 import { notesMinutesCommands, notesMinutesQueries } from './notes-minutes.ts';
 import { salesInsightCommands, salesInsightQueries } from './sales-insight.ts';
@@ -58,7 +59,7 @@ import { hookCommands, hookQueries } from './hook.ts';
 import { liveNotesCommands } from './live-notes.ts';
 import { liveRunCommands, liveRunQueries } from './live-run.ts';
 import { liveCommands } from './live.ts';
-import { captureCommands, endCapture, openCapture } from './capture.ts';
+import { captureCommands, captureQueries, endCapture, openCapture } from './capture.ts';
 import { liveAssembleCommands, liveAssembleQueries } from './live-assemble.ts';
 import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
@@ -284,6 +285,8 @@ export const meetingCreate = defineCommand({
       liveNotes: input.liveNotes,
       summaryTemplate: input.summaryTemplate,
       ...(captureKind !== null ? { capture: captureKind } : {}),
+      // Ludy Desktop named a calendar event the person confirmed (checked by openCapture; an id that was not valid refused the start): the id is in the capture row, never a title or an address here.
+      ...(captureKind === 'desktop' && input.capture?.agendaId !== undefined ? { eventConfirmed: true } : {}),
     });
 
     return { meetingId };
@@ -1235,6 +1238,7 @@ export const meetingsCommands = [
   ...commitmentsCommands,
   ...templateSuggestCommands,
   ...openPointsCommands,
+  ...procedureCommands,
   ...catchUpCommands,
   ...notesMinutesCommands,
   ...salesInsightCommands,
@@ -1298,6 +1302,7 @@ export const meetingsQueries = [
   ...commitmentsQueries,
   ...templateSuggestQueries,
   ...openPointsQueries,
+  ...procedureQueries,
   ...catchUpQueries,
   ...notesMinutesQueries,
   ...salesInsightQueries,
@@ -1325,6 +1330,7 @@ export const meetingsQueries = [
   ...assigneeQueries,
   ...adherenceQueries,
   ...agendaQueries,
+  ...captureQueries,
   ...chatQueries,
   ...linkQueries,
   ...followupQueries,

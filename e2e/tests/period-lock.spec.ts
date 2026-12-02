@@ -7,6 +7,7 @@ import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openLedger } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -20,7 +21,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
 
   await test.step('lock September 2026 on the ledger screen', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Sổ sách' }).click();
+    await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await expect(page.getByText('Chưa khóa sổ tháng nào.', { exact: false })).toBeVisible();
     await page.getByLabel('Tháng khóa sổ').fill('2026-09');
@@ -49,7 +50,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
 
   await test.step('the owner unlocks September with a reason, then the approval goes through', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Sổ sách' }).click();
+    await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await page.getByRole('button', { name: 'Mở khóa tháng 09/2026' }).click();
     const confirm = page.getByRole('button', { name: 'Mở khóa tháng 09/2026' });

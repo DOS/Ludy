@@ -457,21 +457,45 @@ suite('the revoke at the platform of a closed ads connection token (#2296, W2-1)
     expect(await status(again)).toMatchObject({ status: 'active' });
   });
 
-  it('closes the write connection of a member who left, then revokes and wipes it; a member who still manages the org keeps theirs', async () => {
+  it('closes the write connection synchronously when a member leaves or loses owner, still sweeps disabled connectors as orphans, and keeps an active owner untouched', async () => {
     await switchOn();
     const mine = await connectWrite(owner, 'sbxads-owner-keeps-it');
     const theirs = await connectWrite(member, 'sbxads-member-leaves');
-    // The member is removed from the org by the owner (a membership change needs the second factor).
+    // Removing a member synchronously disconnects their write connections (no active window left behind), holding the sealed copy for the revoke sweep.
     await app.execute('kernel.member.remove', { userId: member }, { actor: asMfa(owner), orgId });
-    // The connection stays open and unusable until the sweep finds it: nothing wiped, nothing revoked yet.
-    expect((await status(theirs))?.status).toBe('active');
-    expect(await obligation(theirs)).toBeUndefined();
+    expect((await status(theirs))?.status).toBe('revoked');
+    expect(await obligation(theirs)).toMatchObject({ state: 'pending', kind: 'write', seals: '1', credentials: '0' });
+    await dueNow();
+    await sweep();
+    expect(await obligation(theirs)).toMatchObject({ state: 'done', kind: 'write', how_done: 'sandbox', attempts: 1, seals: '0', credentials: '0' });
+
+    // Demoting a second owner to admin also closes their linked Ads write connection synchronously and drops canRunAds.
+    const demotedOwner = await upsertIdentity(workerDb, { issuer: 'ads-revoke', subject: 'demoted-owner', email: 'demoted@ads-revoke.test', name: null });
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [orgId, demotedOwner]));
+    const demotedAcc = await makeAccount('sbxads-demoted-owner');
+    const demotedConn = await connectWrite(demotedOwner, 'sbxads-demoted-owner', demotedAcc.adAccountId);
+    await app.execute('kernel.member.change_role', { userId: demotedOwner, role: 'admin' }, { actor: asMfa(owner), orgId });
+    expect((await status(demotedConn))?.status).toBe('revoked');
+    expect(await obligation(demotedConn)).toMatchObject({ state: 'pending', kind: 'write', seals: '1', credentials: '0' });
+    const demotedList = await app.query<Array<{ id: string; canRunAds: boolean }>>('ads.account.list', {}, { actor: asUser(owner), orgId });
+    expect(demotedList.find((a) => a.id === demotedAcc.adAccountId)?.canRunAds).toBe(false);
+    await dueNow();
+    await sweep();
+    expect(await obligation(demotedConn)).toMatchObject({ state: 'done', kind: 'write', how_done: 'sandbox', attempts: 1, seals: '0', credentials: '0' });
+
+    // A disabled owner's write connection cannot go through changeMemberRole/removeMember, so the orphan sweep closes, revokes, and wipes it.
+    const disabledOwner = await upsertIdentity(workerDb, { issuer: 'ads-revoke', subject: 'disabled-owner', email: 'disabled@ads-revoke.test', name: null });
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [orgId, disabledOwner]));
+    const disabledConn = await connectWrite(disabledOwner, 'sbxads-disabled-owner');
+    await admin((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [disabledOwner]));
+    expect((await status(disabledConn))?.status).toBe('active');
+    expect(await obligation(disabledConn)).toBeUndefined();
     const swept = await sweep();
     expect(swept.closed).toBeGreaterThanOrEqual(1);
-    expect(await status(theirs)).toEqual({ status: 'revoked', status_reason: 'member_left' });
-    // It was held, tried in the same sweep (the member's leaving did not stop the copy from being opened), and wiped by the revoke that worked.
-    expect(await obligation(theirs)).toMatchObject({ state: 'done', kind: 'write', reason: 'member_left', how_done: 'sandbox', attempts: 1, seals: '0', credentials: '0' });
-    // The owner's own connection was not touched.
+    expect(await status(disabledConn)).toEqual({ status: 'revoked', status_reason: 'member_left' });
+    expect(await obligation(disabledConn)).toMatchObject({ state: 'done', kind: 'write', reason: 'member_left', how_done: 'sandbox', attempts: 1, seals: '0', credentials: '0' });
+
+    // The active owner's own connection was not touched.
     expect((await status(mine))?.status).toBe('active');
     expect(await obligation(mine)).toBeUndefined();
     // Run again: nothing more to close.

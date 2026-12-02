@@ -11,7 +11,7 @@
 // - Zero cross-module RPC existence/content leaks across projects.*, kernel.task.*, and notes.*.
 // Part of the invariant suite: keep self-contained (import only workspace packages under test and ./fixtures/*).
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; each run creates and drops its own throwaway database.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -25,6 +25,8 @@ import type {
   ProjectBoard,
   ProjectCandidateTask,
   ProjectListResult,
+  ProjectPortalLinkListResult,
+  ProjectPortalLinkMutateResult,
   ProjectTaskProjectEntry,
   ProjectWorkloadExportCsvResult,
   ProjectWorkloadSummary,
@@ -38,6 +40,7 @@ import { projectsCommands, projectsQueries, type ProjectWorkloadRebalanceAssistS
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from '../../src/project-workload-ai.ts';
+import { portalView } from '../../src/projects-portal.ts';
 import { aiRunFeature } from './fixtures/ai-run-feature.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -558,6 +561,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'github_project_repo',
           'github_sync_delivery',
           'github_task_link',
+          'portal_link',
+          'portal_task',
           'project',
           'project_column',
           'project_cycle',
@@ -2033,5 +2038,117 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         expect(res).toEqual({ ai: 'refused', proposals: [] });
       }
     }
+  });
+
+  it('#2604 Client Portal links and allowlisted tasks isolate private projects, Vy, agents, and fail closed on member removal', async () => {
+    const portalToken = randomBytes(32).toString('base64url');
+    const createdByInvited = await appRt.execute<ProjectPortalLinkMutateResult>(
+      'projects.portal.link.create',
+      {
+        projectId: privateProjectId,
+        label: 'Private Client Snapshot',
+        expiresInDays: 7,
+        tokenHash: sha256Hex(portalToken),
+      },
+      { actor: asUser(users.invitedMember), orgId },
+    );
+
+    const addedTask = await appRt.execute<{ portalTask: { id: string } }>(
+      'projects.portal.task.add',
+      {
+        portalLinkId: createdByInvited.link.id,
+        taskId: privateTaskId,
+        clientTitle: 'External Milestone',
+      },
+      { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(addedTask.portalTask.id).toBeTruthy();
+
+    // Invited viewer can list the private portal link; non-members are denied with PROJECT_NOT_FOUND.
+    const viewerList = await appRt.query<ProjectPortalLinkListResult>(
+      'projects.portal.link.list',
+      { projectId: privateProjectId },
+      { actor: asUser(users.invitedViewer), orgId },
+    );
+    expect(viewerList.links.some((l) => l.id === createdByInvited.link.id)).toBe(true);
+
+    for (const outsiderId of [users.nonMemberMember, users.nonMemberViewer]) {
+      await expect(
+        appRt.query(
+          'projects.portal.link.list',
+          { projectId: privateProjectId },
+          { actor: asUser(outsiderId), orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+      await expect(
+        appRt.execute(
+          'projects.portal.link.create',
+          { projectId: privateProjectId, label: 'Should Fail', tokenHash: sha256Hex(randomBytes(32).toString('base64url')) },
+          { actor: asUser(outsiderId), orgId },
+        ),
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PROJECT_NOT_FOUND',
+      });
+      await expect(
+        appRt.execute(
+          'projects.portal.task.add',
+          { portalLinkId: createdByInvited.link.id, taskId: privateTaskId },
+          { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PORTAL_LINK_NOT_FOUND',
+      });
+    }
+
+    // Direct SQL RLS returns 0 rows for non-members, Vy (MEMBER_VY_READS = false), and org-chart agents.
+    const sqlActors = [
+      userActor('nonMemberMember', () => orgId, () => users.nonMemberMember),
+      userActor('nonMemberViewer', () => orgId, () => users.nonMemberViewer),
+      vyActor('vyInvited', () => vyInvited),
+      vyActor('vyNonMember', () => vyNonMember),
+      orgAgentActor('assignedAgent', () => assignedAgent),
+      orgAgentActor('unassignedAgent', () => unassignedAgent),
+      mcpActor('mcpInvited', () => mcpInvitedGrantId),
+      mcpActor('mcpNonMember', () => mcpNonMemberGrantId),
+    ];
+    for (const actor of sqlActors) {
+      const linkRows = await inContext(actor, (c) =>
+        c.query(`SELECT id FROM ludy_projects.portal_link WHERE id = $1`, [createdByInvited.link.id]),
+      );
+      expect(linkRows.rowCount, `${actor.name} portal_link`).toBe(0);
+      const taskRows = await inContext(actor, (c) =>
+        c.query(`SELECT id FROM ludy_projects.portal_task WHERE portal_link_id = $1`, [createdByInvited.link.id]),
+      );
+      expect(taskRows.rowCount, `${actor.name} portal_task`).toBe(0);
+    }
+
+    // Remove invitedMember from project_member and verify public portalView fails closed (uniform null).
+    const beforeRemoval = await portalView(appRt, { token: portalToken });
+    expect(beforeRemoval).toMatchObject({
+      requiresEmailOtp: false,
+      portalLabel: 'Private Client Snapshot',
+      tasks: [expect.objectContaining({ title: 'External Milestone' })],
+    });
+
+    await appRt.execute(
+      'projects.member.remove',
+      { projectId: privateProjectId, userId: users.invitedMember },
+      { actor: asUser(users.creator), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const afterRemoval = await portalView(appRt, { token: portalToken });
+    expect(afterRemoval).toBeNull();
+
+    // Restore invitedMember and revoke the test portal link to leave shared fixtures intact.
+    await appRt.execute(
+      'projects.member.add',
+      { projectId: privateProjectId, userId: users.invitedMember },
+      { actor: asUser(users.creator), orgId, idempotencyKey: randomUUID() },
+    );
+    await appRt.execute(
+      'projects.portal.link.revoke',
+      { portalLinkId: createdByInvited.link.id },
+      { actor: asUser(users.creator), orgId, idempotencyKey: randomUUID() },
+    );
   });
 });

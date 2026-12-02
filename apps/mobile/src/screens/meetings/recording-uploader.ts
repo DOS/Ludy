@@ -39,6 +39,7 @@ import {
 import type { MeetingVisibility } from './model.ts';
 import {
   MAX_RECORDING_QUEUE_ITEMS,
+  fileKeyOf,
   queueHasRoomForRecording,
   MAX_RECORDING_RETRY_ATTEMPTS,
   type MeetingRecordingQueueStore,
@@ -218,8 +219,16 @@ function classifyRpcError(
   if (isLikelyNetworkError(error)) {
     return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
   }
+  // The first call with this key is still being handled: ask again, it will answer with its meeting.
+  if (status === 409 && code === 'RETRY') {
+    return { ok: false, kind: 'transient', code: 'RETRY', retryAfterSeconds: null };
+  }
   if (status !== null && (status >= 500 || status === 408)) {
     return { ok: false, kind: 'transient', code: code ?? `HTTP_${status}`, retryAfterSeconds: null };
+  }
+  // The key was used before with other details: the same call would be refused again, so it is not tried by itself. The member's own retry sends it with a new key.
+  if (status === 422 && code === 'IDEMPOTENCY_MISMATCH') {
+    return { ok: false, kind: 'permanent', code: 'IDEMPOTENCY_MISMATCH', retryAfterSeconds: null };
   }
   return { ok: false, kind: 'permanent', code: code ?? 'REFUSED', retryAfterSeconds: null };
 }
@@ -484,6 +493,8 @@ export async function uploadMeetingRecordingToServer(
     try {
       const client = deps.createClient(origin, input.scope.orgSlug, token);
       const created = await client.meetings.create({
+        // A repeat of this call (the answer was lost) returns the meeting the first one made, not a second empty one.
+        ...(input.item.createKey ? { idempotencyKey: input.item.createKey } : {}),
         title: input.item.title,
         language: input.item.language,
         visibility: input.item.visibility,
@@ -610,14 +621,40 @@ export interface MeetingRecordingController {
   clearCompleted(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]>;
   clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
   clearAll(): Promise<void>;
+  // True while an upload pass is running: the file sweep waits.
+  isBusy(): boolean;
+  // Tells the listeners the queue changed behind the controller's back (the file sweep removed an entry).
+  refresh(): void;
 }
 
 const MAX_DRAIN_PASSES = 3;
+
+// True when another entry of the scope names the same audio file (a recording saved again from the held card, say): its file is never deleted under it.
+function fileStillNamed(uri: string, remaining: readonly QueuedMeetingRecording[]): boolean {
+  const key = fileKeyOf(uri);
+  return remaining.some((item) => item.uri !== null && fileKeyOf(item.uri) === key);
+}
 
 export function createMeetingRecordingController(deps: MeetingRecordingControllerDeps): MeetingRecordingController {
   const listeners = new Set<() => void>();
   const activeDrains = new Map<string, Promise<MeetingRecordingDrainResult>>();
   const pendingRedrain = new Map<string, { force: boolean }>();
+
+  // Of these files, the ones no entry of this scope or of any other account names. None when the queue cannot be read to tell: a file is kept, never deleted under an entry. One
+  // look at the queue serves all of them. `ownNames` is how many of the names the queue holds are the caller's own entry (an uploaded entry is still in the list).
+  async function unnamedFiles(uris: readonly (string | null)[], remaining: readonly QueuedMeetingRecording[], ownNames = 0): Promise<string[]> {
+    const candidates = uris.filter((uri): uri is string => Boolean(uri) && !fileStillNamed(uri as string, remaining));
+    if (candidates.length === 0) return [];
+    const snapshot = await deps.store.snapshot();
+    if (!snapshot.readable) return [];
+    const counts = new Map<string, number>();
+    for (const name of snapshot.names) counts.set(fileKeyOf(name), (counts.get(fileKeyOf(name)) ?? 0) + 1);
+    return candidates.filter((uri) => (counts.get(fileKeyOf(uri)) ?? 0) <= ownNames);
+  }
+
+  async function fileNamedElsewhere(uri: string, remaining: readonly QueuedMeetingRecording[], ownNames = 0): Promise<boolean> {
+    return (await unnamedFiles([uri], remaining, ownNames)).length === 0;
+  }
 
   function emit(): void {
     for (const listener of listeners) listener();
@@ -722,7 +759,10 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
             if (!target || target.status !== 'queued') {
               return { items: current, write: false, result: null };
             }
-            const nextItem: QueuedMeetingRecording = { ...target, status: 'uploading', updatedAt: deps.now() };
+            // An entry saved before the create key existed (or one that lost it) gets its key HERE, in the same write that marks it uploading, before the first create call: a lost answer
+            // then repeats the call with the same key and finds the meeting the first call made, instead of making a second one (#5866). An entry that already has a meeting needs none.
+            const mintsKey = target.serverMeetingId === null && target.createKey === null;
+            const nextItem: QueuedMeetingRecording = { ...target, ...(mintsKey ? { createKey: createIdempotencyKey(deps.crypto) } : {}), status: 'uploading', updatedAt: deps.now() };
             return {
               items: current.map((i) => (i.id === itemId ? nextItem : i)),
               write: true,
@@ -826,12 +866,17 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
             }
 
             if (outcome.kind === 'permanent') {
+              // The meeting this entry named is gone from the server (erased, for example, after a lost answer): not tried again by itself, the meeting may have been deleted on
+              // purpose. The member's own retry makes a new meeting with a new create key and sends the recording to it.
+              const meetingGone = outcome.code === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null;
+              // A create key the server saw with other details: visible, and the member's retry makes a new key.
+              const keyMismatch = outcome.code === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null;
               const updated: QueuedMeetingRecording = {
                 ...target,
                 status: 'failed',
                 attempts: target.attempts + 1,
                 nextRetryAt: null,
-                retryable: false,
+                retryable: meetingGone || keyMismatch,
                 lastErrorCode: outcome.code,
                 updatedAt: nowMs,
               };
@@ -871,12 +916,15 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         if (applyRes.result === 'uploaded') {
           uploadedCount += 1;
           deps.store.deleteMemoryBytes(scope, itemId);
-          if (uploadingItem.uri && deps.deleteLocalFile) {
+          // The entry that was just uploaded still names its file (it stays in the list until it is cleared): only the other entries count, here and in the whole queue (one of
+          // the names the queue holds is this entry's own).
+          if (uploadingItem.uri && deps.deleteLocalFile && !(await fileNamedElsewhere(uploadingItem.uri, applyRes.items.filter((i) => i.id !== itemId), applyRes.items.some((i) => i.id === itemId) ? 1 : 0))) {
             await deps.deleteLocalFile(uploadingItem.uri).catch(() => undefined);
           }
         } else if (applyRes.result === 'permanent') {
           failedCount += 1;
-          deps.store.deleteMemoryBytes(scope, itemId);
+          // An entry the member can retry (its meeting is gone) keeps its in-memory audio: a recording with no file behind it has nothing else to retry with.
+          if (applyRes.items.find((i) => i.id === itemId)?.retryable !== true) deps.store.deleteMemoryBytes(scope, itemId);
         } else if (applyRes.result === 'auth') {
           stoppedReason = 'auth';
           emit();
@@ -987,9 +1035,11 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       const nowMs = deps.now();
       const itemId = createIdempotencyKey(deps.crypto);
       const idempotencyKey = createIdempotencyKey(deps.crypto);
+      const createKey = createIdempotencyKey(deps.crypto);
       const newItem: QueuedMeetingRecording = {
         id: itemId,
         idempotencyKey,
+        createKey,
         title: consent.value.title,
         language: consent.value.language,
         visibility: consent.value.visibility,
@@ -1046,10 +1096,10 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         return { ok: false, reason: 'invalid_scope' };
       }
 
-      for (const dropped of pruned) {
-        deps.store.deleteMemoryBytes(scope, dropped.id);
-        // The file went with the upload; this only covers a delete that failed then.
-        if (dropped.uri && deps.deleteLocalFile) await deps.deleteLocalFile(dropped.uri).catch(() => undefined);
+      for (const dropped of pruned) deps.store.deleteMemoryBytes(scope, dropped.id);
+      // The file went with the upload; this only covers a delete that failed then.
+      if (deps.deleteLocalFile) {
+        for (const uri of await unnamedFiles(pruned.map((dropped) => dropped.uri), updateRes.items)) await deps.deleteLocalFile(uri).catch(() => undefined);
       }
 
       emit();
@@ -1075,8 +1125,11 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           if (!target || target.status === 'uploaded' || target.status === 'uploading') {
             return { items: current, write: false, result: undefined };
           }
+          // After "the meeting is gone", the retry starts over: no meeting id, and a new create key (the old one would return the same erased meeting for 7 days).
+          const startOver = (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) || (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
           const updated: QueuedMeetingRecording = {
             ...target,
+            ...(startOver ? { serverMeetingId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
             status: 'queued',
             attempts: 0,
             nextRetryAt: null,
@@ -1120,7 +1173,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       );
       if (res.saved) {
         deps.store.deleteMemoryBytes(scope, itemId);
-        if (removedUri && deps.deleteLocalFile) {
+        if (removedUri && deps.deleteLocalFile && !(await fileNamedElsewhere(removedUri, res.items))) {
           await deps.deleteLocalFile(removedUri).catch(() => undefined);
         }
         emit();
@@ -1130,13 +1183,14 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
     async clearCompleted(scope) {
       const startEpoch = deps.store.epoch();
-      const removedIds: string[] = [];
+      let removed: QueuedMeetingRecording[] = [];
       const res = await deps.store.update(
         scope,
         (current) => {
+          removed = [];
           const kept = current.filter((i) => {
             if (i.status === 'uploaded') {
-              removedIds.push(i.id);
+              removed.push(i);
               return false;
             }
             return true;
@@ -1147,7 +1201,11 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         writeOpts(scope, startEpoch),
       );
       if (res.saved) {
-        for (const id of removedIds) deps.store.deleteMemoryBytes(scope, id);
+        for (const entry of removed) deps.store.deleteMemoryBytes(scope, entry.id);
+        // The file went with the upload; this covers a delete that failed then (the entry is the only thing that names it).
+        if (deps.deleteLocalFile) {
+          for (const uri of await unnamedFiles(removed.map((entry) => entry.uri), res.items)) await deps.deleteLocalFile(uri).catch(() => undefined);
+        }
         emit();
       }
       return res.items;
@@ -1155,21 +1213,28 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
     async clearScope(scope) {
       pendingRedrain.delete(scopeKey(scope));
-      if (deps.deleteLocalFile) {
-        const items = await deps.store.load({
-          serverUrl: scope.serverUrl,
-          orgId: scope.orgId,
-          orgSlug: scope.orgSlug ?? scope.orgId,
-          userId: scope.userId,
-        });
-        await Promise.all(
-          items
-            .map((i) => i.uri)
-            .filter((uri): uri is string => Boolean(uri))
-            .map((uri) => deps.deleteLocalFile!(uri).catch(() => undefined)),
-        );
-      }
+      const items = deps.deleteLocalFile
+        ? await deps.store.load({
+            serverUrl: scope.serverUrl,
+            orgId: scope.orgId,
+            orgSlug: scope.orgSlug ?? scope.orgId,
+            userId: scope.userId,
+          })
+        : [];
       await deps.store.clearScope(scope);
+      // The entries go first, then the files they named, except a file an entry of another account on the phone still names (or when the queue cannot be read to tell): a file with no entry
+      // left to name it is the sweep's, never lost to a delete under another account's entry.
+      if (deps.deleteLocalFile) {
+        for (const uri of await unnamedFiles(items.map((i) => i.uri), [])) await deps.deleteLocalFile(uri).catch(() => undefined);
+      }
+      emit();
+    },
+
+    isBusy() {
+      return activeDrains.size > 0;
+    },
+
+    refresh() {
       emit();
     },
 
