@@ -16,6 +16,7 @@ import {
   type RedactionCandidate,
   type Transcript,
   type TranscriptRedactCandidates,
+  type TranscriptRedacted,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -311,7 +312,15 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
   });
 
   it('tells the recorder in vi and en that an earlier org export still holds the published text until it expires (#6041)', () => {
-    const redacted = { redactedCount: 2, droppedVyResults: 0, cancelledVyRuns: 0, droppedTranslations: 0, droppedQueuedMails: 0 } as unknown as Parameters<typeof RedactionNudge>[0]['lastRedacted'];
+    const redacted: TranscriptRedacted = {
+      meetingId: UUID_MEETING,
+      redactedCount: 2,
+      countsByKind: { email: 0, phone: 2, national_id: 0, tax_code: 0, bank_account: 0 },
+      droppedVyResults: 0,
+      cancelledVyRuns: 0,
+      droppedTranslations: 0,
+      droppedQueuedMails: 0,
+    };
     for (const locale of ['vi', 'en'] as const) {
       const html = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
       expect(html).toContain('data-testid="redaction-export-note"');
