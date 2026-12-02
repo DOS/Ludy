@@ -110,13 +110,13 @@ describe('brand on the landing page (#1683)', () => {
     expect(vi.hero.title.replaceAll(NB, ' ')).toBe('Hệ điều hành doanh nghiệp trọn gói');
     expect(vi.hero.titlePrefix.replaceAll(NB, ' ')).toBe('Hệ điều hành doanh nghiệp');
     expect(vi.hero.titleWords.map((w) => w.replaceAll(NB, ' '))).toEqual(['agentic', 'AI', 'trọn gói']);
-    expect(vi.hero.tagline.replaceAll(NB, ' ')).toBe('Vận hành trọn bộ cùng đội đồng nghiệp AI.');
+    expect(vi.hero.tagline.replaceAll(NB, ' ')).toBe('Đội đồng nghiệp AI cho từng phòng ban, trên một nền tảng duy nhất.');
     expect(en.hero.title).toBe('All-in-one Business OS');
     expect(en.hero.titlePrefix).toBe('Business OS:');
     expect(en.hero.titleWords).toEqual(['agentic', 'AI', 'all-in-one']);
-    expect(en.hero.tagline).toBe('with a built-in AI team.');
-    expect(vi.meta.title).toBe('Ludy: hệ điều hành doanh nghiệp trọn gói, vận hành cùng đội đồng nghiệp AI');
-    expect(en.meta.title).toBe('Ludy: the all-in-one Business OS with a built-in AI team');
+    expect(en.hero.tagline).toBe('One operating system with an AI team for every department.');
+    expect(vi.meta.title).toBe('Ludy: hệ điều hành doanh nghiệp trọn gói với đội đồng nghiệp AI cho từng phòng ban');
+    expect(en.meta.title).toBe('Ludy: the all-in-one Business OS with an AI team for every department');
     expect(vi.meta.description).toContain(`${N.gm} điều phối cả đội: ${N.finance} lo kế toán, ${N.sales} lo hộp thư, khách hàng và bán hàng, ${N.marketing} lo marketing. Bạn chỉ duyệt.`);
     expect(en.meta.description).toContain(`${N.gm} runs the team: ${N.finance} keeps your books, ${N.sales} works your inbox, customers and sales, ${N.marketing} runs marketing. You approve.`);
     for (const dict of [vi, en]) {

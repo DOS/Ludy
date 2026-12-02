@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The recorder's rough notes (A5, #3163): the limit is counted in code points (#5785) and a save may carry the `updatedAt` it was loaded from (#5786).
+import { describe, expect, it } from 'vitest';
+import { NOTES_BODY_MAX, zNotesSave, zNotesSaved } from '../src/index.ts';
+
+const MEETING = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
+const EMOJI = '\u{1F600}';
+
+describe('the limit of the notes counts code points (#5785)', () => {
+  it('accepts a text of exactly the limit in plain letters and in characters outside the BMP, and refuses one more of either', () => {
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: 'a'.repeat(NOTES_BODY_MAX) }).success).toBe(true);
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: 'a'.repeat(NOTES_BODY_MAX + 1) }).success).toBe(false);
+    // 6000 emoji are 12000 UTF-16 units and 6000 code points: the database's char_length and put_to_notes count 6000, so the save must too.
+    const full = EMOJI.repeat(NOTES_BODY_MAX);
+    expect(full.length).toBe(NOTES_BODY_MAX * 2);
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: full }).success).toBe(true);
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: `${full}${EMOJI}` }).success).toBe(false);
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: `${full}a` }).success).toBe(false);
+  });
+
+  it('accepts a note that a put wrote past 6000 UTF-16 units (a mix of letters and emoji within 6000 code points)', () => {
+    const mixed = `${'a'.repeat(3000)}${EMOJI.repeat(2999)}`;
+    expect(mixed.length).toBeGreaterThan(NOTES_BODY_MAX);
+    expect([...mixed].length).toBeLessThan(NOTES_BODY_MAX);
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: mixed }).success).toBe(true);
+  });
+});
+
+describe('a save and its answer (#5786)', () => {
+  it('carries the updatedAt the note was loaded from, null for none, or nothing at all', () => {
+    expect(zNotesSave.parse({ meetingId: MEETING, body: 'ghi chú' })).toEqual({ meetingId: MEETING, body: 'ghi chú' });
+    expect(zNotesSave.parse({ meetingId: MEETING, body: 'ghi chú', basedOn: null })).toMatchObject({ basedOn: null });
+    expect(zNotesSave.parse({ meetingId: MEETING, body: 'ghi chú', basedOn: '2026-12-02T03:00:00.123Z' })).toMatchObject({ basedOn: '2026-12-02T03:00:00.123Z' });
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: 'x', basedOn: 'x'.repeat(65) }).success).toBe(false);
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: 'x', basedOn: 5 }).success).toBe(false);
+    expect(zNotesSave.safeParse({ meetingId: MEETING, body: 'x', extra: true }).success).toBe(false);
+  });
+
+  it('answers with the saved note\'s updatedAt, null once the notes are cleared', () => {
+    expect(zNotesSaved.parse({ meetingId: MEETING, saved: true, updatedAt: '2026-12-02T03:00:00.123Z' })).toMatchObject({ saved: true, updatedAt: '2026-12-02T03:00:00.123Z' });
+    expect(zNotesSaved.parse({ meetingId: MEETING, saved: false, updatedAt: null })).toMatchObject({ saved: false, updatedAt: null });
+    expect(zNotesSaved.safeParse({ meetingId: MEETING, saved: true }).success).toBe(false);
+  });
+});

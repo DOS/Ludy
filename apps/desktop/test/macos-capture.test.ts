@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { createCaptureController, type ConsentWindowViewState } from '../src/capture/controller.ts';
 import { createDesktopCaptureModule, type ElectronWorkerBridge } from '../src/capture/desktop-capture.ts';
 import { ProcessLoopbackUnsupportedError } from '../src/capture/interface.ts';
+import { testBox } from './support/recording-box.ts';
 import { createDiskRecordingStore } from '../src/capture/live-sender.ts';
 import {
   classifyMacMeetingProcess,
@@ -244,7 +245,7 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
           darwinRelease: '23.1.0',
           bridge: h.bridge,
         }),
-        recordingStore: createDiskRecordingStore(root),
+        recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: async () => {
           meetingsCreated += 1;
           return new Response(JSON.stringify({ json: { meetingId: 'never' } }), { status: 200 });
@@ -287,7 +288,7 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
           darwinRelease: '23.2.0',
           bridge: newMacHarness.bridge,
         }),
-        recordingStore: createDiskRecordingStore(root),
+        recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: async (url) => {
           if (String(url).endsWith('/api/rpc/meetings/create')) {
             createdOnNewMac += 1;
@@ -446,7 +447,7 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
 
     const tempDir = await mkdtemp(join(tmpdir(), 'ludy-mac-cancel-'));
     try {
-      const store = createDiskRecordingStore(tempDir);
+      const store = createDiskRecordingStore(tempDir, testBox());
       const pillShown: unknown[] = [];
       const consentClosed: number[] = [];
       const trayStates: Array<Record<string, unknown>> = [];

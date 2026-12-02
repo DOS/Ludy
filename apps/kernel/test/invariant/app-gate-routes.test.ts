@@ -49,7 +49,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/review/file': { app: 'social', gate: 'sql', why: 'review_link_by_token' },
   '/api/review/answer': { app: 'social', gate: 'sql', why: 'review_link_by_token: a write of the visitor is refused as for a revoked link' },
   '/api/quote/view': { app: 'crm', gate: 'sql', why: 'quote_link_view' },
-  '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view' },
+  '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view asks org_app_on for meetings; before it runs, minutesView calls publicPageAllowed in TypeScript (ludy_meetings.public_page_org, then the ADR-0053 billing entitlement via runtime.appEntitled), so an org whose Meetings is off or not entitled is answered like an unknown link (404) and no view is counted (#5851)' },
   '/api/quote/logo': { app: 'crm', gate: 'sql', why: 'quote_link_logo' },
   '/api/report/view': { app: 'social', gate: 'sql', why: 'report_link_view' },
   '/cal/:file': { app: 'social+crm', gate: 'sql', why: 'calendar_feed_events (social) and booking_feed_events (crm)' },

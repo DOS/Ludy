@@ -25,6 +25,7 @@ import { createSessionStatusSource } from '../src/sessions.ts';
 import { proposeEnvelopeObligations, signAi } from '../src/sign-ai.ts';
 import { runSignPdfInspectJob } from '../src/sign-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -745,7 +746,7 @@ suite('eSign Slice 4e post-signature obligations, renewals, and Vy Home alerts (
     const tenantClient = await pool.connect();
     try {
       await tenantClient.query('BEGIN');
-      await tenantClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [otherMember.userId, org.orgId]);
+      await enterUser(tenantClient, otherMember.userId, org.orgId);
       const rlsRows = await tenantClient.query(
         'SELECT id FROM ludy_sign.envelope_obligation WHERE org_id = $1 AND envelope_id = $2',
         [org.orgId, hrEnvId],
