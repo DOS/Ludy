@@ -104,6 +104,18 @@ export function formatRedactionTimestamp(seconds: number): string {
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
+/**
+ * Text of the recorder's own that the review scans and that is not a published row (#6039): the place, the rough notes and the meeting's labels. Any of them keeps the review open on a meeting that is
+ * fully published, because an old label (saved under the earlier digit rule) or a note can still hold a number that every reader, or the next minutes-from-notes run, reads back.
+ */
+export function hasRedactableOwnText(input: {
+  place?: string | null | undefined;
+  labels?: readonly unknown[] | null | undefined;
+  notesBody?: string | null | undefined;
+}): boolean {
+  return Boolean(input.place) || (input.labels?.length ?? 0) > 0 || (input.notesBody ?? '').trim().length > 0;
+}
+
 export function canQueryRedactCandidates(input: {
   isRecorder: boolean;
   hasAnyPublished: boolean;

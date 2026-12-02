@@ -1349,6 +1349,23 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     expect(left.map((r) => r.label)).toEqual([`gọi ${REDACTION_MARK_BY_KIND.phone}`]);
   });
 
+  // A refusal after the label was taken out must put it back: the whole redaction is one transaction, so a stale place in the same selection leaves the old label row (same id and text) in place (#6039).
+  it('a refusal after a label was taken out leaves the label exactly as it was (a label with a stale place in one selection)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp nhãn và địa điểm' });
+    await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: `Phòng họp, gọi ${PHONE_PII}` });
+    const oldLabel = (
+      await sqlAdmin<{ id: string }>('INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4) RETURNING id', [orgId, meetingId, 'Gọi +84 (912) 345 678', users.recorder])
+    )[0]!.id;
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    const picked = [...surfaceOf(scan, 'meeting.place'), ...surfaceOf(scan, 'meeting_label.label')];
+    expect(picked.map((c) => c.surface).sort()).toEqual(['meeting.place', 'meeting_label.label']);
+    // The place changes after the scan, so the place stamp is stale while the label's is still good.
+    await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: `Phòng họp khác, gọi ${PHONE_PII}` });
+    expect(await refuses(exec('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(picked) }))).toBe('REDACTION_STALE');
+    const rows = await sqlAdmin<{ id: string; label: string }>('SELECT id, label FROM ludy_meetings.meeting_label WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+    expect(rows).toEqual([{ id: oldLabel, label: 'Gọi +84 (912) 345 678' }]);
+  });
+
   // A label saved from now on cannot hold what the scan finds: it refuses an "@" and seven digits across any separators. This pins that for the forms the scan reports, so a change to either side shows here
   // (the labels saved under the older rule are scanned, above).
   it('a label can hold nothing the scan finds: every form the scan reports is one a label refuses (#6039)', async () => {

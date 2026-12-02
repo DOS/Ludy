@@ -51,6 +51,7 @@ const {
   RedactionReviewContent,
   buildCandidateExcerpt,
   canQueryRedactCandidates,
+  hasRedactableOwnText,
   candidateKey,
   defaultSelectedKeys,
   formatCandidateCount,
@@ -140,6 +141,20 @@ describe('meeting redaction helpers (#4001 Slice 3)', () => {
       match: '0912 345 678',
       after: '',
     });
+  });
+
+  it('a fully published meeting keeps the review open for the recorder\'s own text: the place, a label or a rough note (#6039)', () => {
+    // Nothing else left to scan: everything shared, so only the recorder's own text can hold a value.
+    const gate = (own: Parameters<typeof hasRedactableOwnText>[0]) =>
+      canQueryRedactCandidates({ isRecorder: true, hasAnyPublished: true, hasAnyDraftSurface: hasRedactableOwnText(own) });
+    expect(gate({})).toBe(false);
+    expect(gate({ place: null, labels: [], notesBody: '' })).toBe(false);
+    expect(gate({ place: null, labels: [], notesBody: '  \n ' })).toBe(false);
+    expect(gate({ place: 'Quán Hạnh Phúc' })).toBe(true);
+    expect(gate({ place: null, labels: [{ id: 'l1', label: 'Gọi 0912 345 678' }], notesBody: '' })).toBe(true);
+    expect(gate({ place: null, labels: [], notesBody: 'Khách muốn giảm giá' })).toBe(true);
+    // A reader never queries, whatever text exists.
+    expect(canQueryRedactCandidates({ isRecorder: false, hasAnyPublished: true, hasAnyDraftSurface: hasRedactableOwnText({ place: 'x' }) })).toBe(false);
   });
 
   it('resolves text and speaker context across all 9 publish surfaces', () => {

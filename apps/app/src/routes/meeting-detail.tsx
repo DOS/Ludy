@@ -32,6 +32,7 @@ import {
   DraftRedactionDialog,
   RedactionNudge,
   canQueryRedactCandidates,
+  hasRedactableOwnText,
   useRedactCandidatesQuery,
 } from '../components/meeting-redaction.tsx';
 import { MeetingHighlights } from '../components/meeting-highlights.tsx';
@@ -156,6 +157,10 @@ export function MeetingDetailPage() {
   });
 
   const isRecorder = meeting?.isRecorder === true;
+  // The labels and the rough notes the recorder keeps on the meeting (#6039): the same queries, with the same options, as the label chips and the notes box, so they are one request each. They keep the
+  // review open on a meeting that is fully published, where an old label or a note can still hold a number.
+  const labelsQuery = useQuery({ ...orpc.meetings.label.list.queryOptions({ input: { meetingId: id } }), enabled: isRecorder });
+  const ownNotesQuery = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: id } }), staleTime: 5 * 60_000, refetchOnWindowFocus: false, enabled: isRecorder });
   const transcriptData = transcriptQuery.data;
   const resultsData = resultsQuery.data;
   const chaptersData = chaptersQuery.data;
@@ -172,8 +177,8 @@ export function MeetingDetailPage() {
       (resultsData?.draft !== null && resultsData?.draft !== undefined) ||
       resultsData?.items.some((i) => i.stage === 'draft' && i.status === 'suggested') ||
       (chaptersData?.draft.length ?? 0) > 0 ||
-      // The place is not a published row, so the review stays open for it after everything is shared (#6039); the review lists the rough notes in the same pass.
-      Boolean(meeting?.place),
+      // The place, the rough notes and the labels are not published rows, so the review stays open for them after everything is shared (#6039); the review lists all three in the same pass.
+      hasRedactableOwnText({ place: meeting?.place, labels: labelsQuery.data?.labels, notesBody: ownNotesQuery.data?.body }),
   );
   const canHaveDraftRedactions =
     isRecorder &&
