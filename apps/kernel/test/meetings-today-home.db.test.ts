@@ -230,4 +230,16 @@ suite('Meetings on Home\'s Today (#5978)', () => {
     expect(viewer.items.filter((i) => i.app === 'meetings')).toEqual([]);
     expect(viewer.failed).toBe(0);
   });
+
+  it('adds nothing and fails no line while Meetings is off for the org', async () => {
+    const owner = (enabled: boolean) => runtime.execute('kernel.org.set_app', { module: 'meetings', enabled }, { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() });
+    await owner(false);
+    try {
+      const list = await runtime.query<TodayList>('kernel.today', {}, { actor: asUser('rec'), orgId });
+      expect(list.failed).toBe(0);
+      expect(list.items.filter((i) => i.app === 'meetings')).toEqual([]);
+    } finally {
+      await owner(true);
+    }
+  });
 });

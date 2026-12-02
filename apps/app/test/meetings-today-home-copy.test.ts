@@ -38,7 +38,7 @@ describe('Meetings on Home Today: the copy', () => {
         const rendered = (translatorFor(locale) as unknown as Say)(`today.items.${key}`, params);
         expect(rendered.length).toBeGreaterThan(0);
         expect(rendered).not.toContain('{');
-        expect(rendered).not.toMatch(/[—–]/);
+        expect(rendered).not.toMatch(/[\u2014\u2013]/u);
         expect(rendered).not.toMatch(/\b(Vy|Ly|Dy|Uy)\b/u);
         for (const value of Object.values(params)) expect(rendered, `${locale} ${key}`).toContain(String(value));
       }

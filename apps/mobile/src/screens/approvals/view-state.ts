@@ -428,6 +428,7 @@ const TODAY_APP_LABELS: Record<string, { vi: string; en: string }> = {
   projects: { vi: 'Dự án', en: 'Projects' },
   sign: { vi: 'Ký số', en: 'eSign' },
   notes: { vi: 'Ghi chú', en: 'Notes' },
+  meetings: { vi: 'Cuộc họp', en: 'Meetings' },
 };
 
 export function filterGroupForSummary(item: CachedApprovalSummary): Exclude<QueueFilter, 'all'> {
