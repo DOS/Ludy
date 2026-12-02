@@ -2856,8 +2856,9 @@ suite('ads on PostgreSQL (#2217)', () => {
               // Wound down today: its commitment (today) still stands, so removing the account row is refused until the commitment window passes.
               expect(await pauseRun(w, launch.id)).toEqual({ ran: true, ended: 'done' });
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
+
               // Once the commitment window passes, account removal succeeds.
-              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, launch.id, inDays(-5), inDays(-1)]);
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '500000', commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, launch.id, inDays(-5), inDays(-1)]);
               await edit(`UPDATE ludy_ads.ad_launch SET wound_down_at = now() - interval '2 days' WHERE org_id = $1 AND id = $2`, [orgId, launch.id]);
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
 
@@ -2871,7 +2872,7 @@ suite('ads on PostgreSQL (#2217)', () => {
               const givenConn = (await row<{ channel_connection_id: string }>(`SELECT channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, given.account]))[0]?.channel_connection_id as string;
               expect((await callAs(owner, 'channels/disconnect', { connectionId: givenConn, idempotencyKey: key() })).status).toBe(200);
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: given.account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
-              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, given.launch.id, inDays(-5), inDays(-1)]);
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '500000', commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, given.launch.id, inDays(-5), inDays(-1)]);
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: given.account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
               const delAudit = await row<{ detail: { launchesNotWoundDown?: number; objects?: Array<{ level: string; id: string }> } }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.account.delete_history' AND detail ->> 'adAccountId' = $2 ORDER BY id DESC LIMIT 1`, [orgId, given.account]);
               expect(delAudit[0]?.detail.launchesNotWoundDown).toBe(1);
@@ -2894,16 +2895,23 @@ suite('ads on PostgreSQL (#2217)', () => {
 
             it('does not claim a wind-down run when the deployment has no pauser for the provider (#2622 item 3)', async () => {
               const w = new SandboxAdWriter();
-              const { launch } = await startedNow('Thiếu pauser', w);
+              const { launch, account } = await startedNow('Thiếu pauser', w);
               await stopAs(owner, launch.id);
               expect(await runAdsPause({ runtime: worker, broker: vault, pausers: {} }, { orgId, launchId: launch.id })).toEqual({ ran: false, ended: 'no_pauser' });
               expect(await windDown(launch.id)).toMatchObject({ wind_down_tries: 0, wound_down_at: null, wind_down_code: null });
               expect(await pauseCalls(launch.id)).toEqual([]);
+              const conn = (await row<{ channel_connection_id: string }>(`SELECT channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, account]))[0]?.channel_connection_id as string;
+              await callAs(owner, 'channels/disconnect', { connectionId: conn, idempotencyKey: key() });
+              await edit(`UPDATE ludy_ads.ad_launch SET wound_down_at = now(), start_on = $3, end_on = $4, amount = '500000', commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, launch.id, inDays(-5), inDays(-1)]);
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
             });
 
             it('stops started launches when link_write replaces the write connection, and requeues forgotten or expired write-connection launches (#2622 item 1)', async () => {
               const w = new SandboxAdWriter();
               const { launch, account } = await startedNow('Thay kết nối viết', w);
+              const oldWrite = (await row<{ write_connection_id: string }>(`SELECT write_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, account]))[0]?.write_connection_id as string;
+              expect((await callAs(owner, 'channels/disconnect', { connectionId: oldWrite, idempotencyKey: key() })).status).toBe(200);
+              expect(await launchNow(launch.id)).toMatchObject({ state: 'launching' });
               const replacement = await callAs(owner, 'ads/connectSandboxWrite', { adAccountId: account, idempotencyKey: key() });
               expect(replacement.status).toBe(200);
               expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'connection_closed' });
@@ -2921,13 +2929,19 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect(await pauseRun(w2, exp.launch.id)).toEqual({ ran: false, ended: 'gave_up' });
               expect(await launchNow(exp.launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'connection_closed' });
               expect(await windDown(exp.launch.id)).toMatchObject({ wind_down_code: 'no_token' });
+              for (const accId of [account, exp.account]) {
+                const conn = (await row<{ channel_connection_id: string }>(`SELECT channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, accId]))[0]?.channel_connection_id as string;
+                await callAs(owner, 'channels/disconnect', { connectionId: conn, idempotencyKey: key() });
+                await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = daily_budget * 5, commit_until = $4 WHERE org_id = $1 AND ad_account_id = $2`, [orgId, accId, inDays(-5), inDays(-1)]);
+                expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: accId, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+              }
             });
 
             it('keeps commitment through a delayed wind-down day in launch_commitments (L2) and enforces cross-org pause wait and read-no-hash independence (#2622 items 4-7)', async () => {
               const w = new SandboxAdWriter();
               const { launch, account } = await startedNow('Tạm dừng trễ L2', w, { dailyBudget: '150000' });
               // Flight ran 4 days ago to 4 days ahead; stopped 2 days ago (commit_until = inDays(-2)), wound down today (inDays(0)).
-              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $5, state = 'stopped', stop_reason = 'stopped', finished_at = now() - interval '2 days', wound_down_at = now() WHERE org_id = $1 AND id = $2`, [
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '1350000', commit_until = $5, state = 'stopped', stop_reason = 'stopped', finished_at = now() - interval '2 days', wound_down_at = now() WHERE org_id = $1 AND id = $2`, [
                 orgId,
                 launch.id,
                 inDays(-4),
@@ -3007,6 +3021,24 @@ suite('ads on PostgreSQL (#2217)', () => {
                 }
                 await c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [otherOrgId, otherConn]);
               });
+              for (const accId of [account, orgALaunch.account]) {
+                const conn = (await row<{ channel_connection_id: string }>(`SELECT channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, accId]))[0]?.channel_connection_id as string;
+                await callAs(owner, 'channels/disconnect', { connectionId: conn, idempotencyKey: key() });
+                await edit(
+                  `UPDATE ludy_ads.ad_launch
+                   SET state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE 'stopped' END,
+                       stop_reason = CASE WHEN state = 'queued' THEN NULL ELSE COALESCE(stop_reason, 'stopped') END,
+                       finished_at = COALESCE(finished_at, now()),
+                       wound_down_at = CASE WHEN state = 'queued' OR wind_down_code IS NOT NULL THEN wound_down_at ELSE COALESCE(wound_down_at, now()) END,
+                       start_on = $3,
+                       end_on = $4,
+                       amount = daily_budget * 5,
+                       commit_until = $4
+                   WHERE org_id = $1 AND ad_account_id = $2`,
+                  [orgId, accId, inDays(-5), inDays(-1)],
+                );
+                expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: accId, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+              }
             });
 
             it('revokes on the 10th try even when ads.pause.pending throws, instead of wiping the copy unrevoked (#2622 item 6)', async () => {
@@ -3045,6 +3077,10 @@ suite('ads on PostgreSQL (#2217)', () => {
                 how_done: 'sandbox',
                 attempts: 10,
               });
+              const conn = (await row<{ channel_connection_id: string }>(`SELECT channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, account]))[0]?.channel_connection_id as string;
+              await callAs(owner, 'channels/disconnect', { connectionId: conn, idempotencyKey: key() });
+              await edit(`UPDATE ludy_ads.ad_launch SET wound_down_at = COALESCE(wound_down_at, now()), start_on = $3, end_on = $4, amount = daily_budget * 5, commit_until = $4 WHERE org_id = $1 AND ad_account_id = $2`, [orgId, account, inDays(-5), inDays(-1)]);
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
             });
           });
 
