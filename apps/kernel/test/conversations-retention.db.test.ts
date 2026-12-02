@@ -1042,42 +1042,40 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     );
     expect(staleK1Replay).toEqual({ stored: 0, duplicates: 0, ignored: 1 });
 
-    // Re-erasing a returned customer whose prior k1 tombstone still has a legacy thread and a slightly-ahead erased_at cleans up the prior references and preserves the watermark.
+    // Re-erasing a returned customer whose prior k1 tombstone carries a slightly-ahead erased_at consolidates the identities and preserves the watermark.
     const priorReeraseHash = await orgHash('sandbox', 'u-reerase-ref');
-    const priorReeraseConvId = await thread(o, 'prior-reerase-ref', 'Tin cũ', 'u-reerase-placeholder');
-    const priorReeraseIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, priorReeraseConvId]))[0]?.identity_id as string;
+    const priorReeraseIdentId = (
+      await rows<{ id: string }>(
+        "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() + interval '2 minutes') RETURNING id",
+        [o.orgId, priorReeraseHash],
+      )
+    )[0]?.id as string;
     const returnedConvId = await thread(o, 'returned-reerase-ref', 'Tin mới', 'u-reerase-ref');
     const returnedIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, returnedConvId]))[0]?.identity_id as string;
-    await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '2 minutes' WHERE org_id = $2 AND id = $3", [
-      priorReeraseHash,
-      o.orgId,
-      priorReeraseIdentId,
-    ]);
     const reEraseRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: returnedConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
-    expect(reEraseRes).toEqual({ threads: 2, messages: 2 });
+    expect(reEraseRes).toEqual({ threads: 1, messages: 1 });
     expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, returnedIdentId])).length).toBe(0);
     const finalReerase = (await rows<{ external_user_id: string; erased_at: Date }>('SELECT external_user_id, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, priorReeraseIdentId]))[0];
     expect(finalReerase?.external_user_id).toBe(priorReeraseHash);
     expect(finalReerase?.erased_at.getTime()).toBeGreaterThan(Date.now() + 60_000);
 
     // Re-erasing a returned customer whose plain-key identity carries a later erased_at than the prior k1 tombstone preserves the
-    // higher watermark on the resulting tombstone and removes both conversations and identities without scanning unrelated identities.
+    // higher watermark on the resulting tombstone and removes the superseded k1 tombstone.
     const bothHash = await orgHash('sandbox', 'u-both-erased');
-    const oldK1ConvId = await thread(o, 'old-k1-conv', 'Tin k1 cũ', 'u-both-placeholder');
-    const oldK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, oldK1ConvId]))[0]?.identity_id as string;
+    const oldK1IdentId = (
+      await rows<{ id: string }>(
+        "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() + interval '1 minute') RETURNING id",
+        [o.orgId, bothHash],
+      )
+    )[0]?.id as string;
     const newPlainConvId = await thread(o, 'new-plain-conv', 'Tin mới quay lại', 'u-both-erased');
     const newPlainIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, newPlainConvId]))[0]?.identity_id as string;
-    await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '1 minute' WHERE org_id = $2 AND id = $3", [
-      bothHash,
-      o.orgId,
-      oldK1IdentId,
-    ]);
     await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '2 minutes' WHERE org_id = $1 AND id = $2", [
       o.orgId,
       newPlainIdentId,
     ]);
     const fromPlainErased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: newPlainConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
-    expect(fromPlainErased).toEqual({ threads: 2, messages: 2 });
+    expect(fromPlainErased).toEqual({ threads: 1, messages: 1 });
     expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, oldK1IdentId])).length).toBe(0);
     const keptBoth = (await rows<{ external_user_id: string; erased_at: Date }>('SELECT external_user_id, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, newPlainIdentId]))[0];
     expect(keptBoth?.external_user_id).toBe(bothHash);
@@ -1189,8 +1187,8 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     const completedPartial = (await rows<{ erased_at: Date }>('SELECT erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, partialIdentityId]))[0];
     expect(completedPartial?.erased_at.getTime()).toBeGreaterThan(Date.now() + 20_000);
 
-    // When a returned plain identity only commented in another person's thread while a legacy k1 row still owns a thread,
-    // personal_data_find counts both, points eraseTarget at the plain comment (not the k1 thread), and erase_contact removes the full count.
+    // personal_data_find counts match erase_contact when a returned customer commented on another thread, and legacy un-erased k1 rows
+    // with party_id remain discoverable via linked_hits and erasable with matching counts.
     await thread(o, 'pd-host-conv', 'Bài viết chung', 'u-pd-host');
     await worker.execute(
       'kernel.conversation.ingest',
@@ -1214,13 +1212,10 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       ])
     )[0]?.id as string;
     await rows('UPDATE ludy_kernel.conversation_identity SET party_id = $1 WHERE org_id = $2 AND id = $3', [pdPartyId, o.orgId, pdMsg?.author_identity_id]);
-    const pdK1ConvId = await thread(o, 'pd-k1-legacy', 'Luồng k1 cũ', 'u-pd-placeholder');
-    const pdK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, pdK1ConvId]))[0]?.identity_id as string;
     const pdK1Hash = await orgHash('sandbox', 'u-pd-commenter');
-    await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '1 minute' WHERE org_id = $2 AND id = $3", [
-      pdK1Hash,
+    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() - interval '1 hour')", [
       o.orgId,
-      pdK1IdentId,
+      pdK1Hash,
     ]);
     const pdFound = await rt.execute<{
       items: Array<{ identityId: string; threads: number; messages: number; eraseTarget: { conversationId: string; messageId?: string } }>;
@@ -1229,18 +1224,50 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(pdFound.items).toHaveLength(1);
     expect(pdFound.items[0]).toMatchObject({
       identityId: pdMsg?.author_identity_id,
-      threads: 1,
-      messages: 2,
+      threads: 0,
+      messages: 1,
       eraseTarget: { conversationId: pdMsg?.conversation_id, messageId: pdMsg?.id },
     });
-    expect(pdFound.totalMessages).toBe(2);
+    expect(pdFound.totalMessages).toBe(1);
     const pdErased = await rt.execute<{ threads: number; messages: number }>(
       'kernel.conversation.erase_contact',
       { ...(pdFound.items[0]?.eraseTarget ?? { conversationId: '' }), confirm: true },
       { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
-    expect(pdErased).toEqual({ threads: 1, messages: 2 });
+    expect(pdErased).toEqual({ threads: 0, messages: 1 });
     expect((await rows('SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, 'm-pd-comment'])).length).toBe(0);
-    expect((await rows('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, pdK1ConvId])).length).toBe(0);
+
+    const pdLegacyK1ConvId = await thread(o, 'pd-k1-legacy', 'Luồng k1 chưa xóa', 'u-pd-k1-placeholder');
+    const pdLegacyK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, pdLegacyK1ConvId]))[0]?.identity_id as string;
+    const pdLegacyPartyId = (
+      await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, kind, name, email) VALUES ($1, 'person', 'Chị Mai', 'mai-k1@test.invalid') RETURNING id", [
+        o.orgId,
+      ])
+    )[0]?.id as string;
+    const pdLegacyHash = await orgHash('sandbox', 'u-pd-legacy-k1-only');
+    await rows('UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, party_id = $2 WHERE org_id = $3 AND id = $4', [
+      pdLegacyHash,
+      pdLegacyPartyId,
+      o.orgId,
+      pdLegacyK1IdentId,
+    ]);
+    const pdLegacyFound = await rt.execute<{
+      items: Array<{ identityId: string; threads: number; messages: number; eraseTarget: { conversationId: string; messageId?: string } }>;
+      totalMessages: number;
+    }>('kernel.conversation.personal_data_find', { value: 'mai-k1@test.invalid' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(pdLegacyFound.items).toHaveLength(1);
+    expect(pdLegacyFound.items[0]).toMatchObject({
+      identityId: pdLegacyK1IdentId,
+      threads: 1,
+      messages: 1,
+      eraseTarget: { conversationId: pdLegacyK1ConvId },
+    });
+    const pdLegacyErased = await rt.execute<{ threads: number; messages: number }>(
+      'kernel.conversation.erase_contact',
+      { ...(pdLegacyFound.items[0]?.eraseTarget ?? { conversationId: '' }), confirm: true },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(pdLegacyErased).toEqual({ threads: 1, messages: 1 });
+    expect((await rows('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, pdLegacyK1ConvId])).length).toBe(0);
   });
 });

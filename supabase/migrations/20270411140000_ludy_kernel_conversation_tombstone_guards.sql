@@ -153,8 +153,6 @@ BEGIN
            AND (
              NEW.display_name IS NOT NULL
              OR NEW.party_id IS NOT NULL
-             OR EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = OLD.org_id AND c.identity_id = OLD.id)
-             OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = OLD.org_id AND m.author_identity_id = OLD.id)
            )
          )
          OR NEW.erased_at < v_now - interval '5 minutes'
@@ -188,8 +186,6 @@ BEGIN
           AND NEW.party_id IS NULL
           AND NEW.profile_checked_at IS NOT DISTINCT FROM OLD.profile_checked_at
           AND NEW.profile_requested_at IS NOT DISTINCT FROM OLD.profile_requested_at
-          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = OLD.org_id AND c.identity_id = OLD.id)
-          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = OLD.org_id AND m.author_identity_id = OLD.id)
         ) THEN
           RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
         END IF;

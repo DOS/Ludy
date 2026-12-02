@@ -660,13 +660,18 @@ async function ingestEvents(
       FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
     for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
     await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values()]);
-    // Pre-lock existing batch conversations in deterministic id order in a single batch query (avoiding N+1 lookups and matching
-    // conversationEraseContact) so chronological batch processing never deadlocks across transactions.
+    // Pre-lock existing batch conversations in deterministic id order in a single batch query (avoiding N+1 lookups, matching
+    // emailThreadId's per-sender predicate, and avoiding unrelated CC'd thread locks).
     const directKeys = new Set<string>();
     const directKinds: string[] = [];
     const directThreads: string[] = [];
-    const replyLookupIds: string[] = [];
-    const sesLookupIds: string[] = [];
+    const threadsParentIds: string[] = [];
+    const emailRefKeys = new Set<string>();
+    const emailRefContacts: string[] = [];
+    const emailRefIds: string[] = [];
+    const sesRefKeys = new Set<string>();
+    const sesRefContacts: string[] = [];
+    const sesRefIds: string[] = [];
     const addDirectPair = (kind: string, extId: string) => {
       const k = `${kind}\0${extId}`;
       if (directKeys.has(k)) return;
@@ -679,19 +684,32 @@ async function ingestEvents(
       if (event.kind === 'email') {
         addDirectPair('email', event.messageId);
         if (event.verified === true && event.refs && event.refs.length > 0) {
-          for (const ref of event.refs) replyLookupIds.push(ref);
-          for (const sesId of sesProviderIdsFromRefs(event.refs)) sesLookupIds.push(sesId);
+          for (const ref of event.refs) {
+            const rk = `${event.contact.id}\0${ref}`;
+            if (!emailRefKeys.has(rk)) {
+              emailRefKeys.add(rk);
+              emailRefContacts.push(event.contact.id);
+              emailRefIds.push(ref);
+            }
+          }
+          for (const sesId of sesProviderIdsFromRefs(event.refs)) {
+            const sk = `${event.contact.id}\0${sesId}`;
+            if (!sesRefKeys.has(sk)) {
+              sesRefKeys.add(sk);
+              sesRefContacts.push(event.contact.id);
+              sesRefIds.push(sesId);
+            }
+          }
         }
       } else {
         addDirectPair(event.kind, event.threadId);
         if (connection.provider === 'threads' && event.kind === 'comment_thread' && event.threadId !== event.messageId) {
-          replyLookupIds.push(event.threadId);
+          threadsParentIds.push(event.threadId);
         }
       }
     }
-    const uniqueReplyIds = [...new Set(replyLookupIds)];
-    const uniqueSesIds = [...new Set(sesLookupIds)];
-    if (directThreads.length > 0 || uniqueReplyIds.length > 0 || uniqueSesIds.length > 0) {
+    const uniqueThreadsParentIds = [...new Set(threadsParentIds)];
+    if (directThreads.length > 0 || uniqueThreadsParentIds.length > 0 || emailRefIds.length > 0 || sesRefIds.length > 0) {
       await sql`
         WITH target_convs AS (
           SELECT c.id
@@ -704,23 +722,40 @@ async function ingestEvents(
           UNION
           SELECT m.conversation_id AS id
           FROM ludy_kernel.conversation_message m
+          JOIN ludy_kernel.conversation c
+            ON c.org_id = m.org_id AND c.id = m.conversation_id AND c.kind = 'comment_thread'
           WHERE m.org_id = ${ctx.orgId}::uuid
             AND m.channel_connection_id = ${connectionId}::uuid
-            AND ${uniqueReplyIds.length > 0}
+            AND ${uniqueThreadsParentIds.length > 0}
             AND m.external_message_id IS NOT NULL
-            AND m.external_message_id = ANY(${uniqueReplyIds}::text[])
+            AND m.external_message_id = ANY(${uniqueThreadsParentIds}::text[])
           UNION
           SELECT m.conversation_id AS id
-          FROM ludy_kernel.mail_message mm
+          FROM ROWS FROM (pg_catalog.unnest(${emailRefContacts}::text[]), pg_catalog.unnest(${emailRefIds}::text[])) AS r(contact_id, ref_id)
           JOIN ludy_kernel.conversation_message m
-            ON m.org_id = mm.org_id AND m.id = mm.source_id
-          WHERE mm.org_id = ${ctx.orgId}::uuid
-            AND mm.provider = 'ses'
-            AND mm.source = 'kernel.conversation.reply'
-            AND ${uniqueSesIds.length > 0}
-            AND mm.provider_message_id IS NOT NULL
-            AND mm.provider_message_id = ANY(${uniqueSesIds}::text[])
-            AND m.channel_connection_id = ${connectionId}::uuid
+            ON m.org_id = ${ctx.orgId}::uuid
+           AND m.channel_connection_id = ${connectionId}::uuid
+           AND m.external_message_id = r.ref_id
+          JOIN ludy_kernel.conversation c
+            ON c.org_id = m.org_id AND c.id = m.conversation_id AND c.kind = 'email'
+          JOIN ludy_kernel.conversation_identity i
+            ON i.org_id = c.org_id AND i.id = c.identity_id AND i.external_user_id = r.contact_id
+          WHERE ${emailRefIds.length > 0}
+          UNION
+          SELECT m.conversation_id AS id
+          FROM ROWS FROM (pg_catalog.unnest(${sesRefContacts}::text[]), pg_catalog.unnest(${sesRefIds}::text[])) AS r(contact_id, ses_id)
+          JOIN ludy_kernel.mail_message mm
+            ON mm.org_id = ${ctx.orgId}::uuid
+           AND mm.provider = 'ses'
+           AND mm.source = 'kernel.conversation.reply'
+           AND mm.provider_message_id = r.ses_id
+          JOIN ludy_kernel.conversation_message m
+            ON m.org_id = mm.org_id AND m.id = mm.source_id AND m.channel_connection_id = ${connectionId}::uuid
+          JOIN ludy_kernel.conversation c
+            ON c.org_id = m.org_id AND c.id = m.conversation_id AND c.kind = 'email'
+          JOIN ludy_kernel.conversation_identity i
+            ON i.org_id = c.org_id AND i.id = c.identity_id AND i.external_user_id = r.contact_id
+          WHERE ${sesRefIds.length > 0}
         )
         SELECT c.id
         FROM ludy_kernel.conversation c
@@ -3593,10 +3628,10 @@ export const conversationEraseContact = defineCommand({
               .execute()
         : [];
     const k1Row = lockedIdentities.find((row) => TOMBSTONE_KEY_RE.test(row.external_user_id));
-    // Starting from a legacy k1 conversation intentionally avoids an unindexed HMAC scan across all plain contacts in (org_id, provider),
-    // whereas starting from any plain conversation always resolves and consolidates both plain and k1 in O(1) via conversation_identity_external_uq.
+    // Delete only the target subject's threads and authored messages (matching detail.others and personal_data_find counts),
+    // while locking any matching k1 tombstone row for safe watermark consolidation afterward.
     const plainRow = !isPeekK1 ? lockedIdentities.find((row) => row.id === subjectRowPeek?.id && !TOMBSTONE_KEY_RE.test(row.external_user_id)) : undefined;
-    const targetIds = [...new Set([k1Row?.id, plainRow?.id, subjectPeek].filter((id): id is string => Boolean(id)))];
+    const targetIds = subjectPeek ? [subjectPeek] : [];
     // Lock the target conversation, all customer-owned threads, and any other threads holding comments by targetIds via three indexed
     // UNION branches before taking FOR UPDATE OF c in deterministic id order, returning only the single target conversation row.
     const lockedConvs = await sql<ConversationRow>`
@@ -3661,22 +3696,28 @@ export const conversationEraseContact = defineCommand({
       const subjectRow = k1Row ?? plainRow;
       if (subjectRow && tombstoneKey) {
         if (k1Row && plainRow && k1Row.id !== plainRow.id) {
-          // Compare watermarks in PostgreSQL so microsecond precision is preserved and whichever row carries the later erased_at survives
-          // without tripping the deferred tombstone-delete guard.
-          const cmp = await sql<{ keep_k1: boolean }>`
-            SELECT (k.erased_at IS NOT NULL AND (p.erased_at IS NULL OR k.erased_at >= p.erased_at)) AS keep_k1
+          // Compare watermarks in PostgreSQL (and keep k1Row if still referenced by any legacy rows) so whichever row carries the
+          // later erased_at survives without tripping the deferred tombstone-delete guard or BEFORE DELETE reference guard.
+          const cmp = await sql<{ keep_k1: boolean; max_erased_at: Date }>`
+            SELECT
+              (
+                EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = k.org_id AND c.identity_id = k.id)
+                OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = k.org_id AND m.author_identity_id = k.id)
+                OR (k.erased_at IS NOT NULL AND (p.erased_at IS NULL OR k.erased_at >= p.erased_at))
+              ) AS keep_k1,
+              GREATEST(pg_catalog.clock_timestamp(), COALESCE(k.erased_at, pg_catalog.clock_timestamp()), COALESCE(p.erased_at, pg_catalog.clock_timestamp())) AS max_erased_at
             FROM ludy_kernel.conversation_identity k
             JOIN ludy_kernel.conversation_identity p ON p.org_id = k.org_id
             WHERE k.org_id = ${ctx.orgId}::uuid AND k.id = ${k1Row.id}::uuid AND p.id = ${plainRow.id}::uuid`.execute(ctx.trx);
           if (cmp.rows[0]?.keep_k1) {
-            await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', plainRow.id).execute();
             const upd = await ctx.trx
               .updateTable('ludy_kernel.conversation_identity')
-              .set({ display_name: null, party_id: null, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+              .set({ display_name: null, party_id: null, erased_at: cmp.rows[0].max_erased_at, updated_at: ctx.now })
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', k1Row.id)
               .executeTakeFirst();
             if (Number(upd.numUpdatedRows) !== 1) throw new DomainError('CONVERSATION_ERASE_FAILED', 409, 'Không ghi được dấu xóa khách hàng');
+            await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', plainRow.id).execute();
           } else {
             await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', k1Row.id).execute();
             const upd = await ctx.trx
@@ -3748,7 +3789,6 @@ export const conversationPersonalDataFind = defineCommand({
         FROM ludy_kernel.conversation_identity i
         WHERE i.org_id = ${ctx.orgId}::uuid
           AND i.erased_at IS NULL
-          AND i.external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}
           AND ${directCondition}
           AND (
             EXISTS (SELECT 1 FROM ludy_kernel.conversation conv WHERE conv.org_id = i.org_id AND conv.identity_id = i.id)
@@ -3767,7 +3807,6 @@ export const conversationPersonalDataFind = defineCommand({
         JOIN matching_parties mp ON mp.id = i.party_id
         WHERE i.org_id = ${ctx.orgId}::uuid
           AND i.erased_at IS NULL
-          AND i.external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}
           AND (
             EXISTS (SELECT 1 FROM ludy_kernel.conversation conv WHERE conv.org_id = i.org_id AND conv.identity_id = i.id)
             OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message msg WHERE msg.org_id = i.org_id AND msg.author_identity_id = i.id)
@@ -3780,7 +3819,6 @@ export const conversationPersonalDataFind = defineCommand({
         WHERE c.org_id = ${ctx.orgId}::uuid
           AND c.identity_id IS NOT NULL
           AND i.erased_at IS NULL
-          AND i.external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}
       ),
       candidate_flags AS (
         SELECT id, true AS is_direct FROM direct_hits
@@ -3821,73 +3859,55 @@ export const conversationPersonalDataFind = defineCommand({
       WITH target_ids AS (
         SELECT pg_catalog.unnest(${ids}::uuid[]) AS identity_id
       ),
-      target_pairs AS (
-        SELECT i.id AS root_id, i.id AS scope_id
-        FROM ludy_kernel.conversation_identity i
-        WHERE i.org_id = ${ctx.orgId}::uuid
-          AND i.id = ANY(${ids}::uuid[])
-        UNION
-        SELECT i.id AS root_id, k.id AS scope_id
-        FROM ludy_kernel.conversation_identity i
-        JOIN ludy_kernel.conversation_identity k
-          ON k.org_id = i.org_id
-         AND k.provider = i.provider
-         AND k.external_user_id = 'erased:' || ludy_kernel.conversation_identity_hash(i.provider, i.external_user_id)
-        WHERE i.org_id = ${ctx.orgId}::uuid
-          AND i.id = ANY(${ids}::uuid[])
-          AND i.external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}
-      ),
       owned_convs AS (
-        SELECT tp.root_id, c.id, c.identity_id, c.channel_connection_id, c.kind, c.last_message_at, c.created_at
-        FROM target_pairs tp
-        JOIN ludy_kernel.conversation c
-          ON c.org_id = ${ctx.orgId}::uuid AND c.identity_id = tp.scope_id
+        SELECT c.id, c.identity_id, c.channel_connection_id, c.kind, c.last_message_at, c.created_at
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.identity_id = ANY(${ids}::uuid[])
       ),
       owned_thread_counts AS (
         SELECT
-          oc.root_id AS identity_id,
+          oc.identity_id,
           count(*)::int AS threads,
-          bool_or(oc.kind = 'comment_thread') AS in_comments,
-          bool_or(oc.identity_id = oc.root_id) AS has_root_thread
+          bool_or(oc.kind = 'comment_thread') AS in_comments
         FROM owned_convs oc
-        GROUP BY oc.root_id
+        GROUP BY oc.identity_id
       ),
       owned_msg_counts AS (
-        SELECT oc.root_id AS identity_id, count(*)::int AS messages
+        SELECT oc.identity_id, count(*)::int AS messages
         FROM owned_convs oc
         JOIN ludy_kernel.conversation_message m
           ON m.org_id = ${ctx.orgId}::uuid AND m.conversation_id = oc.id
-        GROUP BY oc.root_id
+        GROUP BY oc.identity_id
       ),
       owned_note_counts AS (
-        SELECT oc.root_id AS identity_id, count(*)::int AS notes
+        SELECT oc.identity_id, count(*)::int AS notes
         FROM owned_convs oc
         JOIN ludy_kernel.conversation_note n
           ON n.org_id = ${ctx.orgId}::uuid AND n.conversation_id = oc.id
-        GROUP BY oc.root_id
+        GROUP BY oc.identity_id
       ),
       newest_owned AS (
-        SELECT DISTINCT ON (oc.root_id)
-          oc.root_id AS identity_id,
+        SELECT DISTINCT ON (oc.identity_id)
+          oc.identity_id,
           oc.id AS conversation_id,
           ch.display_name AS channel_name
         FROM owned_convs oc
         JOIN ludy_kernel.channel_connection ch
           ON ch.org_id = ${ctx.orgId}::uuid AND ch.id = oc.channel_connection_id
-        ORDER BY oc.root_id, (oc.identity_id = oc.root_id) DESC, oc.last_message_at DESC NULLS LAST, oc.created_at DESC, oc.id DESC
+        ORDER BY oc.identity_id, oc.last_message_at DESC NULLS LAST, oc.created_at DESC, oc.id DESC
       ),
       other_msg_counts AS (
         SELECT
-          tp.root_id AS identity_id,
+          m.author_identity_id AS identity_id,
           count(*)::int AS messages
-        FROM target_pairs tp
-        JOIN ludy_kernel.conversation_message m
-          ON m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = tp.scope_id
+        FROM ludy_kernel.conversation_message m
         JOIN ludy_kernel.conversation c
           ON c.org_id = m.org_id AND c.id = m.conversation_id
-        WHERE c.identity_id IS NULL
-           OR NOT EXISTS (SELECT 1 FROM target_pairs tp2 WHERE tp2.root_id = tp.root_id AND tp2.scope_id = c.identity_id)
-        GROUP BY tp.root_id
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.author_identity_id = ANY(${ids}::uuid[])
+          AND c.identity_id IS DISTINCT FROM m.author_identity_id
+        GROUP BY m.author_identity_id
       ),
       unique_msg_count AS (
         SELECT count(*)::int AS total_messages
@@ -3898,24 +3918,23 @@ export const conversationPersonalDataFind = defineCommand({
             ON m.org_id = ${ctx.orgId}::uuid AND m.conversation_id = oc.id
           UNION
           SELECT m.id
-          FROM target_pairs tp
-          JOIN ludy_kernel.conversation_message m
-            ON m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = tp.scope_id
+          FROM ludy_kernel.conversation_message m
+          WHERE m.org_id = ${ctx.orgId}::uuid
+            AND m.author_identity_id = ANY(${ids}::uuid[])
         ) u
       ),
       newest_authored AS (
-        SELECT DISTINCT ON (tp.root_id)
-          tp.root_id AS identity_id,
+        SELECT DISTINCT ON (m.author_identity_id)
+          m.author_identity_id AS identity_id,
           m.conversation_id,
           m.id AS message_id,
-          ch.display_name AS channel_name,
-          (m.author_identity_id = tp.root_id) AS is_root_author
-        FROM target_pairs tp
-        JOIN ludy_kernel.conversation_message m
-          ON m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = tp.scope_id
+          ch.display_name AS channel_name
+        FROM ludy_kernel.conversation_message m
         JOIN ludy_kernel.channel_connection ch
           ON ch.org_id = m.org_id AND ch.id = m.channel_connection_id
-        ORDER BY tp.root_id, (m.author_identity_id = tp.root_id) DESC, m.sent_at DESC, m.received_at DESC, m.id DESC
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.author_identity_id = ANY(${ids}::uuid[])
+        ORDER BY m.author_identity_id, m.sent_at DESC, m.received_at DESC, m.id DESC
       ),
       matching_parties AS (
         SELECT p.id, p.name
@@ -3947,18 +3966,8 @@ export const conversationPersonalDataFind = defineCommand({
         (COALESCE(omc.messages, 0) + COALESCE(xmc.messages, 0))::int AS messages,
         COALESCE(onc.notes, 0)::int AS notes,
         COALESCE(no.channel_name, na.channel_name) AS channel_name,
-        CASE
-          WHEN COALESCE(otc.has_root_thread, false) THEN no.conversation_id
-          WHEN COALESCE(na.is_root_author, false) THEN na.conversation_id
-          WHEN COALESCE(otc.threads, 0) > 0 THEN no.conversation_id
-          ELSE na.conversation_id
-        END AS target_conversation_id,
-        CASE
-          WHEN COALESCE(otc.has_root_thread, false) THEN NULL
-          WHEN COALESCE(na.is_root_author, false) THEN na.message_id
-          WHEN COALESCE(otc.threads, 0) > 0 THEN NULL
-          ELSE na.message_id
-        END AS target_message_id,
+        CASE WHEN COALESCE(otc.threads, 0) > 0 THEN no.conversation_id ELSE na.conversation_id END AS target_conversation_id,
+        CASE WHEN COALESCE(otc.threads, 0) > 0 THEN NULL ELSE na.message_id END AS target_message_id,
         COALESCE(lpn.names, '{}'::text[]) AS linked_contact_names,
         (SELECT total_messages FROM unique_msg_count)::int AS total_messages
       FROM target_ids t
@@ -3992,7 +4001,7 @@ export const conversationPersonalDataFind = defineCommand({
         inComments: Boolean(s.in_comments),
         eraseTarget: {
           conversationId: s.target_conversation_id,
-          ...(s.target_message_id ? { messageId: s.target_message_id } : {}),
+          ...(s.threads === 0 && s.target_message_id ? { messageId: s.target_message_id } : {}),
         },
       });
     }

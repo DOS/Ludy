@@ -790,7 +790,7 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
     );
     expect(await readIdentity(legacyPrefixedId)).toMatchObject({ external_user_id: legacyHash, display_name: null, party_id: null });
 
-    // Input erased_at within tolerance cannot push the stored timestamp forward on first erasure, and backdating or setting erased_at on a referenced k1 row fails.
+    // Input erased_at within tolerance cannot push the stored timestamp forward on first erasure, and backdating or out-of-range erased_at fails.
     const clampId = randomUUID();
     await runAsSystem("INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id) VALUES ($1, $2, 'sandbox', 'u-clamp')", [o.orgId, clampId]);
     const clampHash = (
