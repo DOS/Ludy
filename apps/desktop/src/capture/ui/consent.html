@@ -17,8 +17,18 @@
         </div>
 
         <div id="agenda-wrap" class="hidden">
+          <div id="suggest-box" class="suggest-box hidden" role="group" aria-labelledby="suggest-heading">
+            <span id="suggest-heading" class="field-label">Có phải cuộc họp này không?</span>
+            <p id="suggest-title" class="suggest-title"></p>
+            <p id="suggest-detail" class="hint"></p>
+            <div class="actions">
+              <button type="button" id="suggest-yes" class="primary">Đúng, dùng sự kiện này</button>
+              <button type="button" id="suggest-no">Không phải</button>
+            </div>
+          </div>
           <label for="agenda-select">Sự kiện lịch sắp tới (nếu có)</label>
           <select id="agenda-select" name="agendaId"></select>
+          <p id="agenda-hint" class="hint hidden">Chọn sự kiện của cuộc họp này, hoặc dán liên kết cuộc họp.</p>
         </div>
 
         <div>

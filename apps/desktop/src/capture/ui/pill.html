@@ -16,6 +16,13 @@
         </div>
         <button id="pill-stop" class="stop" type="button" aria-label="Dừng ghi âm và lưu cuộc họp">Dừng ghi</button>
       </div>
+      <div id="pill-event" class="pill-event hidden">
+        <div class="pill-event-text">
+          <span id="pill-event-title" class="pill-event-title"></span>
+          <span id="pill-detach-status" class="pill-detach-status" role="status" aria-live="polite"></span>
+        </div>
+        <button id="pill-detach" type="button" aria-label="Không phải cuộc họp này: gỡ sự kiện lịch khỏi bản ghi, vẫn tiếp tục ghi âm">Không phải cuộc họp này</button>
+      </div>
       <div id="pill-warning" class="pill-warning hidden" role="status" aria-live="polite"></div>
     </main>
     <script type="module" src="./pill-ui.js"></script>

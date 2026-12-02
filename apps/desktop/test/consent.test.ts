@@ -251,6 +251,12 @@ describe('consent-ui agenda event selection without id', () => {
       'window-select',
       'agenda-wrap',
       'agenda-select',
+      'suggest-box',
+      'suggest-title',
+      'suggest-detail',
+      'suggest-yes',
+      'suggest-no',
+      'agenda-hint',
       'title-input',
       'join-url-input',
       'consent-method',
@@ -313,7 +319,7 @@ describe('consent-ui agenda event selection without id', () => {
         ludyDesktopBridge: {
           consentInit: async () => initialState,
           consentRefreshWindows: async () => [],
-          consentRefreshAgenda: async () => initialState.agendaEvents,
+          consentRefreshAgenda: async () => ({ events: [...initialState.agendaEvents], suggestedId: null }),
           consentCopyNotice: async () => undefined,
           consentStart: async (draft: Record<string, unknown>) => {
             submitted.push(draft);

@@ -7,8 +7,10 @@ import type { FetchLike } from '../exchange.ts';
 import type { CaptureTrayState } from '../tray-model.ts';
 import {
   createDesktopMeeting,
+  CAPTURE_EVENT_NOT_NEAR,
   DesktopApiError,
-  fetchAgendaNext,
+  detachCaptureEvent,
+  fetchCaptureSuggest,
   parseCaptureHeld,
   sendCaptureHeartbeat,
   sendDesktopLiveChunk,
@@ -73,6 +75,10 @@ export interface ConsentWindowViewState {
   windows: readonly OfferedWindow[];
   agendaEnabled: boolean;
   agendaEvents: readonly AgendaEvent[];
+  /** The one event the window may ASK about (never attached without the person's answer), else null. */
+  suggestedEventId: string | null;
+  /** True once: the window drops its drop-down choice (the server refused the event). */
+  clearEventSelection: boolean;
   noticeVersion: string;
   noticeText: { vi: string; en: string };
 }
@@ -82,6 +88,20 @@ export interface PillViewState {
   title: string;
   elapsedMs: number;
   warning: string | null;
+  /** Title of the calendar event attached at start (the person chose or confirmed it), else null. */
+  eventTitle: string | null;
+  /** True after the person took the event off this capture; the capture keeps recording. */
+  eventDetached: boolean;
+}
+
+export interface AgendaSuggestionView {
+  events: AgendaEvent[];
+  suggestedId: string | null;
+}
+
+/** Pill window height: base bar, plus the calendar event row, plus the warning line. */
+export function pillWindowHeight(state: Pick<PillViewState, 'warning' | 'eventTitle'>): number {
+  return 68 + (state.eventTitle ? 56 : 0) + (state.warning ? 44 : 0);
 }
 
 export interface CaptureControllerDeps {
@@ -102,6 +122,9 @@ const SILENT_WARNING_TEXT: Record<'silent-loopback' | 'silent-mic', string> = {
   'silent-loopback': 'Không nghe thấy âm thanh từ ứng dụng họp (kiểm tra loa/ứng dụng hoặc quyền ghi âm hệ thống).',
   'silent-mic': 'Micro đang im lặng hoặc chưa bật; bản ghi chỉ có âm thanh cuộc họp.',
 };
+
+export const EVENT_NOT_NEAR_MESSAGE = 'Sự kiện lịch này không còn gần giờ họp. Hãy chọn lại hoặc bỏ chọn sự kiện.';
+const DEFAULT_EVENT_TITLE = 'Sự kiện lịch';
 
 const BLOCKER_MESSAGES: Record<'title' | 'consentMethod' | 'consentAgreed', string> = {
   title: 'Vui lòng nhập tên cuộc họp trước khi ghi.',
@@ -127,6 +150,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   let activeStartCleanup: Promise<void> | null = null;
   let windows: OfferedWindow[] = [];
   let agendaEvents: AgendaEvent[] = [];
+  let suggestedEventId: string | null = null;
   let active: {
     recordingId: string;
     meetingId: string;
@@ -139,6 +163,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     heartbeatTimer: unknown;
     elapsedTimer: unknown;
     warning: string | null;
+    eventTitle: string | null;
+    eventDetached: boolean;
     stopPromise: Promise<void> | null;
     pumpPromise: Promise<void> | null;
     stopReason: 'user' | 'mic_lost' | 'storage_full' | 'unknown';
@@ -153,6 +179,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       windows,
       agendaEnabled: Boolean(sess?.agendaEnabled),
       agendaEvents,
+      suggestedEventId,
+      clearEventSelection: false,
       noticeVersion: RECORDING_NOTICE.version,
       noticeText: RECORDING_NOTICE.text,
       ...overrides,
@@ -166,16 +194,27 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     return windows;
   }
 
-  async function refreshAgenda(): Promise<AgendaEvent[]> {
+  async function refreshAgenda(): Promise<AgendaSuggestionView> {
     const sess = deps.getSession();
     if (!sess || !sess.agendaEnabled) {
       agendaEvents = [];
-      return [];
+      suggestedEventId = null;
+      return { events: [], suggestedId: null };
     }
-    const res = await fetchAgendaNext(deps.fetch, sess.ludyUrl, sess.token).catch(() => null);
+    const res = await fetchCaptureSuggest(deps.fetch, sess.ludyUrl, sess.token).catch(() => null);
     agendaEvents = res?.enabled ? res.events : [];
-    return agendaEvents;
+    suggestedEventId = res?.enabled ? res.suggestedId : null;
+    return { events: agendaEvents, suggestedId: suggestedEventId };
   }
+
+  const pillView = (run: NonNullable<typeof active>, elapsedMs: number): PillViewState => ({
+    meetingId: run.meetingId,
+    title: run.title,
+    elapsedMs,
+    warning: run.warning,
+    eventTitle: run.eventTitle,
+    eventDetached: run.eventDetached,
+  });
 
   async function openConsent(): Promise<ConsentWindowViewState> {
     if (phase === 'idle') phase = 'consent';
@@ -259,7 +298,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           const warning = SILENT_WARNING_TEXT[kind];
           active.warning = warning;
           deps.onTrayState({ warning });
-          deps.ui.updatePill({ meetingId: active.meetingId, title: active.title, elapsedMs: now() - active.startedAt, warning });
+          deps.ui.updatePill(pillView(active, now() - active.startedAt));
         },
         onMicMissing() {
           const warning = SILENT_WARNING_TEXT['silent-mic'];
@@ -269,7 +308,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           }
           active.warning = warning;
           deps.onTrayState({ warning });
-          deps.ui.updatePill({ meetingId: active.meetingId, title: active.title, elapsedMs: now() - active.startedAt, warning });
+          deps.ui.updatePill(pillView(active, now() - active.startedAt));
         },
         onUnexpectedEnd(reason) {
           if (active && phase === 'recording') {
@@ -313,7 +352,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         if (!active) return;
         const elapsedMs = now() - active.startedAt;
         deps.onTrayState({ elapsedMs });
-        deps.ui.updatePill({ meetingId: active.meetingId, title: active.title, elapsedMs, warning: active.warning });
+        deps.ui.updatePill(pillView(active, elapsedMs));
       }, 1000);
 
       active = {
@@ -328,6 +367,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         heartbeatTimer,
         elapsedTimer,
         warning: initialWarning,
+        // Only an event the person chose or confirmed was sent as agendaId; the window never sends a bare suggestion.
+        eventTitle: draft.agendaId ? (agendaEvents.find((e) => e.id === draft.agendaId)?.title ?? DEFAULT_EVENT_TITLE) : null,
+        eventDetached: false,
         stopPromise: null,
         pumpPromise: null,
         stopReason: 'user',
@@ -340,7 +382,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       phase = 'recording';
       deps.onTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: initialWarning });
       deps.ui.closeConsent();
-      deps.ui.showPill({ meetingId: created.meetingId, title, elapsedMs: 0, warning: initialWarning });
+      deps.ui.showPill(pillView(active, 0));
       return { ok: true, meetingId: created.meetingId };
     } catch (error) {
       if (startedCapture.open) {
@@ -370,6 +412,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         return { ok: false, error: msg, systemFallbackRequired: canFallback };
       }
 
+      if (error instanceof DesktopApiError && error.code === CAPTURE_EVENT_NOT_NEAR) {
+        // The server created no meeting. Reload the events and make the person choose again (never retry by itself).
+        await refreshAgenda();
+        deps.ui.updateConsentState(currentView({ busy: false, error: EVENT_NOT_NEAR_MESSAGE, clearEventSelection: true }));
+        return { ok: false, error: EVENT_NOT_NEAR_MESSAGE };
+      }
+
       if (error instanceof DesktopApiError && error.code === 'CAPTURE_ALREADY_RUNNING') {
         const msg = formatCaptureAlreadyRunning(parseCaptureHeld(error.details), draft.noticeLanguage);
         deps.ui.updateConsentState(currentView({ busy: false, error: msg }));
@@ -384,6 +433,17 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       if (activeStartCleanup === startDone) activeStartCleanup = null;
       releaseStartDone();
     }
+  }
+
+  async function detachEvent(): Promise<{ ok: boolean }> {
+    const run = active;
+    if (!run || run.eventTitle === null || phase !== 'recording') return { ok: false };
+    if (run.eventDetached) return { ok: true };
+    const detached = await detachCaptureEvent(deps.fetch, run.session.ludyUrl, run.session.token, { meetingId: run.meetingId }).catch(() => false);
+    if (!detached) return { ok: false };
+    run.eventDetached = true;
+    if (active === run) deps.ui.updatePill(pillView(run, now() - run.startedAt));
+    return { ok: true };
   }
 
   async function pumpPieces(run: NonNullable<typeof active>): Promise<void> {
@@ -470,6 +530,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     openConsent,
     startCapture,
     stopCapture,
+    detachEvent,
     cancelConsent() {
       if (phase === 'preparing' && pendingStart) {
         pendingStart.cancelled = true;

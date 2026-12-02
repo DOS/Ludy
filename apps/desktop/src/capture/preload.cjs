@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
 
   pillInit: () => ipcRenderer.invoke('desktop-capture:pill-init'),
   pillStop: () => ipcRenderer.invoke('desktop-capture:stop'),
+  pillDetachEvent: () => ipcRenderer.invoke('desktop-capture:pill-detach-event'),
   onPillUpdate: (cb) => {
     const listener = (_event, state) => cb(state);
     ipcRenderer.on('desktop-capture:pill-update', listener);

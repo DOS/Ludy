@@ -24,6 +24,10 @@ export interface ConsentViewState {
   windows: readonly OfferedWindowView[];
   agendaEnabled: boolean;
   agendaEvents: readonly AgendaEventView[];
+  /** The one event the window may ASK about; never attached without the person's answer. */
+  suggestedEventId?: string | null;
+  /** Set when the server refused the chosen event: the drop-down goes back to none. */
+  clearEventSelection?: boolean;
   noticeVersion: string;
   noticeText: { vi: string; en: string };
 }
@@ -31,7 +35,7 @@ export interface ConsentViewState {
 interface DesktopBridge {
   consentInit(): Promise<ConsentViewState>;
   consentRefreshWindows(): Promise<OfferedWindowView[]>;
-  consentRefreshAgenda(): Promise<AgendaEventView[]>;
+  consentRefreshAgenda(): Promise<{ events: AgendaEventView[]; suggestedId: string | null }>;
   consentCopyNotice(language: 'vi' | 'en'): Promise<void>;
   consentStart(draft: Record<string, unknown>): Promise<{ ok: boolean }>;
   consentCancel(): Promise<void>;
@@ -46,12 +50,20 @@ export function bootConsentUi(): void {
 
   let current: ConsentViewState | null = null;
   let noticeLang: 'vi' | 'en' = 'vi';
+  // Event ids the person already answered "Không phải" or "Đúng" for: the question is not asked again for them.
+  const answeredSuggestions = new Set<string>();
 
   const heading = document.getElementById('heading');
   const form = document.getElementById('consent-form') as HTMLFormElement;
   const windowSelect = document.getElementById('window-select') as HTMLSelectElement;
   const agendaWrap = document.getElementById('agenda-wrap')!;
   const agendaSelect = document.getElementById('agenda-select') as HTMLSelectElement;
+  const suggestBox = document.getElementById('suggest-box')!;
+  const suggestTitle = document.getElementById('suggest-title')!;
+  const suggestDetail = document.getElementById('suggest-detail')!;
+  const suggestYes = document.getElementById('suggest-yes') as HTMLButtonElement;
+  const suggestNo = document.getElementById('suggest-no') as HTMLButtonElement;
+  const agendaHint = document.getElementById('agenda-hint')!;
   const titleInput = document.getElementById('title-input') as HTMLInputElement;
   const joinUrlInput = document.getElementById('join-url-input') as HTMLInputElement;
   const consentMethod = document.getElementById('consent-method') as HTMLSelectElement;
@@ -75,7 +87,39 @@ export function bootConsentUi(): void {
     langToggle.textContent = noticeLang === 'vi' ? 'English' : 'Tiếng Việt';
   };
 
+  const clockOf = (iso: string): string => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  const chosenAgendaId = (): string | undefined => agendaSelect.selectedOptions[0]?.dataset.agendaId;
+
+  // Question block and hint under the drop-down. Nothing is attached here: only the drop-down value is ever sent.
+  const renderSuggestion = () => {
+    const state = current;
+    const events = state?.agendaEvents ?? [];
+    const nothingChosen = agendaSelect.value === '';
+    const suggestedId = state?.suggestedEventId ?? null;
+    const suggested = suggestedId ? events.find((e) => e.id === suggestedId) : undefined;
+    const ask = Boolean(state?.agendaEnabled && suggested && nothingChosen && !answeredSuggestions.has(suggested.id ?? ''));
+    if (ask && suggested) {
+      suggestTitle.textContent = suggested.title;
+      suggestDetail.textContent = `${clockOf(suggested.startsAt)} đến ${clockOf(suggested.endsAt)}${suggested.joinHost ? `, ${suggested.joinHost}` : ''}`;
+      suggestBox.classList.remove('hidden');
+    } else {
+      suggestBox.classList.add('hidden');
+    }
+    if (state?.agendaEnabled && events.length > 0 && nothingChosen && !ask) agendaHint.classList.remove('hidden');
+    else agendaHint.classList.add('hidden');
+  };
+
+  const applyAgendaChoice = () => {
+    const selected = agendaSelect.selectedOptions[0];
+    if (selected?.dataset.title && titleInput.value.trim() === '') {
+      titleInput.value = selected.dataset.title;
+    }
+    renderSuggestion();
+  };
+
   const renderState = (state: ConsentViewState) => {
+    const prevAgendaId = state.clearEventSelection ? undefined : chosenAgendaId();
     current = state;
     const prevWin = windowSelect.value;
     windowSelect.innerHTML = '';
@@ -95,7 +139,6 @@ export function bootConsentUi(): void {
 
     if (state.agendaEnabled) {
       agendaWrap.classList.remove('hidden');
-      const prevAgenda = agendaSelect.value;
       agendaSelect.innerHTML = '';
       const noneOpt = document.createElement('option');
       noneOpt.value = '';
@@ -104,18 +147,18 @@ export function bootConsentUi(): void {
       state.agendaEvents.forEach((ev, idx) => {
         const opt = document.createElement('option');
         opt.value = String(idx);
-        const time = new Date(ev.startsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        opt.textContent = `${time} - ${ev.title}`;
+        opt.textContent = `${clockOf(ev.startsAt)} - ${ev.title}`;
         opt.dataset.title = ev.title;
         if (ev.id) opt.dataset.agendaId = ev.id;
         agendaSelect.appendChild(opt);
       });
-      if (prevAgenda && Array.from(agendaSelect.options).some((o) => o.value === prevAgenda)) {
-        agendaSelect.value = prevAgenda;
-      }
+      // Keep the person's pick across refreshes by event id (list positions change); a gone event drops to none.
+      const kept = prevAgendaId ? Array.from(agendaSelect.options).find((o) => o.dataset.agendaId === prevAgendaId) : undefined;
+      if (kept) agendaSelect.value = kept.value;
     } else {
       agendaWrap.classList.add('hidden');
     }
+    renderSuggestion();
 
     renderNotice();
     if (state.systemFallbackRequired) {
@@ -136,11 +179,23 @@ export function bootConsentUi(): void {
     submitBtn.textContent = state.busy ? 'Đang chuẩn bị...' : 'Bắt đầu ghi âm';
   };
 
-  agendaSelect.addEventListener('change', () => {
-    const selected = agendaSelect.selectedOptions[0];
-    if (selected?.dataset.title && titleInput.value.trim() === '') {
-      titleInput.value = selected.dataset.title;
+  agendaSelect.addEventListener('change', applyAgendaChoice);
+
+  suggestYes.addEventListener('click', () => {
+    const id = current?.suggestedEventId;
+    const option = id ? Array.from(agendaSelect.options).find((o) => o.dataset.agendaId === id) : undefined;
+    if (id) answeredSuggestions.add(id);
+    if (option) {
+      agendaSelect.value = option.value;
+      applyAgendaChoice();
+    } else {
+      renderSuggestion();
     }
+  });
+
+  suggestNo.addEventListener('click', () => {
+    if (current?.suggestedEventId) answeredSuggestions.add(current.suggestedEventId);
+    renderSuggestion();
   });
 
   langToggle.addEventListener('click', () => {
@@ -155,9 +210,9 @@ export function bootConsentUi(): void {
   });
 
   refreshBtn.addEventListener('click', () => {
-    void Promise.all([bridge.consentRefreshWindows(), bridge.consentRefreshAgenda()]).then(([wins, events]) => {
+    void Promise.all([bridge.consentRefreshWindows(), bridge.consentRefreshAgenda()]).then(([wins, agenda]) => {
       if (!current) return;
-      renderState({ ...current, windows: wins, agendaEvents: events });
+      renderState({ ...current, windows: wins, agendaEvents: agenda.events, suggestedEventId: agenda.suggestedId, clearEventSelection: false });
     });
   });
 
@@ -171,8 +226,8 @@ export function bootConsentUi(): void {
     const chosen = windowSelect.value;
     const isMicOnly = chosen === 'mic-only';
     const targetPid = !isMicOnly && chosen.startsWith('pid:') ? Number(chosen.slice(4)) : undefined;
-    const selectedAgenda = agendaSelect.selectedOptions[0];
-    const agendaId = selectedAgenda?.dataset.agendaId;
+    // Only an event the person picked (or confirmed with "Đúng") in the drop-down is sent; the suggestion alone never is.
+    const agendaId = chosenAgendaId();
     void bridge.consentStart({
       title: titleInput.value,
       consentMethod: consentMethod.value,

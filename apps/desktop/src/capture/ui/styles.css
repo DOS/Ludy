@@ -171,6 +171,25 @@ button:disabled {
   font-weight: 500;
 }
 
+.suggest-box {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.suggest-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.suggest-box .actions {
+  justify-content: flex-start;
+}
+
 .warning-box {
   padding: 10px 12px;
   border-radius: 6px;
@@ -223,6 +242,36 @@ button:disabled {
 .pill-clock {
   font-variant-numeric: tabular-nums;
   font-weight: 700;
+}
+
+.pill-event {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pill-event-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+}
+
+.pill-event-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pill-detach-status {
+  opacity: 0.85;
+}
+
+.pill-event button {
+  flex-shrink: 0;
+  font-size: 13px;
 }
 
 .pill-warning {
