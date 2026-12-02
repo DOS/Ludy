@@ -49,7 +49,7 @@ import { missingVersionKeys, versionIncomplete } from './minutes-version.ts';
 import { recorderMeeting } from './results.ts';
 import { vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { openMeeting, userOf } from './transcript.ts';
+import { lockMeeting, openMeeting, userOf } from './transcript.ts';
 import { sourceSegments } from './minutes-segments.ts';
 
 export const FOLLOWUP_NOTE_FEATURE = 'meetings.followup_note';
@@ -449,6 +449,9 @@ export const followupSend = defineCommand({
     const { userId } = await recorderMeeting(ctx, input.meetingId, 'send its follow-up');
     // One send per meeting at a time: a double click waits here and then meets the first one's mails.
     await lockFollowup(ctx, input.meetingId);
+    // Then the meeting row (the order the meeting delete commands and a redaction take: the follow-up lock, then the row), so a redaction running at the same moment has committed before the rows are read below,
+    // and its drop of the follow-up mails has already seen every mail this send makes (#5923). A send never reads a draft a redaction is half way through.
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
 
     // The facts are rebuilt from the chosen stage now; the recorder reviewed another version when the key differs (or when a draft was published since).
     if (input.versionLanguage !== undefined && input.stage !== 'published') throw versionStageError();
