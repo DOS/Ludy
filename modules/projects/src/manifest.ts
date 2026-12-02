@@ -127,6 +127,35 @@ export const projectsManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      portal_link: columns(
+        [
+          'org_id',
+          'id',
+          'project_id',
+          'allow_client_feedback',
+          'show_due_date',
+          'expires_at',
+          'revoked_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { label: 'pii', token_hash: 'sensitive', allowed_emails: 'contact' },
+      ),
+      portal_task: columns(
+        [
+          'org_id',
+          'id',
+          'portal_link_id',
+          'project_id',
+          'task_id',
+          'sort_order',
+          'added_by',
+          'created_at',
+          'updated_at',
+        ],
+        { client_title: 'pii', client_summary: 'pii' },
+      ),
       project: columns(
         [
           'org_id',
@@ -318,6 +347,8 @@ export const projectsManifest = defineModule({
   permissions: [],
   entities: [
     { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },

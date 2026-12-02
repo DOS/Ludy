@@ -48,28 +48,6 @@ interface PendingEntry {
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   {
-    fn: 'ludy_projects.public_page_org(text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'public-page-gate.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #5893 (Slice 1 client portal link org/entitlement resolver via public-page-gate.ts)',
-    expires: '2026-12-16',
-  },
-  {
-    fn: 'ludy_projects.portal_link_view(text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #5893 (Slice 1 client portal read view definer gated via publicPageAllowed in projects-portal.ts)',
-    expires: '2026-12-16',
-  },
-  {
     fn: 'ludy_projects.portal_link_open(text,text)',
     app: 'projects',
     mode: 'direct',
@@ -247,6 +225,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.public_roadmap_vote(text,text,uuid,text,text,text,boolean,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_subscribe(text,text,boolean,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_unsubscribe(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_page_org(text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_link_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_find(text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_put(uuid,text,integer,text,text,text,bytea)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_careers_resolve_opening(text,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
