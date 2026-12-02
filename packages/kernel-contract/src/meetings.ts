@@ -672,7 +672,7 @@ export const REDACTION_SURFACES = [
   'meeting.title',
   // The recorder's own text that is not a publish surface but is still read back (#6039): the place printed on the biên bản, and the rough notes a new minutes-from-notes run builds from. Neither is a published row, so
   // neither is refused as published. Not listed on purpose (nothing the scan could find can be in them, or the copy is out of its reach): the meeting's labels (a label refuses an "@" and seven digits), the
-  // action items already accepted (the title is on the assignee's task) and the private drafts of other members.
+  // action items already accepted (publishing moves only the suggested ones, so an accepted draft item is never shared) and the private drafts of other members.
   'meeting.place',
   'meeting_note.body',
 ] as const;

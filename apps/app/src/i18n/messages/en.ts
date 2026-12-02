@@ -7898,7 +7898,7 @@ export const en = {
       disclosureDropsCopies: 'Confirming also drops your own private Vy results and draft translations for this meeting so old numbers or emails cannot return via re-copy (other members and published translations are unaffected).',
       disclosureMedia: 'Audio and video recordings are not edited by text redaction; delete the recording itself if the spoken audio must be removed.',
       disclosureCodeOnly: 'Deterministic code checks (no AI) look for emails, phone numbers, national IDs, tax codes, and long account or card digit runs; spoken names, street addresses, salaries, and spelled-out numbers (such as "zero nine...") are not detected automatically.',
-      disclosureNotScanned: 'Not scanned: meeting labels (they cannot hold an email address or a long number), action items you already accepted (their text is now on the assignee\'s task), published text, and other members\' private drafts.',
+      disclosureNotScanned: 'Not scanned: meeting labels (they cannot hold an email address or a long number), action items you already accepted (they are never shared, and the task made from one keeps its own title), published text, and other members\' private drafts.',
       kinds: {
         email: 'Email',
         phone: 'Phone number',

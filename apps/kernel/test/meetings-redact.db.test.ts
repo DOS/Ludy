@@ -1318,6 +1318,34 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     expect((await sqlAdmin<{ body: string }>('SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2', [orgId, otherId]))[0]?.body).toContain(PHONE_PII);
   });
 
+  // Accepted action items are not scanned on purpose, and this pins the reason: publishing moves only the items that are still suggested, so an accepted draft item stays a draft, and a draft row is read by the
+  // recorder alone (action_item_read). Its text is never shared; the task made from it keeps its own title (that copy is the Tasks side's, not the meeting's).
+  it('an accepted draft action item is never shared: publish leaves it a draft, a reader never reads it, and the scan lists only what can still be shared (#6039)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có việc đã nhận' });
+    const suggested = randomUUID();
+    const accepted = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status)
+       VALUES ($1, $2, $4, $5, 'draft', 'suggested'), ($1, $3, $4, $6, 'draft', 'accepted')`,
+      [orgId, suggested, accepted, meetingId, `Gọi khách ${PHONE_PII}`, `Gửi báo giá cho ${EMAIL_PII}`],
+    );
+    // Only the suggested item is a candidate: the accepted one is not a surface that can be shared.
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    expect(scan.candidates.map((c) => `${c.surface}:${c.matchText}`)).toEqual([`action_item.title:${PHONE_PII}`]);
+    await exec('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(scan.candidates) });
+    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+    const rows = await sqlAdmin<{ id: string; stage: string; status: string }>('SELECT id, stage, status FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2 ORDER BY status', [orgId, meetingId]);
+    expect(rows.find((r) => r.id === accepted)).toMatchObject({ stage: 'draft', status: 'accepted' });
+    expect(rows.find((r) => r.id === suggested)).toMatchObject({ stage: 'published', status: 'suggested' });
+    // The reader reads the published item (redacted) and never the accepted one; the recorder reads both.
+    const asReader = await query<{ items: Array<{ id: string; title: string }> }>('attendee', 'meetings.result.get', { meetingId });
+    expect(asReader.items.map((i) => i.id)).toEqual([suggested]);
+    expect(JSON.stringify(asReader)).not.toContain(EMAIL_PII);
+    expect(JSON.stringify(asReader)).not.toContain(PHONE_PII);
+    const asRecorder = await query<{ items: Array<{ id: string }> }>('recorder', 'meetings.result.get', { meetingId });
+    expect(asRecorder.items.map((i) => i.id).sort()).toEqual([accepted, suggested].sort());
+  });
+
   // Labels are not scanned on purpose: a label refuses an "@" and seven digits, so nothing the scan finds can be in one. This pins that for the forms the scan reports, so a change to either side shows here.
   it('a label can hold nothing the scan finds: every form the scan reports is one a label refuses (#6039)', async () => {
     const forms = [

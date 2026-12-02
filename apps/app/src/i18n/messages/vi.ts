@@ -7897,7 +7897,7 @@ export const vi = {
       disclosureDropsCopies: 'Xác nhận ẩn sẽ xóa toàn bộ kết quả Vy riêng và bản dịch nháp của bạn cho cuộc họp này để số hoặc email cũ không quay lại khi chép lại (không ảnh hưởng bản dịch đã công bố hoặc của thành viên khác).',
       disclosureMedia: 'Bản ghi âm và video không bị chỉnh sửa khi ẩn chữ; nếu cần bỏ hẳn tiếng nói hoặc hình ảnh, hãy xóa bản ghi của cuộc họp.',
       disclosureCodeOnly: 'Bộ quét chỉ chạy bằng mã (không gọi AI) để tìm email, số điện thoại, CCCD/CMND, mã số thuế và số tài khoản hoặc số thẻ dài; hệ thống không tự nhận ra tên người, địa chỉ nhà, mức lương hay số viết bằng chữ (như "không chín...").',
-      disclosureNotScanned: 'Không quét: nhãn cuộc họp (nhãn không chứa được địa chỉ email hay số dài), việc đã nhận (chữ của việc đã nằm trên việc của người nhận), nội dung đã chia sẻ và bản nháp riêng của thành viên khác.',
+      disclosureNotScanned: 'Không quét: nhãn cuộc họp (nhãn không chứa được địa chỉ email hay số dài), việc đã nhận (không bao giờ được chia sẻ, còn việc được tạo từ đó vẫn giữ tiêu đề riêng), nội dung đã chia sẻ và bản nháp riêng của thành viên khác.',
       kinds: {
         email: 'Email',
         phone: 'Số điện thoại',
