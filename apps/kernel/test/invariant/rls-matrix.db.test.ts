@@ -4107,6 +4107,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot for one meeting of its recorder, with the SHA-256 of its single-use grant (64 hex characters, never the grant) and an expiry. Definer-only, in MACHINERY.
+  'ludy_meetings.bot_session': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      return {
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          meeting_id: meeting.id,
+          recorder_user_id: o.owner,
+          platform: 'zoom',
+          grant_hash: '0'.repeat(64),
+          status: 'waiting',
+          expires_at: '2099-01-01T00:00:00Z',
+        },
+      };
+    },
+  },
   // #3165 (meetings integrations B1): a member's own cached calendar meeting, written by one definer and read, linked and deleted by the member alone. Tenant roles may update only the link
   // column (a column grant), so the update probes assign it to itself.
   'ludy_meetings.calendar_agenda': {
@@ -4254,25 +4273,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           start_seconds: 0,
           end_seconds: 15,
           text: 'rls-matrix',
-        },
-      };
-    },
-  },
-  // #6080 (L4b-2, ADR-0052): the session of a meeting bot for one meeting of its recorder, with the SHA-256 of its single-use grant (64 hex characters, never the grant) and an expiry. Definer-only, in MACHINERY.
-  'ludy_meetings.bot_session': {
-    make: (o) => {
-      const meeting = meetingsMeetingRow(o);
-      return {
-        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
-        row: {
-          org_id: o.id,
-          id: randomUUID(),
-          meeting_id: meeting.id,
-          recorder_user_id: o.owner,
-          platform: 'zoom',
-          grant_hash: '0'.repeat(64),
-          status: 'waiting',
-          expires_at: '2099-01-01T00:00:00Z',
         },
       };
     },
