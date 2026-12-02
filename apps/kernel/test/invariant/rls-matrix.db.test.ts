@@ -138,14 +138,12 @@ const PENDING_TABLES = new Set<string>([
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.interview_scorecard',
   'ludy_hr.job_offer',
-  'ludy_hr.kpi_commission_entry',
   'ludy_hr.offboarding_task',
   'ludy_hr.one_on_one_note',
   'ludy_hr.pulse_participation',
   'ludy_hr.pulse_response',
   'ludy_hr.pulse_survey',
   'ludy_hr.pulse_survey_secret',
-  'ludy_hr.recurring_allowance',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
 ]);
