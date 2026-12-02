@@ -350,30 +350,47 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
 
-    // 4. Real attendees-only meeting with completed + draft meeting_minutes envelopes (ownerA only reader).
+    // 4. Seed completed, draft, and null-sourceId meeting_minutes envelopes in ludy_sign.envelope only
+    // (zero foreign module schema references; live meeting_reader positive check lives in apps/kernel/test/sign-vault.db.test.ts).
     const meetingId = randomUUID();
+    const mtgCompletedEnv = { envelopeId: randomUUID() };
+    const mtgDraftFileA = await ingestSignPdf(ownerA, orgA, 'mtg-draft-secret');
+    const mtgDraftEnv = { envelopeId: randomUUID() };
+    const mtgNullFileA = await ingestSignPdf(ownerA, orgA, 'mtg-null-secret');
+    const mtgNullEnv = { envelopeId: randomUUID() };
     const mtgSetupClient = await adminPool!.connect();
     try {
       await mtgSetupClient.query('BEGIN');
       await mtgSetupClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
       await mtgSetupClient.query(
-        `INSERT INTO ludy_meetings.meeting
-           (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status,
-            consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-         VALUES ($1::uuid, $2::uuid, 'Hop HDQT Mat 2027', 'vi', now() - interval '2 hours', now() - interval '1 hour', 3600, $3::uuid, 'attendees', 'ready',
-                 'told_at_start', $3::uuid, now(), '1.0', current_date + 30, current_date + 365)`,
-        [orgA, meetingId, ownerA],
-      );
-      await mtgSetupClient.query(
-        `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid)
-         ON CONFLICT DO NOTHING`,
-        [orgA, randomUUID(), meetingId, ownerA],
-      );
-      await mtgSetupClient.query(
-        `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
-         VALUES ($1::uuid, $2::uuid, 'Tom tat bien ban hop HDQT', '[]'::jsonb, 'manual', 'published')`,
-        [orgA, meetingId],
+        `INSERT INTO ludy_sign.envelope (
+           org_id, id, title, routing_mode, source_kind, source_id, source_file_id,
+           source_storage_key, source_generation, source_sha256, inspect_status, created_by
+         )
+         VALUES
+           ($1::uuid, $2::uuid, 'Bien ban hop HDQT da ky', 'sequential', 'meeting_minutes', $3::uuid, $4::uuid, $5, $6, $7, 'pending', $8::uuid),
+           ($1::uuid, $9::uuid, 'Bien ban hop chua ky BiMatBienBanDraft2027', 'sequential', 'meeting_minutes', $3::uuid, $10::uuid, $11, $12, $13, 'pending', $8::uuid),
+           ($1::uuid, $14::uuid, 'Bien ban hop null source BiMatBienBanNull2027', 'sequential', 'meeting_minutes', NULL, $15::uuid, $16, $17, $18, 'pending', $8::uuid)`,
+        [
+          orgA,
+          mtgCompletedEnv.envelopeId,
+          meetingId,
+          mtgFileA.fileId,
+          mtgFileA.storageKey,
+          mtgFileA.generation,
+          mtgFileA.sha256,
+          ownerA,
+          mtgDraftEnv.envelopeId,
+          mtgDraftFileA.fileId,
+          mtgDraftFileA.storageKey,
+          mtgDraftFileA.generation,
+          mtgDraftFileA.sha256,
+          mtgNullEnv.envelopeId,
+          mtgNullFileA.fileId,
+          mtgNullFileA.storageKey,
+          mtgNullFileA.generation,
+          mtgNullFileA.sha256,
+        ],
       );
       await mtgSetupClient.query('COMMIT');
     } finally {
@@ -381,11 +398,6 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       mtgSetupClient.release();
     }
 
-    const mtgCompletedEnv = await runtime.execute<{ envelopeId: string }>(
-      'sign.envelope.create',
-      { title: 'Bien ban hop HDQT da ky', sourceKind: 'meeting_minutes', sourceId: meetingId, sourceFileId: mtgFileA.fileId },
-      { actor: asUser(ownerA), orgId: orgA },
-    );
     await workerRuntime.execute(
       'sign.envelope.inspect_complete',
       {
@@ -399,12 +411,6 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
 
-    const mtgDraftFileA = await ingestSignPdf(ownerA, orgA, 'mtg-draft-secret');
-    const mtgDraftEnv = await runtime.execute<{ envelopeId: string }>(
-      'sign.envelope.create',
-      { title: 'Bien ban hop chua ky BiMatBienBanDraft2027', sourceKind: 'meeting_minutes', sourceId: meetingId, sourceFileId: mtgDraftFileA.fileId },
-      { actor: asUser(ownerA), orgId: orgA },
-    );
     await workerRuntime.execute(
       'sign.envelope.inspect_complete',
       {
@@ -414,6 +420,19 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
         pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
         detectedTags: [],
         pages: [{ page: 1, text: 'Noi dung nhap BiMatBienBanDraft2027 phai bi xoa khi xoa cuoc hop.' }],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: mtgNullEnv.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [],
+        pages: [{ page: 1, text: 'Noi dung mat BiMatBienBanNull2027 khong co sourceId.' }],
       },
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
@@ -489,8 +508,8 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
     const pageSnip = memberSearch.items[0]?.snippets.find((s) => s.kind === 'page_text');
     expect(pageSnip).toMatchObject({ docIndex: 2, docPageNumber: 2, pageNumber: 3 });
 
-    // B) memberA NEVER sees hr_contract, completed attendees-only meeting_minutes, erased draft minutes, or orgB secrets.
-    for (const secret of ['BiMatLuongGiamDoc2027', 'BiMatBienBanCompleted2027', 'BiMatBienBanDraft2027', 'BiMatToChucKhac2027']) {
+    // B) memberA NEVER sees hr_contract, completed attendees-only meeting_minutes, erased draft minutes, null-sourceId minutes, or orgB secrets.
+    for (const secret of ['BiMatLuongGiamDoc2027', 'BiMatBienBanCompleted2027', 'BiMatBienBanDraft2027', 'BiMatBienBanNull2027', 'BiMatToChucKhac2027']) {
       const leakCheck = await runtime.query<SignVaultSearchResult>(
         'sign.vault.search',
         { question: secret, limit: 20 },
@@ -499,7 +518,7 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       expect(leakCheck.items, secret).toEqual([]);
     }
 
-    // C) ownerA sees hr_contract & retained meeting_minutes; adminA sees hr_contract but NEVER another member's attendees-only meeting_minutes!
+    // C) ownerA sees hr_contract & retained meeting_minutes; adminA sees hr_contract but NEVER another member's attendees-only or null-sourceId meeting_minutes!
     const ownerHrSearch = await runtime.query<SignVaultSearchResult>(
       'sign.vault.search',
       { question: 'BiMatLuongGiamDoc2027', limit: 20 },
@@ -514,12 +533,14 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
     );
     expect(ownerMtgSearch.items.map((x) => x.envelopeId)).toEqual([mtgCompletedEnv.envelopeId]);
 
-    const adminMtgLeak = await runtime.query<SignVaultSearchResult>(
-      'sign.vault.search',
-      { question: 'BiMatBienBanCompleted2027', limit: 20 },
-      { actor: asUser(adminA), orgId: orgA },
-    );
-    expect(adminMtgLeak.items).toEqual([]);
+    for (const mtgSecret of ['BiMatBienBanCompleted2027', 'BiMatBienBanNull2027']) {
+      const adminMtgLeak = await runtime.query<SignVaultSearchResult>(
+        'sign.vault.search',
+        { question: mtgSecret, limit: 20 },
+        { actor: asUser(adminA), orgId: orgA },
+      );
+      expect(adminMtgLeak.items, mtgSecret).toEqual([]);
+    }
 
     // D) Portfolio summary excludes hr_contract values from memberA while including them for ownerA (using @ludy/l10n-vn toMoney strings).
     const memberPortfolio = await runtime.query<SignVaultPortfolioSummaryResult>(

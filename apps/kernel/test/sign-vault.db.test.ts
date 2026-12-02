@@ -594,4 +594,84 @@ suite('eSign Slice 5a Contract Vault search & metered Vy Q&A (#4439)', () => {
       { actor: asMfa(owner), orgId: org.orgId },
     );
   });
+
+  it('scopes live meeting_minutes page-text FTS to ludy_meetings.meeting_reader only (#6023)', async () => {
+    const meetingId = randomUUID();
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    try {
+      await admin.query('UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [org.orgId]).catch((error: { code?: string }) => {
+        if (error.code !== '42703') throw error;
+      });
+      await admin.query('BEGIN');
+      await admin.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org.orgId]);
+      await admin.query(
+        `INSERT INTO ludy_meetings.meeting
+           (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status,
+            consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+         VALUES ($1::uuid, $2::uuid, 'Hop HDQT Live Reader 2027', 'vi', now() - interval '2 hours', now() - interval '1 hour', 3600, $3::uuid, 'attendees', 'ready',
+                 'told_at_start', $3::uuid, now(), '1.0', current_date + 30, current_date + 365)`,
+        [org.orgId, meetingId, owner.userId],
+      );
+      await admin.query(
+        `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid)
+         ON CONFLICT DO NOTHING`,
+        [org.orgId, randomUUID(), meetingId, owner.userId],
+      );
+      await admin.query(
+        `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+         VALUES ($1::uuid, $2::uuid, 'Tom tat bien ban hop HDQT live reader', '[]'::jsonb, 'manual', 'published')`,
+        [org.orgId, meetingId],
+      );
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      await admin.end();
+    }
+
+    const { fileId, sha256 } = await uploadSignPdfFor(owner, `live-meeting-${randomUUID().slice(0, 6)}`);
+    const createRes = await rpc('sign/envelope/create', owner, {
+      title: 'Bien ban hop HDQT live reader',
+      sourceKind: 'meeting_minutes',
+      sourceId: meetingId,
+      sourceFileId: fileId,
+      idempotencyKey: randomUUID(),
+    });
+    expect(createRes.status).toBe(200);
+    const created = createRes.body as { envelopeId: string };
+
+    await runSignPdfInspectJob(
+      { workerDb, runtime: workerRuntime, store, extract: mockExtract },
+      { orgId: org.orgId, envelopeId: created.envelopeId },
+    );
+
+    const indexed = await workerRuntime.execute<{ indexed: boolean; pageCount: number }>(
+      'sign.vault.backfill_page_text',
+      {
+        envelopeId: created.envelopeId,
+        docIndex: 1,
+        sourceSha256: sha256,
+        pages: [{ page: 1, text: 'Noi dung mat BiMatLiveMeetingReader2027 trong bien ban hop.' }],
+      },
+      { actor: { type: 'system', component: 'sign-worker' }, orgId: org.orgId },
+    );
+    expect(indexed).toEqual({ indexed: true, pageCount: 1 });
+
+    // Authorized meeting reader (owner) finds the meeting_minutes envelope via full-text search.
+    const ownerSearch = await rpc('sign/vault/search', owner, { question: 'BiMatLiveMeetingReader2027' });
+    expect(ownerSearch.status).toBe(200);
+    expect((ownerSearch.body as { items: Array<{ envelopeId: string }> }).items.map((x) => x.envelopeId)).toEqual([
+      created.envelopeId,
+    ]);
+
+    // Admin and other members NOT in ludy_meetings.meeting_reader receive zero matches.
+    for (const nonReader of [adminUser, member]) {
+      const res = await rpc('sign/vault/search', nonReader, { question: 'BiMatLiveMeetingReader2027' });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ items: [] });
+    }
+  });
 });
