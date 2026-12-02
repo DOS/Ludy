@@ -33,7 +33,7 @@ export interface ExpoFileSystemModuleLike {
   Paths?: {
     cache?: ExpoDirectoryLike | string | null;
   };
-  getInfoAsync?(uri: string): Promise<{ exists: boolean; size?: number; modificationTime?: number }>;
+  getInfoAsync?(uri: string): Promise<{ exists: boolean; size?: number; modificationTime?: number; isDirectory?: boolean }>;
   deleteAsync?(uri: string, options?: { idempotent?: boolean }): Promise<void>;
 }
 
@@ -85,12 +85,24 @@ function sanitizeRecordingSubdirs(recordingSubdirs: readonly string[]): string[]
 }
 
 function readCacheBaseUri(mod: ExpoFileSystemModuleLike): string | null {
-  const cache = mod.Paths?.cache;
-  if (typeof cache === 'string') return cache.trim() || null;
-  if (cache && typeof cache === 'object' && typeof cache.uri === 'string') {
-    return cache.uri.trim() || null;
+  try {
+    const cache = mod.Paths?.cache;
+    if (typeof cache === 'string') return cache.trim() || null;
+    if (cache && typeof cache === 'object' && typeof cache.uri === 'string') {
+      return cache.uri.trim() || null;
+    }
+    return null;
+  } catch {
+    return null;
   }
-  return null;
+}
+
+function normalizeIosPrivatePrefix(segments: readonly string[]): readonly string[] {
+  // On iOS, `/var` and `/tmp` are symlinks to `/private/var` and `/private/tmp`.
+  if (segments[0] === 'private' && (segments[1] === 'var' || segments[1] === 'tmp')) {
+    return segments.slice(1);
+  }
+  return segments;
 }
 
 function parseSafeFileSegments(uri: string, options: { allowTrailingSlash: boolean }): string[] | null {
@@ -127,9 +139,12 @@ function isDeletableRecorderUri(
   allowedSubdirs: ReadonlySet<string>,
 ): boolean {
   if (allowedSubdirs.size === 0) return false;
-  const cacheSegments = parseSafeFileSegments(cacheUri, { allowTrailingSlash: true });
-  const fileSegments = parseSafeFileSegments(uri, { allowTrailingSlash: false });
-  if (!cacheSegments || !fileSegments) return false;
+  const rawCacheSegments = parseSafeFileSegments(cacheUri, { allowTrailingSlash: true });
+  const rawFileSegments = parseSafeFileSegments(uri, { allowTrailingSlash: false });
+  if (!rawCacheSegments || !rawFileSegments) return false;
+
+  const cacheSegments = normalizeIosPrivatePrefix(rawCacheSegments);
+  const fileSegments = normalizeIosPrivatePrefix(rawFileSegments);
 
   // Require `<cacheRoot>/<allowedSubdir>/<audioFilename>` directly (never cache root or nested subdirectories).
   if (fileSegments.length !== cacheSegments.length + 2) return false;
@@ -255,16 +270,30 @@ export function createExpoAudioFilePort(options?: {
         return;
       }
 
-      if (typeof mod.deleteAsync === 'function') {
-        await mod.deleteAsync(trimmedUri, { idempotent: true }).catch(() => undefined);
+      if (typeof mod.deleteAsync === 'function' && typeof mod.getInfoAsync === 'function') {
+        try {
+          const info = await mod.getInfoAsync(trimmedUri);
+          // Never invoke legacy recursive deleteAsync on a directory (e.g. a folder named `*.m4a`).
+          if (!info?.exists || info.isDirectory === true) return;
+          await mod.deleteAsync(trimmedUri, { idempotent: true });
+        } catch {
+          // Idempotent cleanup: ignore missing, unreadable, or already-removed files.
+        }
       }
     },
 
     async listFiles(): Promise<LocalAudioFileEntry[]> {
       const mod = await resolveModule();
-      if (!mod || !mod.Paths?.cache || typeof mod.Directory !== 'function') return [];
+      if (!mod || typeof mod.Directory !== 'function') return [];
 
-      const cacheBase = mod.Paths.cache;
+      let cacheBase: ExpoDirectoryLike | string | null | undefined;
+      try {
+        cacheBase = mod.Paths?.cache;
+      } catch {
+        return [];
+      }
+      if (!cacheBase) return [];
+
       const dirsToScan: ExpoDirectoryLike[] = [];
       try {
         dirsToScan.push(new mod.Directory(cacheBase));

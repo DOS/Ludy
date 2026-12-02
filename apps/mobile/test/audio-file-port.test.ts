@@ -271,26 +271,53 @@ describe('createExpoAudioFilePort', () => {
       throwingPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/raced.m4a'),
     ).resolves.toBeUndefined();
 
-    // Legacy deleteAsync fallback (confined to Paths.cache recorder subfolders).
+    // Legacy deleteAsync fallback (confined to Paths.cache recorder subfolders and non-directories).
     const legacyDeletes: Array<{ uri: string; idempotent?: boolean }> = [];
     const legacyPort = createExpoAudioFilePort({
       loadModule: async () => ({
         Paths: { cache: 'file:///var/mobile/Library/Caches' },
+        async getInfoAsync(uri) {
+          if (uri.endsWith('/dir-named.m4a')) {
+            return { exists: true, isDirectory: true };
+          }
+          if (uri.endsWith('/missing.m4a')) {
+            return { exists: false };
+          }
+          return { exists: true, isDirectory: false };
+        },
         async deleteAsync(uri, opts) {
           legacyDeletes.push({ uri, idempotent: opts?.idempotent });
         },
       }),
     });
     await legacyPort.deleteFile?.('file:///var/mobile/legacy-del.m4a');
+    await legacyPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/dir-named.m4a');
+    await legacyPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/missing.m4a');
     await legacyPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
     expect(legacyDeletes).toEqual([
       { uri: 'file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a', idempotent: true },
     ]);
 
-    // Missing Paths.cache makes deleteFile a safe no-op.
+    // Legacy deleteAsync without getInfoAsync skips deletion so directories can never be deleted recursively.
+    const noInfoDeletes: string[] = [];
+    const noInfoPort = createExpoAudioFilePort({
+      loadModule: async () => ({
+        Paths: { cache: 'file:///var/mobile/Library/Caches' },
+        async deleteAsync(uri) {
+          noInfoDeletes.push(uri);
+        },
+      }),
+    });
+    await noInfoPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
+    expect(noInfoDeletes).toEqual([]);
+
+    // Missing or throwing Paths.cache makes deleteFile (and listFiles) a safe no-op.
     const noCacheDeletes: string[] = [];
     const noCachePort = createExpoAudioFilePort({
       loadModule: async () => ({
+        async getInfoAsync() {
+          return { exists: true, isDirectory: false };
+        },
         async deleteAsync(uri) {
           noCacheDeletes.push(uri);
         },
@@ -298,6 +325,28 @@ describe('createExpoAudioFilePort', () => {
     });
     await noCachePort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
     expect(noCacheDeletes).toEqual([]);
+
+    const throwingCacheDeletes: string[] = [];
+    const throwingCachePort = createExpoAudioFilePort({
+      loadModule: async () => ({
+        Paths: {
+          get cache(): ExpoDirectoryLike {
+            throw new Error('Paths.cache is unavailable on web');
+          },
+        },
+        async getInfoAsync() {
+          return { exists: true, isDirectory: false };
+        },
+        async deleteAsync(uri) {
+          throwingCacheDeletes.push(uri);
+        },
+      }),
+    });
+    await expect(
+      throwingCachePort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a'),
+    ).resolves.toBeUndefined();
+    expect(throwingCacheDeletes).toEqual([]);
+    expect(await throwingCachePort.listFiles?.()).toEqual([]);
   });
 
   it('confines deleteFile to recorder audio files directly inside ExpoAudio or Audio under cache root', async () => {
@@ -369,6 +418,43 @@ describe('createExpoAudioFilePort', () => {
     for (const uri of protectedFiles) {
       expect(fake.files.has(uri)).toBe(true);
     }
+  });
+
+  it('treats iOS /private/var and /var cache root prefixes as equivalent while rejecting other containers', async () => {
+    const varCache = 'file:///var/mobile/Containers/Data/Application/APP-1/Library/Caches';
+    const privateVarCache = 'file:///private/var/mobile/Containers/Data/Application/APP-1/Library/Caches';
+
+    const varTarget = `${privateVarCache}/ExpoAudio/rec-1.m4a`;
+    const otherApp = 'file:///private/var/mobile/Containers/Data/Application/OTHER-APP/Library/Caches/ExpoAudio/rec.m4a';
+    const otherRoot = 'file:///private/var/other-app/Library/Caches/ExpoAudio/rec.m4a';
+    const fake1 = createFakeExpoFileSystem({
+      cacheRoot: varCache,
+      files: {
+        [varTarget]: { size: 1024 },
+        [otherApp]: { size: 1024 },
+        [otherRoot]: { size: 1024 },
+      },
+    });
+    const port1 = createExpoAudioFilePort({ loadModule: async () => fake1.mod });
+    await port1.deleteFile?.(otherApp);
+    await port1.deleteFile?.(otherRoot);
+    expect(fake1.deletedUris).toEqual([]);
+
+    await port1.deleteFile?.(varTarget);
+    expect(fake1.deletedUris).toEqual([varTarget]);
+    expect(fake1.files.has(otherApp)).toBe(true);
+    expect(fake1.files.has(otherRoot)).toBe(true);
+
+    const privateTarget = `${varCache}/Audio/rec-2.m4a`;
+    const fake2 = createFakeExpoFileSystem({
+      cacheRoot: privateVarCache,
+      files: {
+        [privateTarget]: { size: 2048 },
+      },
+    });
+    const port2 = createExpoAudioFilePort({ loadModule: async () => fake2.mod });
+    await port2.deleteFile?.(privateTarget);
+    expect(fake2.deletedUris).toEqual([privateTarget]);
   });
 
   it('lists only safe audio recording files in cache and recording subdirs, skipping subdirs and non-audio files', async () => {
