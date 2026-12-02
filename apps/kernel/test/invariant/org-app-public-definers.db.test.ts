@@ -47,7 +47,13 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_meetings.morning_brief_lines_erase_for(text,text,uuid[],boolean,uuid[])',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    { reason: 'Pre-register morning_brief_lines_erase_for before PR #5936 lands its migration (#5924)', expires: '2026-12-16' },
+  ],
+];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
