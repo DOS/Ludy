@@ -1172,10 +1172,16 @@ export type CrmBookingTable = Refine<
 // The notes module (issue #1671, ADR-0037): a note is private to its author or shared with the org, and links to a
 // party, a file, a purchase document, a journal entry, a booking, a task, a project or a meeting (#1672, #2595, #1679).
 export const NOTE_VISIBILITIES = ['private', 'org'] as const;
+// What a note with a source meeting was copied from (#6036): a written procedure Vy drafted from the transcript, or the meeting's shared summary and decisions.
+export const NOTE_SOURCE_KINDS = ['procedure', 'summary'] as const;
+export type NoteSourceKind = (typeof NOTE_SOURCE_KINDS)[number];
 export const NOTE_LINK_TARGET_TYPES = ['kernel.party', 'kernel.file', 'kernel.task', 'finance.purchase_document', 'finance.journal_entry', 'crm.booking', 'projects.project', 'meetings.meeting'] as const;
 export const NOTE_ATTACHMENT_EXTRACT_STATUSES = ['pending', 'done', 'skipped', 'failed'] as const;
 export type NoteAttachmentExtractStatus = (typeof NOTE_ATTACHMENT_EXTRACT_STATUSES)[number];
-export type NotesNoteTable = Refine<G.NotesNoteTable, { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]> }>;
+export type NotesNoteTable = Refine<
+  G.NotesNoteTable,
+  { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]>; source_kind: ColumnType<NoteSourceKind, NoteSourceKind | undefined, never> }
+>;
 export type NotesNoteTemplateTable = Refine<G.NotesNoteTemplateTable, { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]> }>;
 export type NotesNotebookTable = Refine<G.NotesNotebookTable, { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]> }>;
 export type NotesLinkTable = Refine<G.NotesLinkTable, { target_type: (typeof NOTE_LINK_TARGET_TYPES)[number] }>;
