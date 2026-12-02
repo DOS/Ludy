@@ -672,8 +672,9 @@ export const REDACTION_SURFACES = [
   'meeting.title',
   // The recorder's own text that is not a publish surface but is still read back or shared (#6039): the place printed on the biên bản, the rough notes a new minutes-from-notes run builds from, and the labels
   // the readers of the meeting see (a label saved before the digit rule was tightened can still hold a number the scan finds). None is a published row, so none is refused as published. An action item that is
-  // already accepted is a draft item like any other for this scan: the follow-up mail and the draft translations read every draft item whatever its status. Not scanned: published rows (immutable by design) and
-  // the private brief drafts of the members, the recorder's own included (each member's own private text, never read by anyone else).
+  // already accepted is NOT scanned yet (the recorder's role cannot lock or change it: the action_item policies cover suggested items only, a follow-up is filed), so a value in one can still reach the
+  // draft follow-up mail and the draft translations, which read every draft item whatever its status. Also not scanned: published rows (immutable by design) and the private brief drafts of the members,
+  // the recorder's own included (each member's own private text, never read by anyone else).
   'meeting.place',
   'meeting_note.body',
   'meeting_label.label',
@@ -745,8 +746,6 @@ export const zTranscriptRedacted = z.strictObject({
   droppedTranslations: z.number().int().min(0),
   // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
   droppedQueuedMails: z.number().int().min(0),
-  // Redacted action items that already have a task: the task was made from the title as it was and keeps it, whatever is redacted here (#6039). The screen says so.
-  tasksKeepTitle: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 
