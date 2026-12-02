@@ -736,6 +736,8 @@ export const zTranscriptRedacted = z.strictObject({
   droppedVyResults: z.number().int().min(0),
   cancelledVyRuns: z.number().int().min(0),
   droppedTranslations: z.number().int().min(0),
+  // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
+  droppedQueuedMails: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 
@@ -811,7 +813,7 @@ export const zActionItemAccept = z.strictObject({
   due: zDay.nullable(),
   positionId: zId,
   // The `updatedAt` of the item the person saw: the task is made only while the item is still that one, else DRAFT_STALE (#5926), so a title a redaction has since taken out is never put on a task.
-  // Left out, the accept is not checked.
+  // Left out, the title must be the item's own title as the server reads it now (a stale or redacted title the caller still holds is refused with DRAFT_STALE, #6000); with the stamp, a title that differs is the person's own edit.
   basedOn: z.string().max(40).optional(),
 });
 export const zActionItemAccepted = z.strictObject({ itemId: zId, taskId: zId });
