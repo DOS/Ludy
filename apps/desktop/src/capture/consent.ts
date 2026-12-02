@@ -43,6 +43,8 @@ export type CaptureKind = 'extension' | 'app' | 'desktop';
 export interface CaptureHeld {
   kind: CaptureKind;
   since: string;
+  // The recorder's own live capture (any kind), not someone else's: one recorder, one call at a time (#5917).
+  own?: true;
 }
 
 const CAPTURE_KIND_LABELS: Record<RecordingNoticeLanguage, Record<CaptureKind, string>> = {
@@ -66,6 +68,12 @@ export function formatCaptureAlreadyRunning(details: CaptureHeld | null, languag
       const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const kind = CAPTURE_KIND_LABELS[language][details.kind];
       // A desktop holder may be the person's own capture that stopped without a goodbye (a crash, a restart, a closed lid): the server ends it after 90 seconds without a heartbeat, so starting again then works.
+      if (details.own === true) {
+        const hint = details.kind === 'desktop' ? (language === 'en' ? ' If it stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.' : ' Nếu bản ghi đó vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.') : '';
+        return language === 'en'
+          ? `You are already recording a meeting (${kind}, since ${time}). Stop that recording before starting a new one.${hint}`
+          : `Bạn đang ghi một cuộc họp bằng ${kind} từ ${time}. Hãy dừng bản ghi đó trước khi bắt đầu bản ghi mới.${hint}`;
+      }
       if (language === 'en') {
         return `${kind} has been recording this meeting since ${time}. Ask them to share the running meeting instead of recording twice.${details.kind === 'desktop' ? ' If it is your own recording that stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.' : ''}`;
       }

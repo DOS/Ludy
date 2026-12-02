@@ -113,6 +113,52 @@ export async function runCalendarDisconnect(deps: CalendarSyncDeps, job: Calenda
   return disconnectSeen(deps, job, state, now);
 }
 
+// Deletes any written booking events left at a CalDAV server before finish_disconnect drops the connection and its
+// links (#5521 item 3). Returns null when cleanup finished (or cannot reach the server anymore), or a retry outcome on
+// transient failures / budget exhaustion before REVOKE_GIVE_UP_MS.
+const DISCONNECT_CLEANUP_MAX_BATCHES = 10;
+async function removeDisconnectingEvents(
+  deps: CalendarSyncDeps,
+  job: CalendarSyncJob,
+  adapter: CalendarAdapter,
+  secret: string,
+  expired: boolean,
+  now: () => Date,
+): Promise<CalendarDisconnectOutcome | null> {
+  const options = { actor: ACTOR, orgId: job.orgId };
+  const startedAt = now().getTime();
+  let afterId: string | undefined;
+  for (let batch = 0; batch < DISCONNECT_CLEANUP_MAX_BATCHES; batch += 1) {
+    const links = await deps.runtime.query<Array<{ id: string; eventId: string; externalId: string }>>(
+      'kernel.calendar.disconnect_links',
+      { connectionId: job.connectionId, ...(afterId ? { afterId } : {}) },
+      options,
+    );
+    if (links.length === 0) return null;
+    for (let i = 0; i < links.length; i += 1) {
+      const link = links[i] as { id: string; eventId: string; externalId: string };
+      if ((batch > 0 || i > 0) && now().getTime() - startedAt > WRITE_BACK_BUDGET_MS) {
+        return expired ? null : { outcome: 'retry', reason: 'cleanup_budget' };
+      }
+      const result = await adapter.removeEvent(secret, link.externalId);
+      if ('ok' in result || 'gone' in result) {
+        await deps.runtime.execute(
+          'kernel.calendar.link.record',
+          { connectionId: job.connectionId, eventId: link.eventId, externalId: link.externalId, state: 'removed', syncedHash: 'deleted' },
+          options,
+        );
+        afterId = link.id;
+        continue;
+      }
+      if ('refused' in result || 'scope' in result) return null;
+      if (result.transient) return expired ? null : { outcome: 'retry', reason: result.failed };
+      // Permanent failure on a single file (e.g. 423 Locked or 4xx): skip it and continue removing remaining events.
+      afterId = link.id;
+    }
+  }
+  return expired ? null : { outcome: 'retry', reason: 'cleanup_budget' };
+}
+
 async function disconnectSeen(deps: CalendarSyncDeps, job: CalendarSyncJob, state: { provider: string; updatedAt: string }, now: () => Date): Promise<CalendarDisconnectOutcome> {
   const options = { actor: ACTOR, orgId: job.orgId };
   const expired = now().getTime() - Date.parse(state.updatedAt) > REVOKE_GIVE_UP_MS;
@@ -146,10 +192,22 @@ async function disconnectSeen(deps: CalendarSyncDeps, job: CalendarSyncJob, stat
     if (error.message.startsWith(UNKNOWN_KEY) && !expired) return { outcome: 'retry', reason: 'unknown_key' };
     return finish(false, 'credential_unreadable');
   }
-  const answer = await adapter.revoke(secret);
-  if ('revoked' in answer) return answer.revoked ? finish(true) : finish(false, answer.reason);
-  if (expired) return finish(false, 'revoke_failed');
-  return { outcome: 'retry', reason: answer.failed };
+  const finishDisconnect = async (): Promise<CalendarDisconnectOutcome> => {
+    const answer = await adapter.revoke(secret);
+    if ('revoked' in answer) return answer.revoked ? finish(true) : finish(false, answer.reason);
+    if (expired) return finish(false, 'revoke_failed');
+    return { outcome: 'retry', reason: answer.failed };
+  };
+  if (state.provider === 'caldav') {
+    // Hold the same per-connection lock as writeBackBatch across link enumeration, remote deletes, and finish_disconnect
+    // so an in-flight PUT cannot finish and leak an .ics after disconnect already checked the links.
+    const held = await withConnectionLock(deps, job.connectionId, async () => {
+      const cleaned = await removeDisconnectingEvents(deps, job, adapter, secret, expired, now);
+      return cleaned ?? finishDisconnect();
+    });
+    return held.ran ? held.value : { outcome: 'retry', reason: 'busy' };
+  }
+  return finishDisconnect();
 }
 
 export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJob): Promise<CalendarSyncOutcome> {

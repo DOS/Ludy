@@ -107,6 +107,8 @@ function createStubRuntime() {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
+      } else if (feature === 'meetings.procedure') {
+        text = JSON.stringify({ title: 'Quy trinh gui bao cao', steps: [{ text: 'Gui bao cao truoc thu Sau.', who: null, cites: [0] }] });
       } else if (feature === 'meetings.catch_up') {
         text = JSON.stringify({
           lines: [{ text: 'Nhom chot ke hoach ban hang va giu dung tien do da de ra.', cite: { kind: 'decision', index: 1 } }],
@@ -750,6 +752,20 @@ function createStubRuntime() {
               reason: 'Tinh VAT 8% tu o tam tinh.',
               condition: null,
               formula: { expression: 'VAT(tam_tinh, 8)', decimals: 0, currency: 'VND' },
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      auditReadiness: async () => ({
+        output: {
+          summaryText: 'Co 1 ho so thieu bien ban nghiem thu/thanh ly lien ket.',
+          findings: [
+            {
+              envelopeId: '11111111-1111-4111-8111-111111111101',
+              title: 'Thieu bien ban nghiem thu/thanh ly',
+              severity: 'warn',
+              recommendation: 'Bo sung hoac lien ket bien ban nghiem thu truoc khi xuat ho so kiem toan.',
             },
           ],
         },

@@ -79,6 +79,7 @@ describe('meetings.brief.daily_facts registration (#5073)', () => {
         from: '2026-11-27T00:00:00Z',
         to: new Date(Date.parse('2026-11-27T00:00:00Z') + DAILY_BRIEF_WINDOW_HOURS_MAX * 3_600_000).toISOString(),
         connectionIds: [],
+        agendaId: randomUUID(),
       }).success,
     ).toBe(true);
 
@@ -840,6 +841,9 @@ suite('meetings.brief.daily_facts on PostgreSQL (#5073)', () => {
       ids.agDupSeriesHigh,
       ids.agDupMeetingHigh,
     ]);
+    for (const item of daily.items) {
+      expect(item.sourceKey).toMatch(/^[0-9a-f]{64}$/);
+    }
 
     // (a) Unrecorded event in recurring org series: published decisions & open items, won deal & drafts excluded
     const itemOrg = daily.items[0]!;
@@ -928,6 +932,15 @@ suite('meetings.brief.daily_facts on PostgreSQL (#5073)', () => {
       connectionIds: [conns.primary],
     });
     expect(onlyPrimary.items.map((item) => item.agendaId)).toEqual([ids.agOrg]);
+
+    const singleAgenda = await vy.query<DailyBriefFacts>('meetings.brief.daily_facts', {
+      from: DAY1_FROM,
+      to: DAY1_TO,
+      connectionIds: [conns.primary, conns.secondary],
+      agendaId: ids.agShared,
+    });
+    expect(singleAgenda.items.map((item) => item.agendaId)).toEqual([ids.agShared]);
+    expect(singleAgenda.items[0]?.sourceKey).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('skips empty briefs, caps output at DAILY_BRIEF_MEETINGS_MAX (5), and stops scanning after 20 deduplicated rows', async () => {
