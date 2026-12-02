@@ -5195,6 +5195,7 @@ export const en = {
     vatRate: 'VAT rate',
     vatExempt: 'Not subject to tax',
     vatUndeclared: 'Not declared',
+    vatOtherWithRate: 'Other ({rate})',
     lineAmount: 'Line amount',
     removeLine: 'Remove line {n}',
     remove: 'Remove',
