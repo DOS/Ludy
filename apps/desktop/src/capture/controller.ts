@@ -32,7 +32,7 @@ import {
   type CapturePiece,
   type CaptureSource,
 } from './interface.ts';
-import { createDesktopLiveSender, type LocalRecordingStore } from './live-sender.ts';
+import { createDesktopLiveSender, type LocalRecordingStore, type RecordingMeta } from './live-sender.ts';
 import { sanitizePastedJoinUrl, type OfferedWindow } from './windows.ts';
 
 export const DESKTOP_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -53,6 +53,9 @@ export interface CaptureDraft {
 export interface CaptureSessionInfo {
   ludyUrl: string;
   token: string;
+  // Who recorded: written beside the pieces so a kept recording is only ever sent back to the same org and user (#5860).
+  orgId?: string | null;
+  userId?: string | null;
   uploads: 'presigned' | 'direct';
   meetingsEnabled: boolean;
   agendaEnabled: boolean;
@@ -183,6 +186,39 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const view = currentView();
     deps.ui.updateConsentState(view);
     return view;
+  }
+
+  function recordingMeta(input: {
+    meetingId: string;
+    session: CaptureSessionInfo;
+    startedAtMs: number;
+    mimeType: string;
+    pending?: { lengthSeconds: number; stopReason: string | null };
+  }): RecordingMeta {
+    return {
+      v: 1,
+      meetingId: input.meetingId,
+      ludyUrl: input.session.ludyUrl,
+      orgId: input.session.orgId ?? null,
+      userId: input.session.userId ?? null,
+      startedAtMs: input.startedAtMs,
+      mimeType: input.mimeType,
+      uploads: input.session.uploads,
+      state: input.pending ? 'pending' : 'recording',
+      lengthSeconds: input.pending?.lengthSeconds ?? null,
+      stopReason: input.pending?.stopReason ?? null,
+    };
+  }
+
+  // The recording stays on the disk for the sweep to send again or delete: the meta now says it was stopped, how long it ran and why.
+  async function keepPending(run: NonNullable<typeof active>, lengthSeconds: number): Promise<void> {
+    const stopReason = run.stopReason !== 'user' ? run.stopReason : null;
+    await deps.recordingStore
+      .writeMeta(run.recordingId, recordingMeta({ meetingId: run.meetingId, session: run.session, startedAtMs: run.startedAt, mimeType: run.mimeType, pending: { lengthSeconds, stopReason } }))
+      .catch(() => undefined);
+    // The tray says how many recordings wait on this computer.
+    const waiting = await deps.recordingStore.list().catch(() => []);
+    deps.onTrayState({ pendingRecordings: waiting.length });
   }
 
   async function startCapture(draft: CaptureDraft): Promise<CaptureStartOutcome> {
@@ -316,6 +352,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         deps.ui.updatePill({ meetingId: active.meetingId, title: active.title, elapsedMs, warning: active.warning });
       }, 1000);
 
+      // Beside the pieces: what a later sweep needs to send them to the same meeting as the same account, or to delete them (#5860).
+      await deps.recordingStore.writeMeta(recordingId, recordingMeta({ meetingId: created.meetingId, session, startedAtMs: startedAt, mimeType: 'audio/webm' })).catch(() => undefined);
+
       active = {
         recordingId,
         meetingId: created.meetingId,
@@ -434,6 +473,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
       if (unreadable) {
         log('local recording could not be read, kept');
+        await keepPending(run, elapsedSeconds);
         await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
           meetingId: run.meetingId,
           ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),
@@ -459,6 +499,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
         } catch (error) {
           log(`upload failed, local recording kept for retry: ${error instanceof Error ? error.message : 'unknown'}`);
+          await keepPending(run, elapsedSeconds);
           await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
             meetingId: run.meetingId,
             ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),

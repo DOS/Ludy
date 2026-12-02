@@ -543,6 +543,68 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
     }
   });
 
+  it('writes the meta beside the pieces once the meeting exists, marks it pending when the upload fails, and tells the tray how many wait (#5860)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-meta-'));
+    try {
+      const store = createDiskRecordingStore(root, testBox());
+      const patches: Array<Partial<CaptureTrayState>> = [];
+      let piecesStopped = false;
+      let wakePieces: (() => void) | null = null;
+      const controller = createCaptureController({
+        capture: {
+          async start() {},
+          async stop() {
+            piecesStopped = true;
+            wakePieces?.();
+            wakePieces = null;
+          },
+          pieces: {
+            async *[Symbol.asyncIterator]() {
+              yield { sequence: 0, offsetMs: 0, mimeType: 'audio/webm;codecs=opus', data: new Uint8Array([1, 2, 3]) };
+              if (!piecesStopped) {
+                await new Promise<void>((resolve) => {
+                  wakePieces = resolve;
+                });
+              }
+            },
+          },
+        },
+        recordingStore: store,
+        fetch: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-meta' } });
+          if (u.includes('/media')) return json(500, { code: 'INTERNAL_ERROR' });
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ uploads: 'direct', orgId: 'org-1', userId: 'user-1' }),
+        onTrayState: (patch) => patches.push(patch),
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+        now: () => 1_800_000_000_000,
+      });
+
+      await controller.startCapture(makeDraft());
+      const during = await store.list();
+      expect(during).toHaveLength(1);
+      expect(during[0]?.meta).toMatchObject({ v: 1, meetingId: 'mtg-meta', ludyUrl: 'https://ludy.example.vn', orgId: 'org-1', userId: 'user-1', uploads: 'direct', state: 'recording', lengthSeconds: null, stopReason: null, startedAtMs: 1_800_000_000_000 });
+
+      await controller.stopCapture('mic_lost');
+      const after = await store.list();
+      expect(after).toHaveLength(1);
+      expect(after[0]?.meta).toMatchObject({ meetingId: 'mtg-meta', state: 'pending', stopReason: 'mic_lost', mimeType: 'audio/webm;codecs=opus' });
+      expect(after[0]?.meta?.lengthSeconds).toBeGreaterThanOrEqual(1);
+      expect(patches.some((p) => p.pendingRecordings === 1)).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the local recording and uploads nothing when the sealed copy cannot be read (#5861)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-unreadable-'));
     try {

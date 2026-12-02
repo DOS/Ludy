@@ -4,10 +4,10 @@
 // store (the same `SecretBox` that holds the session token: Electron safeStorage, DPAPI on Windows, the login keychain on macOS). When the OS cannot
 // encrypt (no key store, or Linux's plain-text fallback) nothing is written: the pieces stay in memory and end with the process, as the token does.
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SecretBox } from '../token-store.ts';
-import type { LocalRecordingStore } from './live-sender.ts';
+import type { LocalRecordingStore, RecordingMeta, StoredRecording } from './live-sender.ts';
 
 // The most a recording may hold in memory when there is no key store: about 6 hours of the 64 kbps audio the worker records. Past it the write
 // fails like a full disk, and the controller stops the recording with its storage-full reason.
@@ -18,6 +18,7 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEY_BYTES = 32;
 const KEY_FILE = 'key.wrap';
+const META_FILE = 'meta.json';
 const PIECE_FILE = /^\d{6,}\.bin$/;
 
 export interface SealedStoreOptions {
@@ -43,13 +44,39 @@ export function openPiece(key: Uint8Array, recordingId: string, seq: number, sea
   const iv = blob.subarray(1, 1 + IV_BYTES);
   const tag = blob.subarray(blob.length - TAG_BYTES);
   const body = blob.subarray(1 + IV_BYTES, blob.length - TAG_BYTES);
-  const decipher = createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAAD(aadOf(recordingId, seq));
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(body), decipher.final()]);
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(aadOf(recordingId, seq));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(body), decipher.final()]);
+  } catch {
+    // A changed piece, or one of another recording or place, or another key: one fixed error, never the library's words.
+    throw new Error('RECORDING_PIECE_INVALID');
+  }
 }
 
 const safeName = (recordingId: string): string => recordingId.replace(/[^A-Za-z0-9_-]/g, '_');
+
+function isMeta(value: unknown): value is RecordingMeta {
+  if (value === null || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  const text = (x: unknown): x is string => typeof x === 'string' && x.length > 0;
+  const orNull = (x: unknown): boolean => x === null || text(x);
+  return (
+    v.v === 1 &&
+    text(v.meetingId) &&
+    text(v.ludyUrl) &&
+    orNull(v.orgId) &&
+    orNull(v.userId) &&
+    typeof v.startedAtMs === 'number' &&
+    Number.isFinite(v.startedAtMs) &&
+    text(v.mimeType) &&
+    (v.uploads === 'presigned' || v.uploads === 'direct') &&
+    (v.state === 'recording' || v.state === 'pending') &&
+    (v.lengthSeconds === null || (typeof v.lengthSeconds === 'number' && Number.isFinite(v.lengthSeconds))) &&
+    orNull(v.stopReason)
+  );
+}
 
 export function createSealedRecordingStore(baseDir: string, box: SecretBox, options: SealedStoreOptions = {}): LocalRecordingStore {
   const random = options.random ?? randomBytes;
@@ -122,6 +149,38 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
         files.map(async (name) => openPiece(key, recordingId, Number.parseInt(name.slice(0, -'.bin'.length), 10), await readFile(join(dir, name)))),
       );
       return Buffer.concat(parts);
+    },
+
+    async writeMeta(recordingId, meta) {
+      // A recording held in memory has no folder; one whose folder is gone is not brought back.
+      if (memory.has(recordingId)) return;
+      await writeFileAtomic(join(dirFor(recordingId), META_FILE), Buffer.from(JSON.stringify(meta), 'utf8'));
+    },
+
+    async list() {
+      const root = join(baseDir, 'recordings');
+      const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+      const out: StoredRecording[] = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const dir = join(root, entry.name);
+        const info = await stat(dir).catch(() => null);
+        if (info === null) continue;
+        let meta: RecordingMeta | null = null;
+        try {
+          const parsed: unknown = JSON.parse(await readFile(join(dir, META_FILE), 'utf8'));
+          if (isMeta(parsed)) meta = parsed;
+        } catch {
+          meta = null;
+        }
+        let lastPieceMs: number | null = null;
+        for (const name of (await readdir(dir).catch(() => [])).filter((f) => PIECE_FILE.test(f))) {
+          const piece = await stat(join(dir, name)).catch(() => null);
+          if (piece !== null && (lastPieceMs === null || piece.mtimeMs > lastPieceMs)) lastPieceMs = piece.mtimeMs;
+        }
+        out.push({ recordingId: entry.name, meta, modifiedMs: info.mtimeMs, lastPieceMs });
+      }
+      return out;
     },
 
     async remove(recordingId) {

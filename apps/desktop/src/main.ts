@@ -14,6 +14,7 @@ import {
   autoUpdater,
   BrowserWindow,
   clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
@@ -34,6 +35,7 @@ import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts
 import { createCaptureController, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
+import { createRecordingSweeper } from './capture/recording-sweep.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
 import {
   isActiveWorkerMainFrameSender,
@@ -56,6 +58,7 @@ import {
   formatAcceleratorLabel,
 } from './prefs.ts';
 import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
+import { uploadDesktopMedia } from './server-api.ts';
 import { createLogger } from './redact.ts';
 import { createShell } from './shell.ts';
 import { createSmoke, smokeDirFor, type SmokeCommand } from './smoke.ts';
@@ -461,9 +464,10 @@ async function main(): Promise<void> {
   });
 
   const helperExe = resolveHelperExePath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
+  const recordingStore = createDiskRecordingStore(userData, box);
   const controller = createCaptureController({
     capture: captureModule,
-    recordingStore: createDiskRecordingStore(userData, box),
+    recordingStore,
     fetch: globalThis.fetch,
     listWindows: () => listMeetingWindows({ exePath: helperExe }),
     getSession: () => desktop.currentSession(),
@@ -493,6 +497,19 @@ async function main(): Promise<void> {
         if (consentWindow && !consentWindow.isDestroyed()) consentWindow.close();
       },
     },
+    log,
+  });
+
+  // The recordings an earlier run or a failed upload left on the disk (#5860): sent again as the account that made them, or deleted after seven days.
+  const sweeper = createRecordingSweeper({
+    store: recordingStore,
+    getSession: () => desktop.currentSession(),
+    upload: (sess, input) => uploadDesktopMedia(globalThis.fetch, sess.ludyUrl, sess.token, input),
+    isBusy: () => {
+      const phase = controller.phase();
+      return phase === 'preparing' || phase === 'recording' || phase === 'uploading';
+    },
+    onPending: (count) => desktop.setCaptureState({ pendingRecordings: count }),
     log,
   });
 
@@ -776,6 +793,18 @@ async function main(): Promise<void> {
   };
 
   const tray = new Tray(iconFor('signed-out'));
+  const confirmDeleteRecordings = async (): Promise<void> => {
+    const answer = await dialog.showMessageBox({
+      type: 'warning',
+      buttons: ['Xóa', 'Hủy'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Ludy Desktop',
+      message: 'Xóa các bản ghi chưa tải lên?',
+      detail: 'Các bản ghi này sẽ bị xóa khỏi máy này và không thể khôi phục.',
+    });
+    if (answer.response === 0) await sweeper.deleteAll();
+  };
   const actions: Record<Extract<TrayItem, { kind: 'action' }>['id'], () => void> = {
     open: () => void desktop.openLudy(),
     'sign-in': () => void desktop.signIn(),
@@ -784,6 +813,8 @@ async function main(): Promise<void> {
     record: () => void ensureConsentWindow(),
     'stop-record': () => void controller.stopCapture('user'),
     'reconnect-capture': () => void desktop.reconnectForCapture(),
+    'retry-recordings': () => void sweeper.run(),
+    'delete-recordings': () => void confirmDeleteRecordings(),
     'quick-add': () => void ensureQuickAddWindow(),
     settings: () => void ensureSettingsWindow(),
     'reconnect-d3': () => void desktop.reconnectForCapture(),
@@ -854,6 +885,24 @@ async function main(): Promise<void> {
     smoke?.report();
   };
   desktop.subscribe(renderAndReport);
+  // At the start (deletes what is too old, for any account) and each time a member signs in (sends what that account recorded).
+  let sweptFor: string | null = null;
+  const sweepForSession = (): void => {
+    const sess = desktop.currentSession();
+    if (sess === null) {
+      sweptFor = null;
+      return;
+    }
+    const key = `${sess.ludyUrl}|${sess.orgId ?? ''}|${sess.userId ?? ''}`;
+    if (key === sweptFor) return;
+    sweptFor = key;
+    void sweeper.run().then((result) => {
+      // A sweep that was already running did nothing for this session: ask again at the next change.
+      if (result.skipped && sweptFor === key) sweptFor = null;
+    });
+  };
+  void sweeper.run();
+  desktop.subscribe(sweepForSession);
   render();
   smoke?.start();
 

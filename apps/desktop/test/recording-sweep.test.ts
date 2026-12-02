@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The sweep of the recordings kept on the disk (#5860): uploaded again as the account that made them, within a bounded number of tries, or deleted when too old, when the
+// server has no meeting for them, or when they can never be read; never sent to another org, never while a recording is made.
+import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { createDiskRecordingStore, type LocalRecordingStore, type RecordingMeta } from '../src/capture/live-sender.ts';
+import {
+  createRecordingSweeper,
+  RECORDING_MAX_AGE_MS,
+  sameAccount,
+  UPLOAD_ATTEMPTS,
+  UPLOAD_BACKOFF_MS,
+  type SweepSession,
+  type SweepUploadInput,
+} from '../src/capture/recording-sweep.ts';
+import { testBox } from './support/recording-box.ts';
+
+const NOW = 1_800_000_000_000;
+const SESSION: SweepSession = { ludyUrl: 'https://ludy.example.vn', token: `crx_${'t'.repeat(43)}`, orgId: 'org-1', userId: 'user-1', uploads: 'direct' };
+const PIECE = Buffer.from('a piece of a meeting');
+
+const metaOf = (over: Partial<RecordingMeta> = {}): RecordingMeta => ({
+  v: 1,
+  meetingId: 'mtg-1',
+  ludyUrl: SESSION.ludyUrl,
+  orgId: 'org-1',
+  userId: 'user-1',
+  startedAtMs: NOW - 60_000,
+  mimeType: 'audio/webm',
+  uploads: 'direct',
+  state: 'pending',
+  lengthSeconds: 600,
+  stopReason: null,
+  ...over,
+});
+
+const failure = (status: number): Error => Object.assign(new Error(`HTTP ${String(status)}`), { status });
+
+interface Harness {
+  root: string;
+  store: LocalRecordingStore;
+  uploads: SweepUploadInput[];
+  sleeps: number[];
+  pending: number[];
+  logs: string[];
+}
+
+async function withHarness(
+  run: (h: Harness, make: (over?: { session?: SweepSession | null; busy?: () => boolean; upload?: (input: SweepUploadInput) => Promise<unknown>; box?: ReturnType<typeof testBox> }) => ReturnType<typeof createRecordingSweeper>) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), 'ludy-sweep-'));
+  try {
+    const store = createDiskRecordingStore(root, testBox());
+    const h: Harness = { root, store, uploads: [], sleeps: [], pending: [], logs: [] };
+    const make: Parameters<typeof run>[1] = (over = {}) =>
+      createRecordingSweeper({
+        store: over.box ? createDiskRecordingStore(root, over.box) : store,
+        getSession: () => (over.session === undefined ? SESSION : over.session),
+        upload: async (_session, input) => {
+          h.uploads.push(input);
+          return over.upload ? over.upload(input) : { fileId: 'f' };
+        },
+        isBusy: over.busy ?? (() => false),
+        onPending: (count) => h.pending.push(count),
+        now: () => NOW,
+        sleep: async (ms) => void h.sleeps.push(ms),
+        log: (line) => h.logs.push(line),
+      });
+    await run(h, make);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function keep(store: LocalRecordingStore, id: string, meta: RecordingMeta | null): Promise<void> {
+  await store.prepareDir(id);
+  await store.appendChunk(id, 0, PIECE);
+  if (meta) await store.writeMeta(id, meta);
+}
+
+const folders = async (root: string): Promise<string[]> => (await readdir(join(root, 'recordings')).catch(() => [])).sort();
+
+describe('recording sweep', () => {
+  it('uploads a kept recording with its meeting, length and reason, then deletes it', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-1', metaOf({ lengthSeconds: 640, stopReason: 'mic_lost' }));
+      const result = await make().run();
+      expect(result).toEqual({ skipped: false, uploaded: 1, deleted: 0, pending: 0 });
+      expect(h.uploads).toHaveLength(1);
+      expect(h.uploads[0]).toMatchObject({ meetingId: 'mtg-1', mimeType: 'audio/webm', lengthSeconds: 640, uploads: 'direct', stopReason: 'mic_lost' });
+      expect(Buffer.from(h.uploads[0]?.bytes ?? []).equals(PIECE)).toBe(true);
+      expect(await folders(h.root)).toEqual([]);
+      expect(h.pending).toEqual([0]);
+    });
+  });
+
+  it('sends a recording a crash cut short with the length from its start to its last piece and the reason unknown', async () => {
+    await withHarness(async (h, make) => {
+      const startedAtMs = NOW - 3_600_000;
+      await keep(h.store, 'rec-crash', metaOf({ state: 'recording', lengthSeconds: null, startedAtMs }));
+      const piece = join(h.root, 'recordings', 'rec-crash', '000000.bin');
+      await utimes(piece, new Date(startedAtMs + 125_000), new Date(startedAtMs + 125_000));
+      await make().run();
+      expect(h.uploads[0]).toMatchObject({ lengthSeconds: 125, stopReason: 'unknown' });
+      expect(await folders(h.root)).toEqual([]);
+    });
+  });
+
+  it('tries three times with a backoff and then keeps it waiting, counted for the tray', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-slow', metaOf());
+      const result = await make({ upload: () => Promise.reject(failure(503)) }).run();
+      expect(h.uploads).toHaveLength(UPLOAD_ATTEMPTS);
+      expect(h.sleeps).toEqual([...UPLOAD_BACKOFF_MS]);
+      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 1 });
+      expect(await folders(h.root)).toEqual(['rec-slow']);
+      expect(h.pending).toEqual([1]);
+    });
+  });
+
+  it('a network error (no status) is tried again, and a later success deletes the recording', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-net', metaOf());
+      let calls = 0;
+      const result = await make({
+        upload: () => {
+          calls += 1;
+          return calls < 2 ? Promise.reject(new Error('fetch failed')) : Promise.resolve({ fileId: 'f' });
+        },
+      }).run();
+      expect(h.uploads).toHaveLength(2);
+      expect(h.sleeps).toEqual([UPLOAD_BACKOFF_MS[0]]);
+      expect(result.uploaded).toBe(1);
+      expect(await folders(h.root)).toEqual([]);
+    });
+  });
+
+  it('deletes a recording the server has no meeting for, or refuses, at the first answer', async () => {
+    for (const status of [404, 409, 410, 413]) {
+      await withHarness(async (h, make) => {
+        await keep(h.store, 'rec-gone', metaOf());
+        const result = await make({ upload: () => Promise.reject(failure(status)) }).run();
+        expect(h.uploads, String(status)).toHaveLength(1);
+        expect(result, String(status)).toEqual({ skipped: false, uploaded: 0, deleted: 1, pending: 0 });
+        expect(await folders(h.root)).toEqual([]);
+      });
+    }
+  });
+
+  it('a refused token (401) keeps everything and tries no other recording', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-a', metaOf({ meetingId: 'mtg-a' }));
+      await keep(h.store, 'rec-b', metaOf({ meetingId: 'mtg-b' }));
+      const result = await make({ upload: () => Promise.reject(failure(401)) }).run();
+      expect(h.uploads).toHaveLength(1);
+      expect(result).toMatchObject({ uploaded: 0, deleted: 0, pending: 2 });
+      expect(await folders(h.root)).toEqual(['rec-a', 'rec-b']);
+    });
+  });
+
+  it('never sends a recording to another org, another user or another deployment, and keeps it', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-org', metaOf({ meetingId: 'mtg-org', orgId: 'org-2' }));
+      await keep(h.store, 'rec-user', metaOf({ meetingId: 'mtg-user', userId: 'user-2' }));
+      await keep(h.store, 'rec-url', metaOf({ meetingId: 'mtg-url', ludyUrl: 'https://other.example.vn' }));
+      await keep(h.store, 'rec-noorg', metaOf({ meetingId: 'mtg-noorg', orgId: null }));
+      const result = await make().run();
+      expect(h.uploads).toEqual([]);
+      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 4 });
+      expect(await folders(h.root)).toEqual(['rec-noorg', 'rec-org', 'rec-url', 'rec-user']);
+    });
+  });
+
+  it('sends nothing while signed out, but still deletes what is too old or has no meeting', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-fresh', metaOf());
+      await keep(h.store, 'rec-old', metaOf({ startedAtMs: NOW - RECORDING_MAX_AGE_MS - 1 }));
+      await keep(h.store, 'rec-nometa', null);
+      const result = await make({ session: null }).run();
+      expect(h.uploads).toEqual([]);
+      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 2, pending: 1 });
+      expect(await folders(h.root)).toEqual(['rec-fresh']);
+    });
+  });
+
+  it('keeps a recording of exactly seven days and deletes one a millisecond older, even for the right account', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-edge', metaOf({ startedAtMs: NOW - RECORDING_MAX_AGE_MS }));
+      await keep(h.store, 'rec-over', metaOf({ meetingId: 'mtg-over', startedAtMs: NOW - RECORDING_MAX_AGE_MS - 1 }));
+      await make().run();
+      expect(h.uploads.map((u) => u.meetingId)).toEqual(['mtg-1']);
+      expect(await folders(h.root)).toEqual([]);
+    });
+  });
+
+  it('does nothing while a recording is made or sent, and stops when one starts', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-1', metaOf());
+      await keep(h.store, 'rec-nometa', null);
+      expect(await make({ busy: () => true }).run()).toEqual({ skipped: true, uploaded: 0, deleted: 0, pending: 0 });
+      expect(await folders(h.root)).toEqual(['rec-1', 'rec-nometa']);
+      expect(h.pending).toEqual([]);
+      // Busy from the second check on: the first folder is handled, the rest are left.
+      let checks = 0;
+      await make({ busy: () => (checks += 1) > 2 }).run();
+      expect(await folders(h.root)).toHaveLength(1);
+    });
+  });
+
+  it('keeps a recording whose key store is not available now, and deletes one that can never be read', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-key', metaOf());
+      const result = await make({ box: testBox(false) }).run();
+      expect(h.uploads).toEqual([]);
+      expect(result).toMatchObject({ uploaded: 0, deleted: 0, pending: 1 });
+      expect(await folders(h.root)).toEqual(['rec-key']);
+
+      // A piece that does not open (changed, or from another key) can never be sent.
+      await writeFile(join(h.root, 'recordings', 'rec-key', '000000.bin'), Buffer.alloc(64, 7));
+      const second = await make().run();
+      expect(h.uploads).toEqual([]);
+      expect(second).toMatchObject({ uploaded: 0, deleted: 1, pending: 0 });
+      expect(await folders(h.root)).toEqual([]);
+    });
+  });
+
+  it('deletes a recording that holds no piece', async () => {
+    await withHarness(async (h, make) => {
+      await h.store.prepareDir('rec-empty');
+      await h.store.writeMeta('rec-empty', metaOf());
+      const result = await make().run();
+      expect(h.uploads).toEqual([]);
+      expect(result).toMatchObject({ deleted: 1, pending: 0 });
+    });
+  });
+
+  it('a sweep that is running makes the next call a no-op', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-1', metaOf());
+      let release: () => void = () => undefined;
+      const sweeper = make({ upload: () => new Promise((resolve) => (release = () => resolve({ fileId: 'f' }))) });
+      const first = sweeper.run();
+      await vi.waitFor(() => expect(h.uploads).toHaveLength(1));
+      expect((await sweeper.run()).skipped).toBe(true);
+      release();
+      expect((await first).uploaded).toBe(1);
+    });
+  });
+
+  it('deleteAll removes every kept recording, whatever its state, unless one is being made', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-1', metaOf());
+      await keep(h.store, 'rec-2', metaOf({ orgId: 'org-9' }));
+      await keep(h.store, 'rec-3', null);
+      expect(await make({ busy: () => true }).deleteAll()).toEqual({ skipped: true, deleted: 0 });
+      expect(await folders(h.root)).toHaveLength(3);
+      expect(await make().deleteAll()).toEqual({ skipped: false, deleted: 3 });
+      expect(await folders(h.root)).toEqual([]);
+      expect(h.pending.at(-1)).toBe(0);
+      expect(h.uploads).toEqual([]);
+    });
+  });
+
+  it('sameAccount needs the same deployment and org, and the same user when both are known', () => {
+    expect(sameAccount(metaOf(), SESSION)).toBe(true);
+    expect(sameAccount(metaOf({ userId: null }), SESSION)).toBe(true);
+    expect(sameAccount(metaOf(), { ...SESSION, userId: null })).toBe(true);
+    expect(sameAccount(metaOf({ userId: 'user-2' }), SESSION)).toBe(false);
+    expect(sameAccount(metaOf({ orgId: 'org-2' }), SESSION)).toBe(false);
+    expect(sameAccount(metaOf({ orgId: null }), SESSION)).toBe(false);
+    expect(sameAccount(metaOf(), { ...SESSION, orgId: null })).toBe(false);
+    expect(sameAccount(metaOf({ ludyUrl: 'https://other.example.vn' }), SESSION)).toBe(false);
+  });
+});

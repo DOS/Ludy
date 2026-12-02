@@ -152,4 +152,54 @@ describe('sealed recording store', () => {
     expect(() => openPiece(key, 'other', 0, first)).toThrow();
     expect(() => openPiece(key, 'rec', 0, first.subarray(0, 10))).toThrow('RECORDING_PIECE_INVALID');
   });
+  it('lists the recordings on the disk with their meta and the time of the last piece, and none held in memory (#5860)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      const meta = {
+        v: 1 as const,
+        meetingId: 'mtg-1',
+        ludyUrl: 'https://ludy.example.vn',
+        orgId: 'org-1',
+        userId: null,
+        startedAtMs: 1_800_000_000_000,
+        mimeType: 'audio/webm',
+        uploads: 'direct' as const,
+        state: 'pending' as const,
+        lengthSeconds: 90,
+        stopReason: 'mic_lost',
+      };
+      await store.prepareDir('rec-meta');
+      await store.appendChunk('rec-meta', 0, PLAIN);
+      await store.writeMeta('rec-meta', meta);
+      await store.prepareDir('rec-nometa');
+      await store.appendChunk('rec-nometa', 0, PLAIN);
+      await writeFile(join(root, 'recordings', 'rec-nometa', 'meta.json'), '{"v":1,"meetingId":7}');
+      const listed = (await store.list()).sort((a, b) => a.recordingId.localeCompare(b.recordingId));
+      expect(listed.map((r) => r.recordingId)).toEqual(['rec-meta', 'rec-nometa']);
+      expect(listed[0]?.meta).toEqual(meta);
+      expect(listed[0]?.lastPieceMs).toBeGreaterThan(0);
+      // A meta that is not valid is no meta: the recording never reached the server.
+      expect(listed[1]?.meta).toBeNull();
+
+      const memory = createDiskRecordingStore(root, testBox(false));
+      await memory.prepareDir('rec-mem');
+      await memory.appendChunk('rec-mem', 0, PLAIN);
+      await memory.writeMeta('rec-mem', meta);
+      expect((await memory.list()).map((r) => r.recordingId).sort()).toEqual(['rec-meta', 'rec-nometa']);
+      expect(await readdir(join(root, 'recordings'))).not.toContain('rec-mem');
+    });
+  });
+
+  it('a piece that does not open fails with one fixed error, never the library text (#5860)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-x');
+      await store.appendChunk('rec-x', 0, PLAIN);
+      const file = join(root, 'recordings', 'rec-x', '000000.bin');
+      const bytes = await readFile(file);
+      bytes[bytes.length - 3] = (bytes[bytes.length - 3] ?? 0) ^ 0x55;
+      await writeFile(file, bytes);
+      await expect(store.assemble('rec-x')).rejects.toThrow('RECORDING_PIECE_INVALID');
+    });
+  });
 });
