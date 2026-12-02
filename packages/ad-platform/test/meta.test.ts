@@ -17,7 +17,7 @@ interface Call {
 }
 
 // A fetch that answers from a list of recorded bodies, in order, and remembers each request.
-function recorded(answers: Array<{ status?: number; body: unknown; headers?: Record<string, string> }>): { fetch: Fetch; calls: Call[] } {
+function recorded(answers: Array<{ status?: number; body: unknown; headers?: Record<string, string> | undefined }>): { fetch: Fetch; calls: Call[] } {
   const calls: Call[] = [];
   let i = 0;
   const fetch: Fetch = async (input, init) => {
@@ -134,7 +134,7 @@ describe('the Meta ad platform', () => {
 
   it('honors x-business-use-case-usage estimated_time_to_regain_access when rate limited, falling back to fixed delays when absent', async () => {
     const failWithHeaders = (status: number, error: Record<string, unknown>, headers?: Record<string, string>): Promise<AdPlatformError> =>
-      platform(recorded([{ status, body: { error }, headers }]).fetch)
+      platform(recorded([{ status, body: { error }, ...(headers ? { headers } : {}) }]).fetch)
         .accounts(SECRET)
         .then(
           () => {
