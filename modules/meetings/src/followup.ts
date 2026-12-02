@@ -49,7 +49,7 @@ import { missingVersionKeys, versionIncomplete } from './minutes-version.ts';
 import { recorderMeeting } from './results.ts';
 import { vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { openMeeting, userOf } from './transcript.ts';
+import { lockMeeting, openMeeting, userOf } from './transcript.ts';
 import { sourceSegments } from './minutes-segments.ts';
 
 export const FOLLOWUP_NOTE_FEATURE = 'meetings.followup_note';
@@ -339,13 +339,15 @@ async function alreadySentTo(ctx: { trx: Trx; orgId: string }, meetingId: string
 async function sendsToday(ctx: { trx: Trx; orgId: string }, meetingId: string): Promise<number> {
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.mail_message')
-    .select(sql<string | null>`payload ->> 'batch'`.as('batch'))
+    // A mail whose payload was dropped (a redaction, an erasure; #5923) has lost its batch id, but all the mails of one send are made in one transaction and share its time, so that time stands for the batch:
+    // the dropped batches of a day are told apart and still count against the cap, not folded into one.
+    .select(sql<string>`coalesce(payload ->> 'batch', 'dropped:' || created_at::text)`.as('batch'))
     .where('org_id', '=', ctx.orgId)
     .where('source', '=', FOLLOWUP_MAIL_SOURCE)
     .where('source_id', '=', meetingId)
     .where(sql<boolean>`created_at > pg_catalog.now() - interval '24 hours'`)
     .execute();
-  return new Set(rows.map((r) => r.batch ?? '')).size;
+  return new Set(rows.map((r) => r.batch)).size;
 }
 
 export async function meetingFacts(trx: Trx, orgId: string, meetingId: string): Promise<{ lang: Lang; day: string }> {
@@ -449,6 +451,9 @@ export const followupSend = defineCommand({
     const { userId } = await recorderMeeting(ctx, input.meetingId, 'send its follow-up');
     // One send per meeting at a time: a double click waits here and then meets the first one's mails.
     await lockFollowup(ctx, input.meetingId);
+    // Then the meeting row (the order the meeting delete commands and a redaction take: the follow-up lock, then the row), so a redaction running at the same moment has committed before the rows are read below,
+    // and its drop of the follow-up mails has already seen every mail this send makes (#5923). A send never reads a draft a redaction is half way through.
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
 
     // The facts are rebuilt from the chosen stage now; the recorder reviewed another version when the key differs (or when a draft was published since).
     if (input.versionLanguage !== undefined && input.stage !== 'published') throw versionStageError();
@@ -475,7 +480,7 @@ export const followupSend = defineCommand({
     }
 
     // The text is checked here, every time, whatever its origin. `fromVy` + `reviewed` is the recorder's statement that they read Vy's words;
-    // it adds a requirement and never removes a check.
+    // it adds a requirement and never removes a check, and the audit records it as a claim (fromVyClaimed, reviewedClaimed), not as where the text came from.
     if (input.fromVy && !input.reviewed) throw new DomainError('FOLLOWUP_NOT_REVIEWED', 409, 'Đọc lại phần Vy viết và chọn "Tôi đã đọc" trước khi gửi');
     const subject = followupClean(input.subject, true);
     const subjectProblem = followupSubjectProblem(subject);
@@ -561,7 +566,9 @@ export const followupSend = defineCommand({
       repeated: repeats.size,
       queued,
       suppressed,
-      fromVy: input.fromVy,
+      // What the client SAID about the text, never a fact the server knows (#5928): it cannot tell where a text came from, so the audit names the statements and not a provenance.
+      fromVyClaimed: input.fromVy,
+      reviewedClaimed: input.reviewed,
       style: input.style,
       stage: input.stage,
       ...(input.versionLanguage ? { versionLanguage: input.versionLanguage } : {}),

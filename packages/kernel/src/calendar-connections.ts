@@ -140,22 +140,38 @@ export const calendarConnect = defineCommand({
     if (!member || !EDITORS.includes(member.role)) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới kết nối được lịch');
     }
+    // Serialize cross-org Google grant retirement/reconnect checks on the shared OAuth account before taking row locks.
+    if (input.provider === 'google') {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.calendar.google:${input.externalAccount}`}, 0))`.execute(ctx.trx);
+    }
     // Two connects of one account at once serialize here, so the second finds the first's row and reconnects
     // instead of failing on the unique index.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.calendar:${ctx.orgId}:${userId}:${input.provider}:${input.externalAccount}`}, 0))`.execute(ctx.trx);
     const values = { display_name: input.displayName, scopes: input.scopes, expires_at: input.expiresAt, status: 'active' as const, status_reason: null, updated_at: ctx.now };
-    // For CalDAV (#5521 item 3), keep any disconnecting row intact so the worker can still delete its ludy-*.ics
-    // events from the old calendar; look up only the non-disconnecting connection for this user@host account.
-    const existing = await ctx.trx
+    // For CalDAV (#5521 item 3), keep user-initiated or URL-switch disconnecting rows intact so the worker can delete
+    // their ludy-*.ics events, while still enforcing #5839's member_removed reconnect guard across all providers.
+    const accountRows = await ctx.trx
       .selectFrom('ludy_kernel.calendar_connection')
-      .select(['id', 'status', 'write_back', 'read_events', 'url_hash'])
+      .select(['id', 'status', 'status_reason', 'write_back', 'read_events', 'url_hash'])
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', userId)
       .where('provider', '=', input.provider)
       .where('external_account', '=', input.externalAccount)
-      .$if(input.provider === 'caldav', (q) => q.where('status', '<>', 'disconnecting'))
       .forUpdate()
-      .executeTakeFirst();
+      .execute();
+    if (accountRows.some((r) => r.status === 'disconnecting' && r.status_reason === 'member_removed')) {
+      throw new DomainError('CALENDAR_DISCONNECT_PENDING', 409, 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút');
+    }
+    if (input.provider === 'google') {
+      const { rows } = await sql<{ pending: boolean }>`
+        SELECT ludy_kernel.calendar_google_disconnect_pending(${input.externalAccount}) AS pending`
+        .execute(ctx.trx)
+        .catch(calendarError);
+      if (rows[0]?.pending) {
+        throw new DomainError('CALENDAR_DISCONNECT_PENDING', 409, 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút');
+      }
+    }
+    const existing = input.provider === 'caldav' ? accountRows.find((r) => r.status !== 'disconnecting') : accountRows[0];
     let id: string;
     let reconnected = Boolean(existing);
     let retiredId: string | null = null;
@@ -232,9 +248,11 @@ export const calendarConnect = defineCommand({
   },
 });
 
-// Drops the non-disconnecting calendar connections of a removed or disabled member in the context's org (issue #2135).
-// Called in kernel.member.remove right after deleting the tenant_member row; the definer bypasses own_calendar_connection
-// RLS while refusing calls against still-active enabled members.
+// Retires the non-disconnecting calendar connections of a removed or disabled member in the context's org (#2135, #5839):
+// transitions non-expired credentialed connections to 'disconnecting' (wiping busy blocks, event links, and agenda
+// rows immediately so the worker revokes the OAuth grant at the provider before deleting the row), and directly deletes
+// expired or credential-less connections. Called in kernel.member.remove right after deleting the tenant_member row;
+// the definer bypasses own_calendar_connection RLS while refusing calls against still-active enabled members.
 export async function dropMemberCalendarConnections(ctx: Pick<CommandContext, 'trx'>, userId: string): Promise<number> {
   const { rows } = await sql<{ n: string | number }>`
     SELECT ludy_kernel.calendar_connections_drop_for_member(${userId}::uuid) AS n`
@@ -1123,6 +1141,12 @@ export const calendarLinkRecord = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!conn) throw new DomainError('CALENDAR_NOT_FOUND', 404, 'Không tìm thấy lịch đã kết nối này');
+    // Late write-back outcomes after the connection started disconnecting (including member removal/disable) must
+    // not recreate links that were already cleared; only CalDAV disconnect cleanup marking an existing link 'removed'
+    // updates the row in place, while expired rows still record links so reconnect can clean them up.
+    if (conn.status === 'disconnecting' && input.state !== 'removed') {
+      return { connectionId: input.connectionId, eventId: input.eventId, state: input.state, skipped: true as const };
+    }
     // Only a booking event of the connection's own member is linked.
     const event = await ctx.trx
       .selectFrom('ludy_kernel.calendar_event')
@@ -1144,6 +1168,9 @@ export const calendarLinkRecord = defineCommand({
       .where('event_id', '=', input.eventId)
       .forUpdate()
       .executeTakeFirst();
+    if (conn.status === 'disconnecting' && !existing) {
+      return { connectionId: input.connectionId, eventId: input.eventId, state: input.state, skipped: true as const };
+    }
     const error = input.state === 'error' ? (input.error ?? 'failed') : null;
     if (existing) {
       // Attempts count failures of one thing to write: a booking that changed (or went from written to deleted) starts again.

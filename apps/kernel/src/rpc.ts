@@ -2412,6 +2412,7 @@ export function createRpcHandler(
         remove: os.meetings.links.remove.handler(meetingsCommand('meetings.link.remove')),
         list: os.meetings.links.list.handler(meetingsQuery('meetings.link.list')),
         byTarget: os.meetings.links.byTarget.handler(meetingsQuery('meetings.link.by_target')),
+        projectCard: os.meetings.links.projectCard.handler(meetingsQuery('meetings.link.project_card')),
         suggest: os.meetings.links.suggest.handler(meetingsQuery('meetings.link.suggest')),
       },
       template: {

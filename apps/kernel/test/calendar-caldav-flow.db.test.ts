@@ -534,14 +534,26 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
     expect(orderedLinks.rows).toHaveLength(2);
     const lockedPath = `${ALT_CAL_PATH}ludy-${orderedLinks.rows[0]?.external_id}.ics`;
     expect((await rpc('calendar/disconnect', member, { connectionId: id5 }, { app: cleanupHttp })).body).toEqual({ connectionId: id5, disconnected: true });
+    // A late 'written' link.record on a disconnecting connection is skipped (#5839), while disconnect cleanup's 'removed' update still runs (#5521).
+    const lateWrite = await worker.execute<{ skipped?: boolean }>(
+      'kernel.calendar.link.record',
+      { connectionId: id5, eventId: extraIds[0], externalId: String(orderedLinks.rows[0]?.external_id), state: 'written', syncedHash: 'sha256:late' },
+      { actor: system, orgId: org.orgId },
+    );
+    expect(lateWrite.skipped).toBe(true);
     stub.hooks.failDeleteWith = { status: 423, body: 'locked', path: lockedPath };
     try {
       expect(await sweep()).toMatchObject({ disconnected: 1 });
     } finally {
       stub.hooks.failDeleteWith = null;
     }
-    // The locked first file stays on the server while the second file was deleted and id5 finished disconnecting.
+    // The locked first file stays on the server while the second file was deleted (and audited as 'removed') and id5 finished disconnecting.
     expect([...stub.resources.keys()]).toEqual([lockedPath]);
+    const removedAudit = await sqlAdmin<{ n: string }>(
+      "SELECT count(*) AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.calendar.link.record' AND detail->>'connection_id' = $2 AND detail->>'state' = 'removed'",
+      [org.orgId, id5],
+    );
+    expect(Number(removedAudit.rows[0]?.n)).toBeGreaterThanOrEqual(1);
     stub.resources.clear();
 
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = ANY($2::uuid[])', [org.orgId, [bookingId, ...extraIds]]);

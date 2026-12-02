@@ -4381,6 +4381,7 @@ export interface MeetingsMeetingLinkTable {
   calendar_event_id: ColumnType<string | null, string | null, NotGranted>;
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  project_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_meetings.meeting_note */
