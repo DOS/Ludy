@@ -19242,6 +19242,7 @@ export const vi = {
       HR_CV_TOO_LARGE: 'Tệp CV vượt quá giới hạn dung lượng 10 MB',
       HR_CV_UNSUPPORTED_TYPE: 'Chỉ chấp nhận tệp CV định dạng PDF hoặc DOCX hợp lệ',
       HR_EXPECTED_WAGE_INVALID: 'Mức lương kỳ vọng không hợp lệ',
+      HR_OFFER_ACTIVE_EXISTS: 'Ứng viên đang có thư mời nhận việc còn hiệu lực; vui lòng hủy thư mời cũ trước khi duyệt thư mời mới',
       HR_OFFER_ALREADY_VOIDED: 'Thư mời nhận việc này đã bị hủy',
       HR_OFFER_APPROVAL_REQUIRED: 'Thư mời nhận việc cần được phê duyệt trước khi đánh dấu đã gửi cho ứng viên',
       HR_OFFER_CANDIDATE_REJECTED: 'Không thể tạo thư mời nhận việc cho ứng viên đã từ chối',

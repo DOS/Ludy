@@ -43,7 +43,16 @@ export type CareersRateLimiterFn = (bucket: string) => RateLimitDecision;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DOCX_MIME: HrCvMimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const PDF_MIME: HrCvMimeType = 'application/pdf';
-const DOCX_MARKER = Buffer.from('word/document.xml', 'ascii');
+const ZIP_LOCAL_SIG = 0x04034b50;
+const ZIP_CENTRAL_SIG = 0x02014b50;
+const ZIP_EOCD_SIG = 0x06054b50;
+const ZIP_ZIP64_LOCATOR_SIG = 0x07064b50;
+const ZIP_EOCD_SIZE = 22;
+const ZIP_CENTRAL_SIZE = 46;
+const ZIP_LOCAL_SIZE = 30;
+const ZIP_MAX_COMMENT = 0xffff;
+const DOCX_MAX_CENTRAL_ENTRIES = 4096;
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
 interface SqlCareersListRow {
   orgId: string;
@@ -87,7 +96,108 @@ function safeCvFilename(raw: string): string {
   return cleaned || 'cv.pdf';
 }
 
-/** Verifies PDF (`%PDF-`) or OOXML `.docx` (`PK\x03\x04` containing `word/document.xml`) magic bytes without parsing. */
+/**
+ * Walks the ZIP End-of-Central-Directory and Central Directory headers without decompressing any payload bytes inside
+ * the API process, confirming a single-disk non-ZIP64 archive with bounded valid entries including exact OOXML package
+ * parts `[Content_Types].xml` and `word/document.xml`.
+ */
+function hasValidDocxZipCentralDirectory(bytes: Uint8Array): boolean {
+  const length = bytes.byteLength;
+  if (length < ZIP_EOCD_SIZE + ZIP_CENTRAL_SIZE * 2 + ZIP_LOCAL_SIZE * 2 || length > CAREERS_CV_MAX_BYTES) {
+    return false;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, length);
+  if (view.getUint32(0, true) !== ZIP_LOCAL_SIG) return false;
+
+  const lowestEocd = Math.max(0, length - ZIP_EOCD_SIZE - ZIP_MAX_COMMENT);
+  let eocdAt = -1;
+  for (let at = length - ZIP_EOCD_SIZE; at >= lowestEocd; at--) {
+    if (view.getUint32(at, true) === ZIP_EOCD_SIG && at + ZIP_EOCD_SIZE + view.getUint16(at + 20, true) === length) {
+      eocdAt = at;
+      break;
+    }
+  }
+  if (eocdAt < 0) return false;
+  if (eocdAt >= 20 && view.getUint32(eocdAt - 20, true) === ZIP_ZIP64_LOCATOR_SIG) return false;
+
+  const disk = view.getUint16(eocdAt + 4, true);
+  const cdDisk = view.getUint16(eocdAt + 6, true);
+  const onDiskEntries = view.getUint16(eocdAt + 8, true);
+  const totalEntries = view.getUint16(eocdAt + 10, true);
+  const cdSize = view.getUint32(eocdAt + 12, true);
+  const cdOffset = view.getUint32(eocdAt + 16, true);
+  if (
+    disk !== 0 ||
+    cdDisk !== 0 ||
+    onDiskEntries !== totalEntries ||
+    totalEntries < 2 ||
+    totalEntries > DOCX_MAX_CENTRAL_ENTRIES ||
+    totalEntries === 0xffff ||
+    cdSize === 0xffff_ffff ||
+    cdOffset === 0xffff_ffff ||
+    cdOffset > eocdAt ||
+    cdSize > eocdAt - cdOffset
+  ) {
+    return false;
+  }
+
+  const cdEnd = cdOffset + cdSize;
+  let pos = cdOffset;
+  let hasContentTypes = false;
+  let hasWordDocument = false;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (pos + ZIP_CENTRAL_SIZE > cdEnd || view.getUint32(pos, true) !== ZIP_CENTRAL_SIG) {
+      return false;
+    }
+    const flags = view.getUint16(pos + 8, true);
+    if ((flags & 0x1) !== 0) return false;
+
+    const compressedSize = view.getUint32(pos + 20, true);
+    const uncompressedSize = view.getUint32(pos + 24, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localOffset = view.getUint32(pos + 42, true);
+    if (
+      compressedSize === 0xffff_ffff ||
+      uncompressedSize === 0xffff_ffff ||
+      localOffset === 0xffff_ffff ||
+      nameLen === 0 ||
+      nameLen > 512
+    ) {
+      return false;
+    }
+
+    const nextPos = pos + ZIP_CENTRAL_SIZE + nameLen + extraLen + commentLen;
+    if (nextPos > cdEnd) return false;
+    if (localOffset + ZIP_LOCAL_SIZE > cdOffset || view.getUint32(localOffset, true) !== ZIP_LOCAL_SIG) {
+      return false;
+    }
+
+    let entryName: string;
+    try {
+      entryName = strictUtf8.decode(bytes.subarray(pos + ZIP_CENTRAL_SIZE, pos + ZIP_CENTRAL_SIZE + nameLen));
+    } catch {
+      return false;
+    }
+    if (
+      entryName.includes('\0') ||
+      entryName.includes('\\') ||
+      entryName.startsWith('/') ||
+      entryName.split('/').includes('..')
+    ) {
+      return false;
+    }
+    if (entryName === '[Content_Types].xml') hasContentTypes = true;
+    if (entryName === 'word/document.xml') hasWordDocument = true;
+    pos = nextPos;
+  }
+
+  return pos === cdEnd && hasContentTypes && hasWordDocument;
+}
+
+/** Verifies PDF (`%PDF-`) or OOXML `.docx` (ZIP Central Directory containing `[Content_Types].xml` and `word/document.xml`) without decompressing. */
 export function sniffCareersCvMimeType(
   bytes: Uint8Array,
   declaredMimeType?: string | null,
@@ -107,7 +217,7 @@ export function sniffCareersCvMimeType(
     return PDF_MIME;
   }
 
-  // OOXML ZIP magic header: PK\x03\x04 + word/document.xml entry name in archive directory/headers
+  // OOXML ZIP magic header + Central Directory verification for [Content_Types].xml and word/document.xml
   if (
     bytes[0] === 0x50 &&
     bytes[1] === 0x4b &&
@@ -120,7 +230,7 @@ export function sniffCareersCvMimeType(
       return null;
     }
     if (!extOk && decl !== DOCX_MIME) return null;
-    if (Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).indexOf(DOCX_MARKER) === -1) {
+    if (!hasValidDocxZipCentralDirectory(bytes)) {
       return null;
     }
     return DOCX_MIME;

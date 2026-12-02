@@ -1034,6 +1034,23 @@ export const offerApprove = defineCommand({
       );
     }
 
+    const activeSiblingOffer = await ctx.trx
+      .selectFrom('ludy_hr.job_offer')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.candidate_id)
+      .where('id', '!=', existing.id)
+      .where('status', 'in', ['approved', 'sent', 'accepted'])
+      .limit(1)
+      .executeTakeFirst();
+    if (activeSiblingOffer) {
+      throw new DomainError(
+        'HR_OFFER_ACTIVE_EXISTS',
+        409,
+        'Ứng viên đang có thư mời nhận việc còn hiệu lực; vui lòng hủy thư mời cũ trước khi duyệt thư mời mới',
+      );
+    }
+
     await ctx.trx
       .updateTable('ludy_hr.job_offer')
       .set({

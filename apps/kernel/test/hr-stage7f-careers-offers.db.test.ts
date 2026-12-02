@@ -44,6 +44,7 @@ import { ConcurrencyLimiter } from '../src/concurrency.ts';
 import { loadConfig } from '../src/config.ts';
 import type { ConversationReader } from '../src/conversations-ai.ts';
 import { createHttpApp } from '../src/http.ts';
+import { sniffCareersCvMimeType } from '../src/hr-careers-http.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -71,6 +72,51 @@ function createInMemoryBlobStore() {
     },
   };
   return { store, blobs };
+}
+
+function makeStoredZip(entries: ReadonlyArray<{ name: string; data: string }>, zipComment = ''): Uint8Array {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const dataBuf = Buffer.from(entry.data, 'utf8');
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(dataBuf.byteLength, 18);
+    local.writeUInt32LE(dataBuf.byteLength, 22);
+    local.writeUInt16LE(nameBuf.byteLength, 26);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(0, 16);
+    central.writeUInt32LE(dataBuf.byteLength, 20);
+    central.writeUInt32LE(dataBuf.byteLength, 24);
+    central.writeUInt16LE(nameBuf.byteLength, 28);
+    central.writeUInt32LE(offset, 42);
+
+    localParts.push(local, nameBuf, dataBuf);
+    centralParts.push(central, nameBuf);
+    offset += local.byteLength + nameBuf.byteLength + dataBuf.byteLength;
+  }
+  const centralBuf = Buffer.concat(centralParts);
+  const commentBuf = Buffer.from(zipComment, 'utf8');
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.byteLength, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(commentBuf.byteLength, 20);
+  return new Uint8Array(Buffer.concat([...localParts, centralBuf, eocd, commentBuf]));
 }
 
 suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, and Ly AI (#5383)', () => {
@@ -343,6 +389,34 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
       body: badForm,
     });
     expect(resBadCv.status).toBe(415);
+    expect(blobs.size).toBe(0);
+
+    // DOCX sniffer requires real ZIP Central Directory entries ([Content_Types].xml + word/document.xml) and rejects spoofed ZIP substrings.
+    const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const validDocxZip = makeStoredZip([
+      { name: '[Content_Types].xml', data: '<Types/>' },
+      { name: 'word/document.xml', data: '<w:document/>' },
+    ]);
+    expect(sniffCareersCvMimeType(validDocxZip, docxMime, 'resume.docx')).toBe(docxMime);
+    const spoofedZip = makeStoredZip(
+      [
+        { name: 'payload.bin', data: 'unrelated bytes mentioning word/document.xml and [Content_Types].xml' },
+        { name: 'readme.txt', data: 'not an office document' },
+      ],
+      'word/document.xml',
+    );
+    expect(sniffCareersCvMimeType(spoofedZip, docxMime, 'spoofed.docx')).toBeNull();
+    const spoofedDocxForm = new FormData();
+    spoofedDocxForm.set(
+      'payload',
+      JSON.stringify({ displayName: 'Ung Vien Zip Gia', email: 'badzip@hr.test', pdplConsent: true }),
+    );
+    spoofedDocxForm.set('cv', new File([Buffer.from(spoofedZip)], 'spoofed.docx', { type: docxMime }));
+    const resSpoofedDocx = await app.request(`/api/hr/careers/${o.slug}/${pubOpening.openingId}/apply`, {
+      method: 'POST',
+      body: spoofedDocxForm,
+    });
+    expect(resSpoofedDocx.status).toBe(415);
     expect(blobs.size).toBe(0);
 
     // Valid multipart application with PDF CV + internal employee referral succeeds (201).
@@ -788,6 +862,14 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
       startOn: '2027-05-10',
     });
     expect(secondOffer.status).toBe(200);
+
+    // Approving a second offer while an active ('approved' | 'sent' | 'accepted') offer exists is refused with 409 HR_OFFER_ACTIVE_EXISTS.
+    const duplicateActiveApprove = await rpcWithAi('hr/recruiting/offers/approve', o.owner, {
+      offerId: secondOffer.body.offerId,
+    });
+    expect(duplicateActiveApprove.status).toBe(409);
+    expect((duplicateActiveApprove.body as { code?: string }).code).toBe('HR_OFFER_ACTIVE_EXISTS');
+
     const voidedRes = await rpcWithAi<HrJobOfferWritten>('hr/recruiting/offers/markStatus', o.admin, {
       offerId: secondOffer.body.offerId,
       status: 'voided',

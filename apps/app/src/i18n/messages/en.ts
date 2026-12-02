@@ -19242,6 +19242,7 @@ export const en = {
       HR_CV_TOO_LARGE: 'The CV file exceeds the 10 MB size limit',
       HR_CV_UNSUPPORTED_TYPE: 'Only valid PDF or DOCX CV files are accepted',
       HR_EXPECTED_WAGE_INVALID: 'The expected wage amount is invalid',
+      HR_OFFER_ACTIVE_EXISTS: 'This candidate already has an active job offer letter; void the existing offer before approving a new one',
       HR_OFFER_ALREADY_VOIDED: 'This job offer letter has already been voided',
       HR_OFFER_APPROVAL_REQUIRED: 'This job offer letter must be approved before marking it sent to the candidate',
       HR_OFFER_CANDIDATE_REJECTED: 'Cannot create a job offer letter for a rejected candidate',
