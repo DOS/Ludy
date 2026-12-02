@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A budget for AI drafting (#386): each draft is a paid model call, and the general /api limit (600 requests a minute
 // per user by default) would let one member start hundreds. A member gets a few drafts a minute and one at a time; an
-// org gets a few more a minute across its members. In this process's memory, as the /api limit is (see
-// rate-limit.ts): N API instances allow up to N times the budget.
+// org gets a few more a minute across its members. Kept synchronous in process memory (no DB round-trips or
+// crash-stuck lease locks). When multiple API replicas share traffic (#6044), pass `replicas` (LUDY_API_REPLICAS) to
+// scale per-minute buckets by `1 / replicas` (floored at 1); the 1-in-flight lock remains per replica, while Postgres
+// AiMeter enforces cross-replica hard spend limits.
 import { RateLimiter, type RateLimitDecision } from './rate-limit.ts';
+
+export const DRAFT_BUDGET_REPLICAS_MAX = 100;
 
 export interface DraftBudgetOptions {
   perUserPerMinute?: number;
   perOrgPerMinute?: number;
+  replicas?: number;
   now?: () => number;
 }
 
@@ -16,14 +21,32 @@ export type DraftTicket =
   | { allowed: false; retryAfterSeconds: number; reason: 'busy' | 'user' | 'org' };
 
 export class DraftBudget {
+  readonly replicas: number;
+  readonly perUserPerMinute: number;
+  readonly perOrgPerMinute: number;
   private readonly users: RateLimiter;
   private readonly orgs: RateLimiter;
   private readonly running = new Set<string>();
 
   constructor(options: DraftBudgetOptions = {}) {
+    const replicas = options.replicas === undefined ? 1 : options.replicas;
+    if (typeof replicas !== 'number' || !Number.isInteger(replicas) || replicas < 1 || replicas > DRAFT_BUDGET_REPLICAS_MAX) {
+      throw new Error(`replicas must be an integer between 1 and ${DRAFT_BUDGET_REPLICAS_MAX}`);
+    }
+    const basePerUser = options.perUserPerMinute === undefined ? 6 : options.perUserPerMinute;
+    if (typeof basePerUser !== 'number' || !Number.isInteger(basePerUser) || basePerUser < 1) {
+      throw new Error('perUserPerMinute must be a positive integer');
+    }
+    const basePerOrg = options.perOrgPerMinute === undefined ? 30 : options.perOrgPerMinute;
+    if (typeof basePerOrg !== 'number' || !Number.isInteger(basePerOrg) || basePerOrg < 1) {
+      throw new Error('perOrgPerMinute must be a positive integer');
+    }
     const now = options.now ?? Date.now;
-    this.users = new RateLimiter({ perMinute: options.perUserPerMinute ?? 6, now });
-    this.orgs = new RateLimiter({ perMinute: options.perOrgPerMinute ?? 30, now });
+    this.replicas = replicas;
+    this.perUserPerMinute = Math.max(1, Math.floor(basePerUser / replicas));
+    this.perOrgPerMinute = Math.max(1, Math.floor(basePerOrg / replicas));
+    this.users = new RateLimiter({ perMinute: this.perUserPerMinute, now });
+    this.orgs = new RateLimiter({ perMinute: this.perOrgPerMinute, now });
   }
 
   // One draft for this member of this org, or why not. A granted ticket is released when the draft is done, and refunded when deterministic checks skip the model call.
