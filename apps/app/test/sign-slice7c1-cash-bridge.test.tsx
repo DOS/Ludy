@@ -432,7 +432,7 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
       updatedAt: '2026-12-01T00:00:00Z',
       notes: null,
       terms: null,
-      buyer: { kind: 'business', name: 'Cong ty CRM', taxCode: '0301112223', address: null, email: null },
+      buyer: { name: 'Cong ty CRM', taxCode: '0301112223', address: null, email: null },
       lines: [
         {
           lineNo: 1,

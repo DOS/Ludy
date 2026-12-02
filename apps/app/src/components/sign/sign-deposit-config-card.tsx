@@ -76,19 +76,18 @@ export function SignDepositConfigCard({
   const isConfidential = sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
   const isDraft = envelopeStatus === 'draft';
 
-  const formulaFieldOptions = Array.from(
-    new Map(
-      [
-        ...(fields ?? []).filter(
-          (field): field is { fieldKey: string; label?: string | null | undefined; fieldType: string } =>
-            Boolean(field.fieldKey) && (field.fieldType === 'number' || field.fieldType === 'formula'),
-        ),
-        ...(deposit?.formulaFieldKey
-          ? [{ fieldKey: deposit.formulaFieldKey, label: null, fieldType: 'formula' }]
-          : []),
-      ].map((field) => [field.fieldKey, field]),
-    ).values(),
-  );
+  const formulaFieldOptions = (() => {
+    const optionMap = new Map<string, { fieldKey: string; label?: string | null | undefined; fieldType: string }>();
+    for (const field of fields ?? []) {
+      if (field.fieldKey && (field.fieldType === 'number' || field.fieldType === 'formula')) {
+        optionMap.set(field.fieldKey, { fieldKey: field.fieldKey, label: field.label, fieldType: field.fieldType });
+      }
+    }
+    if (deposit?.formulaFieldKey && !optionMap.has(deposit.formulaFieldKey)) {
+      optionMap.set(deposit.formulaFieldKey, { fieldKey: deposit.formulaFieldKey, label: null, fieldType: 'formula' });
+    }
+    return Array.from(optionMap.values());
+  })();
 
   const profileQuery = useQuery({
     queryKey: ['sign', 'deposit-profile', slug],
