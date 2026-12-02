@@ -462,6 +462,11 @@ export const en = {
         teamBirthdays: '{count, plural, one {# teammate has an upcoming birthday (next on {date})} other {# teammates have upcoming birthdays (next on {date})}}',
         teamAnniversaries: '{count, plural, one {# teammate reaches a 1+ year work anniversary (next on {date})} other {# teammates reach a 1+ year work anniversary (next on {date})}}',
       },
+      meetings: {
+        draftsWaiting: '{count, plural, one {# set of draft minutes is waiting for you to publish} other {# sets of draft minutes are waiting for you to publish}}',
+        unrecordedEvents: '{count, plural, one {# meeting in your calendar today has nothing recorded} other {# meetings in your calendar today have nothing recorded}}',
+        nextToday: 'Your next meeting is today at {time}, {count} left today',
+      },
       ads: {
         paceOrg:'At this pace the org passes its monthly spend cap',
         paceAccount: 'At this pace {account} passes its monthly spend cap',
@@ -23095,6 +23100,7 @@ export const en = {
       },
       today: {
         facts: "See today's meetings in your calendar with what was decided last time, what is still open and the customer's open deals for each",
+        home: 'List what needs you in Meetings today for Home: draft minutes to publish, calendar meetings with nothing recorded and your next meeting',
       },
       morning: {
         get: "See your own setting for the morning notice of the day's meetings",

@@ -462,6 +462,11 @@ export const vi = {
         teamBirthdays: '{count, plural, other {# đồng nghiệp có sinh nhật sắp tới (gần nhất ngày {date})}}',
         teamAnniversaries: '{count, plural, other {# đồng nghiệp tròn kỷ niệm làm việc từ 1 năm trở lên (gần nhất ngày {date})}}',
       },
+      meetings: {
+        draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
+        unrecordedEvents: '{count, plural, other {# cuộc họp trong lịch hôm nay}} chưa có bản ghi nào',
+        nextToday: 'Cuộc họp tiếp theo của bạn hôm nay lúc {time}, hôm nay còn {count} cuộc',
+      },
       ads: {
         paceOrg:'Với tốc độ này, tổ chức sẽ vượt hạn mức chi tiêu tháng',
         paceAccount: 'Với tốc độ này, {account} sẽ vượt hạn mức chi tiêu tháng',
@@ -23096,6 +23101,7 @@ export const vi = {
       },
       today: {
         facts: 'Xem các cuộc họp hôm nay trong lịch của bạn, kèm những gì đã chốt lần trước, việc còn dở và cơ hội đang mở của khách cho từng cuộc',
+        home: 'Liệt kê việc cần bạn trong Cuộc họp hôm nay cho trang chủ: biên bản nháp chờ công bố, cuộc họp trong lịch chưa có bản ghi và cuộc họp tiếp theo',
       },
       morning: {
         get: 'Xem cài đặt thông báo buổi sáng về các cuộc họp trong ngày của bạn',
