@@ -19301,6 +19301,7 @@ export const en = {
       CALENDAR_EVENT_IS_EXTERNAL: 'This is busy time from an outside calendar; disconnect that calendar if you do not want it used',
       CALENDAR_NOT_ACTIVE: 'This calendar is no longer active, connect it again',
       CALENDAR_NOT_FOUND: 'This connected calendar was not found',
+      CALENDAR_DISCONNECT_PENDING: 'The previous calendar connection is still being revoked; try again in a few minutes',
       CALENDAR_SCOPE_MISSING: 'Connect this calendar again and allow writing appointments',
       OAUTH_ADMIN_CONSENT_REQUIRED: 'Your Microsoft organization requires an administrator to allow this app first. Ask your Microsoft 365 administrator to allow Ludy to read calendars, then connect again.',
       OAUTH_MEETINGS_ADMIN_CONSENT_REQUIRED: 'Your Microsoft organization requires an administrator to allow this app first. Your Microsoft 365 administrator has to allow Ludy to read Teams meeting recordings (Ludy cannot do this for you), then you connect again.',
