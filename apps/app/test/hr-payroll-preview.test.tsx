@@ -104,6 +104,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
       pit: '1200000',
       otherDeductions: '1000000',
       employeeDeductions: '8500000',
+      expenseReimbursement: '0',
       net: '56500000',
       employerInsurance: '12900000',
       unionFee: '1200000',
@@ -118,6 +119,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
       pit: '1000000',
       otherDeductions: '0',
       employeeDeductions: '7300000',
+      expenseReimbursement: '0',
       net: '52700000',
       employerInsurance: '12900000',
       unionFee: '1200000',
@@ -132,6 +134,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
       pitDelta: '200000',
       otherDeductionDelta: '1000000',
       employeeDeductionDelta: '1200000',
+      expenseReimbursementDelta: '0',
       netDelta: '3800000',
       employerInsuranceDelta: '0',
       unionFeeDelta: '0',
@@ -146,7 +149,15 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
         employeeName: 'Nguyễn Văn An',
         erased: false,
         changed: true,
-        reasons: ['new_hire', 'salary_change', 'allowance_change', 'deduction_change', 'retro_pay', 'offset_deduction'],
+        reasons: [
+          'new_hire',
+          'salary_change',
+          'allowance_change',
+          'deduction_change',
+          'retro_pay',
+          'offset_deduction',
+          'expense_reimbursement',
+        ],
         prior: null,
         current: {
           gross: '25000000',
@@ -154,6 +165,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
           pit: '750000',
           otherDeductions: '1000000',
           employeeDeductions: '4375000',
+          expenseReimbursement: '0',
           net: '20625000',
           employerInsurance: '5375000',
           unionFee: '500000',
@@ -166,6 +178,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
         pitDelta: '750000',
         otherDeductionDelta: '1000000',
         employeeDeductionDelta: '4375000',
+        expenseReimbursementDelta: '0',
         netDelta: '20625000',
         employerInsuranceDelta: '5375000',
         unionFeeDelta: '500000',
@@ -188,6 +201,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
           pit: '300000',
           otherDeductions: '0',
           employeeDeductions: '2400000',
+          expenseReimbursement: '0',
           net: '17600000',
           employerInsurance: '4300000',
           unionFee: '400000',
@@ -201,6 +215,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
         pitDelta: '-300000',
         otherDeductionDelta: '0',
         employeeDeductionDelta: '-2400000',
+        expenseReimbursementDelta: '0',
         netDelta: '-17600000',
         employerInsuranceDelta: '-4300000',
         unionFeeDelta: '-400000',
@@ -223,6 +238,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
           pit: '250000',
           otherDeductions: '0',
           employeeDeductions: '2350000',
+          expenseReimbursement: '0',
           net: '17650000',
           employerInsurance: '4300000',
           unionFee: '400000',
@@ -236,6 +252,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
           pit: '250000',
           otherDeductions: '0',
           employeeDeductions: '2350000',
+          expenseReimbursement: '0',
           net: '17650000',
           employerInsurance: '4300000',
           unionFee: '400000',
@@ -248,6 +265,7 @@ function sampleDiff(over: Partial<HrPayrollPreviewDiff> = {}): HrPayrollPreviewD
         pitDelta: '0',
         otherDeductionDelta: '0',
         employeeDeductionDelta: '0',
+        expenseReimbursementDelta: '0',
         netDelta: '0',
         employerInsuranceDelta: '0',
         unionFeeDelta: '0',
@@ -354,6 +372,7 @@ describe('PayrollDiffPanel UI & i18n (#4445)', () => {
         pitDelta: '0',
         otherDeductionDelta: '0',
         employeeDeductionDelta: '0',
+        expenseReimbursementDelta: '0',
         netDelta: '0',
         employerInsuranceDelta: '0',
         unionFeeDelta: '0',
@@ -425,5 +444,49 @@ describe('PayrollDiffPanel UI & i18n (#4445)', () => {
     );
     expect(busyHtml).toContain(viMessages.hrPayroll.diff.aiStates.busy);
     expect(busyHtml).toContain(summaryVi);
+  });
+
+  it('renders dedicated non-taxable expenseReimbursement KPI card and deterministic summary when > 0 (#5734)', () => {
+    const base = sampleDiff();
+    const withReimb = sampleDiff({
+      totals: {
+        ...base.totals,
+        expenseReimbursement: '3000000',
+        net: '59500000',
+      },
+      deltas: {
+        ...base.deltas,
+        expenseReimbursementDelta: '3000000',
+        netDelta: '6800000',
+      },
+    });
+
+    const htmlVi = renderPanel(withReimb, 'vi', 'run');
+    expect(htmlVi).toContain('data-testid="hr-diff-kpi-expenseReimbursement"');
+    expect(htmlVi).toContain(viMessages.hrPayroll.diff.kpi.expenseReimbursement);
+    expect(htmlVi).toContain('+3.000.000');
+
+    cache.current.clear();
+    const htmlEn = renderPanel(withReimb, 'en', 'run');
+    expect(htmlEn).toContain('data-testid="hr-diff-kpi-expenseReimbursement"');
+    expect(htmlEn).toContain(en.hrPayroll.diff.kpi.expenseReimbursement);
+    expect(htmlEn).toContain('+₫3,000,000');
+
+    const summaryVi = localDiffSummary(withReimb, { money: (v) => `${v ?? '0'} ₫` }, 'vi');
+    expect(summaryVi).toContain('hoàn chi công tác không chịu thuế +3000000 ₫');
+    const summaryEn = localDiffSummary(withReimb, { money: (v) => `₫${v ?? '0'}` }, 'en');
+    expect(summaryEn).toContain('non-taxable trip reimbursement +₫3000000');
+
+    const baselineReimb = sampleDiff({
+      prior: null,
+      priorTotals: null,
+      totals: { ...base.totals, expenseReimbursement: '1500000' },
+    });
+    expect(localDiffSummary(baselineReimb, { money: (v) => `${v ?? '0'} ₫` }, 'vi')).toContain(
+      'hoàn chi công tác không chịu thuế 1500000 ₫',
+    );
+    expect(localDiffSummary(baselineReimb, { money: (v) => `₫${v ?? '0'}` }, 'en')).toContain(
+      'non-taxable trip reimbursement ₫1500000',
+    );
   });
 });
