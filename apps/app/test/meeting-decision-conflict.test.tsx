@@ -64,7 +64,8 @@ describe('the card', () => {
       expect(html).toContain('data-testid="decision-conflict"');
       expect(html).toContain('data-testid="decision-conflict-run"');
       expect(html).toContain('role="status"');
-      expect(html).not.toContain('publish');
+      // The card has the one run button and no publish control of its own (its text says "before publishing").
+      expect(html.match(/<button/g)).toHaveLength(1);
     }
     expect(gate(true, true, 'vi')).toContain('Quyết định có thể mâu thuẫn');
     expect(gate(true, true, 'en')).toContain('Decisions that may conflict');

@@ -20000,6 +20000,7 @@ export const vi = {
       TEMPLATE_SUGGEST_BUSY: 'Vy đang bận gợi ý loại cuộc họp. Hãy thử lại sau vài phút.',
       TEMPLATE_SUGGEST_NOT_NEEDED: 'Hệ thống đã gợi ý được loại cuộc họp này, hoặc cuộc họp không còn ở dạng tóm tắt chung. Hãy tải lại trang.',
       OPEN_POINTS_BUSY: 'Vy đang bận liệt kê những gì cuộc họp còn bỏ ngỏ. Hãy thử lại sau vài phút.',
+      DECISION_CONFLICT_BUSY: 'Vy đang bận so các quyết định. Hãy thử lại sau vài phút.',
       PROCEDURE_BUSY: 'Vy đang bận viết quy trình. Hãy thử lại sau vài phút.',
       PROCEDURE_STEP_REFUSED: 'Quy trình này không qua được các bước kiểm tra với bản ghi lời nói. Hãy nhờ Vy viết lại.',
       PROCEDURE_STALE: 'Bản ghi lời nói đã đổi từ lúc Vy viết quy trình này. Hãy nhờ Vy viết lại.',
@@ -23292,6 +23293,11 @@ export const vi = {
       template_suggest: {
         start: 'Nhờ Vy gợi ý mẫu biên bản hợp với một cuộc họp',
         status: 'Xem Vy có gợi ý được mẫu biên bản của cuộc họp không',
+      },
+      decision_conflict: {
+        facts: 'Đọc các quyết định của bản nháp và các quyết định đã đăng của những cuộc họp trước trong chuỗi để Vy so sánh',
+        start: 'Nhờ Vy so các quyết định của bản nháp với các quyết định đã đăng trước đó của cùng chuỗi',
+        status: 'Xem Vy có so được các quyết định của cuộc họp không',
       },
       open_points: {
         start: 'Nhờ Vy liệt kê những gì cuộc họp còn bỏ ngỏ',

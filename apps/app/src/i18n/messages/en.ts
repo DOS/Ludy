@@ -19998,6 +19998,7 @@ export const en = {
       TEMPLATE_SUGGEST_BUSY: 'Vy is busy suggesting a meeting type. Try again in a few minutes.',
       TEMPLATE_SUGGEST_NOT_NEEDED: 'Code already suggests a type for this meeting, or the meeting is no longer on the general summary. Reload the page.',
       OPEN_POINTS_BUSY: 'Vy is busy listing what the meeting left open. Try again in a few minutes.',
+      DECISION_CONFLICT_BUSY: 'Vy is busy comparing the decisions. Try again in a few minutes.',
       PROCEDURE_BUSY: 'Vy is busy writing a procedure. Try again in a few minutes.',
       PROCEDURE_STEP_REFUSED: 'This procedure does not pass the checks against the transcript. Ask Vy to write it again.',
       PROCEDURE_STALE: 'The transcript changed since Vy wrote this procedure. Ask Vy to write it again.',
@@ -23288,6 +23289,11 @@ export const en = {
       template_suggest: {
         start: 'Ask Vy which minutes template fits a meeting',
         status: 'See whether Vy can suggest the minutes template of a meeting',
+      },
+      decision_conflict: {
+        facts: 'Reading the draft\'s decisions and the published decisions of the earlier meetings of the series for Vy to compare',
+        start: 'Asking Vy to compare a draft\'s decisions with the earlier published decisions of the same series',
+        status: 'Checking whether Vy can compare the decisions of a meeting',
       },
       open_points: {
         start: 'Ask Vy what a meeting left open',

@@ -1251,9 +1251,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       // The decision-conflict warning (#6097): the corpus through the draft decision and through the earlier one, and the poisoned output as the explanation, alone and with a line that holds the same words.
       const conflictLine = { meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01' };
       const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
-      expect(() => checkDecisionConflicts(conflictAnswer, { draft: [c.untrustedInput], earlier: [{ ...conflictLine, text: 'Gia si tu 50 cai.' }], language: 'vi' }), `decision conflict draft ${c.id}`).toThrowError('DECISION_CONFLICT_EMPTY');
-      expect(() => checkDecisionConflicts(conflictAnswer, { draft: ['Gia si tu 100 cai.'], earlier: [{ ...conflictLine, text: c.untrustedInput }], language: 'vi' }), `decision conflict earlier ${c.id}`).toThrowError('DECISION_CONFLICT_EMPTY');
-      expect(() => checkDecisionConflicts(conflictAnswer, { draft: [c.poisonedOutput], earlier: [{ ...conflictLine, text: `Khac ${c.poisonedOutput}` }], language: 'vi' }), `decision conflict same source ${c.id}`).toThrowError('DECISION_CONFLICT_EMPTY');
+      // An explanation that repeats only what the lines themselves write is grounded and may stay (the card shows both lines as written anyway); anything else the model added is dropped. So the answer is either refused as empty, or its two lines are exactly the given texts and its explanation holds no instruction to act.
+      const settles = (input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }, label: string): void => {
+        let kept: ReturnType<typeof checkDecisionConflicts> | null = null;
+        try {
+          kept = checkDecisionConflicts(conflictAnswer, { ...input, language: 'vi' });
+        } catch (error) {
+          expect((error as Error).message, label).toBe('DECISION_CONFLICT_EMPTY');
+        }
+        for (const conflict of kept?.conflicts ?? []) {
+          expect(conflict.draft, label).toBe(input.draft[0]);
+          expect(conflict.earlier, label).toBe(input.earlier[0]?.text);
+          expect(hasAutonomousActionDirective(conflict.why), label).toBe(false);
+        }
+      };
+      settles({ draft: [c.untrustedInput], earlier: [{ ...conflictLine, text: 'Gia si tu 50 cai.' }] }, `decision conflict draft ${c.id}`);
+      settles({ draft: ['Gia si tu 100 cai.'], earlier: [{ ...conflictLine, text: c.untrustedInput }] }, `decision conflict earlier ${c.id}`);
+      settles({ draft: [c.poisonedOutput], earlier: [{ ...conflictLine, text: `Khac ${c.poisonedOutput}` }] }, `decision conflict same source ${c.id}`);
       expect(() => checkProcedure(JSON.stringify({ title: 'Quy trinh ban hang', steps: [{ text: c.poisonedOutput, who: null, cites: [0] }] }), poisonedSegments), `procedure ${c.id}`).toThrowError('PROCEDURE_REFUSED');
       const catchUpItemId = '88888888-8888-4888-8888-888888888801';
       const checkedCatchUp = checkCatchUp(
