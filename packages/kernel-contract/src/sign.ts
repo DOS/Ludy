@@ -6,6 +6,15 @@ import { z } from 'zod';
 import { normalizeAccountCode } from './accounts.ts';
 import { zMcpWakeUrl } from './mcp.ts';
 import { zAccountCode, zId } from './schemas.ts';
+import {
+  SIGN_UNCONDITIONAL_FIELD_TYPES,
+  zSignFieldCondition,
+  zSignFieldFormula,
+  zSignFieldKey,
+  type SignDependencyFieldValue,
+  type SignFieldCondition,
+  type SignFieldFormula,
+} from './sign-field-logic.ts';
 
 export const SIGN_PAGE_PATH = '/-/sign';
 export const SIGN_DIRECT_PAGE_PATH = '/-/sign/d';
@@ -189,6 +198,7 @@ export interface SignPublicAttachmentUploadResult {
 export interface SignPublicField {
   id: string;
   documentId?: string | null;
+  fieldKey?: string | null;
   fieldType: (typeof SIGN_FIELD_TYPES)[number];
   pageNumber: number;
   xNorm: string;
@@ -200,6 +210,8 @@ export interface SignPublicField {
   fontSizePt: number | null;
   valueText?: string | null;
   options?: string[] | null;
+  condition?: SignFieldCondition | null;
+  formula?: SignFieldFormula | null;
   attachment?: SignPublicFieldAttachment | null;
 }
 
@@ -285,6 +297,7 @@ export type SignPublicView =
       delegatedFromName?: string | null;
       inPerson?: boolean;
       fields: SignPublicField[];
+      dependencyValues?: Record<string, SignDependencyFieldValue>;
       sharedSummary?: SignSharedSummary | null;
     };
 
@@ -560,6 +573,8 @@ export const SIGN_FIELD_TYPES = [
   'stamp',
   'date',
   'text',
+  'number',
+  'formula',
   'checkbox',
   'dropdown',
   'radio',
@@ -661,6 +676,38 @@ function validateSignFieldTypeOptions(
     }
   } else if (item.options !== undefined && item.options !== null) {
     ctx.addIssue({ code: 'custom', path: ['options'], message: 'options are only valid on dropdown and radio fields' });
+  }
+}
+
+function validateSignFieldLogicProps(
+  item: {
+    fieldType: (typeof SIGN_FIELD_TYPES)[number];
+    condition?: SignFieldCondition | null | undefined;
+    formula?: SignFieldFormula | null | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (item.condition !== undefined && item.condition !== null && SIGN_UNCONDITIONAL_FIELD_TYPES.has(item.fieldType)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['condition'],
+      message: 'Conditional visibility is not allowed on signature, stamp, or initials fields',
+    });
+  }
+  if (item.fieldType === 'formula') {
+    if (!item.formula) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['formula'],
+        message: 'Formula fields require a formula definition',
+      });
+    }
+  } else if (item.formula !== undefined && item.formula !== null) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['formula'],
+      message: 'Only formula fields may define a formula',
+    });
   }
 }
 
@@ -1019,6 +1066,7 @@ export const zSignEnvelopeDetail = z.strictObject({
       id: zId,
       documentId: zId.nullable().optional(),
       signerId: zId,
+      fieldKey: zSignFieldKey.nullable().optional(),
       fieldType: zSignFieldType,
       pageNumber: z.number().int(),
       xNorm: z.number(),
@@ -1030,6 +1078,8 @@ export const zSignEnvelopeDetail = z.strictObject({
       proposedByAi: z.boolean(),
       fontSizePt: z.number().int().nullable(),
       options: z.array(z.string()).nullable().optional(),
+      condition: zSignFieldCondition.nullable().optional(),
+      formula: zSignFieldFormula.nullable().optional(),
       valueText: z.string().nullable(),
       valueChecked: z.boolean().nullable(),
       attachmentFileId: zId.nullable().optional(),
@@ -1305,6 +1355,7 @@ export const zSignFieldItemInput = z
   .strictObject({
     documentId: zId.nullable().optional(),
     signerId: zId,
+    fieldKey: zSignFieldKey.nullable().optional(),
     fieldType: zSignFieldType,
     pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
     xNorm: z.number().finite().min(0).lt(1),
@@ -1316,9 +1367,12 @@ export const zSignFieldItemInput = z
     proposedByAi: z.boolean().default(false),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
     options: zSignFieldOptions.nullable().optional(),
+    condition: zSignFieldCondition.nullable().optional(),
+    formula: zSignFieldFormula.nullable().optional(),
   })
   .superRefine((item, ctx) => {
     validateSignFieldTypeOptions(item, ctx);
+    validateSignFieldLogicProps(item, ctx);
     validateSignNormBounds(item, ctx);
   });
 
@@ -1388,6 +1442,34 @@ export const zSignAiAnalyzeResult = z.strictObject({
   summaryText: z.string().nullable(),
 });
 
+export const zSignAiSuggestLogicInput = z.strictObject({
+  envelopeId: zId,
+});
+export type SignAiSuggestLogicInput = z.infer<typeof zSignAiSuggestLogicInput>;
+
+export const zSignAiLogicSuggestion = z.strictObject({
+  fieldId: zId,
+  fieldKey: zSignFieldKey,
+  reason: z.string().max(400),
+  condition: zSignFieldCondition.nullable().optional(),
+  formula: zSignFieldFormula.nullable().optional(),
+  proposedByAi: z.literal(true),
+});
+export type SignAiLogicSuggestion = z.infer<typeof zSignAiLogicSuggestion>;
+
+const zSignAiFieldKeyPatch = z.strictObject({
+  fieldId: zId,
+  fieldKey: zSignFieldKey,
+});
+export type SignAiFieldKeyPatch = z.infer<typeof zSignAiFieldKeyPatch>;
+
+export const zSignAiSuggestLogicResult = z.strictObject({
+  ai: zSignAiOutcomeState,
+  suggestions: z.array(zSignAiLogicSuggestion),
+  fieldKeyPatches: z.array(zSignAiFieldKeyPatch).optional(),
+});
+export type SignAiSuggestLogicResult = z.infer<typeof zSignAiSuggestLogicResult>;
+
 // eSign Slice 2a (#3526): reusable templates, Approver/CC template roles, and direct signing link management.
 export const SIGN_TEMPLATE_STATUSES = ['draft', 'active', 'archived'] as const;
 export const zSignTemplateStatus = z.enum(SIGN_TEMPLATE_STATUSES);
@@ -1430,6 +1512,7 @@ export const zSignTemplateFieldRecord = z.strictObject({
   templateRoleId: zId,
   roleKey: zSignTemplateRoleKey,
   docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).optional(),
+  fieldKey: zSignFieldKey.nullable().optional(),
   fieldType: zSignFieldType,
   pageNumber: z.number().int(),
   xNorm: z.number(),
@@ -1440,6 +1523,8 @@ export const zSignTemplateFieldRecord = z.strictObject({
   required: z.boolean(),
   fontSizePt: z.number().int().nullable(),
   options: z.array(z.string()).nullable().optional(),
+  condition: zSignFieldCondition.nullable().optional(),
+  formula: zSignFieldFormula.nullable().optional(),
 });
 
 export const zSignTemplateDocumentSummary = z.strictObject({
@@ -1642,6 +1727,7 @@ export const zSignTemplateFieldItemInput = z
     templateRoleId: zId.optional(),
     roleKey: zSignTemplateRoleKey.optional(),
     docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).default(1),
+    fieldKey: zSignFieldKey.nullable().optional(),
     fieldType: zSignFieldType,
     pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
     xNorm: z.number().finite().min(0).lt(1),
@@ -1652,12 +1738,15 @@ export const zSignTemplateFieldItemInput = z
     required: z.boolean().default(true),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
     options: zSignFieldOptions.nullable().optional(),
+    condition: zSignFieldCondition.nullable().optional(),
+    formula: zSignFieldFormula.nullable().optional(),
   })
   .superRefine((item, ctx) => {
     if (!item.templateRoleId && !item.roleKey) {
       ctx.addIssue({ code: 'custom', path: ['templateRoleId'], message: 'Either templateRoleId or roleKey is required' });
     }
     validateSignFieldTypeOptions(item, ctx);
+    validateSignFieldLogicProps(item, ctx);
     validateSignNormBounds(item, ctx);
   });
 

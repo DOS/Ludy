@@ -22,7 +22,7 @@ import { z } from 'zod';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow, assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
-import { resolvePrimaryEnvelopeDocMeta } from './shared.ts';
+import { parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -1620,5 +1620,84 @@ export const aiAnalysisGet = defineQuery({
   },
 });
 
+export interface SignLogicSuggestSource {
+  envelopeId: string;
+  status: string;
+  routingMode: 'parallel' | 'sequential';
+  title: string;
+  aiStopped: boolean;
+  fields: Array<{
+    id: string;
+    signerId: string;
+    signerOrder: number;
+    fieldKey: string | null;
+    fieldType: SignFieldType;
+    label: string | null;
+    condition: ReturnType<typeof parseFieldCondition>;
+    formula: ReturnType<typeof parseFieldFormula>;
+  }>;
+}
+
+export const aiLogicSource = defineQuery({
+  name: 'sign.ai.logic_source',
+  input: z.strictObject({ envelopeId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<SignLogicSuggestSource> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'status', 'routing_mode', 'title', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!env) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, env, 'Signing envelope not found');
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env, 'Signing envelope not found');
+    if (ctx.actor.type === 'user') {
+      assertCanActOnMeetingMinutesEnvelope(ctx, env, ctx.actor.userId);
+    }
+
+    const [signers, fields, aiStopped] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['id', 'routing_order'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.field')
+        .select(['id', 'signer_id', 'field_key', 'field_type', 'label', 'condition_json', 'formula_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .orderBy('page_number', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+    ]);
+
+    const orderBySigner = new Map(signers.map((s) => [s.id, s.routing_order]));
+
+    return {
+      envelopeId: env.id,
+      status: env.status,
+      routingMode: env.routing_mode === 'sequential' ? 'sequential' : 'parallel',
+      title: cleanLine(env.title, 300),
+      aiStopped,
+      fields: fields.map((f) => ({
+        id: f.id,
+        signerId: f.signer_id,
+        signerOrder: orderBySigner.get(f.signer_id) ?? 1,
+        fieldKey: f.field_key ?? null,
+        fieldType: f.field_type as SignFieldType,
+        label: f.label,
+        condition: parseFieldCondition(f.condition_json),
+        formula: parseFieldFormula(f.formula_json),
+      })),
+    };
+  },
+});
+
 export const signAiCommands = [envelopeProposeFields, aiAnalysisRecord];
-export const signAiQueries = [aiAnalysisSource, aiAnalysisGet];
+export const signAiQueries = [aiAnalysisSource, aiAnalysisGet, aiLogicSource];

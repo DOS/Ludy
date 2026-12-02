@@ -32,6 +32,15 @@ import {
   type SignOrgStampItem,
 } from '../lib/sign-api.ts';
 import { SIGN_ATTACHMENT_MAX_BYTES, isChoiceFieldType, type SignSignerRole } from '../lib/sign-fields.ts';
+import {
+  SIGN_NUMERIC_VALUE_PATTERN,
+  evaluateSignFieldLogic,
+  formatSignNumericValue,
+  type EvaluateSignFieldLogicResult,
+  type SignDependencyFieldValue,
+  type SignFieldAnswerInput,
+} from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { subscribeCeremonySignedOut } from '../lib/ceremony-boot.ts';
 import {
   buildSigningUrl,
@@ -399,7 +408,42 @@ export function planCachedDocumentSelect(opts: {
   };
 }
 
-export function isFieldFilled(field: PublicSignField, answer: CeremonyFieldAnswer | undefined): boolean {
+export function evaluateCeremonyFieldLogic(
+  fields: readonly PublicSignField[],
+  answers: Readonly<Record<string, CeremonyFieldAnswer>>,
+  dependencyValues?: Readonly<Record<string, SignDependencyFieldValue>> | undefined,
+): EvaluateSignFieldLogicResult {
+  const mappedAnswers: Record<string, SignFieldAnswerInput> = {};
+  for (const field of fields) {
+    const ans = answers[field.id];
+    mappedAnswers[field.id] = {
+      valueText: ans?.valueText,
+      valueChecked: ans?.valueChecked,
+      signaturePngBase64: ans?.signaturePngDataUrl,
+      hasAttachment: Boolean(ans?.attachment?.fileId || field.attachment?.fileId),
+    };
+  }
+  return evaluateSignFieldLogic({
+    fields,
+    answers: mappedAnswers,
+    dependencyValues,
+    Decimal,
+  });
+}
+
+export function isFieldFilled(
+  field: PublicSignField,
+  answer: CeremonyFieldAnswer | undefined,
+  logicEval?: EvaluateSignFieldLogicResult,
+): boolean {
+  if (field.fieldType === 'formula') {
+    if (logicEval?.formulaErrors[field.id]) return false;
+    return logicEval?.computedFormulas[field.id] !== undefined || Boolean(field.valueText);
+  }
+  if (field.fieldType === 'number') {
+    const trimmed = answer?.valueText?.trim() ?? '';
+    return trimmed.length > 0 && SIGN_NUMERIC_VALUE_PATTERN.test(trimmed);
+  }
   if (field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp') {
     return Boolean(answer?.signaturePngDataUrl);
   }
@@ -416,14 +460,25 @@ export function isFieldFilled(field: PublicSignField, answer: CeremonyFieldAnswe
   return Boolean(answer?.valueText?.trim());
 }
 
-export function isFieldComplete(field: PublicSignField, answer: CeremonyFieldAnswer | undefined): boolean {
-  return !field.required || isFieldFilled(field, answer);
+export function isFieldComplete(
+  field: PublicSignField,
+  answer: CeremonyFieldAnswer | undefined,
+  logicEval?: EvaluateSignFieldLogicResult,
+): boolean {
+  if (logicEval && logicEval.visibleByFieldId[field.id] === false) {
+    return true;
+  }
+  if (field.fieldType === 'formula') {
+    return !logicEval?.formulaErrors[field.id];
+  }
+  return !field.required || isFieldFilled(field, answer, logicEval);
 }
 
 export function buildSignSubmitPayload(params: {
   token: string;
   fields: readonly PublicSignField[];
   answers: Readonly<Record<string, CeremonyFieldAnswer>>;
+  dependencyValues?: Readonly<Record<string, SignDependencyFieldValue>> | undefined;
 }): {
   token: string;
   consentAccepted: true;
@@ -431,29 +486,32 @@ export function buildSignSubmitPayload(params: {
   signatureTypedText?: string;
   fields: PublicFieldSubmission[];
 } {
+  const logicEval = evaluateCeremonyFieldLogic(params.fields, params.answers, params.dependencyValues);
   let signatureKind: 'draw' | 'type' | undefined;
   let signatureTypedText: string | undefined;
   let primaryIsSignature = false;
-  const payloadFields: PublicFieldSubmission[] = params.fields.map((field) => {
-    const answer = params.answers[field.id] ?? {};
-    if (field.fieldType === 'attachment') {
-      return { fieldId: field.id };
-    }
-    if (answer.signaturePngDataUrl && answer.signatureKind) {
-      const isPrimary = field.fieldType === 'signature';
-      if (!signatureKind || (isPrimary && !primaryIsSignature)) {
-        signatureKind = answer.signatureKind === 'drawn' ? 'draw' : 'type';
-        signatureTypedText = answer.signatureTypedText || undefined;
-        primaryIsSignature = isPrimary;
+  const payloadFields: PublicFieldSubmission[] = params.fields
+    .filter((field) => logicEval.visibleByFieldId[field.id] !== false && field.fieldType !== 'formula')
+    .map((field) => {
+      const answer = params.answers[field.id] ?? {};
+      if (field.fieldType === 'attachment') {
+        return { fieldId: field.id };
       }
-    }
-    return {
-      fieldId: field.id,
-      ...(answer.signaturePngDataUrl ? { signaturePngBase64: answer.signaturePngDataUrl } : {}),
-      ...(answer.valueText !== undefined ? { valueText: answer.valueText } : {}),
-      ...(answer.valueChecked !== undefined ? { valueChecked: answer.valueChecked } : {}),
-    };
-  });
+      if (answer.signaturePngDataUrl && answer.signatureKind) {
+        const isPrimary = field.fieldType === 'signature';
+        if (!signatureKind || (isPrimary && !primaryIsSignature)) {
+          signatureKind = answer.signatureKind === 'drawn' ? 'draw' : 'type';
+          signatureTypedText = answer.signatureTypedText || undefined;
+          primaryIsSignature = isPrimary;
+        }
+      }
+      return {
+        fieldId: field.id,
+        ...(answer.signaturePngDataUrl ? { signaturePngBase64: answer.signaturePngDataUrl } : {}),
+        ...(answer.valueText !== undefined ? { valueText: answer.valueText } : {}),
+        ...(answer.valueChecked !== undefined ? { valueChecked: answer.valueChecked } : {}),
+      };
+    });
   return {
     token: params.token,
     consentAccepted: true,
@@ -816,13 +874,26 @@ export function SignCeremonyPage() {
   }, []);
 
   const readyFields = useMemo(() => (viewState?.state === 'ready' ? viewState.fields : []), [viewState]);
+  const readyDependencyValues = viewState?.state === 'ready' ? viewState.dependencyValues : undefined;
+  const readyLogicEval = useMemo(
+    () => evaluateCeremonyFieldLogic(readyFields, answers, readyDependencyValues),
+    [readyFields, answers, readyDependencyValues],
+  );
+  const visibleReadyFields = useMemo(
+    () => readyFields.filter((field) => readyLogicEval.visibleByFieldId[field.id] !== false),
+    [readyFields, readyLogicEval],
+  );
+  const hasVisibleFormulaErrors = useMemo(
+    () => visibleReadyFields.some((field) => Boolean(readyLogicEval.formulaErrors[field.id])),
+    [visibleReadyFields, readyLogicEval],
+  );
   const isApproverCeremony = useMemo(
     () => (viewState?.state === 'ready' ? isApproverCeremonyMode(viewState) : false),
     [viewState],
   );
   const incompleteRequired = useMemo(
-    () => readyFields.filter((field) => !isFieldComplete(field, answers[field.id])),
-    [readyFields, answers],
+    () => visibleReadyFields.filter((field) => !isFieldComplete(field, answers[field.id], readyLogicEval)),
+    [visibleReadyFields, answers, readyLogicEval],
   );
   const anyAttachmentUploading = useMemo(
     () => Object.values(uploadingFieldIds).some(Boolean),
@@ -830,6 +901,7 @@ export function SignCeremonyPage() {
   );
   const canSubmit =
     !anyAttachmentUploading &&
+    !hasVisibleFormulaErrors &&
     canSubmitCeremony({
       viewReady: viewState?.state === 'ready',
       incompleteRequiredCount: incompleteRequired.length,
@@ -1027,6 +1099,7 @@ export function SignCeremonyPage() {
             token,
             fields: viewState.fields,
             answers,
+            dependencyValues: viewState.dependencyValues,
           }),
         ),
       onSuccess: (submitRes) => {
@@ -1063,6 +1136,13 @@ export function SignCeremonyPage() {
             }),
           );
           toast(t('otpInvalid'), 'error');
+        } else if (error instanceof PublicSignError && error.code === 'STALE_DEPENDENCY') {
+          const msg = t('staleDependencyError');
+          setSubmitError(msg);
+          toast(msg, 'error');
+          void publicSignApi.view(token).then((fresh) => {
+            setViewState(fresh);
+          }).catch(() => undefined);
         } else {
           const msg = error instanceof Error ? error.message : t('invalidTitle');
           setSubmitError(msg);
@@ -1579,9 +1659,17 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       (viewState.delegationCount ?? 0) < 2 &&
       props.onDelegateOpenChange,
   );
+  const logicEval = useMemo(
+    () => evaluateCeremonyFieldLogic(viewState.fields, answers, viewState.dependencyValues),
+    [viewState.fields, viewState.dependencyValues, answers],
+  );
+  const visibleFields = useMemo(
+    () => viewState.fields.filter((field) => logicEval.visibleByFieldId[field.id] !== false),
+    [viewState.fields, logicEval],
+  );
   const incompleteRequired = useMemo(
-    () => viewState.fields.filter((field) => !isFieldComplete(field, answers[field.id])),
-    [viewState.fields, answers],
+    () => visibleFields.filter((field) => !isFieldComplete(field, answers[field.id], logicEval)),
+    [visibleFields, answers, logicEval],
   );
 
   return (
@@ -1635,7 +1723,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                 {t('jumpNext')}
               </Button>
             </>
-          ) : viewState.fields.length > 0 || !isApproverCeremony ? (
+          ) : visibleFields.length > 0 || !isApproverCeremony ? (
             <Badge variant="success">{t('allDoneBadge')}</Badge>
           ) : null}
         </div>
@@ -1667,9 +1755,9 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           idPrefix={packetPanelId}
           panelId={packetPanelId}
           items={packetDocuments.map((doc) => {
-            const docFields = viewState.fields.filter((f) => (f.documentId ?? doc1Id ?? null) === (doc.id ?? null));
+            const docFields = visibleFields.filter((f) => (f.documentId ?? doc1Id ?? null) === (doc.id ?? null));
             const requiredDocsFields = docFields.filter((f) => f.required);
-            const missingCount = docFields.filter((f) => !isFieldComplete(f, answers[f.id])).length;
+            const missingCount = docFields.filter((f) => !isFieldComplete(f, answers[f.id], logicEval)).length;
             return {
               key: doc.id ?? 'doc-1',
               documentId: doc.id,
@@ -1700,14 +1788,21 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         onRenderStatusChange={props.onRenderStatusChange}
         renderOverlay={(page) => (
           <div className="pointer-events-none relative h-full w-full">
-            {viewState.fields
+            {visibleFields
               .filter(
                 (field) =>
                   (field.documentId ?? doc1Id ?? null) === (activeDoc.id ?? null) && field.pageNumber === page,
               )
               .map((field) => {
                 const answer = answers[field.id];
-                const filled = isFieldFilled(field, answer);
+                const filled = isFieldFilled(field, answer, logicEval);
+                const formulaValue =
+                  field.fieldType === 'formula' && field.formula && logicEval.computedFormulas[field.id] !== undefined
+                    ? formatSignNumericValue(logicEval.computedFormulas[field.id]!, {
+                        decimals: field.formula.decimals,
+                        currency: field.formula.currency ?? 'VND',
+                      })
+                    : null;
                 const isSig =
                   field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp';
                 return (
@@ -1754,8 +1849,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                               ? answer?.valueChecked
                                 ? t('filledMark')
                                 : field.label || tField('types.checkbox')
-                              : field.fieldType === 'initials'
-                                ? t('tapToInitial')
+                              : field.fieldType === 'formula'
+                                ? (formulaValue ?? (field.label || tField('types.formula')))
+                                : field.fieldType === 'initials'
+                                  ? t('tapToInitial')
                                 : field.fieldType === 'stamp'
                                   ? t('tapToStamp')
                                 : isSig
@@ -1776,16 +1873,24 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         </Card>
       ) : null}
 
-      {viewState.fields.length > 0 ? (
+      {visibleFields.length > 0 ? (
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm">{tField('paletteTitle')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            {viewState.fields.map((field) => {
+            {visibleFields.map((field) => {
               const answer = answers[field.id];
-              const complete = isFieldComplete(field, answer);
-              const filled = isFieldFilled(field, answer);
+              const complete = isFieldComplete(field, answer, logicEval);
+              const filled = isFieldFilled(field, answer, logicEval);
+              const formulaErr = field.fieldType === 'formula' ? logicEval.formulaErrors[field.id] : undefined;
+              const formulaDisplay =
+                field.fieldType === 'formula' && field.formula && logicEval.computedFormulas[field.id] !== undefined
+                  ? formatSignNumericValue(logicEval.computedFormulas[field.id]!, {
+                      decimals: field.formula.decimals,
+                      currency: field.formula.currency ?? 'VND',
+                    })
+                  : null;
               const isSig =
                 field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp';
               const fieldLabel = field.label || tField(`types.${field.fieldType}`);
@@ -2039,6 +2144,40 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                           </>
                         );
                       })()}
+                    </div>
+                  ) : field.fieldType === 'formula' ? (
+                    <div
+                      id={`ceremony-field-input-${field.id}`}
+                      tabIndex={0}
+                      aria-live="polite"
+                      className="flex min-h-11 w-full items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm sm:max-w-xs"
+                      data-testid={`ceremony-formula-output-${field.id}`}
+                    >
+                      <span className={formulaErr ? 'text-xs text-destructive' : 'font-mono font-semibold text-foreground'}>
+                        {formulaErr
+                          ? t('formulaErrorNote', { message: formulaErr })
+                          : (formulaDisplay ?? '-')}
+                      </span>
+                      <Badge variant="secondary" className="shrink-0 text-xs">
+                        {t('formulaAutoBadge')}
+                      </Badge>
+                    </div>
+                  ) : field.fieldType === 'number' ? (
+                    <div className="w-full sm:max-w-xs">
+                      <Label htmlFor={`ceremony-field-input-${field.id}`} className="sr-only">
+                        {fieldLabel}
+                      </Label>
+                      <Input
+                        id={`ceremony-field-input-${field.id}`}
+                        type="text"
+                        inputMode="decimal"
+                        className="min-h-11 font-mono"
+                        placeholder={t('numberPlaceholder')}
+                        value={answer?.valueText ?? ''}
+                        onChange={(e) =>
+                          props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
+                        }
+                      />
                     </div>
                   ) : (
                     <div className="w-full sm:max-w-xs">

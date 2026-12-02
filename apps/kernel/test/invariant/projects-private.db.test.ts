@@ -17,6 +17,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
+import { InboxReader } from '@ludy/agent';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   Note,
@@ -25,14 +26,18 @@ import type {
   ProjectCandidateTask,
   ProjectListResult,
   ProjectTaskProjectEntry,
+  ProjectWorkloadExportCsvResult,
+  ProjectWorkloadSummary,
   TodayItem,
 } from '@ludy/kernel-contract';
 import { contentGeneration, fileKey, Runtime, sha256Hex, type AgentActor, type UserActor } from '@ludy/kernel-runtime';
 import { dealCommands } from '@ludy/mod-crm';
 import { financeCommands } from '@ludy/mod-finance';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
-import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { projectsCommands, projectsQueries, type ProjectWorkloadRebalanceAssistSource } from '@ludy/mod-projects';
 import { signCommands, signQueries } from '@ludy/mod-sign';
+import { DraftBudget } from '../../src/ai-draft-limit.ts';
+import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from '../../src/project-workload-ai.ts';
 import { aiRunFeature } from './fixtures/ai-run-feature.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -1847,6 +1852,186 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       expect(
         await attemptSql(invitedActor, `SELECT * FROM ludy_projects.github_webhook_hook_set($1::uuid, $2)`, [conn.connectionId, 'a'.repeat(64)]),
       ).toMatchObject({ ok: false, code: '42501' });
+    }
+  });
+
+  it('enforces #2604 private-project visibility across projects.workload.summary, capacity, and rebalance (#5461)', async () => {
+    const invitedSeatId = (
+      await appRt.execute<{ positionId: string }>(
+        'kernel.position.create',
+        { title: 'Kỹ sư dự án mật', module: 'projects', roleKey: 'projects.member', reportsTo: null },
+        { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
+      )
+    ).positionId;
+    await appRt.execute(
+      'kernel.position.assign',
+      { id: invitedSeatId, holder: { type: 'user', userId: users.invitedMember } },
+      { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const now = new Date();
+    const dueIso = now.toISOString();
+    await appRt.execute(
+      'projects.workload.rebalance',
+      {
+        projectId: privateProjectId,
+        taskId: privateTaskId,
+        assigneePositionId: invitedSeatId,
+        due: dueIso,
+        estimatedMinutes: 480,
+      },
+      { actor: asUser(users.creator), orgId, idempotencyKey: randomUUID() },
+    );
+    await appRt.execute(
+      'projects.time.log',
+      {
+        projectId: privateProjectId,
+        taskId: privateTaskId,
+        startedAt: now.toISOString(),
+        durationMinutes: 90,
+        billable: false,
+      },
+      { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Invited member & viewer see privateProjectId, 480 estimatedMinutes, and 90 loggedMinutes.
+    for (const reader of [users.owner, users.admin, users.creator, users.invitedMember, users.invitedViewer]) {
+      const summary = await appRt.query<ProjectWorkloadSummary>(
+        'projects.workload.summary',
+        { horizon: '1w' },
+        { actor: asUser(reader), orgId },
+      );
+      expect(summary.projects.map((p) => p.id)).toContain(privateProjectId);
+      const invitedRow = summary.members.find((m) => m.userId === users.invitedMember)!;
+      expect(invitedRow.weeks[0]!.estimatedMinutes).toBeGreaterThanOrEqual(480);
+      expect(invitedRow.weeks[0]!.loggedMinutes).toBeGreaterThanOrEqual(90);
+      expect(invitedRow.weeks[0]!.tasks.map((t) => t.id)).toContain(privateTaskId);
+    }
+
+    // Non-members see ZERO tasks, ZERO counts, ZERO estimatedMinutes, and ZERO loggedMinutes from private projects.
+    for (const nonMember of [users.nonMemberMember, users.nonMemberViewer]) {
+      const summary = await appRt.query<ProjectWorkloadSummary>(
+        'projects.workload.summary',
+        { horizon: '1w' },
+        { actor: asUser(nonMember), orgId },
+      );
+      expect(summary.projects.map((p) => p.id)).not.toContain(privateProjectId);
+      const invitedRow = summary.members.find((m) => m.userId === users.invitedMember)!;
+      expect(invitedRow.weeks[0]!.openTasks).toBe(0);
+      expect(invitedRow.weeks[0]!.estimatedMinutes).toBe(0);
+      expect(invitedRow.weeks[0]!.loggedMinutes).toBe(0);
+      expect(invitedRow.weeks[0]!.tasks).toEqual([]);
+      expect(invitedRow.overdue.openTasks).toBe(0);
+      expect(invitedRow.unscheduledCount).toBe(0);
+      expect(summary.unassigned.tasks.map((t) => t.id)).not.toContain(privateTaskId);
+      expect(summary.unscheduled.tasks.map((t) => t.id)).not.toContain(agentPrivateTaskId);
+      expect(summary.aiAgents.flatMap((a) => a.tasks.map((t) => t.id))).not.toContain(agentPrivateTaskId);
+
+      await expect(
+        appRt.query('projects.workload.summary', { projectId: privateProjectId }, { actor: asUser(nonMember), orgId }),
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+    }
+
+    await expect(
+      appRt.execute(
+        'projects.task.set_estimate',
+        { projectId: privateProjectId, taskId: privateTaskId, estimatedMinutes: 60 },
+        { actor: asUser(users.nonMemberMember), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+
+    await expect(
+      appRt.execute(
+        'projects.workload.rebalance',
+        { projectId: privateProjectId, taskId: privateTaskId, estimatedMinutes: 60 },
+        { actor: asUser(users.nonMemberMember), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+
+    // member_capacity must read zero rows for agent/member_vy contexts and refuse non-user writes.
+    await appRt.execute(
+      'projects.capacity.upsert',
+      { userId: users.invitedMember, weeklyMinutes: 1800, maxActiveTasks: 5 },
+      { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+    );
+    for (const agentActor of [
+      vyActor('Vy invited', () => vyInvited),
+      vyActor('Vy non-member', () => vyNonMember),
+      orgAgentActor('assigned agent', () => assignedAgent),
+    ]) {
+      expect(
+        await attemptSql(agentActor, `SELECT id FROM ludy_projects.member_capacity WHERE org_id = $1`, [orgId]),
+      ).toEqual({ ok: true, rowCount: 0 });
+    }
+  });
+
+  it('enforces #2604 private-project isolation across workload CSV export and Vy rebalance assist (#5462)', async () => {
+    const invitedCsv = await appRt.query<ProjectWorkloadExportCsvResult>(
+      'projects.workload.export_csv',
+      { horizon: '1w' },
+      { actor: asUser(users.invitedMember), orgId },
+    );
+    expect(invitedCsv.csv.startsWith('\uFEFF')).toBe(true);
+    expect(invitedCsv.csv).toContain('Đàm phán điều khoản mật');
+
+    for (const nonMember of [users.nonMemberMember, users.nonMemberViewer]) {
+      const nonMemberCsv = await appRt.query<ProjectWorkloadExportCsvResult>(
+        'projects.workload.export_csv',
+        { horizon: '1w' },
+        { actor: asUser(nonMember), orgId },
+      );
+      expect(nonMemberCsv.csv).not.toContain('Đàm phán điều khoản mật');
+
+      await expect(
+        appRt.query('projects.workload.export_csv', { projectId: privateProjectId }, { actor: asUser(nonMember), orgId }),
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+
+      await expect(
+        appRt.query(
+          'projects.workload.rebalance_assist_source',
+          { projectId: privateProjectId },
+          { actor: asUser(nonMember), orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+
+      const assistSource = await appRt.query<ProjectWorkloadRebalanceAssistSource>(
+        'projects.workload.rebalance_assist_source',
+        { horizon: '1w' },
+        { actor: asUser(nonMember), orgId },
+      );
+      expect(assistSource.tasks.map((t) => t.taskId)).not.toContain(privateTaskId);
+      expect(assistSource.tasks.map((t) => t.taskId)).not.toContain(agentPrivateTaskId);
+
+      if (nonMember === users.nonMemberMember) {
+        const leakAttemptReader = new InboxReader(
+          { baseURL: 'http://127.0.0.1:0', model: 'mock', apiKey: null },
+          {
+            projectWorkloadRebalanceAssist: async () => ({
+              output: {
+                moves: [
+                  {
+                    taskId: privateTaskId,
+                    moveKind: 'shift_due',
+                    targetAssigneePositionId: null,
+                    targetUserId: null,
+                    proposedDue: assistSource.window.endDate,
+                    reason: 'Rò rỉ công việc dự án mật.',
+                  },
+                ],
+              },
+              usage: { inputTokens: 50, outputTokens: 20 },
+            }),
+          },
+        );
+        const res = await prepareProjectWorkloadRebalanceAssist(
+          projectWorkloadAi(leakAttemptReader, new DraftBudget()),
+          orgId,
+          nonMember,
+          assistSource,
+          'vi',
+        );
+        expect(res).toEqual({ ai: 'refused', proposals: [] });
+      }
     }
   });
 });
