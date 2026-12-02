@@ -8,12 +8,12 @@
  * blank text has no segment. One rule for the translation source, the publish of a version (which must hold every one of these) and the readers of a version (which refuse one that lacks one).
  */
 export function sourceSegments(
-  result: { summary: string; decisions: unknown } | null | undefined,
+  result: { summary?: string | null; decisions?: unknown } | null | undefined,
   items: ReadonlyArray<{ id: string; title: string }>,
 ): Array<{ key: string; text: string }> {
   const segments: Array<{ key: string; text: string }> = [];
   if (result) {
-    if (result.summary.trim() !== '') segments.push({ key: 'summary', text: result.summary });
+    if (typeof result.summary === 'string' && result.summary.trim() !== '') segments.push({ key: 'summary', text: result.summary });
     (Array.isArray(result.decisions) ? (result.decisions as unknown[]) : []).forEach((decision, index) => {
       if (typeof decision === 'string' && decision.trim() !== '') segments.push({ key: `decision:${index}`, text: decision });
     });
