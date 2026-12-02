@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { MORNING_MAIL_SOURCE, SUMMARY_READY_MAIL_SOURCE, type FollowupDraft, type PersonalDataErasure, type PersonalDataResult, type TranslationSource } from '@ludy/kernel-contract';
+import { MORNING_MAIL_SOURCE, SUMMARY_READY_MAIL_SOURCE, type FollowupDraft, type PersonalDataErasure, type PersonalDataResult, type TranscriptRedactCandidates, type TranslationSource } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -44,7 +44,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
   // A meeting with a shared summary, and one follow-up mail sent for it.
-  async function seedSent(opts: { recorder?: string; summary?: string; subject?: string } = {}): Promise<string> {
+  async function seedSent(opts: { recorder?: string; summary?: string; subject?: string; fromDraft?: boolean } = {}): Promise<string> {
     const recorder = opts.recorder ?? 'recorder';
     const meetingId = randomUUID();
     await sqlAdmin(
@@ -54,12 +54,13 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
     );
     await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), meetingId, users.attendee]);
     await exec(recorder, 'meetings.summary.save', { meetingId, summary: opts.summary ?? 'Chốt báo giá tuần này.', decisions: ['Giữ giá cũ'] });
-    await exec(recorder, 'meetings.result.publish', { meetingId, confirmed: true });
+    // `fromDraft`: the follow-up is sent from the draft summary, which is not published (the recorder confirms it).
+    if (!opts.fromDraft) await exec(recorder, 'meetings.result.publish', { meetingId, confirmed: true });
     const draft = await query<FollowupDraft>(recorder, 'meetings.followup.draft', { meetingId });
     await exec(
       recorder,
       'meetings.followup.send',
-      { meetingId, factsKey: draft.factsKey, subject: opts.subject ?? 'Tóm tắt', greeting: 'Xin chào,', lead: 'Cảm ơn mọi người.', closing: 'Cảm ơn.', recipients: ['attendee@erase.test'], confirmedOutsiders: [], confirmRepeat: false, fromVy: false, reviewed: false },
+      { meetingId, factsKey: draft.factsKey, subject: opts.subject ?? 'Tóm tắt', greeting: 'Xin chào,', lead: 'Cảm ơn mọi người.', closing: 'Cảm ơn.', recipients: ['attendee@erase.test'], confirmedOutsiders: [], confirmRepeat: false, fromVy: false, reviewed: false, ...(opts.fromDraft ? { stage: 'draft', confirmUnpublished: true } : {}) },
       randomUUID(),
     );
     return meetingId;
@@ -121,6 +122,26 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
     const rows = await audit('meetings.meeting.delete', gone);
     expect(rows[0]?.detail).toMatchObject({ meetingId: gone, mailPayloads: 1 });
     expect(JSON.stringify(rows[0]?.detail)).not.toContain('báo giá');
+  });
+
+  it('a redaction of the draft drops the follow-up mails sent from it (the payload and the subject), and leaves those of another meeting (#5923)', async () => {
+    const phone = '0912 345 678';
+    const redacted = await seedSent({ fromDraft: true, summary: `Gọi ${phone} để chốt báo giá.` });
+    const other = await seedSent();
+    expect((await mail(redacted))[0]?.payload).not.toBeNull();
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId: redacted });
+    expect(scan.candidates.length).toBeGreaterThanOrEqual(1);
+    await exec('recorder', 'meetings.transcript.redact', {
+      meetingId: redacted,
+      confirmed: true,
+      items: scan.candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: c.decisionIndex, kind: c.kind, startPos: c.startPos, version: c.version })),
+    });
+    // The row and its status stay; the copy of the text goes, so a mail still queued fails to render rather than send the number.
+    expect((await mail(redacted))[0]).toMatchObject({ payload: null, subject: null, status: 'queued' });
+    expect((await mail(other))[0]?.payload).not.toBeNull();
+    const rows = await audit('meetings.transcript.redact', redacted);
+    expect(rows[0]?.detail).toMatchObject({ meetingId: redacted, mailPayloads: 1 });
+    expect(JSON.stringify(rows[0]?.detail)).not.toContain(phone);
   });
 
   it('the owner\'s compliance delete does the same', async () => {
