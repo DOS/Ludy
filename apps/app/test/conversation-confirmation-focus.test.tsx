@@ -40,19 +40,18 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (args?: { input?: unknown }) => {
-            const key = args && 'input' in args ? [...path, args.input] : path;
-            return {
-              queryKey: key,
-              queryFn: () => {
-                const exact = testState.qc.getQueryData(key);
-                if (exact !== undefined) return Promise.resolve(exact);
-                const base = testState.qc.getQueryData(path);
-                if (base !== undefined) return Promise.resolve(base);
-                return Promise.resolve(path.join('.') === 'conversations.tasks' ? { tasks: [] } : path.join('.') === 'chart.get' ? { positions: [] } : []);
-              },
-            };
-          };
+          return () => ({
+            queryKey: path,
+            queryFn: () => {
+              const cached = testState.qc.getQueryData(path);
+              if (cached !== undefined) return Promise.resolve(cached);
+              const route = path.join('.');
+              if (route === 'conversations.tasks') return Promise.resolve({ tasks: [] });
+              if (route === 'conversations.autoDraft') return Promise.resolve({ autoDraft: false });
+              if (route === 'chart.get') return Promise.resolve({ positions: [] });
+              return Promise.resolve([]);
+            },
+          });
         }
         if (prop === 'infiniteOptions') {
           return () => ({
@@ -333,9 +332,37 @@ vi.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
-// Bootstrap react-dom/client and components while a scoped DOM is installed so useIsomorphicLayoutEffect binds to useLayoutEffect.
+function patchDomGlobals(body: FakeDomNode): () => void {
+  const g = globalThis as Record<string, unknown>;
+  const saved = new Map<string, { had: boolean; value: unknown }>();
+  const setGlobal = (key: string, value: unknown) => {
+    if (!saved.has(key)) saved.set(key, { had: key in globalThis, value: g[key] });
+    g[key] = value;
+  };
+  setGlobal('addEventListener', () => undefined);
+  setGlobal('removeEventListener', () => undefined);
+  setGlobal('scrollTo', () => undefined);
+
+  // Set oninput/onchange on document before importing react-dom/client so React 19 does not fall back to the IE8 input polyfill on keydown.
+  const doc = g.document as Record<string, unknown>;
+  doc.oninput = null;
+  doc.onchange = null;
+  doc.querySelector = (selector: string) => body.querySelector(selector);
+  doc.querySelectorAll = (selector: string) => body.querySelectorAll(selector);
+
+  return () => {
+    for (const [key, entry] of saved) {
+      if (entry.had) g[key] = entry.value;
+      else delete g[key];
+    }
+  };
+}
+
+// Bootstrap react-dom/client and components while a scoped DOM is installed so useIsomorphicLayoutEffect binds to useLayoutEffect
+// and React 19 detects native input/change events.
 const bootstrapHarness = createScopedDomHarness();
-bootstrapHarness.installScopedDom();
+const bootstrapBody = bootstrapHarness.installScopedDom();
+const restoreBootstrapGlobals = patchDomGlobals(bootstrapBody);
 const { createRoot } = await import('react-dom/client');
 const { focusConversationStatusTab, focusElement, handleInlineEscape, isFocusLost } = await import('../src/lib/conversation-focus.ts');
 const { ConversationRetentionCard } = await import('../src/components/conversation-retention.tsx');
@@ -344,9 +371,8 @@ const { PersonalDataSection } = await import('../src/components/conversation-era
 const { ConversationInbox, MessageRow, SandboxCommentButton } = await import('../src/components/conversation-inbox.tsx');
 const { InboxScreen } = await import('../src/components/conversation-inbox-screen.tsx');
 const { ContactPanel, ContactSuggestions } = await import('../src/components/conversation-contact-panel.tsx');
+restoreBootstrapGlobals();
 await bootstrapHarness.teardownScopedDom();
-
-const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function activeEl(): unknown {
   return (globalThis.document as unknown as { activeElement: unknown }).activeElement;
@@ -364,7 +390,10 @@ async function click(el: FakeDomNode) {
 
 async function changeSelect(el: FakeDomNode, nextValue: string) {
   await act(async () => {
-    valueSetter.call(el, nextValue);
+    // Update option.selected (keeping FakeDomNode._value empty) so React's controlled <select> resets cleanly on re-render.
+    for (const opt of el.options) {
+      opt.selected = opt.value === nextValue;
+    }
     el.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
   });
 }
@@ -378,6 +407,7 @@ async function pressEscape(el: FakeDomNode, isComposing = false) {
 async function flush() {
   await act(async () => {
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
   });
 }
 
@@ -524,25 +554,8 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
     restoreWindow = null;
   });
 
-  function installWindowEvents(): () => void {
-    const g = globalThis as Record<string, unknown>;
-    const saved = new Map<string, { had: boolean; value: unknown }>();
-    const setGlobal = (key: string, value: unknown) => {
-      if (!saved.has(key)) saved.set(key, { had: key in globalThis, value: g[key] });
-      g[key] = value;
-    };
-    setGlobal('addEventListener', () => undefined);
-    setGlobal('removeEventListener', () => undefined);
-    setGlobal('scrollTo', () => undefined);
-    return () => {
-      for (const [key, entry] of saved) {
-        if (entry.had) g[key] = entry.value;
-        else delete g[key];
-      }
-    };
-  }
-
   afterEach(async () => {
+    await testState.qc.cancelQueries();
     await domHarness.teardownScopedDom();
     testState.qc.clear();
     testState.split = true;
@@ -560,7 +573,7 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
 
   async function mount(node: ReactNode, locale: 'en' | 'vi' = 'en') {
     const body = domHarness.installScopedDom();
-    restoreWindow = installWindowEvents();
+    restoreWindow = patchDomGlobals(body);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -568,7 +581,7 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={testState.qc}>
-          <IntlProvider locale={locale} messages={catalog(locale)}>
+          <IntlProvider locale={locale} timeZone="UTC" messages={catalog(locale)}>
             {node}
           </IntlProvider>
         </QueryClientProvider>,
@@ -887,10 +900,16 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
 });
 
 describe('PersonalDataSection standalone author erase target', () => {
-  const domHarness = createScopedDomHarness();
+  let restoreWindow: (() => void) | null = null;
+  const domHarness = createScopedDomHarness(() => {
+    restoreWindow?.();
+    restoreWindow = null;
+  });
 
   afterEach(async () => {
+    await testState.qc.cancelQueries();
     await domHarness.teardownScopedDom();
+    testState.qc.clear();
     testState.eraseContact.mockReset();
   });
 
@@ -904,6 +923,7 @@ describe('PersonalDataSection standalone author erase target', () => {
     testState.eraseContact.mockResolvedValueOnce({ threads: 0, messages: 1 });
     const onErased = vi.fn();
     const body = domHarness.installScopedDom();
+    restoreWindow = patchDomGlobals(body);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -911,7 +931,7 @@ describe('PersonalDataSection standalone author erase target', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={testState.qc}>
-          <IntlProvider locale="en" messages={catalog('en')}>
+          <IntlProvider locale="en" timeZone="UTC" messages={catalog('en')}>
             <PersonalDataSection detail={detail} contactName="Lan Nguyen" onErased={onErased} />
           </IntlProvider>
         </QueryClientProvider>,
