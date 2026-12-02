@@ -31,7 +31,7 @@ function recorded(answers: Array<{ status?: number; body: unknown }>): { fetch: 
   return { fetch, calls };
 }
 
-const ACCOUNTS = { data: [{ id: 'act_1001', name: 'Cửa hàng A', currency: 'VND', timezone_name: 'Asia/Ho_Chi_Minh' }, { id: 'act_1002', name: 'Cửa hàng B', currency: 'USD', timezone_name: 'UTC' }] };
+const ACCOUNTS = { data: [{ id: 'act_1001', name: 'Cửa hàng A', currency: 'VND', timezone_name: 'Asia/Ho_Chi_Minh', user_tasks: ['ADVERTISE'] }, { id: 'act_1002', name: 'Cửa hàng B', currency: 'USD', timezone_name: 'UTC', user_tasks: ['MANAGE'] }] };
 
 // The five answers of one login: the two token exchanges, the permissions the token holds, who it is, and its ad accounts.
 const login = (permissions: unknown, me: { status?: number; body: unknown } = { body: { id: '4242' } }, accounts: unknown = ACCOUNTS) => [
@@ -124,7 +124,7 @@ describe('the Meta write connection', () => {
 
   it('connects without a hash when Meta does not name the person, and does not fail the login for it', async () => {
     for (const me of [{ status: 500, body: { error: { code: 1, message: 'x' } } }, { body: {} }, { body: { id: 'not-digits' } }]) {
-      const { fetch } = recorded(login(granted('ads_read', 'ads_management'), me, { data: [{ id: 'act_1001', name: 'A', currency: 'VND', timezone_name: 'Asia/Ho_Chi_Minh' }] }));
+      const { fetch } = recorded(login(granted('ads_read', 'ads_management'), me, { data: [{ id: 'act_1001', name: 'A', currency: 'VND', timezone_name: 'Asia/Ho_Chi_Minh', user_tasks: ['ADVERTISE'] }] }));
       const accounts = await new MetaWriteConnector(app, { fetch, now: () => NOW }).exchange({ code: 'c', redirectUri, codeVerifier: null });
       expect(accounts).toHaveLength(1);
       expect(accounts[0]?.grantedByHash).toBeUndefined();
@@ -132,9 +132,22 @@ describe('the Meta write connection', () => {
   });
 
   it('skips a row that is not an ad account, and a login that reaches none is not a missing permission', async () => {
-    const mixed = recorded(login(granted('ads_read', 'ads_management'), undefined, { data: [{ id: 'bad id', name: 'x' }, { id: 'act_1001', name: '', currency: 'VND', timezone_name: 'UTC' }] }));
+    const mixed = recorded(login(granted('ads_read', 'ads_management'), undefined, {
+      data: [
+        { id: 'bad id', name: 'x' },
+        { id: 'act_1000', name: 'Analyst Only', currency: 'VND', timezone_name: 'UTC', user_tasks: ['ANALYZE'] },
+        { id: 'act_1002', name: 'Empty Tasks', currency: 'VND', timezone_name: 'UTC', user_tasks: [] },
+        { id: 'act_1004', name: 'Missing Tasks', currency: 'VND', timezone_name: 'UTC' },
+        { id: 'act_1001', name: '', currency: 'VND', timezone_name: 'UTC', user_tasks: ['ADVERTISE'] },
+        { id: 'act_1003', name: 'Admin', currency: 'VND', timezone_name: 'UTC', user_tasks: ['MANAGE'] },
+      ],
+    }));
     const accounts = await new MetaWriteConnector(app, { fetch: mixed.fetch, now: () => NOW }).exchange({ code: 'c', redirectUri, codeVerifier: null });
-    expect(accounts.map((a) => [a.externalAccountId, a.displayName])).toEqual([['act_1001', 'Meta ad account act_1001']]);
+    expect(accounts.map((a) => [a.externalAccountId, a.displayName])).toEqual([
+      ['act_1001', 'Meta ad account act_1001'],
+      ['act_1003', 'Admin'],
+    ]);
+    expect(mixed.calls.find((c) => c.url.pathname.endsWith('/me/adaccounts'))?.url.searchParams.get('fields')).toContain('user_tasks');
     const none = recorded(login(granted('ads_read', 'ads_management'), undefined, { data: [] }));
     expect(await new MetaWriteConnector(app, { fetch: none.fetch, now: () => NOW }).exchange({ code: 'c', redirectUri, codeVerifier: null })).toEqual([]);
   });

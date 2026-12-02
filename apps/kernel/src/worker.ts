@@ -146,7 +146,7 @@ import type { SessionRevoker, SignOutTarget } from './sessions.ts';
 import { withJobLogContext } from './log.ts';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { opsAlert } from './ops-alert.ts';
-import { BANK_FEEDS_DUE_PAGE, bankFeedsDue, pruneBankFeedListings, runBankFeedSync, type BankFeedSyncJob } from './bank-feed-sync.ts';
+import { BANK_FEEDS_DUE_PAGE, bankFeedsDue, pruneBankFeedListings, runBankFeedSync, sweepStaleBankFeedListings, type BankFeedSyncJob } from './bank-feed-sync.ts';
 import { runEInvoiceIssue, type EInvoiceIssueJob } from './einvoice-issue-job.ts';
 import { marketplaceJobKind, runMarketplaceAuthorize, runMarketplacePoll, runMarketplaceTest, zMarketplaceJob, type MarketplacePollJob } from './marketplace-poll-job.ts';
 import { runMarketplaceColumns, type MarketplaceColumnsJob } from './marketplace-columns-job.ts';
@@ -754,13 +754,24 @@ export async function relayBankFeedHookBatch(
   return { claimed, ...tally };
 }
 
+// Maximum hosted bank feed hook batches drained in one worker tick so a sustained flood yields and lets
+// the rest of the tick's relays and sweeps run.
+export const BANK_FEED_HOOK_MAX_BATCHES_PER_TICK = 20;
+
 // Shared production drain loop for hosted bank feed webhooks: runs bounded relayBankFeedHookBatch
-// rounds until claimed drops below BANK_FEED_HOOK_CLAIM so a full batch of dropped notices never stops early.
+// rounds (up to maxBatches per tick, defaulting to BANK_FEED_HOOK_MAX_BATCHES_PER_TICK so a sustained
+// flood yields per tick) until claimed drops below BANK_FEED_HOOK_CLAIM so a full batch of dropped notices never stops early.
 export async function relayBankFeedHookBatches(
   deps: BankFeedHookRelayDeps,
   onBatch?: (batch: { claimed: number; ok: number; refused: number; dropped: number }) => void,
+  options?: { maxBatches?: number },
 ): Promise<void> {
-  for (;;) {
+  const requested = options?.maxBatches;
+  const maxRounds =
+    typeof requested === 'number' && Number.isFinite(requested)
+      ? Math.max(1, Math.trunc(requested))
+      : BANK_FEED_HOOK_MAX_BATCHES_PER_TICK;
+  for (let round = 0; round < maxRounds; round++) {
     const batch = await relayBankFeedHookBatch(deps);
     onBatch?.(batch);
     if (batch.claimed < BANK_FEED_HOOK_CLAIM) return;
@@ -1476,6 +1487,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         await runBankStatementRetention({ runtime: deps.runtime, workerDb: deps.workerDb }).catch((error: unknown) => {
           opsAlert('[bank-statement-retention] ALERT the nightly deletion of staged statement rows failed; the error is in the worker log', error);
         });
+        // Stale bank feed account listings left on revoked, disconnected, or expired connections (#2086, #5364):
+        // retroactive nightly catch-up for rows pre-dating inline prune or deferred while finance was off.
+        await sweepStaleBankFeedListings({ runtime: deps.runtime, workerDb: deps.workerDb })
+          .then((res) => {
+            if (res.removed > 0) console.log(`[bank-feed-retention] connections=${res.connections} removed=${res.removed} skipped=${res.skipped}`);
+          })
+          .catch((error: unknown) => {
+            opsAlert('[bank-feed-retention] ALERT the nightly sweep of stale bank feed account listings failed; the error is in the worker log', error);
+          });
       }
       if (deps.runtime.installed('projects')) {
         await sweepRoadmapOtpCleanup({ runtime: deps.runtime, workerDb: deps.workerDb })
@@ -4402,14 +4422,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       // the signature (HMAC, constant-time) and the client the body names are checked, and each connection with a good notice gets one coalesced pull. A refused one is counted on its hook (ten in an hour stop it). The claim
       // and the sends share one transaction, so a failure leaves the notices waiting (and the sweep deletes any older than ten minutes). Nothing of a notice is logged: the line below carries counts.
       const hostedFeeds = deps.channels?.bankFeedHosted;
-      if (finance && deps.channels?.broker && hostedFeeds && Object.keys(hostedFeeds).length > 0) {
-        const broker = deps.channels.broker;
-        await relayBankFeedHookBatches(
-          { workerDb: deps.workerDb, boss, runtime: deps.runtime, broker, providers: hostedFeeds },
-          ({ claimed, ok, refused, dropped }) => {
-            if (claimed > 0) console.log(`[bank-feed-hook] ${claimed} notice(s): ${ok} verified, ${refused} refused, ${dropped} dropped`);
-          },
-        );
+      // A failure of the relay (the database, a broker) must not skip the other relays and sweeps that follow: it is logged by its class only, and the notices stay waiting (or are swept) for the next round.
+      try {
+        if (finance && deps.channels?.broker && hostedFeeds && Object.keys(hostedFeeds).length > 0) {
+          const broker = deps.channels.broker;
+          await relayBankFeedHookBatches(
+            { workerDb: deps.workerDb, boss, runtime: deps.runtime, broker, providers: hostedFeeds },
+            ({ claimed, ok, refused, dropped }) => {
+              if (claimed > 0) console.log(`[bank-feed-hook] ${claimed} notice(s): ${ok} verified, ${refused} refused, ${dropped} dropped`);
+            },
+          );
+        }
+      } catch (error) {
+        console.log(`[bank-feed-hook] relay failed (${error instanceof Error ? error.name : 'unknown'})`);
       }
       // A signed push of a marketplace (TikTok Shop, Shopee, Lazada; #4327, S3a of #4315): the route stored the raw push under the hook key of one connection; here the connection's sealed secret is opened, the HMAC is checked
       // (constant-time) and the push must name the connection's own shop or seller, and each connection with a good push gets ONE coalesced poll (ids only: the body is never in a job). A refused one is counted on its hook after the batch

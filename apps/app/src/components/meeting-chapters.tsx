@@ -50,7 +50,7 @@ function ChapterList({ chapters, onJump, jumpLabel }: { chapters: readonly Chapt
 }
 
 // The recorder's editor: one row for each chapter, a title and the line it starts at.
-function ChapterEditor({ meetingId, base }: { meetingId: string; base: readonly Chapter[] }) {
+function ChapterEditor({ meetingId, base, draftVersion }: { meetingId: string; base: readonly Chapter[]; draftVersion: string | undefined }) {
   const t = useTranslations('meetings.chapters');
   const transcript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   // The lines a chapter may start at: the first line of each whole second.
@@ -81,6 +81,8 @@ function ChapterEditor({ meetingId, base }: { meetingId: string; base: readonly 
       orpc.meetings.results.chaptersSave.call({
         meetingId,
         chapters: current.map((r) => ({ title: r.title, startSeconds: Number(r.second) })),
+        // The draft set this editor was given: one changed since (a redaction, an erase, a new draft) is refused, DRAFT_STALE (#5926).
+        ...(draftVersion === undefined ? {} : { basedOn: draftVersion }),
       }),
     onSuccess: () => {
       setRows(null);
@@ -233,7 +235,7 @@ export function MeetingChapters({ meetingId, isRecorder, onJump, redactedEpoch =
             <VyChapters key={`vy-chapters-${redactedEpoch}`} meetingId={meetingId} hasModelDraft={draft.some((c) => c.tainted)} />
             {unreadIds.length > 0 && <ConfirmRead meetingId={meetingId} ids={unreadIds} />}
             {/* The draft if there is one, else a copy of the published set to edit (the next publish replaces it). */}
-            <ChapterEditor meetingId={meetingId} base={draft.length > 0 ? draft : published} />
+            <ChapterEditor meetingId={meetingId} base={draft.length > 0 ? draft : published} draftVersion={chapters.data.draftVersion} />
           </div>
         )}
       </CardContent>

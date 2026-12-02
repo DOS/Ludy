@@ -141,7 +141,7 @@ describe('MetaAdWriter.verify', () => {
   const permissions = (...pairs: Array<[string, string]>) => ({ body: { data: pairs.map(([permission, status]) => ({ permission, status })) } });
 
   it('reads the permissions the token holds now and the account itself, and changes nothing', async () => {
-    const { writer: w, calls } = writer([permissions(['ads_read', 'granted'], ['ads_management', 'granted'], ['public_profile', 'granted']), { body: { id: 'act_1001' } }]);
+    const { writer: w, calls } = writer([permissions(['ads_read', 'granted'], ['ads_management', 'granted'], ['public_profile', 'granted']), { body: { id: 'act_1001', user_tasks: ['ADVERTISE'] } }]);
     expect(await w.verify(SECRET, { externalAccountId: 'act_1001' })).toEqual({ canRunAds: true, scopes: ['ads_management', 'ads_read', 'public_profile'] });
     expect(calls.map((c) => [c.method, c.url.pathname])).toEqual([
       ['GET', '/v24.0/me/permissions'],
@@ -170,22 +170,28 @@ describe('MetaAdWriter.verify', () => {
 
   it('refuses an account whose currency is not the one it is asked about: a budget is sent in the minor unit of the account\'s currency, so a stale currency could be a hundred times off', async () => {
     const granted = permissions(['ads_read', 'granted'], ['ads_management', 'granted']);
-    const { writer: w, calls } = writer([granted, { body: { id: 'act_1001', currency: 'USD' } }]);
+    const { writer: w, calls } = writer([granted, { body: { id: 'act_1001', currency: 'USD', user_tasks: ['ADVERTISE'] } }]);
     const error = await rejection(w.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' }));
     expect([error.kind, error.code]).toEqual(['bad_request', 'CURRENCY_MISMATCH']);
     // An answer with no currency (or blank) is refused too when the caller asked for the check: it is never skipped.
-    for (const body of [{ id: 'act_1001' }, { id: 'act_1001', currency: null }, { id: 'act_1001', currency: '' }, { id: 'act_1001', currency: '   ' }, { id: 'act_1001', currency: 840 }]) {
+    for (const body of [{ id: 'act_1001', user_tasks: ['ADVERTISE'] }, { id: 'act_1001', currency: null, user_tasks: ['ADVERTISE'] }, { id: 'act_1001', currency: '', user_tasks: ['ADVERTISE'] }, { id: 'act_1001', currency: '   ', user_tasks: ['ADVERTISE'] }, { id: 'act_1001', currency: 840, user_tasks: ['ADVERTISE'] }]) {
       const missing = await rejection(writer([granted, { body }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' }));
       expect([missing.kind, missing.code], JSON.stringify(body)).toEqual(['bad_request', 'CURRENCY_UNKNOWN']);
     }
     // A blank expected currency is refused too instead of skipping the check.
-    const blankExpected = await rejection(writer([granted, { body: { id: 'act_1001', currency: 'VND' } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: '  ' }));
+    const blankExpected = await rejection(writer([granted, { body: { id: 'act_1001', currency: 'VND', user_tasks: ['ADVERTISE'] } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: '  ' }));
     expect([blankExpected.kind, blankExpected.code]).toEqual(['bad_request', 'CURRENCY_UNKNOWN']);
     // The same currency passes, and a caller that names none is not asked.
-    expect(await writer([granted, { body: { id: 'act_1001', currency: 'VND' } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' })).toMatchObject({ canRunAds: true });
-    expect(await writer([granted, { body: { id: 'act_1001', currency: 'USD' } }]).writer.verify(SECRET, { externalAccountId: 'act_1001' })).toMatchObject({ canRunAds: true });
-    // The account is read with its currency, a GET and nothing else.
-    expect(calls.map((c) => [c.method, c.url.pathname, c.url.searchParams.get('fields')])).toEqual([['GET', '/v24.0/me/permissions', null], ['GET', '/v24.0/act_1001', 'id,currency']]);
+    expect(await writer([granted, { body: { id: 'act_1001', currency: 'VND', user_tasks: ['ADVERTISE'] } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' })).toMatchObject({ canRunAds: true });
+    expect(await writer([granted, { body: { id: 'act_1001', currency: 'USD', user_tasks: ['MANAGE'] } }]).writer.verify(SECRET, { externalAccountId: 'act_1001' })).toMatchObject({ canRunAds: true });
+    // The account is read with its currency and user tasks, a GET and nothing else.
+    expect(calls.map((c) => [c.method, c.url.pathname, c.url.searchParams.get('fields')])).toEqual([['GET', '/v24.0/me/permissions', null], ['GET', '/v24.0/act_1001', 'id,currency,user_tasks']]);
+    // Missing, analyst-only, or empty user_tasks cannot run ads, even with ads_management granted at user level (#2365).
+    expect(await writer([granted, { body: { id: 'act_1001', currency: 'VND' } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' })).toEqual({ canRunAds: false, scopes: ['ads_management', 'ads_read'] });
+    expect(await writer([granted, { body: { id: 'act_1001', currency: 'VND', user_tasks: ['ANALYZE'] } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' })).toEqual({ canRunAds: false, scopes: ['ads_management', 'ads_read'] });
+    expect(await writer([granted, { body: { id: 'act_1001', currency: 'VND', user_tasks: [] } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' })).toEqual({ canRunAds: false, scopes: ['ads_management', 'ads_read'] });
+    expect(await writer([granted, { body: { id: 'act_1001', currency: 'VND', user_tasks: ['ANALYZE', 'ADVERTISE'] } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' })).toMatchObject({ canRunAds: true });
+    expect(await writer([granted, { body: { id: 'act_1001', currency: 'VND', user_tasks: ['MANAGE'] } }]).writer.verify(SECRET, { externalAccountId: 'act_1001', currency: 'VND' })).toMatchObject({ canRunAds: true });
   });
 });
 
@@ -428,7 +434,7 @@ describe('what the writer can do at all', () => {
   });
 
   it('keeps every request on graph.facebook.com over https', async () => {
-    const { writer: w, calls } = writer([{ body: { success: true } }, { body: { data: [{ permission: 'ads_read', status: 'granted' }, { permission: 'ads_management', status: 'granted' }] } }, { body: { id: 'act_1' } }]);
+    const { writer: w, calls } = writer([{ body: { success: true } }, { body: { data: [{ permission: 'ads_read', status: 'granted' }, { permission: 'ads_management', status: 'granted' }] } }, { body: { id: 'act_1', user_tasks: ['ADVERTISE'] } }]);
     await w.revokeToken(SECRET);
     await w.verify(SECRET, { externalAccountId: 'act_1' });
     expect(calls.every((c) => c.url.protocol === 'https:' && c.url.host === 'graph.facebook.com' && c.url.username === '' && c.url.password === '')).toBe(true);
