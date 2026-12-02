@@ -27,11 +27,13 @@ test('a meeting linked to a project shows on the project page for its readers on
     const dialog = page.getByTestId('create-project-dialog');
     await expect(dialog).toBeVisible();
     await dialog.getByLabel('Tên dự án').fill(PROJECT);
+    const firstAnswer = page.waitForResponse((r) => /projectCard/.test(r.url()));
     await dialog.getByLabel('Tên dự án').press('Control+Enter');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
     projectUrl = new URL(page.url()).pathname;
-    // Nothing is linked yet: the card is not on the page at all, and not an empty card.
+    // Nothing is linked yet: the card is not on the page at all, and not an empty card (once its query has answered).
     await expect(page.getByTestId('project-board')).toBeVisible();
+    expect((await firstAnswer).status()).toBe(200);
     await expect(page.getByTestId('project-meetings')).toHaveCount(0);
   });
 
@@ -108,11 +110,16 @@ test('a meeting linked to a project shows on the project page for its readers on
       await links.getByTestId('meeting-link').getByRole('button').click();
       await expect(links.getByTestId('meeting-link')).toHaveCount(0);
       expect(linkCount(meetingId)).toBe(0);
+      // The card renders nothing while its query is out, so "no card" only counts once the answer came.
+      const answered = page.waitForResponse((r) => /projectCard/.test(r.url()));
       await page.goto(projectUrl);
       await expect(page.getByTestId('project-board')).toBeVisible();
+      expect((await answered).status()).toBe(200);
       await expect(page.getByTestId('project-meetings')).toHaveCount(0);
+      const memberAnswered = memberPage.waitForResponse((r) => /projectCard/.test(r.url()));
       await memberPage.reload();
       await expect(memberPage.getByTestId('project-board')).toBeVisible();
+      expect((await memberAnswered).status()).toBe(200);
       await expect(memberPage.getByTestId('project-meetings')).toHaveCount(0);
     });
   } finally {
