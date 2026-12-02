@@ -6563,24 +6563,36 @@ suite('ads on PostgreSQL (#2217)', () => {
       const loose = await readingConnection('act_9102', ['ads_read'], null);
       const box = await readingConnection('sbxads-clean', [], null, 'sandbox_ads');
       await box.link();
-      // Switching writing off closes both write connections and drops their tokens. The reading connections of the platform close too: with
-      // the one Meta app, a permission belongs to the app and the person, so the person's read tokens (recorded as ads_read only) can change
-      // campaigns as well, and who the person is cannot be told for sure (another one, none named, never linked): the close fails safe.
-      const off = await metaRpc('ads/writeDisable', owner, { idempotencyKey: randomUUID() });
-      // Every write connection of the org, these two and any the tests before left open.
-      expect(off.status).toBe(200);
-      expect(off.body.connectionsClosed).toBeGreaterThanOrEqual(2);
-      expect(off.body.readConnectionsClosed).toBe(5);
-      const after = await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.credential c JOIN ludy_kernel.channel_connection k ON k.org_id = c.org_id AND k.id = c.connection_id WHERE c.org_id = $1 AND k.provider IN ('metawrite_ads')`, [orgId]);
-      expect(after[0]?.n).toBe('0');
-      expect(await openReading()).toEqual([]);
-      for (const id of [other.connectionId, unknown.connectionId, loose.connectionId]) expect(await statusOf(id), id).toMatchObject({ status: 'revoked', status_reason: 'spend_scopes', scopes: ['ads_read'], sealed: '0' });
-      expect((await readStatus('meta_ads')).filter((r) => r.status === 'revoked').map((r) => [r.external_account_id, r.status_reason, r.scopes, r.sealed]).slice(0, 2)).toEqual([
-        ['act_9001', 'spend_scopes', ['ads_read'], '0'],
-        ['act_9002', 'spend_scopes', ['ads_read', 'pages_manage_posts'], '0'],
-      ]);
-      // The offline sandbox holds no permission anywhere: its reading connection stays.
-      expect(await statusOf(box.connectionId, 'sandbox_ads')).toMatchObject({ status: 'active', sealed: '1' });
+      // A Social provider ending in `_ads` that carries `business_management` must stay active when running ads is switched off (#2249).
+      const socialAdsSealed = vault.seal(JSON.stringify({ accessToken: 'social-ads-token' }), { orgId, provider: 'social_ads', externalAccountId: 'social-ads-1' });
+      const socialAds = await api.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        { provider: 'social_ads', externalAccountId: 'social-ads-1', displayName: 'Social Ads', scopes: ['business_management'], expiresAt: null, credential: { keyId: socialAdsSealed.keyId, envelope: socialAdsSealed.envelope.toString('base64') } },
+        { actor: asOwner(), orgId },
+      );
+      try {
+        // Switching writing off closes both write connections and drops their tokens. The reading connections of the platform close too: with
+        // the one Meta app, a permission belongs to the app and the person, so the person's read tokens (recorded as ads_read only) can change
+        // campaigns as well, and who the person is cannot be told for sure (another one, none named, never linked): the close fails safe.
+        const off = await metaRpc('ads/writeDisable', owner, { idempotencyKey: randomUUID() });
+        // Every write connection of the org, these two and any the tests before left open.
+        expect(off.status).toBe(200);
+        expect(off.body.connectionsClosed).toBeGreaterThanOrEqual(2);
+        expect(off.body.readConnectionsClosed).toBe(5);
+        const after = await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.credential c JOIN ludy_kernel.channel_connection k ON k.org_id = c.org_id AND k.id = c.connection_id WHERE c.org_id = $1 AND k.provider IN ('metawrite_ads')`, [orgId]);
+        expect(after[0]?.n).toBe('0');
+        expect(await openReading()).toEqual([]);
+        for (const id of [other.connectionId, unknown.connectionId, loose.connectionId]) expect(await statusOf(id), id).toMatchObject({ status: 'revoked', status_reason: 'spend_scopes', scopes: ['ads_read'], sealed: '0' });
+        expect((await readStatus('meta_ads')).filter((r) => r.status === 'revoked').map((r) => [r.external_account_id, r.status_reason, r.scopes, r.sealed]).slice(0, 2)).toEqual([
+          ['act_9001', 'spend_scopes', ['ads_read'], '0'],
+          ['act_9002', 'spend_scopes', ['ads_read', 'pages_manage_posts'], '0'],
+        ]);
+        // The offline sandbox holds no permission anywhere, and the Social `_ads` channel is not an ad platform: both stay active.
+        expect(await statusOf(box.connectionId, 'sandbox_ads')).toMatchObject({ status: 'active', sealed: '1' });
+        expect(await statusOf(socialAds.connectionId, 'social_ads')).toMatchObject({ status: 'active', sealed: '1' });
+      } finally {
+        await api.execute('kernel.channel.disconnect', { connectionId: socialAds.connectionId }, { actor: asOwner(), orgId });
+      }
       // The screen says why and asks for a read-only reconnect; nothing else of the account is lost.
       expect(await view(owner, await adAccountOf('act_9001'))).toMatchObject({ connectionStatus: 'revoked', pausedReason: 'spend_scopes', canRunAds: false });
       // Switched off again: the person removed the app in Facebook, the login returns a token that holds ads_read only, and reading connects again.
