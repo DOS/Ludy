@@ -442,13 +442,13 @@ jobs:
         run: pnpm --filter @ludy/extension test:e2e -- --trace off
 
   # The required check: it passes only when the static job, both unit test shards, knip, the marketing site, the extension, every database part, the shared-database
-  # invariants, the Supabase image (T17), the kernel, extract and media images (T12), the split stack (T7), the backup drill and MCP conformance passed, so a
+  # invariants, the Supabase image (T17), the kernel, extract, media and bot images (T12), the split stack (T7), the backup drill and MCP conformance passed, so a
   # failed, cancelled or skipped part fails it (#3974: before, a red T12 or T17 job blocked neither a merge nor a release).
   check:
     name: Lint, typecheck, test
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [static, unit, knip, web, db, shared-mode-invariants, supabase-stack, kernel-image, extract-image, media-image, split-stack, backup-drill, extension, mcp-conformance]
+    needs: [static, unit, knip, web, db, shared-mode-invariants, supabase-stack, kernel-image, extract-image, media-image, bot-image, split-stack, backup-drill, extension, mcp-conformance]
     if: always()
     steps:
       - name: Every part passed
@@ -459,6 +459,7 @@ jobs:
           WEB: ${{ needs.web.result }}
           DB: ${{ needs.db.result }}
           MEDIA: ${{ needs.media-image.result }}
+          BOT: ${{ needs.bot-image.result }}
           EXTENSION: ${{ needs.extension.result }}
           SHARED: ${{ needs.shared-mode-invariants.result }}
           SUPABASE: ${{ needs.supabase-stack.result }}
@@ -469,8 +470,8 @@ jobs:
           MCP: ${{ needs.mcp-conformance.result }}
         run: |
           echo "static: $STATIC, unit: $UNIT, knip: $KNIP, marketing site: $WEB, database tests: $DB, media: $MEDIA, extension: $EXTENSION"
-          echo "shared-mode invariants: $SHARED, Supabase image: $SUPABASE, kernel image: $KERNEL, extract image: $EXTRACT, split stack: $SPLIT, backup drill: $BACKUP, MCP conformance: $MCP"
-          for result in "$STATIC" "$UNIT" "$KNIP" "$WEB" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$SPLIT" "$BACKUP" "$MCP"; do
+          echo "shared-mode invariants: $SHARED, Supabase image: $SUPABASE, kernel image: $KERNEL, extract image: $EXTRACT, bot image: $BOT, split stack: $SPLIT, backup drill: $BACKUP, MCP conformance: $MCP"
+          for result in "$STATIC" "$UNIT" "$KNIP" "$WEB" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$BOT" "$SPLIT" "$BACKUP" "$MCP"; do
             test "$result" = success
           done
 
@@ -752,6 +753,82 @@ jobs:
           docker logs ludy-media || true
           docker rm -f ludy-media || true
           docker network rm "$NET" || true
+
+  # The crove-bot image as the worker would run it (L4b-4 and L4b-5, #6082, #6100, ADR-0052): a container that reads one Zoom RTMS stream with a short-lived grant it is given on standard input. It holds no database client
+  # and no credentials, and listens on no port. Each check runs the real image the way the run config does (docker run -i, read-only root, no capabilities, no network): a grant that is not valid stops it with exit 64, a valid grant
+  # with no chunk endpoint wired stops it with exit 78 (SINK_NOT_WIRED) before any connection, nothing of the grant is ever printed, and the image has no database driver, no kernel code and no secret.
+  bot-image:
+    name: crove-bot image (stdin grant, read-only, no egress, no database)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      IMAGE: crove-bot:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the crove-bot image
+        run: docker build -f apps/bot/Dockerfile -t "$IMAGE" .
+
+      - name: A grant that is not valid stops it with 64 and prints nothing of the input
+        run: |
+          run_bot() { docker run -i --rm --read-only --tmpfs /tmp:size=8m,noexec,nosuid --cap-drop ALL --security-opt no-new-privileges:true --network none --memory 128m --pids-limit 64 "$IMAGE"; }
+          set +e
+          out="$(printf '%s' '{"version":1,"canary":"CANARY-MALFORMED-GRANT-1234567890"}' | run_bot 2>&1)"; code=$?
+          set -e
+          echo "$out"
+          test "$code" = 64
+          grep -q 'GRANT_MALFORMED' <<<"$out"
+          ! grep -q 'CANARY-MALFORMED' <<<"$out"
+          # An empty input and an input that is not JSON are the same refusal.
+          set +e
+          printf '' | run_bot >/dev/null 2>&1; test "$?" = 64
+          printf 'not json' | run_bot >/dev/null 2>&1; test "$?" = 64
+          set -e
+
+      - name: A valid grant with no chunk endpoint stops it with 78 before any connection, and nothing of it is printed
+        run: |
+          run_bot() { docker run -i --rm --read-only --tmpfs /tmp:size=8m,noexec,nosuid --cap-drop ALL --security-opt no-new-privileges:true --network none --memory 128m --pids-limit 64 "$IMAGE"; }
+          expires=$(( ($(date +%s) + 3600) * 1000 ))
+          grant="{\"version\":1,\"stream\":{\"serverUrl\":\"wss://rtms.zoom.us/stream\",\"meetingUuid\":\"CANARY-MEETING-UUID-123\",\"streamId\":\"CANARY-STREAM-ID-456\",\"signature\":\"CANARY-SIGNATURE-0123456789abcdef\"},\"sinkToken\":\"CANARY-SINK-TOKEN-0123456789abcdef\",\"expiresAtMs\":$expires,\"maxSeconds\":600}"
+          set +e
+          out="$(printf '%s' "$grant" | run_bot 2>&1)"; code=$?
+          set -e
+          echo "$out"
+          test "$code" = 78
+          grep -q 'SINK_NOT_WIRED' <<<"$out"
+          ! grep -q 'CANARY' <<<"$out"
+          ! grep -q 'rtms.zoom.us' <<<"$out"
+          # An address outside the allowlist is refused as malformed input (64) before anything else.
+          bad="${grant//rtms.zoom.us/evil.example}"
+          set +e
+          printf '%s' "$bad" | run_bot >/dev/null 2>&1; test "$?" = 64
+          # An allowlist entry that would allow a whole registry stops it at start (64).
+          printf '%s' "$grant" | docker run -i --rm -e BOT_ALLOWED_HOSTS=.com --read-only --cap-drop ALL --network none "$IMAGE" >/dev/null 2>&1; test "$?" = 64
+          set -e
+
+      - name: No database client, no kernel code, no credentials and no listening port in the image
+        run: |
+          # The image holds the bot's own code and a package.json, and nothing that could talk to the database or hold a secret.
+          docker run --rm --read-only --cap-drop ALL --entrypoint sh "$IMAGE" -c '
+            set -eu
+            for path in /app/apps/kernel /app/apps/app /app/packages /app/modules /app/supabase /app/node_modules/pg /app/node_modules/kysely /app/apps/bot/test; do
+              if [ -e "$path" ]; then echo "unexpected in the image: $path"; exit 1; fi
+            done
+            for tool in psql pg_dump pg_isready; do
+              if command -v "$tool" >/dev/null 2>&1; then echo "database client in the image: $tool"; exit 1; fi
+            done
+            env | grep -E "^(DATABASE_URL|PG|POSTGRES|AUTH_|AI_|CREDENTIAL_|ZOOM_|S3_|AWS_)" && { echo "a credential variable is set in the image"; exit 1; } || true
+          '
+          # It declares no port.
+          ports="$(docker inspect --format '{{json .Config.ExposedPorts}}' "$IMAGE")"
+          echo "exposed ports: $ports"
+          test "$ports" = "null"
+          # It does not run as root.
+          test "$(docker inspect --format '{{.Config.User}}' "$IMAGE")" = "node"
 
   # External-tenant gate T7 (#108): `api` and `worker` as separate containers of the same image, STORAGE=s3 against
   # MinIO and no shared files volume (docker-compose.split.yml). tools/e2e/split-stack.mjs drives the real HTTP API:
