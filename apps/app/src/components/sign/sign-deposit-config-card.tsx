@@ -11,6 +11,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
@@ -20,12 +21,19 @@ import {
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   signApi,
+  type SignDepositAmountMode,
   type SignEnvelopeDepositRecordContract,
 } from '../../lib/sign-api.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { toast } from '../../lib/toast.ts';
 
 const WHOLE_VND_INPUT_RE = /^[0-9]+(?:\.0{1,4})?$/;
+
+export interface SignDepositFieldOption {
+  fieldKey?: string | null | undefined;
+  label?: string | null | undefined;
+  fieldType: string;
+}
 
 export interface SignDepositConfigCardProps {
   slug: string;
@@ -34,6 +42,7 @@ export interface SignDepositConfigCardProps {
   sourceKind: string;
   canEditDraft: boolean;
   deposit: SignEnvelopeDepositRecordContract | null;
+  fields?: readonly SignDepositFieldOption[];
   onDownloadFile?: (fileId: string, filename: string) => void;
 }
 
@@ -56,6 +65,7 @@ export function SignDepositConfigCard({
   sourceKind,
   canEditDraft,
   deposit,
+  fields,
   onDownloadFile,
 }: SignDepositConfigCardProps) {
   const t = useTranslations('sign.depositConfig');
@@ -66,6 +76,17 @@ export function SignDepositConfigCard({
   const isConfidential = sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
   const isDraft = envelopeStatus === 'draft';
 
+  const formulaFieldOptions = Array.from(
+    new Map(
+      (fields ?? [])
+        .filter(
+          (field): field is { fieldKey: string; label?: string | null | undefined; fieldType: string } =>
+            Boolean(field.fieldKey) && (field.fieldType === 'number' || field.fieldType === 'formula'),
+        )
+        .map((field) => [field.fieldKey, field]),
+    ).values(),
+  );
+
   const profileQuery = useQuery({
     queryKey: ['sign', 'deposit-profile', slug],
     queryFn: () => signApi.getDepositProfile(),
@@ -75,7 +96,12 @@ export function SignDepositConfigCard({
   const [editing, setEditing] = useState(Boolean(deposit));
   const [dirty, setDirty] = useState(false);
   const prevEnvelopeIdRef = useRef(envelopeId);
+  const [amountMode, setAmountMode] = useState<SignDepositAmountMode>(deposit?.amountMode ?? 'fixed');
   const [amountInput, setAmountInput] = useState(deposit?.amount ?? '');
+  const [formulaFieldKey, setFormulaFieldKey] = useState(deposit?.formulaFieldKey ?? '');
+  const [depositPercentInput, setDepositPercentInput] = useState(
+    deposit?.depositPercent !== null && deposit?.depositPercent !== undefined ? String(deposit.depositPercent) : '',
+  );
   const [dueDaysInput, setDueDaysInput] = useState(deposit?.dueDays !== null && deposit?.dueDays !== undefined ? String(deposit.dueDays) : '');
   const [memoTokenInput, setMemoTokenInput] = useState(deposit?.memoToken ?? '');
   const [noteInput, setNoteInput] = useState(deposit?.note ?? '');
@@ -91,7 +117,12 @@ export function SignDepositConfigCard({
     if (!shouldSync) return;
     setDirty(false);
     setEditing(Boolean(deposit));
+    setAmountMode(deposit?.amountMode ?? 'fixed');
     setAmountInput(deposit?.amount ?? '');
+    setFormulaFieldKey(deposit?.formulaFieldKey ?? '');
+    setDepositPercentInput(
+      deposit?.depositPercent !== null && deposit?.depositPercent !== undefined ? String(deposit.depositPercent) : '',
+    );
     setDueDaysInput(deposit?.dueDays !== null && deposit?.dueDays !== undefined ? String(deposit.dueDays) : '');
     setMemoTokenInput(deposit?.memoToken ?? '');
     setNoteInput(deposit?.note ?? '');
@@ -104,16 +135,27 @@ export function SignDepositConfigCard({
 
   const saveMutation = useMutation({
     mutationFn: () => {
-      const normalizedAmount = amountInput.trim();
       const trimmedDue = dueDaysInput.trim();
       const trimmedMemo = memoTokenInput.trim().toUpperCase();
       const trimmedNote = noteInput.trim();
-      return signApi.setEnvelopeDeposit({
+      const baseFields = {
         envelopeId,
-        amount: normalizedAmount,
         dueDays: trimmedDue ? Number.parseInt(trimmedDue, 10) : null,
         ...(trimmedMemo ? { memoToken: trimmedMemo } : {}),
         note: trimmedNote || null,
+      };
+      if (amountMode === 'formula') {
+        return signApi.setEnvelopeDeposit({
+          ...baseFields,
+          amountMode: 'formula',
+          formulaFieldKey: formulaFieldKey.trim(),
+          depositPercent: Number.parseInt(depositPercentInput.trim(), 10),
+        });
+      }
+      return signApi.setEnvelopeDeposit({
+        ...baseFields,
+        amountMode: 'fixed',
+        amount: amountInput.trim(),
       });
     },
     onSuccess: async () => {
@@ -130,7 +172,10 @@ export function SignDepositConfigCard({
       setDirty(false);
       toast(t('clearedToast'));
       setEditing(false);
+      setAmountMode('fixed');
       setAmountInput('');
+      setFormulaFieldKey('');
+      setDepositPercentInput('');
       setDueDaysInput('');
       setMemoTokenInput('');
       setNoteInput('');
@@ -147,10 +192,28 @@ export function SignDepositConfigCard({
     event.preventDefault();
     if (saveMutation.isPending || clearMutation.isPending) return;
     setLocalError(null);
-    const trimmedAmount = amountInput.trim();
-    if (!WHOLE_VND_INPUT_RE.test(trimmedAmount) || isZeroAmount(trimmedAmount)) {
-      setLocalError(t('invalidAmount'));
-      return;
+    if (amountMode === 'formula') {
+      const selectedKey = formulaFieldKey.trim();
+      if (!selectedKey || !formulaFieldOptions.some((option) => option.fieldKey === selectedKey)) {
+        setLocalError(t('invalidFormulaField'));
+        return;
+      }
+      const trimmedPercent = depositPercentInput.trim();
+      if (!/^[0-9]+$/.test(trimmedPercent)) {
+        setLocalError(t('invalidDepositPercent'));
+        return;
+      }
+      const parsedPercent = Number.parseInt(trimmedPercent, 10);
+      if (parsedPercent < 1 || parsedPercent > 100) {
+        setLocalError(t('invalidDepositPercent'));
+        return;
+      }
+    } else {
+      const trimmedAmount = amountInput.trim();
+      if (!WHOLE_VND_INPUT_RE.test(trimmedAmount) || isZeroAmount(trimmedAmount)) {
+        setLocalError(t('invalidAmount'));
+        return;
+      }
     }
     const trimmedDue = dueDaysInput.trim();
     if (trimmedDue) {
@@ -177,6 +240,16 @@ export function SignDepositConfigCard({
     toast(ok ? t('copiedToast') : t('copyFailedToast'), ok ? undefined : 'error');
   };
 
+  const formatDepositAmount = (record: SignEnvelopeDepositRecordContract): string => {
+    if (record.amount !== null) {
+      return f.money(record.amount);
+    }
+    return t('formulaPendingValue', {
+      percent: String(record.depositPercent ?? 0),
+      fieldKey: record.formulaFieldKey ?? '',
+    });
+  };
+
   if (!isDraft && deposit) {
     return (
       <Card data-testid="sign-envelope-deposit-snapshot-card">
@@ -193,8 +266,21 @@ export function SignDepositConfigCard({
           <dl className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('amountLabel')}</dt>
-              <dd className="font-mono font-semibold text-foreground">{f.money(deposit.amount)}</dd>
+              <dd className="text-right font-mono font-semibold text-foreground" data-testid="sign-deposit-snapshot-amount">
+                {formatDepositAmount(deposit)}
+              </dd>
             </div>
+            {deposit.amountMode === 'formula' && deposit.formulaFieldKey && deposit.depositPercent !== null ? (
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="text-muted-foreground">{t('formulaRuleLabel')}</dt>
+                <dd className="text-right font-mono text-foreground">
+                  {t('formulaConfigSummary', {
+                    percent: String(deposit.depositPercent),
+                    fieldKey: deposit.formulaFieldKey,
+                  })}
+                </dd>
+              </div>
+            ) : null}
             <div className="flex items-center justify-between gap-2">
               <dt className="text-muted-foreground">{t('memoTokenLabel')}</dt>
               <dd className="flex items-center gap-1.5">
@@ -281,7 +367,7 @@ export function SignDepositConfigCard({
           <dl className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('amountLabel')}</dt>
-              <dd className="font-mono font-semibold text-foreground">{f.money(deposit.amount)}</dd>
+              <dd className="text-right font-mono font-semibold text-foreground">{formatDepositAmount(deposit)}</dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('memoTokenLabel')}</dt>
@@ -293,7 +379,7 @@ export function SignDepositConfigCard({
             type="button"
             variant="outline"
             size="sm"
-            className="w-full max-md:min-h-11"
+            className="min-h-11 w-full"
             onClick={() => {
               setDirty(true);
               setEditing(true);
@@ -322,22 +408,120 @@ export function SignDepositConfigCard({
 
             <form onSubmit={handleSave} className="space-y-2.5" data-testid="sign-envelope-deposit-form">
               <div className="space-y-1">
-                <Label htmlFor={`${idPrefix}-amount`} className="text-xs">
-                  {t('amountLabel')} (VND)
+                <Label htmlFor={`${idPrefix}-mode-fixed`} className="text-xs">
+                  {t('modeLabel')}
                 </Label>
-                <Input
-                  id={`${idPrefix}-amount`}
-                  className="font-mono max-md:min-h-11"
-                  value={amountInput}
-                  placeholder="5000000"
-                  disabled={saveMutation.isPending}
-                  onChange={(e) => {
-                    setDirty(true);
-                    setAmountInput(e.target.value);
-                  }}
-                  data-testid="sign-deposit-amount-input"
-                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Button
+                    id={`${idPrefix}-mode-fixed`}
+                    type="button"
+                    size="sm"
+                    variant={amountMode === 'fixed' ? 'default' : 'outline'}
+                    className="min-h-11"
+                    disabled={saveMutation.isPending}
+                    onClick={() => {
+                      setDirty(true);
+                      setAmountMode('fixed');
+                      setLocalError(null);
+                    }}
+                    data-testid="sign-deposit-mode-fixed"
+                  >
+                    {t('modeFixed')}
+                  </Button>
+                  <Button
+                    id={`${idPrefix}-mode-formula`}
+                    type="button"
+                    size="sm"
+                    variant={amountMode === 'formula' ? 'default' : 'outline'}
+                    className="min-h-11"
+                    disabled={saveMutation.isPending}
+                    onClick={() => {
+                      setDirty(true);
+                      setAmountMode('formula');
+                      if (!formulaFieldKey && formulaFieldOptions[0]) {
+                        setFormulaFieldKey(formulaFieldOptions[0].fieldKey);
+                      }
+                      setLocalError(null);
+                    }}
+                    data-testid="sign-deposit-mode-formula"
+                  >
+                    {t('modeFormula')}
+                  </Button>
+                </div>
               </div>
+
+              {amountMode === 'formula' ? (
+                <div className="space-y-2">
+                  <div className="space-y-1">
+                    <Label htmlFor={`${idPrefix}-formula-field`} className="text-xs">
+                      {t('formulaFieldLabel')}
+                    </Label>
+                    {formulaFieldOptions.length > 0 ? (
+                      <NativeSelect
+                        id={`${idPrefix}-formula-field`}
+                        className="min-h-11 w-full font-mono text-xs"
+                        value={formulaFieldKey}
+                        disabled={saveMutation.isPending}
+                        onChange={(e) => {
+                          setDirty(true);
+                          setFormulaFieldKey(e.target.value);
+                        }}
+                        data-testid="sign-deposit-formula-field-select"
+                      >
+                        <NativeSelectOption value="">{t('formulaFieldPlaceholder')}</NativeSelectOption>
+                        {formulaFieldOptions.map((option) => (
+                          <NativeSelectOption key={option.fieldKey} value={option.fieldKey}>
+                            {option.label ? `${option.label} (${option.fieldKey})` : option.fieldKey}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    ) : (
+                      <p className="rounded border border-border bg-muted/30 p-2 text-muted-foreground" data-testid="sign-deposit-no-formula-fields">
+                        {t('noFormulaFieldsHint')}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label htmlFor={`${idPrefix}-percent`} className="text-xs">
+                      {t('depositPercentLabel')}
+                    </Label>
+                    <Input
+                      id={`${idPrefix}-percent`}
+                      type="number"
+                      min={1}
+                      max={100}
+                      className="min-h-11 font-mono"
+                      value={depositPercentInput}
+                      placeholder="30"
+                      disabled={saveMutation.isPending}
+                      onChange={(e) => {
+                        setDirty(true);
+                        setDepositPercentInput(e.target.value);
+                      }}
+                      data-testid="sign-deposit-percent-input"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <Label htmlFor={`${idPrefix}-amount`} className="text-xs">
+                    {t('amountLabel')} (VND)
+                  </Label>
+                  <Input
+                    id={`${idPrefix}-amount`}
+                    className="min-h-11 font-mono"
+                    value={amountInput}
+                    placeholder="5000000"
+                    disabled={saveMutation.isPending}
+                    onChange={(e) => {
+                      setDirty(true);
+                      setAmountInput(e.target.value);
+                    }}
+                    data-testid="sign-deposit-amount-input"
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
@@ -405,7 +589,7 @@ export function SignDepositConfigCard({
                 <Button
                   type="submit"
                   size="sm"
-                  className="max-md:min-h-11"
+                  className="min-h-11"
                   loading={saveMutation.isPending}
                   disabled={clearMutation.isPending}
                   data-testid="sign-deposit-save-btn"
@@ -417,7 +601,7 @@ export function SignDepositConfigCard({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="max-md:min-h-11"
+                    className="min-h-11"
                     loading={clearMutation.isPending}
                     disabled={saveMutation.isPending}
                     onClick={() => clearMutation.mutate()}
@@ -430,7 +614,7 @@ export function SignDepositConfigCard({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="max-md:min-h-11"
+                    className="min-h-11"
                     disabled={saveMutation.isPending}
                     onClick={() => {
                       setDirty(false);

@@ -17,6 +17,7 @@ import {
   type SignAiSuggestLogicResult,
   type SignContractDraftVariables,
   type SignDependencyFieldValue,
+  type SignDepositAmountMode,
   type SignDepositProfileClearInput,
   type SignDepositProfileContract,
   type SignDepositProfileUpsertInput,
@@ -53,6 +54,7 @@ import {
   type SignPlaybookRulesListResult,
   type SignPlaybookSeverityContract,
   type SignPlaybookVerdictContract,
+  type SignPostSealDraftResult,
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
   type SignPublicDocument,
@@ -1293,11 +1295,14 @@ export const signApi = {
     client.sign.deposit.set(input),
   clearEnvelopeDeposit: (envelopeId: string) =>
     client.sign.deposit.clear({ envelopeId }),
+  draftPostSealSummary: (envelopeId: string, language?: 'vi' | 'en') =>
+    client.sign.ai.post_seal_draft({ envelopeId, ...(language ? { language } : {}) }),
 };
 
 export type {
   SignApiKeyRecord,
   SignApiKeyScope,
+  SignDepositAmountMode,
   SignEnvelopeLineageNode,
   SignEnvelopeLineageResult,
   SignEnvelopeObligationRecordContract,
@@ -1316,6 +1321,7 @@ export type {
   SignPlaybookRulesListResult,
   SignPlaybookSeverityContract,
   SignPlaybookVerdictContract,
+  SignPostSealDraftResult,
 };
 
 export type SignCaProvider = 'sandbox' | 'vnpt_smartca' | 'viettel_mysign' | 'misa_wesign';

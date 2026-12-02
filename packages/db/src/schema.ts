@@ -2060,6 +2060,8 @@ export const SIGN_KYC_CHECK_MODES = ['deterministic', 'ai', 'manual'] as const;
 export type SignKycCheckMode = (typeof SIGN_KYC_CHECK_MODES)[number];
 export const SIGN_DEPOSIT_CURRENCIES = ['VND'] as const;
 export type SignDepositCurrency = (typeof SIGN_DEPOSIT_CURRENCIES)[number];
+export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
+export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
 
 export type SignEnvelopeTable = Refine<
   G.SignEnvelopeTable,
@@ -2130,7 +2132,7 @@ export type SignCaSigningRequestTable = Refine<
 >;
 export type SignEnvelopeDepositTable = Refine<
   G.SignEnvelopeDepositTable,
-  { currency: Generated<SignDepositCurrency> }
+  { currency: Generated<SignDepositCurrency>; amount_mode: Generated<SignDepositAmountMode> }
 >;
 export type SignEnvelopeObligationTable = Refine<
   G.SignEnvelopeObligationTable,

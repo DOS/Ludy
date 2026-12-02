@@ -8,6 +8,7 @@ import {
   parseDepositAmountDecimal,
   trimDepositDecimalString,
 } from '../src/deposit.ts';
+import { resolveSealedContractValueFromFields } from '../src/obligations.ts';
 
 describe('eSign VietQR deposit helpers (#4723)', () => {
   it('computes standard CRC-16/CCITT-FALSE check values', () => {
@@ -106,5 +107,80 @@ describe('eSign VietQR deposit helpers (#4723)', () => {
         financeBankAccount: '12',
       }),
     ).toThrow();
+  });
+});
+
+describe('resolveSealedContractValueFromFields (#5964)', () => {
+  it('prefers the deposit formulaFieldKey and normalizes none currency cleanly to VND', () => {
+    const resolved = resolveSealedContractValueFromFields(
+      [
+        {
+          fieldKey: 'so_tien',
+          fieldType: 'number',
+          label: 'So tien',
+          formulaCurrency: null,
+          valueText: '10000000',
+          filledAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          fieldKey: 'coc_tong',
+          fieldType: 'formula',
+          label: 'Tong coc',
+          formulaCurrency: 'none',
+          valueText: '11000000',
+          filledAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      'coc_tong',
+    );
+    expect(resolved).toEqual({ contractValue: '11000000', currency: 'VND' });
+  });
+
+  it('picks total-named formula fields and refuses guessing from unrelated quantity or unhinted numeric fields', () => {
+    const resolved = resolveSealedContractValueFromFields(
+      [
+        {
+          fieldKey: 'don_gia',
+          fieldType: 'number',
+          label: 'Don gia',
+          formulaCurrency: null,
+          valueText: '5000000',
+          filledAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          fieldKey: 'tong_thanh_toan',
+          fieldType: 'formula',
+          label: 'Tong thanh toan',
+          formulaCurrency: 'VND',
+          valueText: '5500000',
+          filledAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          fieldKey: 'an_di',
+          fieldType: 'formula',
+          label: 'An',
+          formulaCurrency: 'VND',
+          valueText: null,
+          filledAt: null,
+        },
+      ],
+      null,
+    );
+    expect(resolved).toEqual({ contractValue: '5500000', currency: 'VND' });
+
+    const quantityOnly = resolveSealedContractValueFromFields(
+      [
+        {
+          fieldKey: 'so_luong',
+          fieldType: 'number',
+          label: 'So luong',
+          formulaCurrency: null,
+          valueText: '12',
+          filledAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      null,
+    );
+    expect(quantityOnly).toBeNull();
   });
 });
