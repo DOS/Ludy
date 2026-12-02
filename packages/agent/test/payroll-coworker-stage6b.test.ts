@@ -137,6 +137,22 @@ describe('payroll-coworker Stage 6B large advance & adjustment anomalies (#4527)
     );
     expect(figures.bonus).toBe('500000');
     expect(figures.retro_pay).toBe('800000');
+    expect(figures.expense_reimbursement).toBeUndefined();
+
+    // Fallback when inputs is passed with missing/null/fractional expenseReimbursement (#5734)
+    const emptyInputsFigures = payrollFiguresOf(
+      { gross: '11300000', employeeInsurance: '1050000', pit: '0', net: '10050000' },
+      { pay: { baseWage: '10000000', allowances: [], otherRegularPay: '0', overtime: [], nightWork: '0', bonus: '500000' } },
+      { expenseReimbursement: undefined, otherField: null },
+    );
+    expect(emptyInputsFigures.expense_reimbursement).toBeUndefined();
+
+    const fallbackInputsFigures = payrollFiguresOf(
+      { gross: '11300000', employeeInsurance: '1050000', pit: '0', net: '11550001' },
+      { pay: { baseWage: '10000000', allowances: [], otherRegularPay: '0', overtime: [], nightWork: '0', bonus: '500000' } },
+      { expenseReimbursement: '1500000.6' },
+    );
+    expect(fallbackInputsFigures.expense_reimbursement).toBe('1500001');
 
     const viExplain = explainFactsText({ language: 'vi', figures, dependentsCounted: 0 });
     expect(viExplain).toContain('Truy lĩnh: 800.000');
@@ -183,6 +199,62 @@ describe('payroll-coworker Stage 6B large advance & adjustment anomalies (#4527)
     const enDiffText = diffFactsText({ ...viDiff, language: 'en' });
     expect(enDiffText).toContain('retroactive pay');
     expect(enDiffText).toContain('offset deduction');
+
+    // Stage 8A (#5734): per-employee `expenseReimbursementDelta` surfaces on each row even when period total reimbursement delta is 0.
+    const { sheet: reimbDiffVi } = pseudonymizePayrollDiff(
+      {
+        language: 'vi',
+        hasPrior: true,
+        headcount: 2,
+        priorHeadcount: 2,
+        headcountDelta: 0,
+        grossDelta: '0',
+        employeeDeductionDelta: '0',
+        expenseReimbursementDelta: '0',
+        netDelta: '0',
+        employerStatutoryDelta: '0',
+        employerCostDelta: '0',
+        rows: [
+          {
+            employeeId: 'emp-1',
+            reasons: ['expense_reimbursement'],
+            grossDelta: '0',
+            employeeDeductionDelta: '0',
+            expenseReimbursementDelta: '1200000',
+            netDelta: '1200000',
+            employerStatutoryDelta: '0',
+            employerCostDelta: '0',
+            priorLeaveDays: '0',
+            currentLeaveDays: '0',
+            hasRefused: false,
+            hasFlags: false,
+          },
+          {
+            employeeId: 'emp-2',
+            reasons: ['expense_reimbursement'],
+            grossDelta: '0',
+            employeeDeductionDelta: '0',
+            expenseReimbursementDelta: '-1200000',
+            netDelta: '-1200000',
+            employerStatutoryDelta: '0',
+            employerCostDelta: '0',
+            priorLeaveDays: '0',
+            currentLeaveDays: '0',
+            hasRefused: false,
+            hasFlags: false,
+          },
+        ],
+      },
+      { random: () => 0 },
+    );
+    const reimbViFacts = diffFactsText(reimbDiffVi);
+    expect(reimbViFacts).toContain('hoàn chi công tác không chịu thuế');
+    expect(reimbViFacts).toContain('hoàn chi công tác tăng 1.200.000');
+    expect(reimbViFacts).toContain('hoàn chi công tác giảm 1.200.000');
+    const reimbEnFacts = diffFactsText({ ...reimbDiffVi, language: 'en' });
+    expect(reimbEnFacts).toContain('non-taxable trip reimbursement');
+    expect(reimbEnFacts).toContain('trip reimbursement up by 1,200,000');
+    expect(reimbEnFacts).toContain('trip reimbursement down by 1,200,000');
 
     // Legacy pre-#4597 breakdown omits pay.retroPay and folds it into pay.bonus; inputs.retroPay splits it back out while reconciling to exact gross (#4764).
     const legacyWithBonus = payrollFiguresOf(

@@ -65,6 +65,7 @@ export function buildDeterministicPayslipExplanation(
 ): string {
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
+  const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const extrasTotal = toMoney(
     money(bonusAmount)
       .plus(money(retroPayAmount))
@@ -77,12 +78,16 @@ export function buildDeterministicPayslipExplanation(
     money(b.deductions.advance).plus(money(b.deductions.damage)).plus(money(b.deductions.other)),
   );
   const extrasNote =
-    extrasTotal !== '0' && extrasTotal !== '0.00'
+    !money(extrasTotal).isZero()
       ? t('payslips.explainExtras', { amount: formatMoney(extrasTotal, 'VND') })
       : '';
   const deductionsNote =
-    deductionsTotal !== '0' && deductionsTotal !== '0.00'
+    !money(deductionsTotal).isZero()
       ? t('payslips.explainDeductions', { amount: formatMoney(deductionsTotal, 'VND') })
+      : '';
+  const reimbursementNote =
+    money(reimbursementAmount).greaterThan(0)
+      ? t('payslips.explainReimbursement', { amount: formatMoney(reimbursementAmount, 'VND') })
       : '';
   return t('payslips.explainSummary', {
     month: p.month,
@@ -92,6 +97,7 @@ export function buildDeterministicPayslipExplanation(
     insurance: formatMoney(p.figures.employeeInsurance, 'VND'),
     pit: formatMoney(p.figures.pit, 'VND'),
     deductionsNote,
+    reimbursementNote,
     net: formatMoney(p.figures.net, 'VND'),
   });
 }

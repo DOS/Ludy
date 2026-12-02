@@ -381,6 +381,7 @@ const isPreviewQuiet = (diff: HrPayrollPreviewDiff): boolean =>
   diff.deltas.headcountDelta === 0 &&
   new Decimal(diff.deltas.grossDelta).isZero() &&
   new Decimal(diff.deltas.employeeDeductionDelta).isZero() &&
+  new Decimal(diff.deltas.expenseReimbursementDelta).isZero() &&
   new Decimal(diff.deltas.netDelta).isZero() &&
   new Decimal(diff.deltas.employerCostDelta).isZero();
 
@@ -398,15 +399,25 @@ export function deterministicDiffSummary(diff: HrPayrollPreviewDiff, language: '
     if (diff.current.headcount === 0) {
       return language === 'vi' ? 'Chưa có nhân sự hoặc số liệu trong kỳ.' : 'No employees or figures in this period yet.';
     }
+    const baseReimbNote = !new Decimal(diff.totals.expenseReimbursement).isZero()
+      ? language === 'vi'
+        ? `, hoàn chi công tác không chịu thuế ${amountText(diff.totals.expenseReimbursement, 'vi')} đồng`
+        : `, non-taxable trip reimbursement ${amountText(diff.totals.expenseReimbursement, 'en')} dong`
+      : '';
     return language === 'vi'
-      ? `Kỳ lương đầu tiên (${diff.current.headcount} người): tổng chi phí công ty ${amountText(diff.totals.employerCost, 'vi')} đồng, thực nhận ${amountText(diff.totals.net, 'vi')} đồng.`
-      : `First payroll period (${diff.current.headcount} people): employer cost ${amountText(diff.totals.employerCost, 'en')} dong, net pay ${amountText(diff.totals.net, 'en')} dong.`;
+      ? `Kỳ lương đầu tiên (${diff.current.headcount} người): tổng chi phí công ty ${amountText(diff.totals.employerCost, 'vi')} đồng, thực nhận ${amountText(diff.totals.net, 'vi')} đồng${baseReimbNote}.`
+      : `First payroll period (${diff.current.headcount} people): employer cost ${amountText(diff.totals.employerCost, 'en')} dong, net pay ${amountText(diff.totals.net, 'en')} dong${baseReimbNote}.`;
   }
   if (isPreviewQuiet(diff)) {
     return language === 'vi'
       ? 'Không có biến động so với kỳ lương đã duyệt gần nhất.'
       : 'No payroll fluctuations compared with the immediately preceding finalized run.';
   }
+  const reimbDeltaNote = !new Decimal(diff.deltas.expenseReimbursementDelta).isZero()
+    ? language === 'vi'
+      ? `, hoàn chi công tác không chịu thuế ${signedSummaryDelta(diff.deltas.expenseReimbursementDelta, 'vi')}`
+      : `, non-taxable trip reimbursement ${signedSummaryDelta(diff.deltas.expenseReimbursementDelta, 'en')}`
+    : '';
   const hcText =
     diff.deltas.headcountDelta === 0
       ? ''
@@ -428,8 +439,8 @@ export function deterministicDiffSummary(diff: HrPayrollPreviewDiff, language: '
         : `; top movers: ${drivers}.`
       : '.';
   return language === 'vi'
-    ? `Tổng chi phí công ty ${signedSummaryDelta(diff.deltas.employerCostDelta, 'vi')}, thực nhận ${signedSummaryDelta(diff.deltas.netDelta, 'vi')}${hcText}${driverSuffix}`
-    : `Employer cost ${signedSummaryDelta(diff.deltas.employerCostDelta, 'en')}, net pay ${signedSummaryDelta(diff.deltas.netDelta, 'en')}${hcText}${driverSuffix}`;
+    ? `Tổng chi phí công ty ${signedSummaryDelta(diff.deltas.employerCostDelta, 'vi')}, thực nhận ${signedSummaryDelta(diff.deltas.netDelta, 'vi')}${reimbDeltaNote}${hcText}${driverSuffix}`
+    : `Employer cost ${signedSummaryDelta(diff.deltas.employerCostDelta, 'en')}, net pay ${signedSummaryDelta(diff.deltas.netDelta, 'en')}${reimbDeltaNote}${hcText}${driverSuffix}`;
 }
 
 export async function explainPayrollDiff(
@@ -485,6 +496,7 @@ export async function explainPayrollDiff(
             reasons: r.reasons,
             grossDelta: r.grossDelta,
             employeeDeductionDelta: r.employeeDeductionDelta,
+            expenseReimbursementDelta: r.expenseReimbursementDelta,
             netDelta: r.netDelta,
             employerStatutoryDelta: r.employerStatutoryDelta,
             employerCostDelta: r.employerCostDelta,
@@ -502,6 +514,7 @@ export async function explainPayrollDiff(
       headcountDelta: diff.deltas.headcountDelta,
       grossDelta: diff.deltas.grossDelta,
       employeeDeductionDelta: diff.deltas.employeeDeductionDelta,
+      expenseReimbursementDelta: diff.deltas.expenseReimbursementDelta,
       netDelta: diff.deltas.netDelta,
       employerStatutoryDelta: diff.deltas.employerStatutoryDelta,
       employerCostDelta: diff.deltas.employerCostDelta,
