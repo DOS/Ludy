@@ -13,8 +13,11 @@ ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS hide_event_id uuid,
   ADD COLUMN IF NOT EXISTS hide_active_calls text[] NOT NULL DEFAULT '{}'::text[],
   ADD COLUMN IF NOT EXISTS hide_overlap_attempt integer,
-  ADD COLUMN IF NOT EXISTS hide_rejected boolean NOT NULL DEFAULT false;
-GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_settled_at, hide_requested_at, hide_event_id, hide_active_calls, hide_overlap_attempt, hide_rejected)
+  ADD COLUMN IF NOT EXISTS hide_rejected boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS hide_call_seq integer NOT NULL DEFAULT 0 CHECK (hide_call_seq >= 0),
+  ADD COLUMN IF NOT EXISTS hide_contradicted boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS hide_call_started_at timestamptz;
+GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_settled_at, hide_requested_at, hide_event_id, hide_active_calls, hide_overlap_attempt, hide_rejected, hide_call_seq, hide_contradicted, hide_call_started_at)
   ON ludy_kernel.conversation_message TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
@@ -60,6 +63,7 @@ BEGIN
           m.org_id,
           m.id,
           m.hide_attempt,
+          m.hide_call_seq,
           -- Verify hide_event_id belongs to the current hide_attempt before trusting hide_event_id / hide_requested_at
           -- so a mixed-version rolling upgrade where an old API bumped hide_attempt without updating hide_event_id
           -- cleanly falls back to the legacy lookup path.
@@ -199,7 +203,10 @@ BEGIN
                   < pg_catalog.now() - pg_catalog.make_interval(mins => 10)
             ) AS has_stale_call
           FROM ludy_kernel.external_call base_ec
-          JOIN pg_catalog.generate_series(1, base_ec.calls) gs(seq) ON true
+          JOIN pg_catalog.generate_series(
+            1,
+            CASE WHEN c.hide_call_seq > base_ec.calls THEN c.hide_call_seq ELSE base_ec.calls END
+          ) gs(seq) ON true
           JOIN ludy_kernel.external_call ec
             ON ec.org_id = c.org_id
            AND ec.key = 'conversation.hide:' || c.id::text || ':' || c.hide_attempt::text

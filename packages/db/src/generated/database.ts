@@ -3319,6 +3319,9 @@ export interface KernelConversationMessageTable {
   hide_active_calls: Generated<string[]>;
   hide_overlap_attempt: number | null;
   hide_rejected: Generated<boolean>;
+  hide_call_seq: Generated<number>;
+  hide_contradicted: Generated<boolean>;
+  hide_call_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.conversation_note */

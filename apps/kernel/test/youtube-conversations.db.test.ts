@@ -384,6 +384,20 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     expect(platform).toHaveLength(before);
     await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
 
+    // A late YOUTUBE_QUOTA rejection arriving after its started external_call was closed as worker_lost still blocks
+    // quota_blocked_until without cancelling the active hide request.
+    await rt.execute('kernel.conversation.hide', { messageId, hidden: true }, asOwner);
+    const lateQuotaBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId }, { actor: SYSTEM, orgId });
+    expect(lateQuotaBegin).toMatchObject({ action: 'call' });
+    await admin((c) => c.query("UPDATE ludy_kernel.external_call SET state = 'failed', error_kind = 'unknown', error_code = 'WORKER_LOST', external_ref = 'worker_lost', finished_at = now() WHERE org_id = $1 AND key = $2", [orgId, lateQuotaBegin.callKey]));
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId, callKey: lateQuotaBegin.callKey as string, result: { kind: 'rejected', error: 'rate_limited', code: 'YOUTUBE_QUOTA' } }, { actor: SYSTEM, orgId })).toEqual({ state: 'stale' });
+    expect(await message()).toMatchObject({ hidden: false, hideRequest: 'hide' });
+    const blockedAfterLateRevoked = (await rt.query<YoutubeCommentsStatus[]>('kernel.conversation.youtube_comments', {}, asOwner)).find((s) => s.connectionId === connectionId);
+    expect(blockedAfterLateRevoked?.blockedUntil).not.toBeNull();
+    const lateAttempt = (await admin((c) => c.query<{ hide_attempt: number }>('SELECT hide_attempt FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2', [orgId, messageId]))).rows[0]!.hide_attempt;
+    await worker.execute('kernel.conversation.hide_stale', { messageId, force: true, hideAttempt: lateAttempt }, { actor: SYSTEM, orgId });
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
+
     // A grant without the comment scope (narrowed by the owner after the comments came in): no button (hideAllowed false) and the command is refused.
     await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET scopes = $3 WHERE org_id = $1 AND id = $2', [orgId, connectionId, SCOPES.slice(0, 2)]));
     expect((await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId }, asOwner)).hideAllowed).toBe(false);
