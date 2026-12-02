@@ -61,6 +61,16 @@ describe('consentBlocker', () => {
 });
 
 describe('formatCaptureAlreadyRunning', () => {
+  it('tells the person that their own desktop capture that stopped suddenly ends by itself, and only for a desktop holder (#5830)', () => {
+    const since = '2026-11-24T09:00:00.000Z';
+    expect(formatCaptureAlreadyRunning({ kind: 'desktop', since }, 'vi')).toContain('khoảng 90 giây');
+    expect(formatCaptureAlreadyRunning({ kind: 'desktop', since }, 'en')).toContain('about 90 seconds');
+    for (const kind of ['extension', 'app'] as const) {
+      expect(formatCaptureAlreadyRunning({ kind, since }, 'vi')).not.toContain('90 giây');
+      expect(formatCaptureAlreadyRunning({ kind, since }, 'en')).not.toContain('90 seconds');
+    }
+  });
+
   it('renders desktop, extension, and app capture holders cleanly in vi and en without leaking names', () => {
     const since = '2026-11-24T08:30:00.000Z';
     expect(formatCaptureAlreadyRunning({ kind: 'desktop', since }, 'vi')).toContain('Ứng dụng Ludy Desktop đang ghi cuộc họp này từ ');
