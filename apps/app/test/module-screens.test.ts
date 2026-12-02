@@ -218,11 +218,11 @@ describe('module screens against the router (#1652)', () => {
       ['teamwork', [['work', ['my-work', 'tasks', 'projects', 'notes', 'meetings']]]],
       [
         'finance',
+        // Lean nav F2 (#4792): one group of the money jobs (Bán hàng opens the sales invoices, with the customers and the payment reminders as tabs; Mua hàng is the vendors), and Hàng hóa and Sổ sách
+        // (the journal, with the ledger and the fixed assets as tabs) in "Thêm"; the vouchers are the third tab of Chứng từ (F3, #4793).
         [
-          ['books', ['accounting', 'inbox', 'vouchers', 'bank']],
-          ['sell', ['sales-invoices', 'customers', 'stock']],
-          ['buy', ['vendors']],
-          ['ledger', ['journal', 'ledger', 'fixed-assets', 'vat']],
+          ['books', ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat']],
+          ['more', ['stock', 'journal']],
         ],
       ],
       // One app, Engage (#2435), with the design owner's groups: Hộp thư (the Inbox of CV3, #2306; the comment inbox's old address redirects to it),
@@ -248,7 +248,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'myWork', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'vouchers', 'bank', 'salesInvoices', 'customers', 'stock', 'vendors', 'journal', 'ledger', 'fixedAssets', 'tax', 'socialInbox', 'contacts', 'companies', 'deals', 'bookings', 'social', 'socialNotifications', 'ads', 'reports', 'employees', 'hrAttendance', 'recruiting', 'payroll', 'declarations', 'hrMy', 'signEnvelopes', 'signVerify', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'household', 'marketplace', 'portalList', 'paymentReminders', 'bankTemplates', 'adsCampaigns', 'signTemplates', 'signSettings',
+      'overview', 'myWork', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'companies', 'deals', 'bookings', 'social', 'socialNotifications', 'ads', 'reports', 'employees', 'hrAttendance', 'recruiting', 'payroll', 'declarations', 'hrMy', 'signEnvelopes', 'signVerify', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'bankTemplates', 'adsCampaigns', 'signTemplates', 'signSettings',
     ]);
   });
 
