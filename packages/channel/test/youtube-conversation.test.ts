@@ -636,13 +636,13 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(p2.uncertainPages).toEqual({});
   });
 
-  it('keeps saved pageTokens on retryable 429/5xx/network/null-body errors without spinning in Loop 2, and clears only on invalid/gone (#2331)', async () => {
+  it('keeps saved pageTokens on retryable 5xx/network/null-body errors without spinning in Loop 2, stops on 429, and clears only on invalid/gone (#2331)', async () => {
     const tTarget = 'UgxRETRYTOKTTTTTTTTTTTTTTTTT';
-    // Loop 1 hits 429 on heldForReview and network error on videoId; Loop 2 MUST NOT re-call them in the same poll (total 3 units, not 8).
+    // Loop 1 hits 503 on heldForReview and network error on videoId; Loop 2 MUST NOT re-call them in the same poll (total 3 units, not 8).
     const gRetry = google({
       [LIST]: [
         { body: { items: [] } },
-        refusal(429, 'rateLimitExceeded'),
+        refusal(503, 'backendError'),
         { network: true },
       ],
     });
@@ -659,6 +659,29 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(retryRes.units).toBe(3);
     expect(retryRes.uncertainPages?.heldPageToken).toBe('HELD_SAVED');
     expect(retryRes.uncertainPages?.targets?.[`video:${VIDEO}`]).toBe('VID_SAVED');
+
+    // 429 on heldForReview stops the entire poll immediately without calling fetchTargetPage (total 2 units, preserves saved tokens).
+    const gHeldRate = google({
+      [LIST]: [
+        { body: { items: [] } },
+        refusal(429, 'rateLimitExceeded'),
+      ],
+    });
+    const heldRateRes = await adapter(gHeldRate.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: tTarget, threadId: tTarget, postId: VIDEO }],
+      uncertainPages: { heldPageToken: 'HELD_SAVED', targets: { [`video:${VIDEO}`]: 'VID_SAVED' } },
+    });
+    expect(heldRateRes).toMatchObject({
+      kind: 'failed',
+      retry: true,
+      code: 'YOUTUBE_RATE_LIMIT',
+      units: 2,
+      uncertainPages: { heldPageToken: 'HELD_SAVED', targets: { [`video:${VIDEO}`]: 'VID_SAVED' } },
+    });
 
     // HTTP 200 with non-JSON body (null) also preserves saved tokens and does not spin Loop 2.
     const rawNull: Fetch = async (input) => {
@@ -1023,6 +1046,31 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(rateRefreshRes.units).toBe(2);
     expect(gRateRefresh.calls.filter((c) => c.route === LIST)).toHaveLength(1);
     expect(rateRefreshRes.uncertainPages?.deferredThreads?.map((d) => d.id)).toEqual([tRateInc2, tRateInc1]);
+
+    // 5) Even when events.length === 0 (empty main page), partial deferredThreads progress is returned on kind: 'failed' after 429.
+    const dZero1 = { id: 'UgxDZEROONEAAAAAAAAAAAAAAAAA', videoId: VIDEO, since: '2026-11-13T08:00:00Z' };
+    const dZero2 = { id: 'UgxDZEROTWOAAAAAAAAAAAAAAAAA', videoId: VIDEO, since: '2026-11-13T08:00:00Z' };
+    const gZeroRate = google({
+      [LIST]: [{ body: { items: [] } }],
+      'GET /youtube/v3/comments': [
+        { body: { items: [] } },
+        refusal(429, 'rateLimitExceeded'),
+      ],
+    });
+    const zeroRateRes = await adapter(gZeroRate.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainPages: { deferredThreads: [dZero1, dZero2] },
+    });
+    expect(zeroRateRes).toMatchObject({
+      kind: 'failed',
+      retry: true,
+      code: 'YOUTUBE_RATE_LIMIT',
+      units: 3,
+      uncertainPages: { deferredThreads: [dZero2] },
+    });
   });
 });
 

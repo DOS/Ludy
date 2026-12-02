@@ -680,8 +680,8 @@ async function ingestEvents(
       hiddenOnlyRows.set(r.external_message_id, list);
     }
   }
-  const advanceObservedFalseIds: string[] = [];
-  const advanceObservedTrueIds: string[] = [];
+  const advanceObservedFalse: Array<{ id: string; event: ConversationEvent }> = [];
+  const advanceObservedTrue: Array<{ id: string; event: ConversationEvent }> = [];
   for (const { event, eventNanos } of events) {
     // A Telegram business thread (`b:<chat>:<business connection id>`) is stored only through the gate above, and only for the connection that gate
     // checked: a thread of that shape with no business connection, or of another one, is refused whatever the notice parser said.
@@ -730,7 +730,7 @@ async function ingestEvents(
               (storedObservedNanos === null || observedTs.nanos > storedObservedNanos) &&
               (settledNanos === null || observedTs.nanos > settledNanos)
             ) {
-              (event.hidden ? advanceObservedTrueIds : advanceObservedFalseIds).push(r.id);
+              (event.hidden ? advanceObservedTrue : advanceObservedFalse).push({ id: r.id, event });
             }
           }
         }
@@ -743,12 +743,13 @@ async function ingestEvents(
     else out[result]++;
   }
   if (observedTs !== null) {
-    for (const [hiddenFlag, ids] of [
-      [false, advanceObservedFalseIds],
-      [true, advanceObservedTrueIds],
+    for (const [hiddenFlag, entries] of [
+      [false, advanceObservedFalse],
+      [true, advanceObservedTrue],
     ] as const) {
-      if (ids.length === 0) continue;
-      await sql`
+      if (entries.length === 0) continue;
+      const ids = [...new Set(entries.map((entry) => entry.id))];
+      const updated = await sql<{ id: string }>`
         UPDATE ludy_kernel.conversation_message
         SET hide_observed_at = ${observedTs.iso}::timestamptz
         WHERE org_id = ${ctx.orgId}::uuid
@@ -758,7 +759,16 @@ async function ingestEvents(
           AND NOT hide_contradicted
           AND ${hiddenFlag ? sql`hidden_at IS NOT NULL` : sql`hidden_at IS NULL`}
           AND (hide_observed_at IS NULL OR hide_observed_at < ${observedTs.iso}::timestamptz)
-          AND (hide_settled_at IS NULL OR hide_settled_at < ${observedTs.iso}::timestamptz)`.execute(ctx.trx);
+          AND (hide_settled_at IS NULL OR hide_settled_at < ${observedTs.iso}::timestamptz)
+        RETURNING id`.execute(ctx.trx);
+      const updatedIds = new Set(updated.rows.map((r) => r.id));
+      for (const entry of entries) {
+        if (updatedIds.has(entry.id)) continue;
+        out.duplicates--;
+        const result = await ingestEvent(ctx, connectionId, connection.provider, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, observedTs, receivedTs, observedInBatch);
+        if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
+        else out[result]++;
+      }
     }
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
@@ -4697,7 +4707,7 @@ export const conversationPurgeExpired = defineCommand({
             AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
         )
       ORDER BY cc.id
-      FOR NO KEY UPDATE`.execute(ctx.trx);
+      FOR NO KEY UPDATE SKIP LOCKED`.execute(ctx.trx);
     const lockedYtConnIds = lockedYt.rows.map((r) => r.id);
     const { rows } = await sql<{ id: string }>`
       SELECT c.id FROM ludy_kernel.conversation c

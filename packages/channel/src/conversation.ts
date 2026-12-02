@@ -175,7 +175,15 @@ export type ConversationHistoryResult =
       uncertainPages?: ConversationUncertainPageState;
     }
   // `quotaUntil`: the platform refused for its quota, which resets at that time; nothing is asked before it.
-  | { kind: 'failed'; retry: boolean; code?: string; units?: number; quotaUntil?: Date };
+  | {
+      kind: 'failed';
+      retry: boolean;
+      code?: string;
+      units?: number;
+      quotaUntil?: Date;
+      uncertainCheckedUntil?: string | null;
+      uncertainPages?: ConversationUncertainPageState;
+    };
 
 // Turning a provider's chats on or off at the platform (Telegram bot chats, #3132): the webhook is pointed at the deployment or taken away. The
 // adapter builds the webhook's address and secret from the connection's hook, the deployment's public address and the key the broker derives for

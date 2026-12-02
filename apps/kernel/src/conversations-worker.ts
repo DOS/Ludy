@@ -993,6 +993,15 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
   } catch {
     answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };
   }
+  const uncertainRecord =
+    answer.uncertainCheckedUntil !== undefined || answer.uncertainPages !== undefined
+      ? {
+          uncertain: {
+            ...(answer.uncertainCheckedUntil !== undefined ? { lastMessageId: answer.uncertainCheckedUntil } : {}),
+            ...(answer.uncertainPages !== undefined ? { pages: answer.uncertainPages } : {}),
+          },
+        }
+      : {};
   if (answer.kind === 'failed') {
     // A provider that meters its API (YouTube, #3134) has its spent units and its next poll recorded, and is never read again by the job's own retry:
     // asking again at once would spend more of a quota that is the failure. Its poll comes back by its own interval (the kernel sets it).
@@ -1005,6 +1014,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
           gapFrom: null,
           gapTo: null,
           quota: { units: Math.min(answer.units ?? 0, 1000), outcome: answer.retry ? 'retry' : 'final', newMessages: 0, blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null },
+          ...uncertainRecord,
         },
         options,
       );
@@ -1042,15 +1052,6 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
     );
     return 'failed';
   }
-  const uncertainRecord =
-    answer.uncertainCheckedUntil !== undefined || answer.uncertainPages !== undefined
-      ? {
-          uncertain: {
-            ...(answer.uncertainCheckedUntil !== undefined ? { lastMessageId: answer.uncertainCheckedUntil } : {}),
-            ...(answer.uncertainPages !== undefined ? { pages: answer.uncertainPages } : {}),
-          },
-        }
-      : {};
   await deps.runtime.execute(
     'kernel.conversation.history_record',
     {

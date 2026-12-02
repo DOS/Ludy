@@ -243,17 +243,7 @@ export class YouTubeConversations implements ConversationAdapter {
       if (uncertainIds.has(event.messageId)) confirmedUncertainIds.add(event.messageId);
       events.push(hiddenOnly ? { ...event, hiddenOnly: true } : event);
     };
-    const buildOk = (isComplete: boolean, quotaUntil?: Date): ConversationHistoryResult => {
-      const byId = new Map<string, InboundConversationEvent>();
-      for (const event of events) {
-        const prev = byId.get(event.messageId);
-        if (!prev) {
-          byId.set(event.messageId, event);
-        } else if (event.hidden !== undefined) {
-          byId.set(event.messageId, { ...prev, hidden: event.hidden });
-        }
-      }
-      const unique = [...byId.values()];
+    const uncertainStateOut = () => {
       if (uncertain.length > 0) {
         const unconfirmedTargets = new Set<string>();
         const presentTargets = new Set<string>();
@@ -279,15 +269,38 @@ export class YouTubeConversations implements ConversationAdapter {
       };
       const emitPages = uncertain.length > 0 || input.uncertainPages !== undefined || deferredOut.length > 0;
       return {
+        // Keep the current 25-comment batch pinned until heldForReview drains all pages so no held comments are skipped across batches.
+        ...(uncertain.length > 0 ? { uncertainCheckedUntil: nextHeldPageToken !== undefined ? null : lastCheckedMessageId } : {}),
+        ...(emitPages ? { uncertainPages: pages } : {}),
+      };
+    };
+    const buildFailed = (retry: boolean, code: string, quotaUntil?: Date): ConversationHistoryResult => ({
+      kind: 'failed',
+      retry,
+      code,
+      units,
+      ...(quotaUntil ? { quotaUntil } : {}),
+      ...uncertainStateOut(),
+    });
+    const buildOk = (isComplete: boolean, quotaUntil?: Date): ConversationHistoryResult => {
+      const byId = new Map<string, InboundConversationEvent>();
+      for (const event of events) {
+        const prev = byId.get(event.messageId);
+        if (!prev) {
+          byId.set(event.messageId, event);
+        } else if (event.hidden !== undefined) {
+          byId.set(event.messageId, { ...prev, hidden: event.hidden });
+        }
+      }
+      const unique = [...byId.values()];
+      return {
         kind: 'ok',
         events: sortEvents(unique),
         complete: isComplete,
         oldest: oldestMs !== null ? new Date(oldestMs).toISOString() : null,
         units,
         ...(quotaUntil ? { quotaUntil } : {}),
-        // Keep the current 25-comment batch pinned until heldForReview drains all pages so no held comments are skipped across batches.
-        ...(uncertain.length > 0 ? { uncertainCheckedUntil: nextHeldPageToken !== undefined ? null : lastCheckedMessageId } : {}),
-        ...(emitPages ? { uncertainPages: pages } : {}),
+        ...uncertainStateOut(),
       };
     };
     const quotaUntilOf = (c: Classified): Date =>
@@ -440,7 +453,7 @@ export class YouTubeConversations implements ConversationAdapter {
         if (c.quota) {
           saveDeferred([...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]);
           const until = quotaUntilOf(c);
-          return events.length > 0 ? buildOk(false, until) : { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: until };
+          return events.length > 0 ? buildOk(false, until) : buildFailed(false, c.result.code, until);
         }
         // Per-thread permanent refusal (404 gone, 403 commentsDisabled, 403 per-thread forbidden): drop this thread instead of blocking later threads.
         if (c.result.kind === 'rejected' && (c.result.error === 'bad_request' || c.result.code === 'YOUTUBE_FORBIDDEN')) {
@@ -450,13 +463,13 @@ export class YouTubeConversations implements ConversationAdapter {
         // Connection-wide auth/scope rejection: stop immediately without wasting budget on runHeldPage / fetchTargetPage.
         if (c.result.code === 'YOUTUBE_TOKEN' || c.result.code === 'YOUTUBE_RECONNECT') {
           saveDeferred([...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]);
-          return events.length > 0 ? buildOk(false) : { kind: 'failed', retry: false, code: c.result.code, units };
+          return events.length > 0 ? buildOk(false) : buildFailed(false, c.result.code);
         }
         // Account rate-limit: stop issuing further YouTube calls on this account for this pass, keeping queued peers ahead of new overflow.
-        if (c.result.error === 'rate_limited') {
+        if (c.result.kind === 'rejected' && c.result.error === 'rate_limited') {
           nextDeferred.delete(threadId);
           saveDeferred([...refreshQueue.slice(idx + 1, refreshCount), ...refreshQueue.slice(refreshCap), refreshQueue[idx]!, ...nullBodyDeferred]);
-          return events.length > 0 ? buildOk(false) : { kind: 'failed', retry: true, code: c.result.code, units };
+          return events.length > 0 ? buildOk(false) : buildFailed(true, c.result.code);
         }
         // Transient/server error: move the failing thread behind queued peers and stop refreshing replies for this pass.
         nextDeferred.delete(threadId);
@@ -476,8 +489,9 @@ export class YouTubeConversations implements ConversationAdapter {
     saveDeferred(remainingToDefer);
     if (refreshQueue.length > refreshCap) complete = false;
 
+    type PageCallResult = { quotaUntil?: Date; authErrorCode?: string; rateLimitCode?: string; retryError?: boolean };
     let heldRanThisPass = false;
-    const runHeldPage = async (): Promise<{ quotaUntil?: Date; authErrorCode?: string; retryError?: boolean }> => {
+    const runHeldPage = async (): Promise<PageCallResult> => {
       heldRanThisPass = true;
       const heldQuery = `part=snippet,replies&allThreadsRelatedToChannelId=${input.externalAccountId}&moderationStatus=heldForReview&order=time&maxResults=100&textFormat=plainText${nextHeldPageToken ? `&pageToken=${encodeURIComponent(nextHeldPageToken)}` : ''}`;
       try {
@@ -502,6 +516,7 @@ export class YouTubeConversations implements ConversationAdapter {
         units += 1;
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
         if (c.result.code === 'YOUTUBE_TOKEN' || c.result.code === 'YOUTUBE_RECONNECT') return { authErrorCode: c.result.code };
+        if (c.result.kind === 'rejected' && c.result.error === 'rate_limited') return { rateLimitCode: c.result.code };
         if (!isRetryablePageError(c)) nextHeldPageToken = undefined;
         return { retryError: isRetryablePageError(c) };
       }
@@ -512,7 +527,7 @@ export class YouTubeConversations implements ConversationAdapter {
     for (const u of uncertain) {
       if (u.postId && VIDEO_ID.test(u.postId) && !videoByThread.has(u.threadId)) videoByThread.set(u.threadId, u.postId);
     }
-    const fetchTargetPage = async (key: string): Promise<{ quotaUntil?: Date; authErrorCode?: string; retryError?: boolean }> => {
+    const fetchTargetPage = async (key: string): Promise<PageCallResult> => {
       const tok = nextTargets.get(key) ?? null;
       const tokSuffix = tok ? `&pageToken=${encodeURIComponent(tok)}` : '';
       try {
@@ -556,6 +571,7 @@ export class YouTubeConversations implements ConversationAdapter {
         units += 1;
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
         if (c.result.code === 'YOUTUBE_TOKEN' || c.result.code === 'YOUTUBE_RECONNECT') return { authErrorCode: c.result.code };
+        if (c.result.kind === 'rejected' && c.result.error === 'rate_limited') return { rateLimitCode: c.result.code };
         if (!isRetryablePageError(c)) nextTargets.delete(key);
         return { retryError: isRetryablePageError(c) };
       }
@@ -567,8 +583,18 @@ export class YouTubeConversations implements ConversationAdapter {
     if (uncertain.length > 0) {
       let heldRetryBlocked = false;
       const retryBlockedTargets = new Set<string>();
-      const stopForAuth = (code: string): ConversationHistoryResult =>
-        events.length > 0 || complete ? buildOk(complete) : { kind: 'failed', retry: false, code, units };
+      const handlePageError = (status: PageCallResult): ConversationHistoryResult | null => {
+        if (status.quotaUntil) {
+          return events.length > 0 || complete ? buildOk(complete, status.quotaUntil) : buildFailed(false, 'YOUTUBE_QUOTA', status.quotaUntil);
+        }
+        if (status.authErrorCode) {
+          return events.length > 0 || complete ? buildOk(complete) : buildFailed(false, status.authErrorCode);
+        }
+        if (status.rateLimitCode) {
+          return events.length > 0 ? buildOk(false) : buildFailed(true, status.rateLimitCode);
+        }
+        return null;
+      };
       const hasTargetedWork = (): boolean =>
         uncertain.some((u) => {
           if (confirmedUncertainIds.has(u.messageId)) return false;
@@ -579,12 +605,8 @@ export class YouTubeConversations implements ConversationAdapter {
       const deferHeldForTargets = onlyOneUnitLeft && nextPreferTargets && hasTargetedWork();
       if (hasUnconfirmed() && units < pollBudget && !deferHeldForTargets) {
         const heldRes = await runHeldPage();
-        if (heldRes.quotaUntil) {
-          return events.length > 0 || complete
-            ? buildOk(complete, heldRes.quotaUntil)
-            : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
-        }
-        if (heldRes.authErrorCode) return stopForAuth(heldRes.authErrorCode);
+        const err = handlePageError(heldRes);
+        if (err) return err;
         if (heldRes.retryError) heldRetryBlocked = true;
       }
 
@@ -613,12 +635,8 @@ export class YouTubeConversations implements ConversationAdapter {
           break;
         }
         const res = await fetchTargetPage(key);
-        if (res.quotaUntil) {
-          return events.length > 0 || complete
-            ? buildOk(complete, res.quotaUntil)
-            : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: res.quotaUntil };
-        }
-        if (res.authErrorCode) return stopForAuth(res.authErrorCode);
+        const err = handlePageError(res);
+        if (err) return err;
         if (res.retryError) retryBlockedTargets.add(key);
         checkedTargetsThisPass.add(key);
         lastCheckedMessageId = u.messageId;
@@ -634,12 +652,8 @@ export class YouTubeConversations implements ConversationAdapter {
         let progressed = false;
         if (!heldRanThisPass && !heldRetryBlocked && hasUnconfirmed() && units < pollBudget) {
           const heldRes = await runHeldPage();
-          if (heldRes.quotaUntil) {
-            return events.length > 0 || complete
-              ? buildOk(complete, heldRes.quotaUntil)
-              : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
-          }
-          if (heldRes.authErrorCode) return stopForAuth(heldRes.authErrorCode);
+          const err = handlePageError(heldRes);
+          if (err) return err;
           if (heldRes.retryError) heldRetryBlocked = true;
           else progressed = true;
         }
@@ -649,23 +663,15 @@ export class YouTubeConversations implements ConversationAdapter {
         for (const key of activeTargetKeys) {
           if (units >= pollBudget || !hasUnconfirmed()) break;
           const res = await fetchTargetPage(key);
-          if (res.quotaUntil) {
-            return events.length > 0 || complete
-              ? buildOk(complete, res.quotaUntil)
-              : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: res.quotaUntil };
-          }
-          if (res.authErrorCode) return stopForAuth(res.authErrorCode);
+          const err = handlePageError(res);
+          if (err) return err;
           if (res.retryError) retryBlockedTargets.add(key);
           else progressed = true;
         }
         if (nextHeldPageToken && !heldRetryBlocked && hasUnconfirmed() && units < pollBudget) {
           const heldRes = await runHeldPage();
-          if (heldRes.quotaUntil) {
-            return events.length > 0 || complete
-              ? buildOk(complete, heldRes.quotaUntil)
-              : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
-          }
-          if (heldRes.authErrorCode) return stopForAuth(heldRes.authErrorCode);
+          const err = handlePageError(heldRes);
+          if (err) return err;
           if (heldRes.retryError) heldRetryBlocked = true;
           else progressed = true;
         }
