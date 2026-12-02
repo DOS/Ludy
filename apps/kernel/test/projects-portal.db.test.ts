@@ -447,7 +447,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       projectId,
       label: 'Link của nhân viên sắp nghỉ',
     });
-    await exec('goneMember', 'projects.portal.task.add', {
+    const addedByGone = await exec<{ portalTask: { id: string } }>('goneMember', 'projects.portal.task.add', {
       portalLinkId: linkByGone.link.id,
       taskId: taskAId,
     });
@@ -459,19 +459,41 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       createLink('viewer', { projectId, label: 'Viewer forbidden' }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Other member cannot update/rotate/revoke a link created by goneMember, while admin/owner/project owner can.
+    // Other member cannot update/rotate/revoke OR mutate tasks on a link created by goneMember, while admin/owner/project owner can.
     await expect(
       exec('otherMember', 'projects.portal.link.revoke', { portalLinkId: linkByGone.link.id }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec('otherMember', 'projects.portal.task.add', { portalLinkId: linkByGone.link.id, taskId: hiddenTaskId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec('otherMember', 'projects.portal.task.update', {
+        portalTaskId: addedByGone.portalTask.id,
+        clientTitle: 'Hijacked title',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec('otherMember', 'projects.portal.task.remove', { portalTaskId: addedByGone.portalTask.id }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec('otherMember', 'projects.portal.task.reorder', {
+        portalLinkId: linkByGone.link.id,
+        portalTaskIds: [addedByGone.portalTask.id],
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // LE-restricted member cannot add taskB (belongs to leB) and sees hiddenByLegalEntity in list.
+    // LE-restricted member cannot add taskB (belongs to leB) even to their own link, and sees hiddenByLegalEntity in list.
+    const linkByLeRestricted = await createLink('leRestricted', {
+      projectId,
+      label: 'Link của thành viên giới hạn pháp nhân',
+    });
     await exec('owner', 'projects.portal.task.add', {
       portalLinkId: linkByGone.link.id,
       taskId: taskBId,
     });
     await expect(
       exec('leRestricted', 'projects.portal.task.add', {
-        portalLinkId: linkByGone.link.id,
+        portalLinkId: linkByLeRestricted.link.id,
         taskId: taskBId,
       }),
     ).rejects.toMatchObject({ code: 'TASK_NOT_FOUND', status: 404 });

@@ -220,6 +220,22 @@ function canManageLink(
   return role !== null && role !== 'viewer' && linkCreatedBy === userId;
 }
 
+function assertCanManageLink(
+  role: Parameters<typeof canManageProject>[0],
+  userId: string,
+  projectOwnerUserId: string | null,
+  linkCreatedBy: string,
+  action: string,
+): void {
+  if (!canManageLink(role, userId, projectOwnerUserId, linkCreatedBy)) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      `Chỉ người tạo liên kết, người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được ${action}`,
+    );
+  }
+}
+
 export const projectPortalLinkList = defineQuery({
   name: 'projects.portal.link.list',
   input: zProjectPortalLinkListInput,
@@ -403,13 +419,7 @@ export const projectPortalLinkUpdate = defineCommand({
     const existing = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
     assertNotArchived(project);
-    if (!canManageLink(ctx.role, userId, project.owner_user_id, existing.created_by)) {
-      throw new DomainError(
-        'FORBIDDEN',
-        403,
-        'Chỉ người tạo liên kết, người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được cập nhật liên kết',
-      );
-    }
+    assertCanManageLink(ctx.role, userId, project.owner_user_id, existing.created_by, 'cập nhật liên kết');
     if (existing.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
@@ -490,13 +500,7 @@ export const projectPortalLinkRotate = defineCommand({
     const existing = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
     assertNotArchived(project);
-    if (!canManageLink(ctx.role, userId, project.owner_user_id, existing.created_by)) {
-      throw new DomainError(
-        'FORBIDDEN',
-        403,
-        'Chỉ người tạo liên kết, người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được xoay vòng mã liên kết',
-      );
-    }
+    assertCanManageLink(ctx.role, userId, project.owner_user_id, existing.created_by, 'xoay vòng mã liên kết');
     if (existing.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
@@ -560,13 +564,7 @@ export const projectPortalLinkRevoke = defineCommand({
     const userId = userOf(ctx.actor);
     const existing = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
-    if (!canManageLink(ctx.role, userId, project.owner_user_id, existing.created_by)) {
-      throw new DomainError(
-        'FORBIDDEN',
-        403,
-        'Chỉ người tạo liên kết, người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được thu hồi liên kết',
-      );
-    }
+    assertCanManageLink(ctx.role, userId, project.owner_user_id, existing.created_by, 'thu hồi liên kết');
 
     const updated =
       existing.revoked_at !== null
@@ -643,6 +641,13 @@ export const projectPortalTaskAdd = defineCommand({
     const link = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
     assertNotArchived(project);
+    assertCanManageLink(
+      ctx.role,
+      userId,
+      project.owner_user_id,
+      link.created_by,
+      'chỉnh sửa danh sách công việc của liên kết',
+    );
     if (link.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
@@ -754,7 +759,29 @@ export const projectPortalTaskUpdate = defineCommand({
   writes: [tableWrite(TABLES, 'ludy_projects', 'portal_task', ['client_title', 'client_summary', 'updated_at'])],
   target: (input) => ({ type: 'projects.portal_task', id: input.portalTaskId }),
   handler: async (ctx, input): Promise<ProjectPortalTaskMutateResult> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
+    const preview = await ctx.trx
+      .selectFrom('ludy_projects.portal_task')
+      .select(['id', 'portal_link_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.portalTaskId)
+      .executeTakeFirst();
+    if (!preview) throw portalTaskNotFound();
+
+    const link = await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, true);
+    const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
+    assertNotArchived(project);
+    assertCanManageLink(
+      ctx.role,
+      userId,
+      project.owner_user_id,
+      link.created_by,
+      'cập nhật nội dung công việc trên liên kết',
+    );
+    if (link.revoked_at !== null) {
+      throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
+    }
+
     const existing = await ctx.trx
       .selectFrom('ludy_projects.portal_task')
       .select(['id', 'portal_link_id', 'project_id', 'task_id', 'client_title', 'client_summary', 'sort_order', 'added_by', 'created_at', 'updated_at'])
@@ -763,9 +790,6 @@ export const projectPortalTaskUpdate = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw portalTaskNotFound();
-
-    const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
-    assertNotArchived(project);
 
     const taskRow = await ctx.trx
       .selectFrom('ludy_kernel.task')
@@ -846,7 +870,26 @@ export const projectPortalTaskRemove = defineCommand({
   writes: [tableWrite(TABLES, 'ludy_projects', 'portal_task', ['org_id', 'id'])],
   target: (input) => ({ type: 'projects.portal_task', id: input.portalTaskId }),
   handler: async (ctx, input): Promise<ProjectPortalTaskRemoveResult> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
+    const preview = await ctx.trx
+      .selectFrom('ludy_projects.portal_task')
+      .select(['id', 'portal_link_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.portalTaskId)
+      .executeTakeFirst();
+    if (!preview) throw portalTaskNotFound();
+
+    const link = await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, true);
+    const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
+    assertNotArchived(project);
+    assertCanManageLink(
+      ctx.role,
+      userId,
+      project.owner_user_id,
+      link.created_by,
+      'gỡ công việc khỏi liên kết',
+    );
+
     const existing = await ctx.trx
       .selectFrom('ludy_projects.portal_task')
       .select(['id', 'portal_link_id', 'project_id', 'task_id'])
@@ -855,9 +898,6 @@ export const projectPortalTaskRemove = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw portalTaskNotFound();
-
-    const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
-    assertNotArchived(project);
 
     await ctx.trx
       .deleteFrom('ludy_projects.portal_task')
@@ -886,10 +926,20 @@ export const projectPortalTaskReorder = defineCommand({
   writes: [tableWrite(TABLES, 'ludy_projects', 'portal_task', ['sort_order', 'updated_at'])],
   target: (input) => ({ type: 'projects.portal_link', id: input.portalLinkId }),
   handler: async (ctx, input): Promise<ProjectPortalTaskReorderResult> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const link = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
     assertNotArchived(project);
+    assertCanManageLink(
+      ctx.role,
+      userId,
+      project.owner_user_id,
+      link.created_by,
+      'sắp xếp công việc của liên kết',
+    );
+    if (link.revoked_at !== null) {
+      throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
+    }
 
     const uniqueIds = new Set(input.portalTaskIds);
     if (uniqueIds.size !== input.portalTaskIds.length) {
