@@ -33,7 +33,7 @@ vi.mock('../src/lib/api.ts', async () => {
             queryFn: () => Promise.reject(new Error('not fetched')),
           });
         }
-        if (prop === 'key') return () => path;
+        if (prop === 'key' || prop === 'queryKey') return () => path;
         return node([...path, prop]);
       },
     });

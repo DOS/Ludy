@@ -375,7 +375,7 @@ export function DependentRequestQueue() {
       queryClient.invalidateQueries({ queryKey: orpc.hr.dependentRequests.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.employees.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.self.dependents.key() }),
-      queryClient.invalidateQueries({ queryKey: orpc.hr.today.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.today.list.queryKey() }),
     ]);
 
   const approveMut = useMutation({
