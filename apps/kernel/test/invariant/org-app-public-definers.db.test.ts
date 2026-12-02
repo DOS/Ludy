@@ -53,6 +53,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command',
     { reason: '#5950 the erasure drops the private Vy results of the meetings it rewrote', expires: '2026-12-31' },
   ],
+  ['ludy_kernel.calendar_google_disconnect_pending(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)', { reason: 'Refs #5839: Step 2 (#5938) adds calendar_google_disconnect_pending(text)', expires: '2026-12-09' }],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
