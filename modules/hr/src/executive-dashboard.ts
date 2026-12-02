@@ -54,6 +54,7 @@ const UNASSIGNED_DEPT_NAME_VI = 'Chưa phân phòng ban';
 const UNASSIGNED_DEPT_NAME_EN = 'Unassigned';
 const EXCEL_TEXT_FMT = '@';
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface HrExecutiveDigestSource {
   legalEntityId: string;
@@ -104,16 +105,56 @@ function computeTurnoverPct(leavers: number, startHeadcount: number, endHeadcoun
   return new Decimal(leavers).times(100).dividedBy(avg).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
 }
 
-async function resolveScopedEntity(
+export interface HrEmployeeLifecycleRecord {
+  id: string;
+  deptKey: string;
+  hireDate: string | null;
+  endedOn: string | null;
+  erased: boolean;
+  status: string;
+}
+
+export function isEmployeeActiveOnDate(e: HrEmployeeLifecycleRecord, dateIso: string): boolean {
+  if (e.erased) return false;
+  if (e.status !== 'active' && e.endedOn === null) return false;
+  if (e.hireDate !== null && e.hireDate > dateIso) return false;
+  if (e.endedOn !== null) return e.endedOn > dateIso;
+  return true;
+}
+
+export function isEmployeeActiveBeforeStart(e: HrEmployeeLifecycleRecord, startIso: string): boolean {
+  if (e.erased) return false;
+  if (e.status !== 'active' && e.endedOn === null) return false;
+  if (e.hireDate !== null && e.hireDate >= startIso) return false;
+  if (e.endedOn !== null) return e.endedOn >= startIso;
+  return true;
+}
+
+export function isEmployeeNewHireInWindow(e: HrEmployeeLifecycleRecord, startIso: string, endIso: string): boolean {
+  if (e.erased) return false;
+  if (e.status !== 'active' && e.endedOn === null) return false;
+  return e.hireDate !== null && e.hireDate >= startIso && e.hireDate <= endIso;
+}
+
+export function isEmployeeLeaverInWindow(e: HrEmployeeLifecycleRecord, startIso: string, endIso: string): boolean {
+  if (e.erased) return false;
+  return e.endedOn !== null && e.endedOn >= startIso && e.endedOn <= endIso;
+}
+
+export async function resolveScopedEntity(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   requested: string | undefined,
 ): Promise<{ id: string; name: string }> {
-  const { rows: scopeRows } = await sql<{ scope: string[] }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(ctx.trx);
-  const scope = scopeRows[0]?.scope ?? ['*'];
-  const isWildcard = scope.length === 0 || scope.includes('*');
+  const { rows: scopeRows } = await sql<{ scope: string[] | null }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(ctx.trx);
+  const scope = (scopeRows[0]?.scope ?? []).map((entry) => entry.toLowerCase());
+  if (scope.length === 0) {
+    throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân này');
+  }
+  const isWildcard = scope.includes('*');
 
   if (requested !== undefined) {
-    if (!isWildcard && !scope.includes(requested)) {
+    const normalizedRequested = requested.toLowerCase();
+    if (!isWildcard && !scope.includes(normalizedRequested)) {
       throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân này');
     }
     const row = await ctx.trx
@@ -135,17 +176,24 @@ async function resolveScopedEntity(
     .orderBy('is_default', 'desc')
     .orderBy('id', 'asc');
   if (!isWildcard) {
-    q = q.where('id', 'in', [...scope]);
+    const validIds = scope.filter((entry) => UUID_RE.test(entry));
+    if (validIds.length === 0) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân này');
+    }
+    q = q.where('id', 'in', validIds);
   }
   const row = await q.executeTakeFirst();
   if (!row) {
+    if (!isWildcard) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân này');
+    }
     throw new DomainError('HR_LEGAL_ENTITY_REQUIRED', 422, 'Không tìm thấy pháp nhân hợp lệ trong phạm vi hiện tại');
   }
   return { id: row.id, name: row.name };
 }
 
-async function computeExecutiveDashboard(
-  ctx: QueryContext,
+export async function computeExecutiveDashboard(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   input: HrExecutiveDashboardAsk,
   options: { includeForbiddenTerms?: boolean; lang?: 'vi' | 'en' } = {},
 ): Promise<{ dashboard: HrExecutiveDashboardResult; forbiddenTerms: string[] }> {
@@ -203,21 +251,12 @@ async function computeExecutiveDashboard(
     termsByEmployee.set(t.employee_id, list);
   }
 
-  interface EmpLife {
-    id: string;
-    deptKey: string;
-    hireDate: string | null;
-    endedOn: string | null;
-    erased: boolean;
-    status: string;
-  }
-
   const forbiddenTerms: string[] = [];
   if (options.includeForbiddenTerms) {
     if (entity.name.trim().length >= 2) forbiddenTerms.push(entity.name.trim());
   }
 
-  const empLifeList: EmpLife[] = [];
+  const empLifeList: HrEmployeeLifecycleRecord[] = [];
   const empDeptKeyById = new Map<string, string>();
   for (const emp of employees) {
     const erased = emp.erased_at !== null;
@@ -243,19 +282,8 @@ async function computeExecutiveDashboard(
     }
   }
 
-  const isActiveOnDate = (e: EmpLife, dateIso: string): boolean => {
-    if (e.erased) return false;
-    if (e.hireDate !== null && e.hireDate > dateIso) return false;
-    if (e.endedOn !== null) return e.endedOn > dateIso;
-    return e.status === 'active';
-  };
-
-  const isActiveBeforeStart = (e: EmpLife, startIso: string): boolean => {
-    if (e.erased) return false;
-    if (e.hireDate === null || e.hireDate >= startIso) return false;
-    if (e.endedOn !== null) return e.endedOn >= startIso;
-    return e.status === 'active';
-  };
+  const isActiveOnDate = isEmployeeActiveOnDate;
+  const isActiveBeforeStart = isEmployeeActiveBeforeStart;
 
   // Load payroll runs <= asOfMonth (we pick the latest <= asOfMonth for KPI, and window runs for trends).
   const runs = await ctx.trx
@@ -451,8 +479,8 @@ async function computeExecutiveDashboard(
     for (const emp of empLifeList) {
       if (isActiveBeforeStart(emp, mStart)) monthStartCount += 1;
       if (isActiveOnDate(emp, mEnd)) monthActiveCount += 1;
-      if (!emp.erased && emp.hireDate !== null && emp.hireDate >= mStart && emp.hireDate <= mEnd) monthNewHires += 1;
-      if (!emp.erased && emp.endedOn !== null && emp.endedOn >= mStart && emp.endedOn <= mEnd) monthLeavers += 1;
+      if (isEmployeeNewHireInWindow(emp, mStart, mEnd)) monthNewHires += 1;
+      if (isEmployeeLeaverInWindow(emp, mStart, mEnd)) monthLeavers += 1;
     }
 
     const monthGross = toMoney(sum(runLines.map((l) => l.gross ?? '0')));
@@ -511,8 +539,8 @@ async function computeExecutiveDashboard(
         if (emp.deptKey !== deptKey) continue;
         if (isActiveBeforeStart(emp, mStart)) dStart += 1;
         if (isActiveOnDate(emp, mEnd)) dActive += 1;
-        if (!emp.erased && emp.hireDate !== null && emp.hireDate >= mStart && emp.hireDate <= mEnd) dHires += 1;
-        if (!emp.erased && emp.endedOn !== null && emp.endedOn >= mStart && emp.endedOn <= mEnd) dLeavers += 1;
+        if (isEmployeeNewHireInWindow(emp, mStart, mEnd)) dHires += 1;
+        if (isEmployeeLeaverInWindow(emp, mStart, mEnd)) dLeavers += 1;
       }
       headcountByDepartment.push({
         month,
@@ -535,8 +563,8 @@ async function computeExecutiveDashboard(
   for (const emp of empLifeList) {
     if (isActiveBeforeStart(emp, asOfStart)) startHeadcount += 1;
     if (isActiveOnDate(emp, asOfEnd)) activeHeadcount += 1;
-    if (!emp.erased && emp.hireDate !== null && emp.hireDate >= asOfStart && emp.hireDate <= asOfEnd) newHiresCount += 1;
-    if (!emp.erased && emp.endedOn !== null && emp.endedOn >= asOfStart && emp.endedOn <= asOfEnd) leaversCount += 1;
+    if (isEmployeeNewHireInWindow(emp, asOfStart, asOfEnd)) newHiresCount += 1;
+    if (isEmployeeLeaverInWindow(emp, asOfStart, asOfEnd)) leaversCount += 1;
   }
 
   // Department snapshot summaries
@@ -1002,11 +1030,16 @@ export function renderExecutiveDashboardPdf(
 // Queries & Audit Commands
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+const entityTargetOf = (input: { legalEntityId?: string }) =>
+  input.legalEntityId ? { type: 'kernel.legal_entity', id: input.legalEntityId } : null;
+
 export const executiveDashboardQuery = defineQuery({
   name: 'hr.executive.dashboard',
   input: zHrExecutiveDashboardAsk,
   access: MANAGERS,
   sensitive: true,
+  target: entityTargetOf,
+  auditDetail: () => ({ scope: 'hr.executive_dashboard' }),
   handler: async (ctx, input: HrExecutiveDashboardAsk): Promise<HrExecutiveDashboardResult> => {
     const { dashboard } = await computeExecutiveDashboard(ctx, input, { includeForbiddenTerms: false });
     return dashboard;
@@ -1018,6 +1051,8 @@ export const executiveExportQuery = defineQuery({
   input: zHrExecutiveExportAsk,
   access: MANAGERS,
   sensitive: true,
+  target: entityTargetOf,
+  auditDetail: (input: { format: string }) => ({ scope: 'hr.executive_dashboard', format: input.format }),
   handler: async (ctx, input: HrExecutiveExportAsk): Promise<HrExecutiveExportResult> => {
     const parsed = zHrExecutiveExportAsk.parse(input);
     const { dashboard } = await computeExecutiveDashboard(
@@ -1052,6 +1087,8 @@ export const executiveDigestReadQuery = defineQuery({
   input: zHrExecutiveDigestAsk,
   access: MANAGERS,
   sensitive: true,
+  target: entityTargetOf,
+  auditDetail: () => ({ scope: 'hr.executive_digest' }),
   handler: async (ctx, input: HrExecutiveDigestAsk): Promise<HrExecutiveDigestSource> => {
     const parsed = zHrExecutiveDigestAsk.parse(input);
     const { dashboard, forbiddenTerms } = await computeExecutiveDashboard(
@@ -1092,7 +1129,7 @@ export const executiveDigestAuditCommand = defineCommand({
   risk: 'R0',
   sideEffect: 'none',
   access: MANAGERS,
-  target: (input: HrExecutiveDigestAudit) => ({ type: 'hr.payroll_run', id: input.legalEntityId }),
+  target: (input: HrExecutiveDigestAudit) => ({ type: 'kernel.legal_entity', id: input.legalEntityId }),
   writes: [],
   handler: async (ctx, input: HrExecutiveDigestAudit): Promise<{ ok: true }> => {
     const parsed = zHrExecutiveDigestAudit.parse(input);

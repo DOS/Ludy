@@ -44,7 +44,7 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-const { HrExecutiveDashboard } = await import('../src/components/hr-executive-dashboard.tsx');
+const { HrExecutiveDashboard, nextTrendTab } = await import('../src/components/hr-executive-dashboard.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -184,6 +184,10 @@ describe('HR Stage 7C Executive Dashboard UI & i18n (#5380)', () => {
     expect(en.aiMeter.features.hr_executive_digest).toBeTruthy();
     expect(viMessages.commands.hr.executive.dashboard).toBeTruthy();
     expect(en.commands.hr.executive.dashboard).toBeTruthy();
+    expect(viMessages.hrPayroll.executive.kpiPayrollDraftBadge).toBeTruthy();
+    expect(en.hrPayroll.executive.kpiPayrollDraftBadge).toBeTruthy();
+    expect(viMessages.hrPayroll.executive.selectLegalEntity).toBeTruthy();
+    expect(en.hrPayroll.executive.selectLegalEntity).toBeTruthy();
     const combined = `${JSON.stringify(viMessages.hrPayroll.executive)} ${JSON.stringify(en.hrPayroll.executive)}`;
     expect(combined).not.toMatch(/[\u2013\u2014]/);
   });
@@ -201,23 +205,83 @@ describe('HR Stage 7C Executive Dashboard UI & i18n (#5380)', () => {
     expect(htmlVi).toContain('data-testid="hr-exec-kpi-headcount"');
     expect(htmlVi).toContain('data-testid="hr-exec-kpi-turnover"');
     expect(htmlVi).toContain('data-testid="hr-exec-kpi-payroll"');
+    expect(htmlVi).not.toContain('data-testid="hr-exec-kpi-payroll-draft"');
     expect(htmlVi).toContain('data-testid="hr-exec-kpi-leave"');
     expect(htmlVi).toContain('data-testid="hr-exec-export-xlsx"');
     expect(htmlVi).toContain('data-testid="hr-exec-export-pdf"');
     expect(htmlVi).toContain('data-testid="hr-exec-digest-card"');
+    expect(htmlVi).toContain('data-testid="hr-exec-digest-live"');
+    expect(htmlVi).toContain('aria-live="polite"');
+    expect(htmlVi).toContain('aria-pressed="true"');
+    expect(htmlVi).toContain('aria-pressed="false"');
+    expect(htmlVi).toContain('aria-controls="hr-exec-tabpanel-payroll"');
+    expect(htmlVi).toContain('aria-controls="hr-exec-tabpanel-overtime"');
+    expect(htmlVi).toContain('aria-controls="hr-exec-tabpanel-headcount"');
+    expect(htmlVi).toContain('role="tabpanel"');
+    expect(htmlVi).toContain('aria-labelledby="hr-exec-tab-payroll"');
     expect(htmlVi).toContain('max-md:min-h-11');
     expect(htmlVi).toContain('Vận hành');
 
     setActiveLocale('en');
+    const draftDashboard: HrExecutiveDashboardResult = {
+      ...sampleDashboard(),
+      kpis: { ...sampleDashboard().kpis, latestPayrollStatus: 'draft' },
+    };
     const htmlEn = renderToStaticMarkup(
       <QueryClientProvider client={cache.current}>
         <I18nProvider>
-          <HrExecutiveDashboard dashboardOverride={sampleDashboard()} digestOverride={sampleDigest()} />
+          <HrExecutiveDashboard dashboardOverride={draftDashboard} digestOverride={sampleDigest()} />
         </I18nProvider>
       </QueryClientProvider>,
     );
     expect(htmlEn).toContain('Payroll Executive Dashboard');
     expect(htmlEn).toContain(en.hrPayroll.executive.kpiHeadcount);
     expect(htmlEn).toContain(en.hrPayroll.executive.kpiLeaveLiability);
+    expect(htmlEn).toContain('data-testid="hr-exec-kpi-payroll-draft"');
+    expect(htmlEn).toContain(en.hrPayroll.executive.kpiPayrollDraftBadge);
+  });
+
+  it('cycles trend tabs via ArrowRight, ArrowLeft, Home, and End keys', () => {
+    expect(nextTrendTab('payroll', 'ArrowRight')).toBe('overtime');
+    expect(nextTrendTab('overtime', 'ArrowRight')).toBe('headcount');
+    expect(nextTrendTab('headcount', 'ArrowRight')).toBe('payroll');
+    expect(nextTrendTab('payroll', 'ArrowLeft')).toBe('headcount');
+    expect(nextTrendTab('headcount', 'ArrowLeft')).toBe('overtime');
+    expect(nextTrendTab('overtime', 'Home')).toBe('payroll');
+    expect(nextTrendTab('payroll', 'End')).toBe('headcount');
+    expect(nextTrendTab('payroll', 'Enter')).toBeNull();
+  });
+
+  it('keeps legal entity selector accessible on 403 out-of-scope errors while hiding single-entity unauthorized view', () => {
+    setActiveLocale('vi');
+    const forbiddenErr = { status: 403, code: 'FORBIDDEN', message: 'Bạn không có quyền truy cập pháp nhân này' };
+    const multiEntities = [
+      { id: ENTITY_ID, name: 'Công ty Mẹ' },
+      { id: '00000000-0000-7000-8000-000000000902', name: 'Chi nhánh Miền Nam' },
+    ];
+
+    const recoverableHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <HrExecutiveDashboard
+            entitiesOverride={multiEntities}
+            selectedEntityOverride={ENTITY_ID}
+            errorOverride={forbiddenErr}
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(recoverableHtml).toContain('data-testid="hr-exec-entity-select"');
+    expect(recoverableHtml).toContain('data-testid="hr-exec-error"');
+    expect(recoverableHtml).toContain('Chi nhánh Miền Nam');
+
+    const hiddenHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <HrExecutiveDashboard entitiesOverride={[]} errorOverride={forbiddenErr} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(hiddenHtml).toBe('');
   });
 });

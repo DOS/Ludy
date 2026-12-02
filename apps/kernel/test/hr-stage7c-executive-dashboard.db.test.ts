@@ -10,6 +10,7 @@
 //    deterministic fallback when AI is off/budget/rate-limited, and clean audit trail.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AiBudgetExhaustedError, type ExecutiveDigestInput } from '@ludy/agent';
@@ -27,9 +28,11 @@ import type {
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import {
+  computeExecutiveDashboard,
   hrCommands,
   hrQueries,
   inspectExecutiveDashboardWorkbook,
+  resolveScopedEntity,
   type HrExecutiveDigestSource,
 } from '@ludy/mod-hr';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -238,6 +241,7 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     expect(dash6.kpis.leaversCount).toBe(1);
     expect(dash6.kpis.turnoverRatePct).toBe('25.0');
     expect(dash6.kpis.latestPayrollMonth).toBe('2026-10');
+    expect(dash6.kpis.latestPayrollStatus).toBe('draft');
     expect(new Decimal(dash6.kpis.payrollGrossTotal).gt(0)).toBe(true);
     expect(new Decimal(dash6.kpis.payrollEmployerCostTotal).gte(dash6.kpis.payrollGrossTotal)).toBe(true);
     expect(new Decimal(dash6.kpis.remainingLeaveDaysTotal).gt(0)).toBe(true);
@@ -439,14 +443,203 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
     });
     expect(digestBudget.ai).toEqual({ ok: false, reason: 'budget' });
 
-    // Audit rows written cleanly
-    const auditRows = await adminPool.query<{ command: string; detail: Record<string, unknown> }>(
-      `SELECT command, detail FROM ludy_kernel.audit_event
+    // Audit rows written cleanly with kernel.legal_entity target metadata
+    const auditRows = await adminPool.query<{
+      command: string;
+      target_type: string | null;
+      target_id: string | null;
+      detail: Record<string, unknown>;
+    }>(
+      `SELECT command, target_type, target_id, detail FROM ludy_kernel.audit_event
        WHERE org_id = $1 AND command IN ('hr.executive.digest.audit', 'hr.executive.dashboard')
        ORDER BY occurred_at DESC, id DESC`,
       [o.orgId],
     );
-    expect(auditRows.rows.some((r) => r.command === 'hr.executive.digest.audit')).toBe(true);
-    expect(auditRows.rows.some((r) => r.command === 'hr.executive.dashboard')).toBe(true);
+    const digestAudits = auditRows.rows.filter((r) => r.command === 'hr.executive.digest.audit');
+    expect(digestAudits.length).toBeGreaterThan(0);
+    expect(digestAudits.every((r) => r.target_type === 'kernel.legal_entity' && r.target_id === o.defaultEntityId)).toBe(
+      true,
+    );
+    const dashAudits = auditRows.rows.filter((r) => r.command === 'hr.executive.dashboard');
+    expect(dashAudits.length).toBeGreaterThan(0);
+    expect(dashAudits.some((r) => r.target_type === 'kernel.legal_entity' && r.target_id === branchId)).toBe(true);
+    expect(dashAudits.every((r) => r.detail.scope === 'hr.executive_dashboard')).toBe(true);
+  });
+
+  it('enforces scoped-admin narrow/null/empty le_scope fail-closed and handles termless + month-end headcount boundaries (#5412)', async () => {
+    const o3 = await setupOrg();
+    const adminDb = createDb(adminPool);
+
+    const branch3Id = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh Đà Nẵng', 'branch', $2) RETURNING id`,
+        [o3.orgId, o3.owner],
+      )
+    ).rows[0]!.id;
+
+    // Default entity: 1 contracted employee leaving on exact month-end (2026-10-31) + 1 termless active employee (hireDate null)
+    const { employeeId: empMonthEnd } = await o3.exec<HrWritten>(
+      o3.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Đặng Quốc Khánh',
+        jobTitle: 'Kỹ sư',
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '20000000' },
+      },
+      asMfa(o3.owner),
+    );
+    await o3.exec(
+      o3.owner,
+      'hr.payroll.employee.end',
+      { employeeId: empMonthEnd, endedOn: '2026-10-31' },
+      asMfa(o3.owner),
+    );
+
+    // Insert an active employee without payroll_employment rows (hireDate == null) in defaultEntityId
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, 'Bùi Thu Trang', 'active', $3)`,
+      [o3.orgId, o3.defaultEntityId, o3.owner],
+    );
+
+    // Branch entity: 1 contracted active employee
+    await o3.exec<HrWritten>(
+      o3.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Ngô Hải Nam',
+        legalEntityId: branch3Id,
+        jobTitle: 'Chuyên viên',
+        employment: { effectiveFrom: '2026-03-01', contractType: 'indefinite', region: 'I', baseWage: '18000000' },
+      },
+      asMfa(o3.owner),
+    );
+
+    // 1. Verify termless (hireDate == null) + month-end (ended_on = 2026-10-31) precision on defaultEntityId:
+    // - 2026-09: both empMonthEnd and termless employee active (start=2, end=2, leavers=0, turnover=0.0%)
+    // - 2026-10: start=2 (both active entering Oct), leavers=1 (empMonthEnd on 2026-10-31), end=1 (termless active) -> avg=1.5 -> 66.7%
+    // - 2026-11: start=1, leavers=0, end=1 -> turnover=0.0%
+    const octDash = await o3.query<HrExecutiveDashboardResult>(o3.owner, 'hr.executive.dashboard', {
+      legalEntityId: o3.defaultEntityId,
+      months: 6,
+      asOfMonth: '2026-10',
+    });
+    expect(octDash.kpis.startHeadcount).toBe(2);
+    expect(octDash.kpis.newHiresCount).toBe(0);
+    expect(octDash.kpis.leaversCount).toBe(1);
+    expect(octDash.kpis.activeHeadcount).toBe(1);
+    expect(octDash.kpis.turnoverRatePct).toBe('66.7');
+
+    const sepTotal = octDash.monthlyTotals.find((m) => m.month === '2026-09');
+    expect(sepTotal?.activeHeadcount).toBe(2);
+    expect(sepTotal?.leavers).toBe(0);
+    expect(sepTotal?.turnoverRatePct).toBe('0.0');
+
+    const novDash = await o3.query<HrExecutiveDashboardResult>(o3.owner, 'hr.executive.dashboard', {
+      legalEntityId: o3.defaultEntityId,
+      months: 6,
+      asOfMonth: '2026-11',
+    });
+    expect(novDash.kpis.startHeadcount).toBe(1);
+    expect(novDash.kpis.activeHeadcount).toBe(1);
+    expect(novDash.kpis.leaversCount).toBe(0);
+    expect(novDash.kpis.turnoverRatePct).toBe('0.0');
+
+    // 2. Scoped admin with narrow le_scope = [branch3Id] under real ludy_tenant RLS:
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o3.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o3.admin}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${branch3Id}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      // Unscoped call resolves automatically to branch3Id and sees only branch3Id's 1 employee
+      const autoScoped = await computeExecutiveDashboard(
+        { trx, orgId: o3.orgId },
+        { months: 6, asOfMonth: '2026-10' },
+      );
+      expect(autoScoped.dashboard.legalEntityId).toBe(branch3Id);
+      expect(autoScoped.dashboard.kpis.activeHeadcount).toBe(1);
+
+      // Explicit in-scope entity succeeds
+      const explicitBranch = await computeExecutiveDashboard(
+        { trx, orgId: o3.orgId },
+        { legalEntityId: branch3Id, months: 6, asOfMonth: '2026-10' },
+      );
+      expect(explicitBranch.dashboard.legalEntityId).toBe(branch3Id);
+      expect(explicitBranch.dashboard.kpis.activeHeadcount).toBe(1);
+
+      // Out-of-scope defaultEntityId fails closed with 403 FORBIDDEN
+      await expect(
+        computeExecutiveDashboard(
+          { trx, orgId: o3.orgId },
+          { legalEntityId: o3.defaultEntityId, months: 6, asOfMonth: '2026-10' },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      await expect(resolveScopedEntity({ trx, orgId: o3.orgId }, o3.defaultEntityId)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        status: 403,
+      });
+    });
+
+    // 3. Admin with NULL le_scope fails closed with 403 FORBIDDEN (never returning entityName + zeros):
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o3.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o3.admin}::uuid,
+        'role', 'admin',
+        'le_scope', NULL,
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      const { rows } = await sql<{ s: string[] | null }>`SELECT ludy_kernel.ctx_le_scope() AS s`.execute(trx);
+      expect(rows[0]?.s).toBeNull();
+
+      await expect(
+        computeExecutiveDashboard({ trx, orgId: o3.orgId }, { months: 6, asOfMonth: '2026-10' }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      await expect(
+        computeExecutiveDashboard(
+          { trx, orgId: o3.orgId },
+          { legalEntityId: o3.defaultEntityId, months: 6, asOfMonth: '2026-10' },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    });
+
+    // 4. Admin with empty [] le_scope fails closed with 403 FORBIDDEN:
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o3.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o3.admin}::uuid,
+        'role', 'admin',
+        'le_scope', '[]'::jsonb,
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      await expect(
+        computeExecutiveDashboard({ trx, orgId: o3.orgId }, { months: 6, asOfMonth: '2026-10' }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      await expect(
+        computeExecutiveDashboard(
+          { trx, orgId: o3.orgId },
+          { legalEntityId: branch3Id, months: 6, asOfMonth: '2026-10' },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    });
   });
 });
