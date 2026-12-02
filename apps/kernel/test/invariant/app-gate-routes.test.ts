@@ -105,6 +105,13 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #5383 (HR Stage 7F, opt-in public careers portal): HR public careers definers gate org_app_on + entitlement -> opaque 404.
   '/api/hr/careers/:orgSlug': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_list_openings gates org_app_on + entitlement -> opaque 404)' },
   '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_resolve_opening + public_careers_submit_application gate org_app_on + entitlement -> opaque 404)' },
+  // #2603 / #5892 / #5893 / #5894 Step 0 (Projects Client Portals, ADR-0062): pre-registered pending on main for v0.3.19 promotion; Slice 1 (#5893) lands /view on dev and Slice 2 (#5894) lands /otp/* and /feedback.
+  '/api/projects/portal/view': { app: 'projects', gate: 'pending', why: '#5893 (ADR-0062 client portal view pre-registration on main; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_link_view -> 404)' },
+  '/api/projects/portal/otp/request': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal OTP request pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp -> 404)' },
+  '/api/projects/portal/otp/verify': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal OTP verify pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp -> 404)' },
+  '/api/projects/portal/feedback': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal feedback pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_feedback -> 404)' },
+  // #6022 Slice 7c-2 (eSign Wave 2): Slice 7c-2 moves /api/sign/comment from 'pending' to 'sql' (ludy_sign.public_add_comment definer gates org_app_on + entitlement -> opaque 404).
+  '/api/sign/comment': { app: 'sign', gate: 'pending', why: '#6022 Slice 7c-2 (eSign public clause Q&A comment pre-registration; gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
