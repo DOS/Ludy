@@ -3,7 +3,7 @@
 import type { LudyClient } from '@ludy/client';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { ReceiptBlobPort } from '../src/platform/media.ts';
 import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
 import { ACTION_ITEM_TITLE_MAX, MEETING_SEARCH_MAX } from '../src/screens/meetings/model.ts';
@@ -33,6 +33,10 @@ interface SafeParseResult {
   error?: unknown;
 }
 
+interface ContractSchema {
+  safeParse: (value: unknown) => SafeParseResult;
+}
+
 interface ContractExports {
   CONSENT_NOTICE_VERSION: string;
   DIRECT_UPLOAD_MAX_BYTES: number;
@@ -45,11 +49,13 @@ interface ContractExports {
   MEETING_SEARCH_QUERY_MAX: number;
   MEETING_TITLE_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
-  zMeetingCreate: { safeParse: (value: unknown) => SafeParseResult };
-  zMeetingCreateCall: { safeParse: (value: unknown) => SafeParseResult };
+  zActionItemAccept: ContractSchema;
+  zMeetingCreate: ContractSchema;
+  zMeetingCreateCall: ContractSchema;
+  zMeetingListInput: ContractSchema;
 }
 
-interface NoticeExports {
+interface RecorderExports {
   RECORDING_NOTICE: {
     version: string;
     text: {
@@ -62,15 +68,15 @@ interface NoticeExports {
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 
 // @ludy/mobile declares only @ludy/client in package.json (enforced by depcruise and tsc),
-// so load the contract and notice modules directly by file URL in Vitest.
+// so load the contract and recorder package entrypoints directly by file URL in Vitest.
 async function loadContract(): Promise<ContractExports> {
   const url = pathToFileURL(join(REPO_ROOT, 'packages/kernel-contract/src/index.ts')).href;
   return (await import(/* @vite-ignore */ url)) as ContractExports;
 }
 
-async function loadNotice(): Promise<NoticeExports> {
-  const url = pathToFileURL(join(REPO_ROOT, 'packages/meeting-recorder/src/notice.ts')).href;
-  return (await import(/* @vite-ignore */ url)) as NoticeExports;
+async function loadRecorder(): Promise<RecorderExports> {
+  const url = pathToFileURL(join(REPO_ROOT, 'packages/meeting-recorder/src/index.ts')).href;
+  return (await import(/* @vite-ignore */ url)) as RecorderExports;
 }
 
 const SCOPE: MeetingRecordingScope = {
@@ -82,6 +88,7 @@ const SCOPE: MeetingRecordingScope = {
 
 const MEETING_ID = '00000000-0000-4000-8000-000000000701';
 const FILE_ID = '00000000-0000-4000-8000-000000000801';
+const POSITION_ID = '00000000-0000-4000-8000-000000000901';
 const AUDIO_BYTES = new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]);
 
 function fakeBlobPort(files: Record<string, Uint8Array>): ReceiptBlobPort {
@@ -123,20 +130,24 @@ function makeQueuedItem(overrides: Partial<QueuedMeetingRecording> = {}): Queued
   };
 }
 
+afterEach(() => {
+  clearCaptureConfigCache();
+});
+
 describe('mobile meetings constants and notice sync with contract', () => {
   it('matches CONSENT_NOTICE_VERSION and RECORDING_NOTICE text in vi and en', async () => {
-    const [contract, notice] = await Promise.all([loadContract(), loadNotice()]);
+    const [contract, recorder] = await Promise.all([loadContract(), loadRecorder()]);
 
     expect(CONSENT_NOTICE_VERSION).toBe(contract.CONSENT_NOTICE_VERSION);
-    expect(CONSENT_NOTICE_VERSION).toBe(notice.RECORDING_NOTICE.version);
+    expect(CONSENT_NOTICE_VERSION).toBe(recorder.RECORDING_NOTICE.version);
     expect(contract.KNOWN_CONSENT_NOTICE_VERSIONS).toContain(CONSENT_NOTICE_VERSION);
     expect(contract.IMPORT_CONSENT_NOTICE_VERSIONS).not.toContain(CONSENT_NOTICE_VERSION);
 
-    expect(RECORDING_NOTICE_TEXT.vi).toBe(notice.RECORDING_NOTICE.text.vi);
-    expect(RECORDING_NOTICE_TEXT.en).toBe(notice.RECORDING_NOTICE.text.en);
+    expect(RECORDING_NOTICE_TEXT.vi).toBe(recorder.RECORDING_NOTICE.text.vi);
+    expect(RECORDING_NOTICE_TEXT.en).toBe(recorder.RECORDING_NOTICE.text.en);
   });
 
-  it('matches audio byte limits, title limits, consent method lists, and audio MIME set', async () => {
+  it('matches audio byte limits, title and search limits on the called schemas, consent methods, and audio MIME set', async () => {
     const contract = await loadContract();
 
     expect(MAX_MEETING_AUDIO_BYTES).toBe(contract.MAX_MEETING_AUDIO_BYTES);
@@ -145,8 +156,43 @@ describe('mobile meetings constants and notice sync with contract', () => {
     expect(ACTION_ITEM_TITLE_MAX).toBe(contract.ITEM_TITLE_MAX);
     expect(MEETING_SEARCH_MAX).toBe(contract.MEETING_SEARCH_QUERY_MAX);
 
-    expect([...LIVE_CONSENT_METHODS]).toEqual([...contract.LIVE_CONSENT_METHODS]);
-    expect([...WRITTEN_CONSENT_METHODS]).toEqual([...contract.WRITTEN_CONSENT_METHODS]);
+    expect(
+      contract.zMeetingCreate.safeParse({
+        title: 'x'.repeat(MEETING_TITLE_MAX),
+        consentMethod: 'told_at_start',
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zMeetingCreate.safeParse({
+        title: 'x'.repeat(MEETING_TITLE_MAX + 1),
+        consentMethod: 'told_at_start',
+      }).success,
+    ).toBe(false);
+
+    expect(contract.zMeetingListInput.safeParse({ search: 'x'.repeat(MEETING_SEARCH_MAX) }).success).toBe(true);
+    expect(contract.zMeetingListInput.safeParse({ search: 'x'.repeat(MEETING_SEARCH_MAX + 1) }).success).toBe(false);
+
+    expect(
+      contract.zActionItemAccept.safeParse({
+        itemId: FILE_ID,
+        confirmed: true,
+        title: 'x'.repeat(ACTION_ITEM_TITLE_MAX),
+        due: null,
+        positionId: POSITION_ID,
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zActionItemAccept.safeParse({
+        itemId: FILE_ID,
+        confirmed: true,
+        title: 'x'.repeat(ACTION_ITEM_TITLE_MAX + 1),
+        due: null,
+        positionId: POSITION_ID,
+      }).success,
+    ).toBe(false);
+
+    expect([...LIVE_CONSENT_METHODS].sort()).toEqual([...contract.LIVE_CONSENT_METHODS].sort());
+    expect([...WRITTEN_CONSENT_METHODS].sort()).toEqual([...contract.WRITTEN_CONSENT_METHODS].sort());
     expect([...ACCEPTED_MEETING_AUDIO_MIME_TYPES].sort()).toEqual([...contract.MEETING_AUDIO_TYPES].sort());
   });
 });
@@ -190,6 +236,16 @@ describe('mobile meetings.create request body matches contract schema', () => {
     const body = capturedBody as unknown as Record<string, unknown>;
     expect('idempotencyKey' in body).toBe(false);
     expect('lengthSeconds' in body).toBe(false);
+    expect(body).toEqual({
+      title: 'Hop giao ban tuan',
+      language: 'vi',
+      visibility: 'attendees',
+      keepVideo: false,
+      liveNotes: false,
+      summaryTemplate: 'general',
+      consentMethod: 'told_at_start',
+      consentNoticeVersion: CONSENT_NOTICE_VERSION,
+    });
     expect(contract.zMeetingCreate.safeParse(body).success).toBe(true);
     expect(contract.zMeetingCreateCall.safeParse(body).success).toBe(true);
   });
@@ -237,7 +293,18 @@ describe('mobile meetings.create request body matches contract schema', () => {
     expect(outcome).toEqual({ ok: true, meetingId: MEETING_ID, fileId: FILE_ID });
     expect(capturedBody).not.toBeNull();
     const body = capturedBody as unknown as Record<string, unknown>;
-    expect(body['idempotencyKey']).toBe(createKey);
+    expect(body).toEqual({
+      idempotencyKey: createKey,
+      title: 'Hop giao ban tuan',
+      language: 'en',
+      visibility: 'org',
+      keepVideo: false,
+      liveNotes: false,
+      summaryTemplate: 'general',
+      consentMethod: 'in_writing',
+      consentNoticeVersion: CONSENT_NOTICE_VERSION,
+      lengthSeconds: 90,
+    });
     expect(contract.zMeetingCreateCall.safeParse(body).success).toBe(true);
 
     // zMeetingCreate is the strict command input schema without runtime idempotencyKey.
@@ -302,7 +369,17 @@ describe('mobile meetings.create request body matches contract schema', () => {
     expect(drained.uploadedCount).toBe(1);
     expect(capturedBody).not.toBeNull();
     const body = capturedBody as unknown as Record<string, unknown>;
-    expect(body['consentNoticeVersion']).toBe(contract.CONSENT_NOTICE_VERSION);
+    expect(body).toMatchObject({
+      title: 'Hop tong ket quy 4',
+      language: 'vi',
+      visibility: 'attendees',
+      keepVideo: false,
+      liveNotes: false,
+      summaryTemplate: 'general',
+      consentMethod: 'in_call_chat',
+      consentNoticeVersion: contract.CONSENT_NOTICE_VERSION,
+      lengthSeconds: 65,
+    });
     expect(contract.zMeetingCreateCall.safeParse(body).success).toBe(true);
 
     const { idempotencyKey, ...commandBody } = body;
