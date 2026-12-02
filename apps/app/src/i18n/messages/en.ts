@@ -14404,6 +14404,7 @@ export const en = {
       meetings_commitments: 'Listing what each speaker of a meeting said they would do or decided, from its transcript, on the recorder\'s click',
       meetings_template_suggest: 'Suggesting the minutes template of a meeting from its transcript when nothing else settles it, on the recorder\'s click',
       meetings_open_points: 'Listing the questions a meeting left unanswered and the decisions it left open, from its transcript, on the recorder\'s click',
+      meetings_decision_conflict: 'Warning the recorder when a decision of a draft contradicts an earlier one of the same series',
       meetings_procedure: 'Writing a numbered procedure from a meeting\'s transcript, on the recorder\'s click',
       meetings_catch_up: 'Writing a quick catch-up over shared meeting minutes for an attendee who missed the meeting, on their click',
       meetings_notes_minutes: 'Drafting a suggested summary, decisions, and action items from typed notes for an unrecorded meeting, on the recorder\'s click',
