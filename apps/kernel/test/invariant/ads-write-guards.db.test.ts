@@ -654,4 +654,196 @@ suite('ads write-connection invariants (#2365)', () => {
 
     await app.execute('ads.write.disable', {}, { actor: asUser(owner), orgId });
   });
+
+  it('enforces explicit NULL/non-user-system actor guard in channel_connector_is_owner and keeps active refreshable credentials open past expires_at (#5970)', async () => {
+    await setOrgWriteSwitch(true);
+    const connId = await connectWriteChannel(owner, 'sbxads-null-actor', false);
+
+    // 1. No context at all: channel_connector_is_owner raises NO_CONTEXT (42501).
+    const bareApp = new pg.Client({ connectionString: appUrl });
+    await bareApp.connect();
+    try {
+      await expect(bareApp.query('SELECT ludy_kernel.channel_connector_is_owner($1::uuid)', [connId])).rejects.toMatchObject({
+        code: '42501',
+        message: 'NO_CONTEXT',
+      });
+    } finally {
+      await bareApp.end();
+    }
+
+    // 2. Sealed context with org set and actor = NULL (explicit NULL actor guard): raises NO_CONTEXT (42501).
+    await adminQuery(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `SELECT ludy_kernel.ctx_write(jsonb_build_object('v', 1, 'org', $1::uuid, 'actor', NULL, 'user', NULL, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb))`,
+          [orgId],
+        );
+        await c.query(`SET LOCAL ROLE ${ids.role('app')}`);
+        await expect(c.query('SELECT ludy_kernel.channel_connector_is_owner($1::uuid)', [connId])).rejects.toMatchObject({
+          code: '42501',
+          message: 'NO_CONTEXT',
+        });
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+
+    // 3. Agent actor context ('agent' not in ('user', 'system')): raises NO_CONTEXT (42501).
+    await adminQuery(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `SELECT ludy_kernel.ctx_write(jsonb_build_object('v', 1, 'org', $1::uuid, 'actor', 'agent', 'user', NULL, 'agent', $2::uuid, 'run', $3::uuid, 'role', 'owner', 'max_risk', 'R1', 'tainted', true, 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb))`,
+          [orgId, randomUUID(), randomUUID()],
+        );
+        await c.query(`SET LOCAL ROLE ${ids.role('worker')}`);
+        await expect(c.query('SELECT ludy_kernel.channel_connector_is_owner($1::uuid)', [connId])).rejects.toMatchObject({
+          code: '42501',
+          message: 'NO_CONTEXT',
+        });
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+
+    // 4. Refreshable channel with expires_at < now() while status = 'active' still opens in credential_get
+    //    so token refreshers and reseal do not break; status = 'expired' is refused with CHANNEL_NOT_ACTIVE.
+    const refreshableSecret = JSON.stringify({ accessToken: 'a-old', refreshToken: 'r-live' });
+    const sealed = vault.seal(refreshableSecret, { orgId, provider: 'zalo_oa', externalAccountId: 'zalo-exp-1' });
+    const { connectionId: zaloConnId } = await app.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      {
+        provider: 'zalo_oa',
+        externalAccountId: 'zalo-exp-1',
+        displayName: 'Zalo Refreshable',
+        scopes: ['oa'],
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(owner), orgId },
+    );
+    await expect(worker.query('kernel.channel.credential', { connectionId: zaloConnId }, { actor: SYSTEM, orgId })).resolves.toMatchObject({
+      provider: 'zalo_oa',
+      externalAccountId: 'zalo-exp-1',
+    });
+    await worker.execute('kernel.channel.mark_expired', { connectionId: zaloConnId, reason: 'refresh_refused' }, { actor: SYSTEM, orgId });
+    await expect(worker.query('kernel.channel.credential', { connectionId: zaloConnId }, { actor: SYSTEM, orgId })).rejects.toMatchObject({
+      code: 'CHANNEL_NOT_ACTIVE',
+    });
+
+    await app.execute('ads.write.disable', {}, { actor: asUser(owner), orgId });
+  });
+
+  it('aligns tenant_member -> channel lock order across kernel.channel.connect, ads.account.link_write, and member demotion/removal (#5970)', async () => {
+    await setOrgWriteSwitch(true);
+
+    // 1. Deterministic lock-order proof: while tenant_member FOR UPDATE is held, kernel.channel.connect blocks on
+    //    tenant_member FOR SHARE BEFORE acquiring any advisory lock (so AB-BA deadlock with closeMemberAdWriteConnections is impossible).
+    const lockedOwner = await upsertIdentity(appDb, { issuer: 'inv-adswrite', subject: 'lock-order-owner', email: 'lock-owner@inv-ads.test', name: null });
+    await adminQuery((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [orgId, lockedOwner]));
+    const lockExt = 'sbxads-lock-order-1';
+    const lockLogin = sandboxWriteLogin({ externalAccountId: lockExt, currency: 'VND' });
+    const lockSealed = vault.seal(lockLogin.secret, { orgId, provider: lockLogin.provider, externalAccountId: lockExt });
+
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let pendingConnect: Promise<unknown> | undefined;
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2 FOR UPDATE`, [orgId, lockedOwner]);
+      pendingConnect = app.execute(
+        'kernel.channel.connect',
+        {
+          provider: lockLogin.provider,
+          externalAccountId: lockExt,
+          displayName: lockLogin.displayName,
+          scopes: [...lockLogin.scopes],
+          expiresAt: null,
+          credential: { keyId: lockSealed.keyId, envelope: lockSealed.envelope.toString('base64') },
+        },
+        { actor: asUser(lockedOwner), orgId },
+      );
+      let waiterPid: number | null = null;
+      for (let i = 0; i < 40; i += 1) {
+        const waiting = await rows<{ pid: number }>(
+          `SELECT l.pid FROM pg_catalog.pg_locks l
+           JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+           WHERE NOT l.granted AND a.datname = current_database() AND l.pid <> pg_backend_pid()`,
+        );
+        if (waiting.length > 0) {
+          waiterPid = waiting[0]?.pid ?? null;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(waiterPid).not.toBeNull();
+      const heldAdvisory = await rows<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_catalog.pg_locks
+         WHERE pid = $1 AND locktype = 'advisory' AND granted AND objsubid = 1 AND classid::bigint NOT IN (1280656473, 1129467734)`,
+        [waiterPid],
+      );
+      expect(heldAdvisory[0]?.n).toBe(0);
+
+      // Demoting the waiting user to member before commit forces the waiting connect to fail FORBIDDEN.
+      await holder.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, lockedOwner]);
+      await holder.query('COMMIT');
+    } catch (error) {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      await holder.end();
+    }
+    await expect(pendingConnect).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // 2. Concurrent connect / link_write / change_role / remove races complete with zero deadlocks (40P01)
+    //    and leave zero active write connections on removed or member-demoted connectors.
+    const raceMemberDemote = await upsertIdentity(appDb, { issuer: 'inv-adswrite', subject: 'race-demote-member', email: 'race-demote@inv-ads.test', name: null });
+    const raceRemoveOwner = await upsertIdentity(appDb, { issuer: 'inv-adswrite', subject: 'race-remove-owner', email: 'race-remove@inv-ads.test', name: null });
+    const raceAdminDemote = await upsertIdentity(appDb, { issuer: 'inv-adswrite', subject: 'race-demote-admin', email: 'race-admin@inv-ads.test', name: null });
+    await adminQuery((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner'), ($1, $3, 'owner'), ($1, $4, 'owner')`, [
+        orgId,
+        raceMemberDemote,
+        raceRemoveOwner,
+        raceAdminDemote,
+      ]),
+    );
+    const raceAcc = await seedReadAccount('sbxads-race-link', owner);
+    const preConn = await connectWriteChannel(raceAdminDemote, 'sbxads-race-link', false);
+
+    const tryConnect = (by: string, externalAccountId: string) => connectWriteChannel(by, externalAccountId, false);
+    const raceResults = await Promise.allSettled([
+      app.execute('kernel.member.change_role', { userId: raceMemberDemote, role: 'member' }, { actor: asMfa(owner), orgId }),
+      tryConnect(raceMemberDemote, 'sbxads-race-member'),
+      app.execute('kernel.member.remove', { userId: raceRemoveOwner }, { actor: asMfa(owner), orgId }),
+      tryConnect(raceRemoveOwner, 'sbxads-race-remove'),
+      app.execute('kernel.member.change_role', { userId: raceAdminDemote, role: 'admin' }, { actor: asMfa(owner), orgId }),
+      app.execute('ads.account.link_write', { connectionId: preConn }, { actor: asUser(raceAdminDemote), orgId }),
+      tryConnect(raceAdminDemote, 'sbxads-race-link'),
+    ]);
+    for (const r of raceResults) {
+      if (r.status === 'rejected') {
+        const pgCode = (r.reason as { code?: unknown } | null)?.code;
+        expect(pgCode).not.toBe('40P01');
+      }
+    }
+    expect(raceResults[0]?.status).toBe('fulfilled');
+    expect(raceResults[2]?.status).toBe('fulfilled');
+    expect(raceResults[4]?.status).toBe('fulfilled');
+
+    const activeOrphanLeftovers = await rows<{ id: string }>(
+      `SELECT id FROM ludy_kernel.channel_connection
+       WHERE org_id = $1 AND connected_by IN ($2, $3) AND provider = ANY($4::text[]) AND status <> 'revoked'`,
+      [orgId, raceMemberDemote, raceRemoveOwner, ['metawrite_ads', 'sandboxwrite_ads']],
+    );
+    expect(activeOrphanLeftovers).toEqual([]);
+
+    const preConnRow = (await rows<{ status: string }>(`SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [orgId, preConn]))[0];
+    expect(preConnRow?.status).toBe('revoked');
+    const raceListed = await app.query<Array<{ id: string; canRunAds: boolean }>>('ads.account.list', {}, { actor: asUser(owner), orgId });
+    expect(raceListed.find((a) => a.id === raceAcc.adAccountId)?.canRunAds).toBe(false);
+
+    await app.execute('ads.write.disable', {}, { actor: asUser(owner), orgId });
+  });
 });

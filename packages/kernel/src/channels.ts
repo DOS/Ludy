@@ -101,6 +101,20 @@ export const channelConnect = defineCommand({
   access: ADMINS,
   handler: async (ctx, input) => {
     const userId = requireUser(ctx);
+    // Lock the caller's membership row FOR SHARE before acquiring channel locks so concurrent
+    // kernel.member.change_role / kernel.member.remove (tenant_member FOR UPDATE -> channel advisory lock ->
+    // channel_connection FOR UPDATE) follows the exact same tenant_member -> channel lock order and cannot miss
+    // an uncommitted connect/reconnect (#5970).
+    const member = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('role')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .forShare()
+      .executeTakeFirst();
+    if (!member || (member.role !== 'owner' && member.role !== 'admin')) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được kênh');
+    }
     await acquireChannelLocks(ctx.trx, ctx.orgId, input.provider, input.externalAccountId);
     // Reconnecting a live connection of the same account keeps its row; a revoked one is history and stays. The
     // member who reconnects becomes its connector, so the credential lives on their membership from now on.
@@ -798,6 +812,10 @@ export interface SealedChannelCredential {
 
 // The sealed credential of an active connection, for provider jobs in the worker. The caller opens it with the
 // credential broker for the binding returned here and drops the plaintext after the call.
+// Note (#5970): ludy_kernel.credential_get intentionally checks `status = 'active'` and NOT `expires_at < now()`
+// because channel_connection.expires_at records access-token expiry for refreshable channels while the sealed
+// credential holds the longer-lived refresh token (channel_refresh_due / channel-refresh.ts / credential-reseal.ts).
+// Ads and other non-refreshable connections transition `status` to `'expired'` via kernel.channel.mark_expired.
 export const channelCredential = defineQuery({
   name: 'kernel.channel.credential',
   input: z.strictObject({ connectionId: zId }),
