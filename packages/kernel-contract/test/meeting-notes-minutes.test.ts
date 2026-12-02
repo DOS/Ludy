@@ -11,6 +11,7 @@ import {
   zNotesMinutesApplied,
   zNotesMinutesApply,
   zNotesMinutesFacts,
+  zNotesMinutesResult,
   zNotesMinutesStarted,
   zNotesMinutesStatus,
 } from '../src/index.ts';
@@ -31,7 +32,7 @@ describe('meeting notes minutes contract (#5129)', () => {
   });
 
   it('validates status with every reason code and strict extra-key rejection', () => {
-    for (const reason of [null, 'not_recorder', 'has_transcript', 'no_notes', 'redacted', 'off', 'forbidden', 'paused', 'budget'] as const) {
+    for (const reason of [null, 'not_recorder', 'has_transcript', 'no_notes', 'redacted', 'off', 'forbidden', 'paused', 'budget', 'published'] as const) {
       expect(
         zNotesMinutesStatus.parse({
           meetingId: MEETING_ID,
@@ -55,18 +56,25 @@ describe('meeting notes minutes contract (#5129)', () => {
   it('validates drafted, none, and failed answer states and enforces 1-based noteLine citations', () => {
     const drafted = zNotesMinutesAnswer.parse({
       state: 'drafted',
+      runId: RUN_ID,
       errorCode: null,
       summary: 'Chot ke hoach ban hang quy 4.',
       decisions: [{ text: 'Tang ngan sach 10%.', noteLine: 2 }],
       items: [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau', noteLine: 3 }],
       dropped: 1,
     });
+    expect(drafted.runId).toBe(RUN_ID);
+    // The run is named, or null when it stored nothing to copy; a missing field or a made-up id is refused.
+    expect(() => zNotesMinutesAnswer.parse({ ...drafted, runId: undefined })).toThrow();
+    expect(() => zNotesMinutesAnswer.parse({ ...drafted, runId: 'not-an-id' })).toThrow();
+    expect(zNotesMinutesAnswer.parse({ ...drafted, runId: null }).runId).toBeNull();
     expect(drafted.decisions[0]?.noteLine).toBe(2);
     expect(drafted.items[0]?.noteLine).toBe(3);
 
     expect(
       zNotesMinutesAnswer.parse({
         state: 'failed',
+        runId: null,
         errorCode: 'NOTES_MINUTES_FAILED',
         summary: '',
         decisions: [],
@@ -78,6 +86,7 @@ describe('meeting notes minutes contract (#5129)', () => {
     expect(() =>
       zNotesMinutesAnswer.parse({
         state: 'drafted',
+        runId: RUN_ID,
         errorCode: null,
         summary: 'Tom tat.',
         decisions: [{ text: 'Quyet dinh', noteLine: 0 }],
@@ -94,21 +103,19 @@ describe('meeting notes minutes contract (#5129)', () => {
       noteLines: ['Hop chot gia Q4', 'Lan gui bao gia truoc thu Sau'],
       attendees: ['Lan', 'Minh'],
       glossary: ['Ludy'],
+      notesHash: 'a'.repeat(64),
     });
     expect(facts.noteLines).toHaveLength(2);
+    // The fingerprint of the notes is a sha256 hex, and it is not optional.
+    expect(() => zNotesMinutesFacts.parse({ ...facts, notesHash: 'abc' })).toThrow();
+    expect(() => zNotesMinutesFacts.parse({ ...facts, notesHash: undefined })).toThrow();
     expect(() => zNotesMinutesFacts.parse({ ...facts, noteLines: [] })).toThrow();
     expect(zNotesMinutesStarted.parse({ meetingId: MEETING_ID, runId: RUN_ID })).toEqual({ meetingId: MEETING_ID, runId: RUN_ID });
   });
 
-  it('validates the apply input strictly: the proposal text and the replace confirmation (#5787, #5789)', () => {
-    const base = {
-      meetingId: MEETING_ID,
-      summary: ' Chot gia Q4 ',
-      decisions: ['Chot gia Q4'],
-      items: [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
-    };
+  it('validates the apply input strictly: the run id, the replace confirmation and its draft version, and no text at all (#5787, #5789, #5884)', () => {
+    const base = { meetingId: MEETING_ID, runId: RUN_ID };
     const parsed = zNotesMinutesApply.parse(base);
-    expect(parsed.summary).toBe('Chot gia Q4');
     // Not confirmed unless the recorder said so.
     expect(parsed.replace).toBe(false);
     expect(zNotesMinutesApply.parse({ ...base, replace: true }).replace).toBe(true);
@@ -117,11 +124,35 @@ describe('meeting notes minutes contract (#5129)', () => {
     expect(zNotesMinutesApply.parse({ ...base, replace: true, draftVersion: 'a'.repeat(32) }).draftVersion).toBe('a'.repeat(32));
     expect(() => zNotesMinutesApply.parse({ ...base, draftVersion: 'a'.repeat(65) })).toThrow();
     expect(() => zNotesMinutesApply.parse({ ...base, draftVersion: 7 })).toThrow();
+    // The run is named, and the proposal is the one the server stored for it: text sent with the request is refused, not ignored (#5884).
+    expect(() => zNotesMinutesApply.parse({ meetingId: MEETING_ID })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, runId: 'not-an-id' })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, summary: 'Chot gia Q4' })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, decisions: ['Chot gia Q4'] })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, items: [{ title: 'Gui bao gia', who: '', when: '' }] })).toThrow();
     expect(() => zNotesMinutesApply.parse({ ...base, extra: 1 })).toThrow();
-    expect(() => zNotesMinutesApply.parse({ ...base, summary: 'x'.repeat(NOTES_MINUTES_SUMMARY_MAX + 1) })).toThrow();
-    expect(() => zNotesMinutesApply.parse({ ...base, decisions: Array.from({ length: NOTES_MINUTES_DECISIONS_MAX + 1 }, () => 'a') })).toThrow();
-    expect(() => zNotesMinutesApply.parse({ ...base, items: Array.from({ length: NOTES_MINUTES_ITEMS_MAX + 1 }, () => ({ title: 'a', who: '', when: '' })) })).toThrow();
-    expect(() => zNotesMinutesApply.parse({ ...base, items: [{ title: '', who: '', when: '' }] })).toThrow();
     expect(zNotesMinutesApplied.parse({ meetingId: MEETING_ID, decisions: 1, items: 1, replaced: false, alreadyApplied: true }).alreadyApplied).toBe(true);
+  });
+
+  it('validates what a run stores for the apply: the checked proposal and the fingerprint of its notes (#5884)', () => {
+    const stored = {
+      v: 2,
+      summary: 'Chot gia Q4.',
+      decisions: [{ text: 'Chot gia Q4', noteLine: 1 }],
+      items: [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau', noteLine: 2 }],
+      dropped: 0,
+      noteLines: 2,
+      notesHash: 'b'.repeat(64),
+    };
+    expect(zNotesMinutesResult.parse(stored)).toEqual(stored);
+    // The earlier counts-only body (v 1) is not a proposal, and neither is a body with an unknown key, a bad citation or no fingerprint.
+    expect(() => zNotesMinutesResult.parse({ ...stored, v: 1 })).toThrow();
+    expect(() => zNotesMinutesResult.parse({ ...stored, extra: 1 })).toThrow();
+    expect(() => zNotesMinutesResult.parse({ ...stored, decisions: [{ text: 'x', noteLine: 0 }] })).toThrow();
+    expect(() => zNotesMinutesResult.parse({ ...stored, notesHash: 'short' })).toThrow();
+    expect(() => zNotesMinutesResult.parse({ ...stored, notesHash: undefined })).toThrow();
+    expect(() => zNotesMinutesResult.parse({ ...stored, summary: 'x'.repeat(NOTES_MINUTES_SUMMARY_MAX + 1) })).toThrow();
+    expect(() => zNotesMinutesResult.parse({ ...stored, decisions: Array.from({ length: NOTES_MINUTES_DECISIONS_MAX + 1 }, () => ({ text: 'a', noteLine: 1 })) })).toThrow();
+    expect(() => zNotesMinutesResult.parse({ ...stored, items: Array.from({ length: NOTES_MINUTES_ITEMS_MAX + 1 }, () => ({ title: 'a', who: '', when: '', noteLine: 1 })) })).toThrow();
   });
 });
