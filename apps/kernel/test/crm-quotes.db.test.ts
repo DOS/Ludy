@@ -221,11 +221,11 @@ suite('crm quotes on PostgreSQL (#2693)', () => {
     const deal = await o.newDeal(party);
     const quote = await o.draft(deal.id);
     await o.exec(o.member, 'crm.quote.save', { quoteId: quote.id, version: 1, lines: [item(), item({ description: 'Thêm' })] });
-    await expect(o.exec(o.owner, 'crm.deal.delete', { dealId: deal.id })).rejects.toMatchObject({ code: 'DEAL_HAS_QUOTES', status: 409 });
+    await expect(o.exec(o.owner, 'crm.deal.delete', { dealId: deal.id, version: deal.version })).rejects.toMatchObject({ code: 'DEAL_HAS_QUOTES', status: 409 });
     expect(await o.exec(o.member, 'crm.quote.delete_draft', { quoteId: quote.id })).toEqual({ quoteId: quote.id, deleted: true });
     expect((await admin((c) => c.query('SELECT 1 FROM ludy_crm.quote_line WHERE org_id = $1 AND quote_id = $2', [o.orgId, quote.id]))).rowCount).toBe(0);
     await expect(o.query(o.owner, 'crm.quote.get', { quoteId: quote.id })).rejects.toMatchObject({ code: 'QUOTE_NOT_FOUND', status: 404 });
-    expect(await o.exec(o.owner, 'crm.deal.delete', { dealId: deal.id })).toEqual({ dealId: deal.id, deleted: true });
+    expect(await o.exec(o.owner, 'crm.deal.delete', { dealId: deal.id, version: deal.version })).toEqual({ dealId: deal.id, deleted: true });
   });
 
   it('refuses to edit, delete or revise what the commands must not: a sent quote is not edited, a draft is not revised, an accepted quote is final', async () => {
