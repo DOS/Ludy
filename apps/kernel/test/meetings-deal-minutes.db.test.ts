@@ -62,7 +62,7 @@ suite('the published minutes of a deal\'s meetings (#5889)', () => {
   const item = (meetingId: string, stage: 'draft' | 'published', title: string, owner = 'An', flags: string[] = []) =>
     sqlAdmin(
       `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted)
-       VALUES ($1, $2, $3, $4, $5, $5, 'Thu sau', '2026-11-27', 60, $6, 'suggested', $8::jsonb, $7)`,
+       VALUES ($1, $2, $3, $4, $5, NULL, 'Thu sau', '2026-11-27', 60, $6, 'suggested', $8::jsonb, $7)`,
       [orgId, randomUUID(), meetingId, title, owner, stage, stage === 'draft', JSON.stringify(flags)],
     );
 
