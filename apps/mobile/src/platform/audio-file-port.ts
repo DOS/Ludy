@@ -185,6 +185,9 @@ export function createExpoAudioFilePort(options?: {
       }
     },
 
+    /**
+     * Lists audio recording files inside the configured recorder subfolders only (never the cache root itself).
+     */
     async listFiles(): Promise<LocalAudioFileEntry[]> {
       const mod = await resolveModule();
       if (!mod || !mod.Paths?.cache || typeof mod.Directory !== 'function') return [];
@@ -192,7 +195,6 @@ export function createExpoAudioFilePort(options?: {
       const cacheBase = mod.Paths.cache;
       const dirsToScan: ExpoDirectoryLike[] = [];
       try {
-        dirsToScan.push(new mod.Directory(cacheBase));
         for (const subdir of recordingSubdirs) {
           const clean = subdir.trim();
           if (!clean || clean === '.' || clean === '..' || clean.includes('/') || clean.includes('\\')) {
