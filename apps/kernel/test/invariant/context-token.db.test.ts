@@ -301,8 +301,9 @@ suite('context tokens: enter_user_context on PostgreSQL (#1822, ADR-0028 section
     const bytes = contextTokenKeyBytes(KEY);
     expect(tok).not.toContain(KEY);
     expect(tok).not.toContain(bytes.toString('hex'));
-    // v2 has the session check the kernel ran as a field of its own (9 fields).
-    expect(tok.split('.')).toHaveLength(9);
+    // v1 omits the session-check field (8 parts); v2 includes it when sessionCheck runs (9 parts).
+    expect(tok.split('.')).toHaveLength(8);
+    expect(mintContextToken(KEY, { userId: users.owner, orgId: orgA, sessionId: randomUUID(), aal: 'aal1', mfaAt: null, sessionCheck: 'db' }).split('.')).toHaveLength(9);
     // A key of the wrong length is refused by both readers without echoing it.
     const short = Buffer.from('a short secret value').toString('base64');
     for (const read of [contextTokenKeyBytes, runnerKeyBytes]) {
