@@ -8,7 +8,9 @@
 -- recorder's starts are serialized by a transaction-scoped advisory lock taken before the check, so two starts racing in two transactions cannot both pass (a read followed by an insert would let them). Other
 -- recorders, and captures that are over, never conflict. The holder is returned as before ((kind, since)); here it is the caller's own capture, which the caller may be told of.
 -- The extension's and the app's starts keep their slice 1 behavior (a start that names nothing conflicts with nothing); the calendar-event half of the rule (item 3) is read by the command, not here.
--- Same signature, return type, owner and grants as the version of 20270318220000; only the block marked #5825 is new.
+-- A keyless desktop capture of the recorder that was silent for 90 seconds and is still open is ended as 'lost' when a new one is admitted, and capture_beat (restated below, same signature and grants as in
+-- 20270202130000) takes a lost keyless desktop capture back only when the recorder has no other live capture of the last 15 minutes, so a heartbeat that resumes after a sleep never leaves two open.
+-- Same signature, return type, owner and grants as the version of 20270318220000; only the blocks marked #5825 are new.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_meetings.capture_open(p_meeting uuid, p_kind text, p_agenda uuid, p_key text)
@@ -39,6 +41,12 @@ BEGIN
     IF FOUND THEN
       RETURN;
     END IF;
+    -- No live capture of theirs: the keyless desktop ones that went silent are over, so a late heartbeat of one is answered by capture_beat, not by a second open row.
+    UPDATE ludy_meetings.capture_session s
+       SET ended_at = pg_catalog.now(), ended_reason = 'lost'
+     WHERE s.org_id = v_org AND s.recorder_user_id = v_user AND s.meeting_id <> p_meeting AND s.ended_at IS NULL
+       AND s.kind = 'desktop' AND s.meeting_key IS NULL AND s.agenda_id IS NULL
+       AND s.last_seen_at < pg_catalog.now() - interval '90 seconds';
   END IF;
   UPDATE ludy_meetings.capture_session s
      SET ended_at = pg_catalog.now(), ended_reason = 'lost'
@@ -74,3 +82,57 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_meetings.capture_open(uuid, text, uuid, text) TO ludy_tenant, ludy_app;
+
+-- ---------------------------------------------------------------------------
+-- capture_beat: a lost keyless desktop capture comes back only when the recorder has no other live capture (#5825)
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ludy_meetings.capture_beat(p_meeting uuid)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_user uuid := ludy_kernel.ctx_user_id();
+BEGIN
+  IF v_org IS NULL OR NOT ludy_meetings.is_meeting_recorder(v_org, p_meeting) THEN
+    RETURN false;
+  END IF;
+  UPDATE ludy_meetings.capture_session s
+     SET last_seen_at = pg_catalog.now()
+   WHERE s.org_id = v_org AND s.meeting_id = p_meeting AND s.ended_at IS NULL;
+  IF FOUND THEN
+    RETURN true;
+  END IF;
+  -- Ended as lost (no beat for 90 seconds, for example a laptop that slept): take the call back unless another capture holds it now (the unique indexes say so), or the recording is over (the meeting has
+  -- its end time once its media is recorded or it is reported stopped).
+  BEGIN
+    -- #5825: a desktop capture that named nothing has no unique index to say so; the recorder's own live capture of the last 15 minutes (the rule capture_open applies to a new start) holds the call instead.
+    IF EXISTS (SELECT 1 FROM ludy_meetings.capture_session s
+                WHERE s.org_id = v_org AND s.meeting_id = p_meeting AND s.ended_reason = 'lost'
+                  AND s.kind = 'desktop' AND s.meeting_key IS NULL AND s.agenda_id IS NULL) THEN
+      PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meetings.capture_open:' || v_org::text || ':' || v_user::text, 0));
+      IF EXISTS (SELECT 1 FROM ludy_meetings.capture_session h
+                  WHERE h.org_id = v_org AND h.recorder_user_id = v_user AND h.meeting_id <> p_meeting AND h.ended_at IS NULL
+                    AND h.last_seen_at >= pg_catalog.now() - interval '90 seconds'
+                    AND h.started_at >= pg_catalog.now() - interval '15 minutes') THEN
+        RETURN false;
+      END IF;
+    END IF;
+    UPDATE ludy_meetings.capture_session s
+       SET ended_at = NULL, ended_reason = NULL, last_seen_at = pg_catalog.now()
+     WHERE s.org_id = v_org AND s.meeting_id = p_meeting AND s.ended_reason = 'lost'
+       AND EXISTS (SELECT 1 FROM ludy_meetings.meeting m WHERE m.org_id = v_org AND m.id = p_meeting AND m.ended_at IS NULL);
+    RETURN FOUND;
+  EXCEPTION WHEN unique_violation THEN
+    RETURN false;
+  END;
+END $$;
+REVOKE ALL ON FUNCTION ludy_meetings.capture_beat(uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user AND rolname NOT IN ('ludy_tenant', 'ludy_app') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.capture_beat(uuid) FROM %I', r.rolname);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_meetings.capture_beat(uuid) TO ludy_tenant, ludy_app;

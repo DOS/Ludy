@@ -68,10 +68,15 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
   // With none or several such events, capture_open's same-recorder rule (item 4) stands in. The extension and the app keep their slice 1 rule: a start that names nothing conflicts with nothing.
   if (kind === 'desktop' && agendaId === null && key === null && ctx.actor.type === 'user') {
     const { windowStart, windowEnd } = meetingOverlapWindow({ startedAt: ctx.now });
+    // The events the agenda shows (a connection that reads them now), not yet linked to a meeting, and no longer than half a day: an all-day block is nobody's call.
     const { rows: near } = await sql<{ id: string; join_url: string | null }>`
-      SELECT id, join_url FROM ludy_meetings.calendar_agenda
-      WHERE org_id = ${ctx.orgId}::uuid AND user_id = ${ctx.actor.userId}::uuid AND starts_at < ${windowEnd}::timestamptz AND ends_at > ${windowStart}::timestamptz
-      ORDER BY starts_at LIMIT 2`.execute(ctx.trx);
+      SELECT a.id, a.join_url
+      FROM ludy_meetings.calendar_agenda a
+      JOIN ludy_kernel.calendar_connection c ON c.org_id = a.org_id AND c.id = a.connection_id
+      WHERE a.org_id = ${ctx.orgId}::uuid AND a.user_id = ${ctx.actor.userId}::uuid AND c.status = 'active' AND c.read_events
+        AND a.meeting_id IS NULL AND a.ends_at - a.starts_at <= interval '12 hours'
+        AND a.starts_at < ${windowEnd}::timestamptz AND a.ends_at > ${windowStart}::timestamptz
+      ORDER BY a.starts_at LIMIT 2`.execute(ctx.trx);
     const only = near.length === 1 ? near[0] : undefined;
     if (only) {
       agendaId = only.id;

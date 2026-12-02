@@ -86,7 +86,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     );
   }
   // An event of the member's own calendar, with the join address the sweep would have read.
-  async function agendaEvent(orgId: string, userId: string, joinUrl: string | null, startsInMinutes = 0) {
+  async function agendaEvent(orgId: string, userId: string, joinUrl: string | null, startsInMinutes = 0, hours = 1) {
     // A member has one calendar connection: made on the first event, used for the rest.
     const existing = await rows<{ id: string }>('SELECT id FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND user_id = $2', [orgId, userId]);
     const connection = existing[0]?.id ?? randomUUID();
@@ -100,8 +100,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     }
     await rows(
       `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, join_url)
-       VALUES ($1, $2, $3, $4, $5, 'Họp khách', now() + ($7 || ' minutes')::interval, now() + ($7 || ' minutes')::interval + interval '1 hour', 'Asia/Ho_Chi_Minh', $6)`,
-      [orgId, event, connection, userId, `ext-${event}`, joinUrl, String(startsInMinutes)],
+       VALUES ($1, $2, $3, $4, $5, 'Họp khách', now() + ($7 || ' minutes')::interval, now() + ($7 || ' minutes')::interval + ($8 || ' hours')::interval, 'Asia/Ho_Chi_Minh', $6)`,
+      [orgId, event, connection, userId, `ext-${event}`, joinUrl, String(startsInMinutes), String(hours)],
     );
     return event;
   }
@@ -344,6 +344,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
 
   it('a desktop capture that names nothing is the same call as the recorder\'s other live capture of the last 15 minutes: refused with its own kind and time, no meeting left, never another recorder\'s (#5825)', async () => {
     await endOpen(users.m1, users.m2);
+    // Earlier tests left calendar events for these two members; none is near enough or alone to matter here, and none may be taken as the call, so they go.
+    await rows('DELETE FROM ludy_meetings.calendar_agenda WHERE user_id = ANY($1::uuid[])', [[users.m1, users.m2]]);
     const m1 = desk(users.m1, tokens.m1Desktop);
     const first = await create(m1, orgA);
     const since = (await rows<{ s: string }>('SELECT started_at AS s FROM ludy_meetings.capture_session WHERE meeting_id = $1', [first]))[0]!.s;
@@ -417,10 +419,34 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     expect((await refusal(create(desk(users.m5, tokens.m5), orgA))).code).toBe('CAPTURE_ALREADY_RUNNING');
     // An event more than 15 minutes away is not near: none is taken.
     await agendaEvent(orgA, users.m6, meetUrl(meet()), 120);
+    // A block of more than 12 hours that is near is nobody's call either, and an event already linked to a meeting is not offered again.
+    await agendaEvent(orgA, users.m6, meetUrl(meet()), -60, 24);
+    const linked = await agendaEvent(orgA, users.m6, meetUrl(meet()));
+    await rows('UPDATE ludy_meetings.calendar_agenda SET meeting_id = $2 WHERE id = $1', [linked, await create(app(users.m6), orgA)]);
     const far = await create(desk(users.m6, tokens.m6), orgA);
     expect((await sessionsOf(far))[0]).toMatchObject({ agenda_id: null, meeting_key: null, ended_at: null });
     // The extension that names nothing is still left alone: it takes no event.
     const viaExtension = await create(ext(users.m3, tokens.m3), orgA);
     expect((await sessionsOf(viaExtension))[0]).toMatchObject({ kind: 'extension', agenda_id: null, meeting_key: null });
+  });
+
+  it('a keyless desktop capture that went silent is ended when the recorder starts another, and its late heartbeat does not leave two open (#5825)', async () => {
+    await endOpen(users.m1);
+    await rows('DELETE FROM ludy_meetings.calendar_agenda WHERE user_id = $1', [users.m1]);
+    const m1 = desk(users.m1, tokens.m1Desktop);
+    const lost = await create(m1, orgA);
+    await silence(lost);
+    // Silent for 2 minutes: not live, so the recorder may start again; the silent one is over.
+    const current = await create(m1, orgA);
+    expect((await sessionsOf(lost))[0]).toMatchObject({ ended_reason: 'lost' });
+    expect((await sessionsOf(current))[0]).toMatchObject({ ended_reason: null });
+    // Its heartbeat resumes (the laptop woke): it does not take the call back while the other is live, and its recording is untouched.
+    expect(await beat(m1, orgA, lost)).toEqual({ open: false });
+    expect((await sessionsOf(lost))[0]).toMatchObject({ ended_reason: 'lost' });
+    expect(Number((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.capture_session WHERE recorder_user_id = $1 AND ended_at IS NULL', [users.m1]))[0]!.n)).toBe(1);
+    // Once the other one ends, it takes the call back with its next heartbeat, as any lost capture does.
+    expect(await beat(m1, orgA, current, true)).toEqual({ open: false });
+    expect(await beat(m1, orgA, lost)).toEqual({ open: true });
+    expect((await sessionsOf(lost))[0]).toMatchObject({ ended_at: null, ended_reason: null });
   });
 });
