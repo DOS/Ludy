@@ -475,10 +475,10 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
     await askAbout('recorder', 'party', acme, 'Customerask chốt giá bao nhiêu?', { model: answering((lines) => [{ text: 'Có.', cites: [lines[0]?.n] }]) });
     expect(new Set(lastData?.lines.map((l) => l.meeting))).toEqual(new Set(['Họp Acme một', 'Họp Acme hai', 'Họp Acme kín']));
     expect(JSON.stringify(lastData)).not.toContain('OTHER-CUSTOMER-7731');
-    // A member who reads none of them is told "none": no run, no model call.
+    // Someone who reads none of them (an admin who is neither recorder nor reader reads no text) is told "none": no run, no model call. (The outsider's vy.use is taken away by an earlier test of this file.)
     modelCalls = 0;
     const runs = (await resultRows()).length;
-    expect(await askAbout('outsider', 'party', acme, 'Customerask chốt giá bao nhiêu?')).toMatchObject({ state: 'none', sources: [], hits: [] });
+    expect(await askAbout('admin', 'party', acme, 'Customerask chốt giá bao nhiêu?')).toMatchObject({ state: 'none', sources: [], hits: [] });
     expect(modelCalls).toBe(0);
     expect((await resultRows()).length).toBe(runs);
   });
