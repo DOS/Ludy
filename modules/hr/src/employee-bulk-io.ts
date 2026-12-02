@@ -8,6 +8,7 @@ import ExcelJS from 'exceljs';
 import { sql } from 'kysely';
 import { memberProfiles } from '@ludy/kernel';
 import {
+  HR_BULK_EXPORT_MAX_ROWS,
   HR_BULK_IMPORT_MAX_ROWS,
   HR_CONTRACT_FORMS,
   HR_CONTRACT_TYPES,
@@ -533,6 +534,7 @@ export const employeeBulkTemplate = defineQuery({
         mimeType: 'text/csv; charset=utf-8',
         contentBase64: Buffer.from(csv, 'utf8').toString('base64'),
         rowCount: 0,
+        truncated: false,
         columns: [...headers],
         redactedSensitiveColumns: [],
       };
@@ -562,6 +564,7 @@ export const employeeBulkTemplate = defineQuery({
       mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       contentBase64: buf.toString('base64'),
       rowCount: 0,
+      truncated: false,
       columns: [...headers],
       redactedSensitiveColumns: [],
     };
@@ -1284,11 +1287,138 @@ const EXPORT_COLUMN_HEADERS: Record<HrEmployeeExportColumn, string> = {
 const WAGE_COL_SET = new Set<HrEmployeeExportColumn>(HR_EMPLOYEE_WAGE_COLUMNS);
 const SENSITIVE_ID_COL_SET = new Set<HrEmployeeExportColumn>(HR_EMPLOYEE_SENSITIVE_ID_COLUMNS);
 
+export interface HrExportTruncationSlice<T> {
+  rows: T[];
+  exportedCount: number;
+  limit: number;
+  truncated: boolean;
+}
+
+// Queries fetch up to `limit + 1` rows (`5001`) so any row past `limit` (`5000`) triggers `truncated: true`
+// while exporting at most `limit` rows and opening sealed PII only for the exported slice (#5450).
+export function sliceExportRowsWithTruncation<T>(
+  fetchedRows: readonly T[],
+  limit: number = HR_BULK_EXPORT_MAX_ROWS,
+): HrExportTruncationSlice<T> {
+  const safeLimit = Math.max(1, Math.trunc(limit));
+  const truncated = fetchedRows.length > safeLimit;
+  const rows = truncated ? fetchedRows.slice(0, safeLimit) : [...fetchedRows];
+  return {
+    rows,
+    exportedCount: rows.length,
+    limit: safeLimit,
+    truncated,
+  };
+}
+
+export interface HrBulkExportTermCandidate {
+  id?: string | null;
+  effective_from: Date | string | null | undefined;
+  contract_type: string;
+  pay_basis: string;
+  region: string;
+  base_wage: string;
+  hourly_rate: string | null;
+  piece_rate: string | null;
+}
+
+export interface HrBulkPickedEmploymentTerm {
+  effectiveFrom: string;
+  contractType: string;
+  payBasis: string;
+  region: string;
+  baseWage: string;
+  hourlyRate: string | null;
+  pieceRate: string | null;
+}
+
+function normalizeTermEffectiveDate(raw: Date | string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const candidate = trimmed.slice(0, 10);
+    return zLocalDate.safeParse(candidate).success ? candidate : null;
+  }
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    const candidate = iso(raw);
+    return zLocalDate.safeParse(candidate).success ? candidate : null;
+  }
+  return null;
+}
+
+// Selects the single employment term row exported for an employee as of `today` (YYYY-MM-DD) (#5450):
+// 1. Sorts valid dated candidates deterministically ascending by `(effectiveFrom, id)`.
+// 2. When one or more terms have started on or before `today` (`effectiveFrom <= today`), picks the latest term
+//    in force (`valid` scanned from newest down to oldest).
+// 3. When every term is future-dated (`effectiveFrom > today`), intentionally picks `valid[0]` = the soonest
+//    upcoming scheduled term so pre-start hires with both an onboarding contract and a later scheduled raise export
+//    their actual upcoming start date (`hireDate`) and initial contract terms.
+// 4. Returns `null` safely when no valid dated term exists.
+export function pickExportEmploymentTerm(
+  terms: ReadonlyArray<HrBulkExportTermCandidate> | null | undefined,
+  today: string,
+): HrBulkPickedEmploymentTerm | null {
+  if (!terms || terms.length === 0) return null;
+
+  const valid: Array<{ effectiveFrom: string; idKey: string; row: HrBulkExportTermCandidate }> = [];
+  for (const row of terms) {
+    if (!row) continue;
+    const effectiveFrom = normalizeTermEffectiveDate(row.effective_from);
+    if (!effectiveFrom) continue;
+    valid.push({ effectiveFrom, idKey: row.id ?? '', row });
+  }
+  if (valid.length === 0) return null;
+
+  valid.sort((a, b) => {
+    if (a.effectiveFrom !== b.effectiveFrom) {
+      return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
+    }
+    if (a.idKey !== b.idKey) {
+      return a.idKey < b.idKey ? -1 : 1;
+    }
+    return 0;
+  });
+
+  let latestInForce: (typeof valid)[number] | null = null;
+  for (let i = valid.length - 1; i >= 0; i -= 1) {
+    const entry = valid[i];
+    if (entry && entry.effectiveFrom <= today) {
+      latestInForce = entry;
+      break;
+    }
+  }
+
+  const picked = latestInForce ?? valid[0] ?? null;
+  if (!picked) return null;
+
+  return {
+    effectiveFrom: picked.effectiveFrom,
+    contractType: picked.row.contract_type,
+    payBasis: picked.row.pay_basis,
+    region: picked.row.region,
+    baseWage: picked.row.base_wage,
+    hourlyRate: picked.row.hourly_rate,
+    pieceRate: picked.row.piece_rate,
+  };
+}
+
 export const employeeBulkExport = defineQuery({
   name: 'hr.employee.bulk_export',
   input: zHrBulkExportInput,
   access: MANAGERS,
   sensitive: true,
+  // Sensitive-read audit rows commit before the read-only query handler runs (`Runtime.auditSensitiveRead`), so
+  // `auditDetail` records non-PII input facts (`TARGET_TYPE` names); post-read `truncated`, `limit`, and
+  // `exportedCount` are returned in `HrBulkFileExportResult` (#5450).
+  auditDetail: (input) => ({
+    format: input.format,
+    status: input.status ?? 'all',
+    row_cap: 'cap_5000',
+    includes_sensitive: input.columns.some((c) => WAGE_COL_SET.has(c) || SENSITIVE_ID_COL_SET.has(c))
+      ? 'true'
+      : 'false',
+  }),
   handler: async (ctx, input): Promise<HrBulkFileExportResult> => {
     const uniqueColumns: HrEmployeeExportColumn[] = [];
     for (const col of input.columns) {
@@ -1351,29 +1481,28 @@ export const employeeBulkExport = defineQuery({
     if (input.legalEntityId !== undefined) q = q.where('e.legal_entity_id', '=', input.legalEntityId);
     if (input.status !== undefined) q = q.where('e.status', '=', input.status);
 
-    const employees = await q.orderBy('e.display_name').orderBy('e.id').limit(5000).execute();
+    const fetchedEmployees = await q
+      .orderBy('e.display_name')
+      .orderBy('e.id')
+      .limit(HR_BULK_EXPORT_MAX_ROWS + 1)
+      .execute();
+    const {
+      rows: employees,
+      exportedCount,
+      limit: exportLimit,
+      truncated,
+    } = sliceExportRowsWithTruncation(fetchedEmployees, HR_BULK_EXPORT_MAX_ROWS);
 
     const today = vietnamDay(new Date());
     const needsTerms = uniqueColumns.some((c) =>
       ['hireDate', 'contractType', 'payBasis', 'region', 'baseWage', 'hourlyRate', 'pieceRate'].includes(c),
     );
-    const termByEmployee = new Map<
-      string,
-      {
-        effectiveFrom: string;
-        contractType: string;
-        payBasis: string;
-        region: string;
-        baseWage: string;
-        hourlyRate: string | null;
-        pieceRate: string | null;
-      }
-    >();
+    const termByEmployee = new Map<string, HrBulkPickedEmploymentTerm>();
 
     if (needsTerms && employees.length > 0) {
       const terms = await ctx.trx
         .selectFrom('ludy_hr.payroll_employment')
-        .select(['employee_id', 'effective_from', 'contract_type', 'pay_basis', 'region', 'base_wage', 'hourly_rate', 'piece_rate'])
+        .select(['id', 'employee_id', 'effective_from', 'contract_type', 'pay_basis', 'region', 'base_wage', 'hourly_rate', 'piece_rate'])
         .where('org_id', '=', ctx.orgId)
         .where(
           'employee_id',
@@ -1381,6 +1510,7 @@ export const employeeBulkExport = defineQuery({
           employees.map((e) => e.id),
         )
         .orderBy('effective_from', 'asc')
+        .orderBy('id', 'asc')
         .execute();
 
       const grouped = new Map<string, typeof terms>();
@@ -1390,18 +1520,9 @@ export const employeeBulkExport = defineQuery({
         grouped.set(t.employee_id, list);
       }
       for (const [empId, list] of grouped.entries()) {
-        const picked =
-          [...list].reverse().find((t) => iso(t.effective_from) <= today) ?? list[0];
+        const picked = pickExportEmploymentTerm(list, today);
         if (picked) {
-          termByEmployee.set(empId, {
-            effectiveFrom: iso(picked.effective_from),
-            contractType: picked.contract_type,
-            payBasis: picked.pay_basis,
-            region: picked.region,
-            baseWage: picked.base_wage,
-            hourlyRate: picked.hourly_rate,
-            pieceRate: picked.piece_rate,
-          });
+          termByEmployee.set(empId, picked);
         }
       }
     }
@@ -1511,7 +1632,10 @@ export const employeeBulkExport = defineQuery({
         fileName: `ludy-nhan-vien-${fileDate}.csv`,
         mimeType: 'text/csv; charset=utf-8',
         contentBase64: Buffer.from(csv, 'utf8').toString('base64'),
-        rowCount: rowValues.length,
+        rowCount: exportedCount,
+        exportedCount,
+        limit: exportLimit,
+        truncated,
         columns: [...uniqueColumns],
         redactedSensitiveColumns: [],
       };
@@ -1547,7 +1671,10 @@ export const employeeBulkExport = defineQuery({
       fileName: `ludy-nhan-vien-${fileDate}.xlsx`,
       mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       contentBase64: buf.toString('base64'),
-      rowCount: rowValues.length,
+      rowCount: exportedCount,
+      exportedCount,
+      limit: exportLimit,
+      truncated,
       columns: [...uniqueColumns],
       redactedSensitiveColumns: [],
     };

@@ -19,6 +19,7 @@ import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_BULK_IMPORT_MAX_BYTES = 5 * 1024 * 1024;
 export const HR_BULK_IMPORT_MAX_ROWS = 500;
+export const HR_BULK_EXPORT_MAX_ROWS = 5000;
 export const HR_BULK_IMPORT_MAX_CSV_CHARS = 5 * 1024 * 1024;
 export const HR_ID_OCR_MAX_BYTES = 5 * 1024 * 1024;
 export const HR_ID_OCR_MAX_BASE64_CHARS = Math.ceil(HR_ID_OCR_MAX_BYTES / 3) * 4 + 128;
@@ -96,6 +97,9 @@ export const zHrBulkFileExportResult = z.strictObject({
   mimeType: z.string().min(1).max(160),
   contentBase64: z.string().min(1).max(12 * 1024 * 1024),
   rowCount: z.number().int().min(0),
+  exportedCount: z.number().int().min(0).optional(),
+  limit: z.number().int().min(1).optional(),
+  truncated: z.boolean().default(false),
   columns: z.array(z.string().min(1).max(80)).min(1).max(40),
   redactedSensitiveColumns: z.array(z.enum(HR_EMPLOYEE_EXPORT_COLUMNS)).max(HR_EMPLOYEE_EXPORT_COLUMNS.length).default([]),
 });

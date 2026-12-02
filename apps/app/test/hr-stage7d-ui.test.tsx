@@ -3,7 +3,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { HR_EMPLOYEE_EXPORT_COLUMNS } from '@ludy/kernel-contract';
+import { HR_BULK_EXPORT_MAX_ROWS, HR_EMPLOYEE_EXPORT_COLUMNS, zHrBulkFileExportResult } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { writeWorkbook } from '../src/lib/xlsx.ts';
@@ -75,6 +75,9 @@ describe('HR Stage 7D UI & client XLSX parser (#5381)', () => {
     for (const locale of [viMessages, en]) {
       expect(locale.hrEmployees.bulkButton).toBeTruthy();
       expect(locale.hrEmployees.bulk.title).toBeTruthy();
+      expect(locale.hrEmployees.bulk.exportTruncatedTitle).toBeTruthy();
+      expect(locale.hrEmployees.bulk.exportTruncatedWarning).toContain('{exported}');
+      expect(locale.hrEmployees.bulk.exportTruncatedWarning).toContain('{limit}');
       expect(locale.hrEmployees.ocr.pdplNotice).toBeTruthy();
       for (const col of HR_EMPLOYEE_EXPORT_COLUMNS) {
         expect(locale.hrEmployees.bulk.columns[col]).toBeTruthy();
@@ -120,6 +123,90 @@ describe('HR Stage 7D UI & client XLSX parser (#5381)', () => {
     expect(ocrHtml).toContain('hr-id-ocr-panel');
     expect(ocrHtml).toContain('hr-id-ocr-upload');
     expect(ocrHtml).toContain('PDPL Law 91/2025/QH15');
+  });
+
+  it('renders localized VI/EN export truncation warning banner only when truncated is true (#5450)', () => {
+    const sampleEntities = [
+      {
+        id: '00000000-0000-7000-8000-000000000901',
+        name: 'Công ty TNHH Ludy',
+        kind: 'company' as const,
+        taxCode: '0100000000',
+        parentId: null,
+        isDefault: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+
+    const nonTruncatedVi = wrap(
+      <HrEmployeeBulkModal
+        entities={sampleEntities}
+        initialTab="export"
+        initialExportSummary={{ exportedCount: 42, limit: HR_BULK_EXPORT_MAX_ROWS, truncated: false }}
+        onClose={() => undefined}
+        onImported={() => undefined}
+      />,
+      'vi',
+    );
+    expect(nonTruncatedVi).toContain('hr-bulk-export-done');
+    expect(nonTruncatedVi).toContain('42');
+    expect(nonTruncatedVi).not.toContain('hr-bulk-export-truncated');
+
+    const truncatedVi = wrap(
+      <HrEmployeeBulkModal
+        entities={sampleEntities}
+        initialTab="export"
+        initialExportSummary={{ exportedCount: 5000, limit: 5000, truncated: true }}
+        onClose={() => undefined}
+        onImported={() => undefined}
+      />,
+      'vi',
+    );
+    expect(truncatedVi).toContain('hr-bulk-export-truncated');
+    expect(truncatedVi).toContain('role="alert"');
+    expect(truncatedVi).toContain('Tệp xuất đã chạm giới hạn dòng tối đa');
+    expect(truncatedVi).toContain('Chỉ xuất 5000 nhân viên đầu tiên (giới hạn tối đa 5000 dòng mỗi tệp)');
+
+    const truncatedEn = wrap(
+      <HrEmployeeBulkModal
+        entities={sampleEntities}
+        initialTab="export"
+        initialExportSummary={{ exportedCount: 5000, limit: 5000, truncated: true }}
+        onClose={() => undefined}
+        onImported={() => undefined}
+      />,
+      'en',
+    );
+    expect(truncatedEn).toContain('hr-bulk-export-truncated');
+    expect(truncatedEn).toContain('Export reached the maximum row limit');
+    expect(truncatedEn).toContain('Only the first 5000 employees were exported (maximum 5000 rows per file)');
+
+    // Contract schema preserves backward compatibility and parses explicit truncation metadata
+    const legacyParsed = zHrBulkFileExportResult.parse({
+      fileName: 'ludy-nhan-vien-2026-06-01.csv',
+      mimeType: 'text/csv; charset=utf-8',
+      contentBase64: 'YWJj',
+      rowCount: 10,
+      columns: ['displayName'],
+    });
+    expect(legacyParsed.truncated).toBe(false);
+    expect(legacyParsed.exportedCount).toBeUndefined();
+    expect(legacyParsed.limit).toBeUndefined();
+
+    const truncatedParsed = zHrBulkFileExportResult.parse({
+      fileName: 'ludy-nhan-vien-2026-06-01.csv',
+      mimeType: 'text/csv; charset=utf-8',
+      contentBase64: 'YWJj',
+      rowCount: 5000,
+      exportedCount: 5000,
+      limit: 5000,
+      truncated: true,
+      columns: ['displayName'],
+    });
+    expect(truncatedParsed.truncated).toBe(true);
+    expect(truncatedParsed.exportedCount).toBe(5000);
+    expect(truncatedParsed.limit).toBe(5000);
   });
 
   it('parses client-side .xlsx employee sheets via readFirstSheet without touching server XML parser', async () => {

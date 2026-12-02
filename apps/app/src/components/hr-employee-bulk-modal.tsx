@@ -6,6 +6,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useState, type ChangeEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  HR_BULK_EXPORT_MAX_ROWS,
   HR_BULK_IMPORT_MAX_BYTES,
   HR_BULK_IMPORT_MAX_ROWS,
   HR_EMPLOYEE_DEFAULT_EXPORT_COLUMNS,
@@ -19,6 +20,7 @@ import {
   type HrEmployeeExportColumn,
   type LegalEntity,
 } from '@ludy/kernel-contract';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -29,10 +31,18 @@ import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
 import { readFirstSheet } from '../lib/xlsx.ts';
 
+export interface HrBulkExportSummary {
+  exportedCount: number;
+  limit: number;
+  truncated: boolean;
+}
+
 export interface HrEmployeeBulkModalProps {
   entities: readonly LegalEntity[];
   onClose: () => void;
   onImported: () => Promise<void> | void;
+  initialTab?: 'import' | 'export';
+  initialExportSummary?: HrBulkExportSummary | null;
 }
 
 const PHONE_TARGET = 'max-md:min-h-11';
@@ -209,11 +219,17 @@ export async function parseXlsxFileToBulkRows(bytes: Uint8Array): Promise<HrBulk
   return rows;
 }
 
-export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmployeeBulkModalProps) {
+export function HrEmployeeBulkModal({
+  entities,
+  onClose,
+  onImported,
+  initialTab = 'import',
+  initialExportSummary = null,
+}: HrEmployeeBulkModalProps) {
   const t = useTranslations('hrEmployees.bulk');
   const defaultEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]?.id ?? '';
 
-  const [tab, setTab] = useState<'import' | 'export'>('import');
+  const [tab, setTab] = useState<'import' | 'export'>(initialTab);
   const [importEntityId, setImportEntityId] = useState(defaultEntityId);
   const [preview, setPreview] = useState<HrBulkImportPreviewResult | null>(null);
   const [commitResult, setCommitResult] = useState<HrBulkImportCommitResult | null>(null);
@@ -223,7 +239,7 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
   const [exportEntityId, setExportEntityId] = useState('');
   const [exportStatus, setExportStatus] = useState<'' | 'active' | 'ended'>('');
   const [exportCols, setExportCols] = useState<HrEmployeeExportColumn[]>([...HR_EMPLOYEE_DEFAULT_EXPORT_COLUMNS]);
-  const [exportedCount, setExportedCount] = useState<number | null>(null);
+  const [exportSummary, setExportSummary] = useState<HrBulkExportSummary | null>(initialExportSummary);
 
   const downloadTemplate = useMutation({
     mutationFn: (format: HrBulkFileFormat) => client.hr.payroll.employees.bulkTemplate({ format }),
@@ -296,9 +312,20 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
         ...(exportStatus ? { status: exportStatus } : {}),
         columns: exportCols.length > 0 ? exportCols : [...HR_EMPLOYEE_DEFAULT_EXPORT_COLUMNS],
       }),
+    onMutate: () => {
+      setExportSummary(null);
+    },
     onSuccess: (res) => {
-      setExportedCount(res.rowCount);
+      const count = res.exportedCount ?? res.rowCount;
+      setExportSummary({
+        exportedCount: count,
+        limit: res.limit ?? HR_BULK_EXPORT_MAX_ROWS,
+        truncated: res.truncated === true,
+      });
       downloadBase64File(res.fileName, res.mimeType, res.contentBase64);
+    },
+    onError: () => {
+      setExportSummary(null);
     },
   });
 
@@ -610,13 +637,28 @@ export function HrEmployeeBulkModal({ entities, onClose, onImported }: HrEmploye
             >
               {t('exportButton')}
             </Button>
-            {exportedCount !== null && (
+            {exportSummary !== null && (
               <span className="text-xs text-foreground" data-testid="hr-bulk-export-done">
-                {t('exportDone', { count: String(exportedCount) })}
+                {t('exportDone', { count: String(exportSummary.exportedCount) })}
               </span>
             )}
             {runExport.error && <ErrorText>{errorMessage(runExport.error)}</ErrorText>}
           </div>
+
+          {exportSummary?.truncated && (
+            <Alert
+              className="border-warning/40 bg-warning/10 text-foreground"
+              data-testid="hr-bulk-export-truncated"
+            >
+              <AlertTitle>{t('exportTruncatedTitle')}</AlertTitle>
+              <AlertDescription className="text-foreground">
+                {t('exportTruncatedWarning', {
+                  exported: String(exportSummary.exportedCount),
+                  limit: String(exportSummary.limit),
+                })}
+              </AlertDescription>
+            </Alert>
+          )}
         </div>
       )}
     </Card>
