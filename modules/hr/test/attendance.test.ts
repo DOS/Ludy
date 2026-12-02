@@ -824,7 +824,7 @@ describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
       }),
     ).toEqual(['out_of_zone']);
 
-    // Pre-insert audit target on hr.attendance.geofence.create points to hr.legal_entity (or null when omitted) (#5709)
+    // Pre-insert audit target on hr.attendance.geofence.create points to kernel.legal_entity (or null when omitted) (#5709)
     const leId = '00000000-0000-7000-8000-000000000001';
     expect(
       attendanceGeofenceCreate.target?.({
@@ -835,7 +835,7 @@ describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
         requireOnCheckout: false,
         enabled: false,
       }),
-    ).toEqual({ type: 'hr.legal_entity', id: leId });
+    ).toEqual({ type: 'kernel.legal_entity', id: leId });
     expect(
       attendanceGeofenceCreate.target?.({
         name: 'Văn phòng Quận 1',

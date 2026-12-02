@@ -1080,9 +1080,17 @@ export const selfAttendanceCheckOut = defineCommand({
         : existing.exception_status;
     let nextNote = parsed.note ?? existing.note;
     if (reopenedAfterApproval && existing.note && parsed.note) {
-      const merged = `${existing.note} | Check-out: ${parsed.note}`;
-      nextNote =
-        merged.length <= HR_ATTENDANCE_NOTE_MAX ? merged : merged.slice(0, HR_ATTENDANCE_NOTE_MAX).trimEnd();
+      const sep = ' | Check-out: ';
+      const merged = `${existing.note}${sep}${parsed.note}`;
+      if (merged.length <= HR_ATTENDANCE_NOTE_MAX) {
+        nextNote = merged;
+      } else {
+        const keepPriorChars = HR_ATTENDANCE_NOTE_MAX - sep.length - parsed.note.length - 3;
+        nextNote =
+          keepPriorChars >= 16
+            ? `${existing.note.slice(0, keepPriorChars).trimEnd()}...${sep}${parsed.note}`
+            : parsed.note;
+      }
     }
 
     const mins = elapsedMinutes(existing.checked_in_at, ctx.now);
@@ -1328,9 +1336,9 @@ async function loadAdminAttendanceData(
         ...(kind === 'out_of_zone'
           ? {
               distanceMeters:
-                view.checkoutGeofenceStatus === 'out_of_zone' &&
-                (view.geofenceStatus !== 'out_of_zone' || Boolean(view.exceptionDecidedAt))
-                  ? view.checkoutDistanceMeters ?? view.geofenceDistanceMeters ?? null
+                (view.checkoutGeofenceStatus === 'out_of_zone' || view.checkoutGeofenceStatus === 'unverified') &&
+                !((view.geofenceStatus === 'out_of_zone' || view.geofenceStatus === 'unverified') && !view.exceptionDecidedAt)
+                  ? view.checkoutDistanceMeters ?? null
                   : view.geofenceDistanceMeters ?? view.checkoutDistanceMeters ?? null,
               exceptionStatus: view.exceptionStatus ?? null,
             }
@@ -1495,7 +1503,7 @@ export const attendanceGeofenceCreate = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   permission: 'hr.payroll.run',
-  target: (input) => (input.legalEntityId ? { type: 'hr.legal_entity', id: input.legalEntityId } : null),
+  target: (input) => (input.legalEntityId ? { type: 'kernel.legal_entity', id: input.legalEntityId } : null),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'workplace_geofence', [
       'org_id',

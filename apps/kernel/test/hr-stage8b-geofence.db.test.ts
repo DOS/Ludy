@@ -528,12 +528,12 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
     }
   });
 
-  it('re-opens pending exception on out-of-zone checkout after mid-shift approval, audits hr.legal_entity on create, and bounds geofence list to 200 (#5709)', async () => {
+  it('re-opens pending exception on out-of-zone checkout after mid-shift approval, audits kernel.legal_entity on create, and bounds geofence list to 200 (#5709)', async () => {
     const o = await setupGeofenceOrg();
     const today = vietnamToday(new Date());
     const month = vietnamMonth(new Date());
 
-    // 1. Pre-insert target type on hr.attendance.geofence.create uses hr.legal_entity (or null when omitted).
+    // 1. Pre-insert target type on hr.attendance.geofence.create uses kernel.legal_entity (or null when omitted).
     const geo = await o.exec<HrWorkplaceGeofenceView>(o.admin, 'hr.attendance.geofence.create', {
       legalEntityId: o.defaultLeId,
       name: 'Văn phòng Quận 1',
@@ -558,7 +558,7 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
       )
     ).rows[0];
     expect(createWithLeAudit).toEqual({
-      target_type: 'hr.legal_entity',
+      target_type: 'kernel.legal_entity',
       target_id: o.defaultLeId,
     });
 
