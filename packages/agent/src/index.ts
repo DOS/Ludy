@@ -2,10 +2,11 @@
 // The model only structures what is printed on the document; every number is re-checked
 // deterministically by @ludy/l10n-vn before anything reaches the Inbox. Output is always tainted.
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { generateText, Output, type LanguageModel } from 'ai';
+import { generateText, Output, wrapLanguageModel, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import { bankAccountRuns, normalizeNumber, normalizeSeries, type ParsedInvoice } from '@ludy/l10n-vn';
 import { stripStealthControls } from './injection-guards.ts';
+import { callBounds } from './call-bounds.ts';
 import { metered, type AiUsageSink } from './meter.ts';
 
 const cleanInvoiceText = stripStealthControls;
@@ -182,7 +183,8 @@ const INSTRUCTIONS = [
 export class AiNotConfiguredError extends Error {}
 
 // The chat model for a deployment's endpoint. The extractor and the conformance suite both use it, so the suite
-// checks the exact client configuration production runs.
+// checks the exact client configuration production runs. Every call through it carries the bounds of call-bounds.ts: a default output cap
+// and a report to the meter that the request went out (#5823).
 export function chatModel(config: AiConfig): LanguageModel {
   const provider = createOpenAICompatible({
     name: 'ludy-ai',
@@ -190,7 +192,7 @@ export function chatModel(config: AiConfig): LanguageModel {
     ...(config.apiKey ? { apiKey: config.apiKey } : {}),
     supportsStructuredOutputs: config.supportsStructuredOutputs ?? true,
   });
-  return provider.chatModel(config.model);
+  return wrapLanguageModel({ model: provider.chatModel(config.model), middleware: callBounds });
 }
 
 export class InvoiceExtractor {
