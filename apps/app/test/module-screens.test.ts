@@ -259,14 +259,9 @@ describe('module screens against the router (#1652)', () => {
     const forManager = visibleApps(base, { manager: true, hrMember: true, showAiConnections: true });
     const hrManager = forManager.find((a) => a.id === 'hr');
     expect(hrManager?.home).toBe('/o/$slug/hr/employees');
-    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual([
-      '/o/$slug/hr/employees',
-      '/o/$slug/hr/attendance',
-      '/o/$slug/hr/recruiting',
-      '/o/$slug/hr/payroll',
-      '/o/$slug/hr/declarations',
-      '/o/$slug/hr/my',
-    ]);
+    // Lean nav F6 (#4796): four items; Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is the one item of "Thêm".
+    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual(['/o/$slug/hr/employees', '/o/$slug/hr/attendance', '/o/$slug/hr/payroll', '/o/$slug/hr/my']);
+    expect(hrManager?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ to: '/o/$slug/hr/recruiting' }] });
 
     const forMember = visibleApps(base, { manager: false, hrMember: true, showAiConnections: false });
     const hrMember = forMember.find((a) => a.id === 'hr');
