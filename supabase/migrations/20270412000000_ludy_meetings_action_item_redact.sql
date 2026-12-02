@@ -41,7 +41,7 @@ BEGIN
   IF NOT ludy_meetings.is_meeting_recorder(v_org, p_meeting_id) THEN
     RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
-  RETURN QUERY SELECT x.id, x.ts FROM pg_catalog.unnest(v_ids, v_stamps) AS x(id, ts) ORDER BY x.id;
+  RETURN QUERY SELECT x.id, x.ts FROM ROWS FROM (pg_catalog.unnest(v_ids), pg_catalog.unnest(v_stamps)) AS x(id, ts) ORDER BY x.id;
 END $$;
 REVOKE ALL ON FUNCTION ludy_meetings.action_item_redact_lock(uuid, uuid[]) FROM PUBLIC;
 DO $$
@@ -139,7 +139,7 @@ BEGIN
         FROM pg_catalog.jsonb_array_elements(v_arr) WITH ORDINALITY AS e(v, o);
       -- Every span is one the detector reports in the text as it is now, at that start and of that kind.
       IF EXISTS (
-        SELECT 1 FROM pg_catalog.unnest(v_starts, v_kinds) AS s(st, kd)
+        SELECT 1 FROM ROWS FROM (pg_catalog.unnest(v_starts), pg_catalog.unnest(v_kinds)) AS s(st, kd)
          WHERE NOT EXISTS (SELECT 1 FROM ludy_kernel.text_detect(v_text[v_k]) d WHERE d.start_pos = s.st AND d.kind = s.kd)
       ) THEN
         RAISE EXCEPTION 'REDACTION_SPAN_MISMATCH' USING ERRCODE = '22023';
