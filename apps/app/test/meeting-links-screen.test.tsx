@@ -138,7 +138,8 @@ describe('LinkedMeetings', () => {
     for (const kind of ['deal', 'party'] as const) {
       const html = renderToStaticMarkup(wrap(<LinkedMeetings kind={kind} targetId="x1" />));
       expect(html).toContain('data-testid="meeting-ask-customer"');
-      expect(html).toContain(en.meetings.askCustomer.label);
+      // Static markup writes an apostrophe as an entity.
+      expect(html).toContain(en.meetings.askCustomer.label.split("'").join('&#x27;'));
       expect(html).toContain(en.meetings.askCustomer.hint);
       expect(html).toContain(`>${en.meetings.ask.submit}<`);
     }
