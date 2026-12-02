@@ -2430,7 +2430,7 @@ export function createRpcHandler(
       },
       reminder: {
         overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
-        // The wording of the greeting and the closing (#6055 step 2): the same access as the read of the items first (a viewer is refused before a ticket is taken), then the one model call, outside any transaction.
+        // The wording of the greeting and the closing (#6055 step 2): the roles of the read of the items first (a viewer is refused before a ticket is taken), then the one model call, outside any transaction.
         words: os.meetings.reminder.words.handler(({ context, input }) =>
           inMeetings(context, async (orgId, actor) => {
             await runtime.query('meetings.reminder.words_access', {}, { actor, orgId });

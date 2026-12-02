@@ -107,6 +107,9 @@ describe('the words of the reminder (#6055 step 2)', () => {
     expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: 'x'.repeat(REMINDER_GREETING_MAX + 1), closing: 'ok' } }).success).toBe(false);
     expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: 'ok', closing: 'x'.repeat(REMINDER_CLOSING_MAX + 1) } }).success).toBe(false);
     expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: '', closing: 'ok' } }).success).toBe(false);
+    // The bound is in code points, as the checks count: the full number of astral characters fits, one more does not.
+    expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: '𠀀'.repeat(REMINDER_GREETING_MAX), closing: 'ok' } }).success).toBe(true);
+    expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: '𠀀'.repeat(REMINDER_GREETING_MAX + 1), closing: 'ok' } }).success).toBe(false);
     expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: 'a', closing: 'b', title: 'x' } }).success).toBe(false);
     expect(zReminderWording.safeParse({ ai: 'maybe', words: null }).success).toBe(false);
   });

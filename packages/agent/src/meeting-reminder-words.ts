@@ -25,12 +25,14 @@ export interface MeetingReminderWords {
 export type MeetingReminderWordsResult =
   | { kind: 'words'; words: MeetingReminderWords }
   // No words, and why, as a short code (never the model's words).
-  | { kind: 'none'; code: 'EMPTY' | 'FIGURES' | 'LINK' | 'NAME' | 'BRACE' | 'LINES' | 'TOO_LONG' };
+  | { kind: 'none'; code: 'EMPTY' | 'FIGURES' | 'LINK' | 'NAME' | 'BRACE' | 'LINES' | 'EMOJI' | 'TOO_LONG' };
 
 export const MEETING_REMINDER_GREETING_MAX = 100;
 export const MEETING_REMINDER_CLOSING_MAX = 200;
 
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
+
+const EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Variation_Selector}/u;
 
 const LATE_TEXT = {
   days: 'it is a few days late',
@@ -61,7 +63,10 @@ export function checkMeetingReminderWords(output: { lead?: string; closing?: str
   // One line each: a break (or any control or invisible character) is refused, never joined, so the model makes no line of the message.
   if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(greeting) || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(closing)) return { kind: 'none', code: 'LINES' };
   if (Array.from(greeting).length > MEETING_REMINDER_GREETING_MAX || Array.from(closing).length > MEETING_REMINDER_CLOSING_MAX) return { kind: 'none', code: 'TOO_LONG' };
-  if (/[{}]/u.test(greeting) || /[{}]/u.test(closing)) return { kind: 'none', code: 'BRACE' };
+  // Braces of any width: a full-width brace folds to an ASCII one under NFKC, and the reply box's placeholder reads the same way.
+  if (/[{}]/u.test(greeting.normalize('NFKC')) || /[{}]/u.test(closing.normalize('NFKC'))) return { kind: 'none', code: 'BRACE' };
+  // No emoji and no variation selector (the instruction forbids them, so the check does): a pictograph is not a word the business chose.
+  if (EMOJI.test(greeting) || EMOJI.test(closing)) return { kind: 'none', code: 'EMOJI' };
   // No allowance for any name: the words never say one, so every figure, link and address is refused outright.
   const problem = reminderTextProblem(greeting, '') ?? reminderTextProblem(closing, '');
   if (problem) return { kind: 'none', code: problem };

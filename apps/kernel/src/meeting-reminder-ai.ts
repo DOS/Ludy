@@ -7,7 +7,7 @@
 // The wording is read, never written: nothing here stores a text or sends a message, and it is not a command. The person reads the whole message in the reply box, edits it and sends it from Hộp thư. When the
 // model is off, the member's calls are too frequent, the AI budget is spent or a kill switch is on, the call fails or its text is refused, the answer names the state (`ai`) with no words and the screen keeps its
 // fixed ones. A call that was never made gives the ticket back. A failure is named, never quoted.
-import { AiBudgetExhaustedError, type InboxReader } from '@ludy/agent';
+import { AiBudgetExhaustedError, AiMeterMissingError, type InboxReader } from '@ludy/agent';
 import { REMINDER_CLOSING_MAX, REMINDER_GREETING_MAX, type ReminderWordsAsk, type ReminderWording } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -35,6 +35,11 @@ export async function wordMeetingReminder(ai: MeetingReminderAi, orgId: string, 
     }
     return answer('used', { greeting, closing });
   } catch (error: unknown) {
+    if (error instanceof AiMeterMissingError) {
+      // No meter scope for this member: no call was made, so the ticket goes back, and the screen is told what it is told when there is no model.
+      ticket.refund?.();
+      return answer('off');
+    }
     if (error instanceof AiBudgetExhaustedError) {
       // The meter refused before any call: the member's slot of the rate limit and the org's are given back.
       ticket.refund?.();

@@ -31,8 +31,9 @@ export const reminderOverdueItems = defineQuery({
   },
 });
 
-// Who may ask the coworker to word the reminder (#6055 step 2): the roles that read the overdue items, a user and not the system. It reads nothing and answers ok: the route calls it first, so a viewer or
-// an agent is refused before a ticket of the budget is taken or the model is asked, with the same access as the read of the items. The wording itself runs on the API side (apps/kernel meeting-reminder-ai.ts).
+// Who may ask the coworker to word the reminder (#6055 step 2): the roles that may use the read of the overdue items (owner, admin, member), a user and not the system. It reads no meeting and answers ok: the
+// route calls it first, so a viewer or an agent is refused before a ticket of the budget is taken or the model is asked. The request holds no text of any meeting, so there is nothing to read access to; the cost is
+// bounded by the member's own ticket of the budget. The wording itself runs on the API side (apps/kernel meeting-reminder-ai.ts).
 export const reminderWordsAccess = defineQuery({
   name: 'meetings.reminder.words_access',
   input: zAskEmpty,

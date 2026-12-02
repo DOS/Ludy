@@ -2,7 +2,7 @@
 // The meetings coworker's wording of the overdue-item reminder on the API side (#6055 step 2) with a stand-in for the reader: the model is asked once with the language and a coarse bucket of lateness and
 // nothing else, every state of `ai` but `used` is an answer with no words (the screen keeps its fixed ones), a call that was never made gives the ticket back, and the contract's bounds are the agent's.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, MEETING_REMINDER_CLOSING_MAX, MEETING_REMINDER_GREETING_MAX, type MeetingReminderWordsRequest, type MeetingReminderWordsResult } from '@ludy/agent';
+import { AiBudgetExhaustedError, AiMeterMissingError, MEETING_REMINDER_CLOSING_MAX, MEETING_REMINDER_GREETING_MAX, type MeetingReminderWordsRequest, type MeetingReminderWordsResult } from '@ludy/agent';
 import { REMINDER_CLOSING_MAX, REMINDER_GREETING_MAX, zReminderWording } from '@ludy/kernel-contract';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { wordMeetingReminder, type MeetingReminderAi } from '../src/meeting-reminder-ai.ts';
@@ -64,6 +64,16 @@ describe('wordMeetingReminder', () => {
     }, budget);
     expect(await wordMeetingReminder(spent.ai, ORG, USER, ASK)).toEqual({ ai: 'budget', words: null });
     // The refund: the one slot of the minute is free again.
+    const next = setup(async () => ({ kind: 'words', words: WORDS }), budget);
+    expect((await wordMeetingReminder(next.ai, ORG, USER, ASK)).ai).toBe('used');
+  });
+
+  it('says off and gives the ticket back when the member has no meter scope, because no call was made', async () => {
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
+    const none = setup(async () => {
+      throw new AiMeterMissingError('meetings.reminder_words');
+    }, budget);
+    expect(await wordMeetingReminder(none.ai, ORG, USER, ASK)).toEqual({ ai: 'off', words: null });
     const next = setup(async () => ({ kind: 'words', words: WORDS }), budget);
     expect((await wordMeetingReminder(next.ai, ORG, USER, ASK)).ai).toBe('used');
   });

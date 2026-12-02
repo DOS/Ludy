@@ -100,6 +100,8 @@ export function reminderLateOf(daysOverdue: number): ReminderLate {
 export const REMINDER_GREETING_MAX = 100;
 export const REMINDER_CLOSING_MAX = 200;
 
+const boundedLine = (max: number) => z.string().min(1).refine((value) => Array.from(value).length <= max, { message: `at most ${max} characters` });
+
 export const zReminderWordsAsk = z.strictObject({ late: zReminderLate, language: z.enum(['vi', 'en']) });
 export type ReminderWordsAsk = z.infer<typeof zReminderWordsAsk>;
 
@@ -108,6 +110,7 @@ export type ReminderWordsAsk = z.infer<typeof zReminderWordsAsk>;
 export const REMINDER_WORDS_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed'] as const;
 export const zReminderWording = z.strictObject({
   ai: z.enum(REMINDER_WORDS_AI_STATES),
-  words: z.strictObject({ greeting: z.string().min(1).max(REMINDER_GREETING_MAX), closing: z.string().min(1).max(REMINDER_CLOSING_MAX) }).nullable(),
+  // Counted in code points, as the agent's checks and the route count them (zod's max counts UTF-16 units).
+  words: z.strictObject({ greeting: boundedLine(REMINDER_GREETING_MAX), closing: boundedLine(REMINDER_CLOSING_MAX) }).nullable(),
 });
 export type ReminderWording = z.infer<typeof zReminderWording>;
