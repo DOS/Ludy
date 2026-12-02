@@ -27,6 +27,7 @@ export type MeetingActionFailureReason =
   | 'not-found'
   | 'already-accepted'
   | 'invalid-input'
+  | 'stale'
   | 'rate-limited'
   | 'kernel-step-up'
   | 'auth'
@@ -66,6 +67,10 @@ function mapMeetingError<T>(
   const { code } = readErrorCodeAndStatus(error);
   if (code === 'ACTION_ITEM_ACCEPTED') {
     return { ok: false, reason: 'already-accepted', code };
+  }
+  // The item changed on the server since this phone loaded it (a redaction took a name out of its title, an edit): nothing was made, and the list is read again (#5941).
+  if (code === 'DRAFT_STALE') {
+    return { ok: false, reason: 'stale', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -213,6 +218,8 @@ export async function acceptMeetingActionItem(
       title,
       due: due ?? null,
       positionId: resolvedSeat,
+      // The `updatedAt` of the item as this phone loaded it: the task is made only while the item is still that one, else DRAFT_STALE, so a title a redaction has since taken out never reaches a task (#5941).
+      ...(input.item.updatedAt === undefined ? {} : { basedOn: input.item.updatedAt }),
     });
     return { ok: true, value: accepted };
   } catch (error) {

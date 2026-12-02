@@ -115,8 +115,8 @@ export const meetingsManifest = defineModule({
       meeting_highlight: columns(['org_id', 'id', 'meeting_id', 'created_by', 'start_seconds', 'end_seconds', 'created_at']),
       // The labels of a meeting (#4955): a short plain text the recorder typed, and who typed it; no transcript text. A label may still name a person, so it is personal data (#4964): the finder and the erasure reach it.
       meeting_label: columns(['org_id', 'id', 'meeting_id', 'created_by', 'created_at'], { label: 'pii' }),
-      // Links of a meeting to a party, a deal and a calendar event (L1, #2587): ids and a time, no text.
-      meeting_link: columns(['org_id', 'id', 'meeting_id', 'party_id', 'deal_id', 'calendar_event_id', 'created_by', 'created_at']),
+      // Links of a meeting to a party, a deal, a calendar event and a project (L1, #2587, #5887): ids and a time, no text.
+      meeting_link: columns(['org_id', 'id', 'meeting_id', 'party_id', 'deal_id', 'calendar_event_id', 'created_by', 'created_at', 'project_id']),
       // The recorder's own rough notes of a meeting (A5, #3163): read, written and deleted by the recorder alone. Free text, personal data.
       meeting_note: columns(['org_id', 'id', 'meeting_id', 'created_at', 'updated_at'], { body: 'pii' }),
       meeting_reader: columns(['org_id', 'id', 'meeting_id', 'user_id', 'created_at']),
@@ -140,7 +140,7 @@ export const meetingsManifest = defineModule({
       // The recorder's published second-language version of a meeting's minutes (#4777): read by the meeting's readers. The body (the reviewed translated text) is personal data.
       minutes_version: columns(['org_id', 'id', 'meeting_id', 'language', 'source_hash', 'published_by', 'source_run_id', 'published_at'], { body: 'pii' }),
       // Short-lived Vy daily briefing prep lines (#5080, ADR-0049): auto-expired at 36 hours, readable only in user and member_briefing contexts.
-      morning_brief_lines: columns(['org_id', 'id', 'user_id', 'meeting_id', 'expires_at', 'created_at'], { lines: 'pii' }),
+      morning_brief_lines: columns(['org_id', 'id', 'user_id', 'meeting_id', 'source_meeting_id', 'party_id', 'expires_at', 'created_at'], { lines: 'pii' }),
       // A member's own opt-in to the morning notice of the day's meetings (#3955, #5080): a time of day, their time zone, language, enabled, content mode, and Vy lines flag. One row per member, theirs alone; no title, name or text of a meeting is in it.
       morning_notice: columns(['org_id', 'id', 'user_id', 'send_minute', 'time_zone', 'language', 'enabled', 'content', 'vy_lines', 'created_at', 'updated_at']),
       // A member's own opt-in to the alert when a tracked word comes up in a new meeting (#4873): one row per member, theirs alone, and the language of their mail; no word, meeting or text.

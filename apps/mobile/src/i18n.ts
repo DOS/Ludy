@@ -545,6 +545,7 @@ const vi = {
   'meetings.detail.error.forbidden': 'Bạn không có quyền thực hiện thao tác này.',
   'meetings.detail.error.notFound': 'Không tìm thấy mục việc cần làm hoặc cuộc họp đã hết hạn lưu trữ.',
   'meetings.detail.error.invalidInput': 'Hãy chọn vị trí phụ trách và kiểm tra tiêu đề trước khi chấp nhận.',
+  'meetings.detail.error.stale': 'Mục này đã thay đổi trên máy chủ (ví dụ đã che thông tin). Danh sách được tải lại, hãy kiểm tra rồi chấp nhận lại.',
   'meetings.detail.error.rateLimited': 'Thao tác quá nhanh. Hãy thử lại sau ít phút.',
   'meetings.detail.error.rateLimitedWait': 'Thao tác quá nhanh. Hãy thử lại sau {seconds} giây.',
   'meetings.detail.error.refused': 'Chưa chấp nhận được mục này. Hãy kiểm tra lại trên web hoặc thử lại.',
@@ -596,6 +597,7 @@ const vi = {
   'meetings.record.status.failed': 'Lỗi tải lên',
   'meetings.record.savedQueued': 'Đã lưu bản ghi vào hàng đợi và bắt đầu tải lên.',
   'meetings.record.savedOffline': 'Đã lưu bản ghi ngoại tuyến trên máy. Ứng dụng sẽ tự tải lên khi có mạng.',
+  'meetings.record.failedExpires': 'Bản ghi lỗi sẽ bị xóa tự động, còn {days} ngày.',
   'meetings.record.held.heading': 'Bản ghi chưa được lưu',
   'meetings.record.held.queueFull': 'Hàng đợi đang đầy nên chưa lưu được bản ghi này. Âm thanh vẫn còn trên máy. Hãy tải lên hoặc xóa bớt một mục rồi bấm "Lưu lại".',
   'meetings.record.held.session': 'Chưa lưu được bản ghi vào hàng đợi lúc này. Âm thanh vẫn còn trên máy. Bấm "Lưu lại" để thử lại.',
@@ -616,6 +618,8 @@ const vi = {
   'meetings.record.error.moduleOff': 'Mô-đun Cuộc họp chưa bật cho công ty này.',
   'meetings.record.error.forbidden': 'Tài khoản này không có quyền tạo cuộc họp hoặc tải âm thanh.',
   'meetings.record.error.localMissing': 'Không tìm thấy tệp âm thanh tạm trên máy.',
+  'meetings.record.error.meetingGone': 'Cuộc họp này không còn trên máy chủ. Bấm "Thử tải lại" để tạo cuộc họp mới và tải bản ghi lên đó.',
+  'meetings.record.error.keyMismatch': 'Máy chủ thấy bản ghi này đã được gửi trước đó với thông tin khác. Bấm "Thử tải lại" để gửi lại như một cuộc họp mới.',
   'meetings.record.error.generic': 'Chưa tải được bản ghi lên máy chủ. Hãy thử lại.',
 } as const;
 
@@ -1161,6 +1165,7 @@ const en: Record<MessageKey, string> = {
   'meetings.detail.error.forbidden': 'You do not have permission to perform this action.',
   'meetings.detail.error.notFound': 'Action item was not found or the meeting retention period ended.',
   'meetings.detail.error.invalidInput': 'Select an assignee seat and check the title before accepting.',
+  'meetings.detail.error.stale': 'This item changed on the server (for example some details were redacted). The list is reloaded: check it and accept again.',
   'meetings.detail.error.rateLimited': 'Too many requests. Please try again shortly.',
   'meetings.detail.error.rateLimitedWait': 'Too many requests. Try again in {seconds}s.',
   'meetings.detail.error.refused': 'Could not accept this action item. Check on the web or try again.',
@@ -1212,6 +1217,7 @@ const en: Record<MessageKey, string> = {
   'meetings.record.status.failed': 'Upload failed',
   'meetings.record.savedQueued': 'Recording saved to queue and upload started.',
   'meetings.record.savedOffline': 'Recording saved offline on this device. It will upload automatically when online.',
+  'meetings.record.failedExpires': 'This failed recording is deleted automatically; {days} day(s) left.',
   'meetings.record.held.heading': 'Recording not saved yet',
   'meetings.record.held.queueFull': 'The queue is full, so this recording could not be saved. The audio is still on this device. Upload or discard an item, then tap "Save again".',
   'meetings.record.held.session': 'The recording could not be added to the queue right now. The audio is still on this device. Tap "Save again" to retry.',
@@ -1232,6 +1238,8 @@ const en: Record<MessageKey, string> = {
   'meetings.record.error.moduleOff': 'Meetings module is not enabled for this company.',
   'meetings.record.error.forbidden': 'This account does not have permission to create meetings or upload audio.',
   'meetings.record.error.localMissing': 'Local temporary audio file could not be read.',
+  'meetings.record.error.meetingGone': 'This meeting is no longer on the server. Tap "Retry upload" to create a new meeting and upload the recording to it.',
+  'meetings.record.error.keyMismatch': 'The server saw this recording sent before with different details. Tap "Retry upload" to send it again as a new meeting.',
   'meetings.record.error.generic': 'Could not upload recording. Please try again.',
 };
 

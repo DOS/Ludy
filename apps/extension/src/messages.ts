@@ -78,6 +78,8 @@ export interface CaptureHeld {
   kind: 'extension' | 'app' | 'desktop';
   // An ISO time.
   since: string;
+  // True when the capture that holds it is the caller's own, of another meeting (the recorder rule, #5917).
+  own?: true;
 }
 export type StartReply = { ok: true; meetingId: string; startedAt: number; micMissing: boolean } | { ok: false; reason: StartFailure; held?: CaptureHeld };
 export type StopReply = { ok: true; uploaded: boolean; meetingId: string; message?: string } | { ok: false; reason: 'idle' | 'error' };

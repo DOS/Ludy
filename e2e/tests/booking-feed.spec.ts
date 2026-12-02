@@ -4,6 +4,7 @@
 // confirm button runs the action.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 test('recreate and revoke the booking feed address through a dialog that names the outcome', async ({ page }) => {
   const email = newEmail('booking-feed');
@@ -11,8 +12,7 @@ test('recreate and revoke the booking feed address through a dialog that names t
   await signInNewUser(page, email);
   await createOrg(page, 'Công ty Lịch Đăng Ký');
   await page.getByRole('navigation').getByRole('link', { name: 'Engage', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Lịch hẹn' }).click();
-
+  await openMoreItem(page, 'Lịch hẹn');
   // The feed sits closed under its own heading, after the bookings (#3643): the test opens it first.
   await page.getByText('Xem lịch trong Google Calendar').click();
   const card = page.getByTestId('booking-feed');

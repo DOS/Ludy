@@ -12,7 +12,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled, transcriptSourceKey } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -52,10 +52,22 @@ suite('the recorder\'s Vy summary copied into the draft (#2580, M6 part B1)', ()
     for (const reader of readers) await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), meetingId, users[reader]]);
     return meetingId;
   }
+  // The key a run's result holds, as the route stores it (#5922): of the lines the recorder reads (the draft while one exists) and, for an expansion of their notes, the notes.
+  async function keyFor(meetingId: string, withNotes: boolean): Promise<string> {
+    const lines = (await sqlAdmin<{ s: string; e: string; label: string; text: string; stage: string }>(`SELECT start_seconds::text AS s, end_seconds::text AS e, speaker_label AS label, text, stage FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2 ORDER BY start_seconds, id`, [orgId, meetingId])).rows;
+    const shown = lines.some((l) => l.stage === 'draft') ? lines.filter((l) => l.stage === 'draft') : lines;
+    const note = withNotes ? ((await sqlAdmin<{ body: string }>(`SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId])).rows[0]?.body ?? '') : null;
+    return transcriptSourceKey(shown.map((l) => ({ startSeconds: Number(l.s), endSeconds: Number(l.e), speakerLabel: l.label, text: l.text })), note);
+  }
+  // A body an object without its key gets the key of the text as it is now; a string (a body the test means to be unreadable) is stored as it is.
+  async function withKey(meetingId: string, body: unknown): Promise<unknown> {
+    if (typeof body !== 'object' || body === null || 'sourceKey' in body) return body;
+    return { ...body, sourceKey: await keyFor(meetingId, 'enhanced' in body) };
+  }
   // A finished run of `who`'s Vy for the meeting, its result stored as the interactive route will store it.
   async function finishedRun(who: string, meetingId: string, body: unknown, feature = 'meetings.summary'): Promise<string> {
     const started = await exec<{ runId: string }>(who, 'kernel.member_vy.run.start', { feature, subjectType: 'meeting', subjectId: meetingId });
-    await exec(who, 'kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: typeof body === 'string' ? body : JSON.stringify(body) } });
+    await exec(who, 'kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: typeof body === 'string' ? body : JSON.stringify(await withKey(meetingId, body)) } });
     return started.runId;
   }
   type Results = { draft: { id: string; summary: string; decisions: string[]; feature: string; tainted: boolean } | null; published: unknown; items: Array<{ id: string; title: string; who: string; whoUserId: string | null; when: string; whenDate: string | null; transcriptSeconds: number | null; flags: string[]; tainted: boolean; stage: string }> };
@@ -127,6 +139,95 @@ suite('the recorder\'s Vy summary copied into the draft (#2580, M6 part B1)', ()
     expect(view.items.every((i) => (i as { clean?: boolean }).clean === false)).toBe(true);
   });
 
+  // One draft line of the meeting, and the key of it as the route stores it with a run's result.
+  const SAID = 'Anh Nam hẹn gửi báo giá cho khách A';
+  async function lineWith(meetingId: string, text: string): Promise<void> {
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 5, 9, 'Nam', $4, 'draft')`,
+      [orgId, randomUUID(), meetingId, text],
+    );
+  }
+  const keyOf = (text: string) => transcriptSourceKey([{ startSeconds: 5, endSeconds: 9, speakerLabel: 'Nam', text }]);
+
+  it('refuses to copy a run made from text that has changed since (an erase, a correction), and copies one made from the text as it is (#5922)', async () => {
+    const meetingId = await seedMeeting('recorder', []);
+    await lineWith(meetingId, SAID);
+    const runId = await finishedRun('recorder', meetingId, { ...BODY, sourceKey: keyOf(SAID) });
+    // The erase of the person named rewrites the line (here as the erase writes it, directly): the run was made from words that are gone.
+    const erased = 'Anh [đã xoá] hẹn gửi báo giá cho khách A';
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET text = $1 WHERE org_id = $2 AND meeting_id = $3`, [erased, orgId, meetingId]);
+    expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId, runId }))).toBe('SUMMARY_SOURCE_CHANGED');
+    expect((await results('recorder', meetingId)).draft).toBeNull();
+    // A run made from the text as it is now is copied.
+    const fresh = await finishedRun('recorder', meetingId, { ...BODY, sourceKey: keyOf(erased) });
+    expect(await exec('recorder', 'meetings.summary.copy_result', { meetingId, runId: fresh })).toMatchObject({ decisions: 1, items: 3 });
+    expect((await results('recorder', meetingId)).draft).toMatchObject({ tainted: true });
+  });
+
+  it('refuses to copy chapters made from text that has changed since, and copies those made from the text as it is (#5922)', async () => {
+    const meetingId = await seedMeeting('recorder', []);
+    await lineWith(meetingId, SAID);
+    const chapters = (key: string) => ({ chapters: [{ title: 'Báo giá cho khách A', startSeconds: 5 }], dropped: 0, sourceKey: key });
+    const runId = await finishedRun('recorder', meetingId, chapters(keyOf(SAID)), 'meetings.chapters');
+    const erased = 'Anh [đã xoá] hẹn gửi báo giá cho khách A';
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET text = $1 WHERE org_id = $2 AND meeting_id = $3`, [erased, orgId, meetingId]);
+    expect(await refuses(exec('recorder', 'meetings.chapters.copy_result', { meetingId, runId }))).toBe('CHAPTERS_STALE');
+    const fresh = await finishedRun('recorder', meetingId, chapters(keyOf(erased)), 'meetings.chapters');
+    expect(await exec('recorder', 'meetings.chapters.copy_result', { meetingId, runId: fresh })).toMatchObject({ chapters: 1 });
+  });
+
+  // The owner's erasure of a value (kernel.personal_data.erase, second factor fresh): it rewrites the lines of a meeting the owner reads, and leaves the private Vy results of the recorder where they are.
+  const asMfa = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+  const eraseValue = (value: string) => runtime.execute('kernel.personal_data.erase', { value }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
+
+  // The three runs of one meeting (a summary, chapters, and the expansion of the notes), made from its lines and its notes, for the two tests below.
+  async function threeRunsOf(value: string): Promise<{ meetingId: string; summary: string; chapters: string; expansion: string }> {
+    // Recorded by the owner, so the erasure reaches it.
+    const meetingId = await seedMeeting('owner', []);
+    await lineWith(meetingId, `Liên hệ ${value} để gửi báo giá`);
+    await exec('owner', 'meetings.notes.save', { meetingId, body: `Hẹn ${value}` });
+    const summary = await finishedRun('owner', meetingId, BODY);
+    const chapters = await finishedRun('owner', meetingId, { chapters: [{ title: 'Báo giá', startSeconds: 5 }], dropped: 0 }, 'meetings.chapters');
+    const expansion = await finishedRun('owner', meetingId, { enhanced: { sections: [{ key: null, lines: [{ own: true, text: `Hẹn ${value}`, seconds: null }] }] }, summary: '', decisions: [], items: [], dropped: 0 });
+    // Before anything changes the preview reads.
+    expect(await query('owner', 'meetings.notes.preview', { meetingId, runId: expansion })).toMatchObject({ runId: expansion });
+    return { meetingId, summary, chapters, expansion };
+  }
+
+  it('a change of the lines or of the notes after the run refuses the copy of its summary and chapters, and the preview of an expansion of the notes (#5922)', async () => {
+    const { meetingId, summary, chapters, expansion } = await threeRunsOf('nguoi.sua@summary.test');
+    // A correction that leaves the results stored (the erasure drops them, see the next test): the lines and the notes are other words now, and the keys of the runs are of the words that were.
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET text = $3 WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId, 'Liên hệ lại để gửi báo giá']);
+    // The notes as another words: a raw update, since the save command asks for the version the notes were opened at (#5926) and this test is about the keys, not that guard.
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_note SET body = $3 WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId, 'Hẹn lại']);
+    expect(await refuses(exec('owner', 'meetings.summary.copy_result', { meetingId, runId: summary }))).toBe('SUMMARY_SOURCE_CHANGED');
+    expect(await refuses(exec('owner', 'meetings.chapters.copy_result', { meetingId, runId: chapters }))).toBe('CHAPTERS_STALE');
+    expect(await refuses(query('owner', 'meetings.notes.preview', { meetingId, runId: expansion }))).toBe('SUMMARY_SOURCE_CHANGED');
+    expect((await results('owner', meetingId)).draft).toBeNull();
+  });
+
+  it('a real erasure of a value the run was made from drops the results, so the copy of its summary and chapters and the preview of the notes find nothing (#5922, #5950)', async () => {
+    const value = 'nguoi.xoa@summary.test';
+    const { meetingId, summary, chapters, expansion } = await threeRunsOf(value);
+    await eraseValue(value);
+    // The erasure rewrote the lines and the notes and dropped every private result of the meeting: the runs are gone, whatever their keys were.
+    expect(await refuses(exec('owner', 'meetings.summary.copy_result', { meetingId, runId: summary }))).toBe('SUMMARY_RESULT_NOT_FOUND');
+    expect(await refuses(exec('owner', 'meetings.chapters.copy_result', { meetingId, runId: chapters }))).toBe('SUMMARY_RESULT_NOT_FOUND');
+    expect(await refuses(query('owner', 'meetings.notes.preview', { meetingId, runId: expansion }))).toBe('SUMMARY_RESULT_NOT_FOUND');
+    expect((await results('owner', meetingId)).draft).toBeNull();
+  });
+
+  it('refuses a result that holds no key, as one stored before the key existed: the recorder asks Vy again (#5922)', async () => {
+    const meetingId = await seedMeeting('recorder', []);
+    await lineWith(meetingId, SAID);
+    // `sourceKey: undefined` is left out of the stored JSON: a body as the route stored it before the key.
+    const summary = await finishedRun('recorder', meetingId, { ...BODY, sourceKey: undefined });
+    const chapters = await finishedRun('recorder', meetingId, { chapters: [{ title: 'Báo giá cho khách A', startSeconds: 5 }], dropped: 0, sourceKey: undefined }, 'meetings.chapters');
+    expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId, runId: summary }))).toBe('SUMMARY_SOURCE_CHANGED');
+    expect(await refuses(exec('recorder', 'meetings.chapters.copy_result', { meetingId, runId: chapters }))).toBe('CHAPTERS_STALE');
+    expect((await results('recorder', meetingId)).draft).toBeNull();
+  });
+
   it('leaves a name that two attendees answer to for a person to pick', async () => {
     const meetingId = await seedMeeting('recorder', ['another', 'twin']);
     const runId = await finishedRun('recorder', meetingId, { summary: 'Họp.', decisions: [], items: [{ title: 'Gửi báo giá', who: 'Nam', when: '', seconds: null }], dropped: 0 });
@@ -169,7 +270,7 @@ suite('the recorder\'s Vy summary copied into the draft (#2580, M6 part B1)', ()
       [other, foreignMeeting, users.recorder],
     );
     const started = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.summary', subjectType: 'meeting', subjectId: foreignMeeting }, { actor: asUser('recorder'), orgId: other });
-    await runtime.execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: JSON.stringify(BODY) } }, { actor: asUser('recorder'), orgId: other });
+    await runtime.execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: JSON.stringify({ ...BODY, sourceKey: transcriptSourceKey([]) }) } }, { actor: asUser('recorder'), orgId: other });
     // In this org the run does not exist (the read is scoped to the org of the request), for this meeting and for the other org's meeting alike.
     expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId, runId: started.runId }))).toBe('SUMMARY_RESULT_NOT_FOUND');
     expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId: foreignMeeting, runId: started.runId }))).toBe('MEETING_NOT_FOUND');

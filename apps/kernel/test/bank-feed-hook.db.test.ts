@@ -804,6 +804,79 @@ suite('Bank feed webhook (#4203)', () => {
     }
   });
 
+  it('bounds relayBankFeedHookBatches per tick when maxBatches is set so remaining notices stay queued for the next tick', async () => {
+    await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_webhook_notice'));
+    const externalAccountId = `tingee-bounded-${randomUUID().slice(0, 8)}`;
+    const sealed = vault.seal(JSON.stringify({ clientId: 'hook-test', secretToken: 'bounded-secret' }), {
+      orgId,
+      provider: 'bank_tingee',
+      externalAccountId,
+    });
+    const asMfa = { type: 'user' as const, userId: owner.userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const connected = await runtimeApi.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      { provider: 'bank_tingee', externalAccountId, displayName: 'Tingee bounded', scopes: [], expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+      { actor: asMfa, orgId, idempotencyKey: randomUUID() },
+    );
+    const boundedConnId = connected.connectionId;
+    const boundedHookRes = await hookSet(owner, boundedConnId);
+    expect(boundedHookRes.status).toBe(200);
+    const boundedHookId = (
+      await rows<{ id: string }>(
+        'SELECT id FROM ludy_finance.bank_feed_hook WHERE org_id = $1 AND channel_connection_id = $2',
+        [orgId, boundedConnId],
+      )
+    )[0]!.id;
+
+    const overflow = 25;
+    const total = BANK_FEED_HOOK_CLAIM + overflow;
+    const pgBoss = new PgBoss({
+      connectionString: workerUrl,
+      schema: JOB_SCHEMA,
+      migrate: false,
+      createSchema: false,
+      supervise: false,
+      schedule: false,
+    });
+    pgBoss.on('error', () => {});
+    await pgBoss.start();
+    try {
+      await rows(
+        "INSERT INTO ludy_finance.bank_feed_webhook_notice (org_id, hook_id, request_id, notice_timestamp, signature, body, received_at) SELECT $1, $2, 'bounded-' || n, $3, $4, $5, now() - interval '2 minutes' + (n * interval '1 millisecond') FROM generate_series(1, $6) n",
+        [orgId, boundedHookId, FRESH, 'a'.repeat(128), BODY, total],
+      );
+      await rows('ANALYZE ludy_finance.bank_feed_webhook_notice');
+
+      const relayDeps = {
+        workerDb,
+        boss: pgBoss,
+        runtime: workerRuntime,
+        broker: vault,
+        providers: { bank_tingee: adapter },
+      };
+
+      const firstRounds: Array<{ claimed: number; ok: number; refused: number; dropped: number }> = [];
+      await relayBankFeedHookBatches(relayDeps, (batch) => { firstRounds.push(batch); }, { maxBatches: 1 });
+      expect(firstRounds).toEqual([
+        { claimed: BANK_FEED_HOOK_CLAIM, ok: BANK_FEED_HOOK_CLAIM, refused: 0, dropped: 0 },
+      ]);
+
+      const queuedAfterFirst = await notices();
+      expect(queuedAfterFirst).toHaveLength(overflow);
+      expect(queuedAfterFirst[0]?.request_id).toBe(`bounded-${BANK_FEED_HOOK_CLAIM + 1}`);
+
+      const secondRounds: Array<{ claimed: number; ok: number; refused: number; dropped: number }> = [];
+      await relayBankFeedHookBatches(relayDeps, (batch) => { secondRounds.push(batch); }, { maxBatches: 1 });
+      expect(secondRounds).toEqual([
+        { claimed: overflow, ok: overflow, refused: 0, dropped: 0 },
+      ]);
+      expect(await notices()).toEqual([]);
+    } finally {
+      await pgBoss.stop({ graceful: false }).catch(() => {});
+      await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_webhook_notice')).catch(() => {});
+    }
+  });
+
   it('enforces p_limit deterministically after ANALYZE on a backlog exceeding one batch', async () => {
     await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_webhook_notice'));
     const limitConnId = await connectChannel(orgId, owner.userId);

@@ -3,6 +3,7 @@
 // a join address names. The server decides: a second capture of a call that is already being captured is refused, naming the kind of client and since when, never a person and never the other meeting.
 // The table is ludy_meetings.capture_session; nothing here calls a model.
 import { z } from 'zod';
+import { AGENDA_NEXT_MAX, zAgendaNextEvent } from './meeting-agenda.ts';
 import { zId } from './schemas.ts';
 
 // A running capture is heard from at least this often (a client sends its heartbeat every CAPTURE_HEARTBEAT_SECONDS); one not heard from for CAPTURE_LOST_SECONDS is over (a crashed browser or a closed
@@ -34,8 +35,30 @@ export type CaptureHeartbeat = z.infer<typeof zCaptureHeartbeat>;
 export const zCaptureHeartbeatDone = z.strictObject({ open: z.boolean() });
 export type CaptureHeartbeatDone = z.infer<typeof zCaptureHeartbeatDone>;
 
-// The details of the refusal CAPTURE_ALREADY_RUNNING (409): the kind of client that holds the call and since when (ISO time). Nothing else: no name, no meeting.
-export const zCaptureRunning = z.strictObject({ kind: zCaptureKind, since: z.string() });
+// Ludy Desktop and the calendar event of a call it records (ADR-0055 section 3.1 item 3, #5830). The recorder's own events that may be the call: running now or starting within CAPTURE_EVENT_AHEAD_MINUTES, free
+// (not linked to a meeting) and at most CAPTURE_EVENT_MAX_HOURS long. The one that starts within CAPTURE_SUGGEST_MINUTES, when it is the only one, is SUGGESTED to the person, who confirms or not: nothing is
+// attached without their click, and the server refuses a named event that is not in this list (422 CAPTURE_EVENT_NOT_NEAR).
+export const CAPTURE_EVENT_AHEAD_MINUTES = 30;
+export const CAPTURE_SUGGEST_MINUTES = 15;
+export const CAPTURE_EVENT_MAX_HOURS = 12;
+export const zCaptureSuggestInput = z.strictObject({});
+export const zCaptureSuggestEvent = zAgendaNextEvent.extend({ id: zId });
+export const zCaptureSuggest = z.strictObject({
+  // The member reads their calendar at all (the same switch as the agenda card); false: nothing to choose from and nothing to suggest.
+  enabled: z.boolean(),
+  events: z.array(zCaptureSuggestEvent).max(AGENDA_NEXT_MAX),
+  // The id of the one event the screen may ask the person about, or null: none, or more than one.
+  suggestedId: zId.nullable(),
+});
+export type CaptureSuggest = z.infer<typeof zCaptureSuggest>;
+// "Không phải cuộc họp này": the recorder takes the event (and its address) off the capture of a meeting this token created. The capture keeps recording and its call becomes unknown again.
+export const zCaptureDetachEvent = z.strictObject({ meetingId: zId });
+export const zCaptureDetached = z.strictObject({ meetingId: zId, detached: z.boolean() });
+export type CaptureDetached = z.infer<typeof zCaptureDetached>;
+
+// The details of the refusal CAPTURE_ALREADY_RUNNING (409): the kind of client that holds the call and since when (ISO time), and `own` when the capture that holds it is the caller's own, of another meeting (the recorder rule, #5917).
+// Nothing else: no name, no meeting.
+export const zCaptureRunning = z.strictObject({ kind: zCaptureKind, since: z.string(), own: z.literal(true).optional() });
 export type CaptureRunning = z.infer<typeof zCaptureRunning>;
 
 export const CAPTURE_PLATFORMS = ['google_meet', 'zoom', 'microsoft_teams'] as const;

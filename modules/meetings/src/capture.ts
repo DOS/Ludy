@@ -2,7 +2,7 @@
 // One meeting, one live capture (ADR-0055 slice 1, issue #4123). When a client starts to record a call (the browser extension, or the app's recorder), meetings.meeting.create opens a capture here, in the same
 // transaction as the meeting, and a second open capture of the same call is refused: 409 CAPTURE_ALREADY_RUNNING, saying to an attendee which kind of client holds the call and since when (to anyone else, nothing more than the refusal), never a person and never the other
 // meeting, and the refusal rolls the meeting back, so a refused start leaves nothing. "The same call" is the member's own calendar event or a meeting key (a hash of the org, the platform and the platform's
-// meeting id, read from a join address that is never stored); a capture that names neither is recorded and conflicts with nothing, except Ludy Desktop's (ADR-0055 section 3.1 item 4, #5825): it is refused while the same recorder has another live capture. Taking the calendar event near the start as the call needs a person to confirm (item 3, #5830) and is not done here. The rule lives in the database (ludy_meetings.capture_open and its unique indexes over open rows): code
+// meeting id, read from a join address that is never stored); a capture that names neither conflicts with no other call, but one recorder is in one call at a time (ADR-0055 section 3.1 items 3 and 4, #5825, #5830, #5917): a start of any kind (extension, app or desktop), named or not, is refused while the same recorder has another live capture, and the refusal says `own` when it is the recorder's own. A desktop start names a calendar event only after the person confirmed one of the recorder's near events (meetings.capture.suggest lists them; the server refuses any other id with CAPTURE_EVENT_NOT_NEAR; meetings.capture.detach_event takes a wrong one off). The rule lives in the database (ludy_meetings.capture_open and its unique indexes over open rows): code
 // here reads what the client says of its call, asks the definer, and turns its answer into the refusal.
 //
 // A capture is kept alive by the client's heartbeat (meetings.capture.heartbeat, every 30 seconds) and is over when it has not been heard from for 90 seconds, which the next start of the same call reads: no job
@@ -11,16 +11,26 @@
 import { sql } from 'kysely';
 import { captureCallKey } from '@ludy/kernel';
 import {
+  CAPTURE_EVENT_AHEAD_MINUTES,
+  CAPTURE_EVENT_MAX_HOURS,
+  CAPTURE_SUGGEST_MINUTES,
   captureCallOf,
+  zCaptureDetached,
   zCaptureHeartbeat,
   zCaptureHeartbeatDone,
+  zCaptureSuggest,
+  zCaptureDetachEvent,
+  zCaptureSuggestInput,
+  AGENDA_NEXT_MAX,
   type CaptureEndedReason,
+  type CaptureDetached,
   type CaptureHeartbeatDone,
+  type CaptureSuggest,
   type CaptureKind,
   type CaptureRunning,
   type CaptureStart,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import type { MemberRole } from '@ludy/db';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -49,7 +59,17 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
   let agendaId: string | null = null;
   // The caller's own calendar event for this call, if they named one: the proof that they are an attendee (#4538).
   let eventKey: string | null = null;
-  if (start?.agendaId !== undefined) {
+  if (kind === 'desktop' && start?.agendaId !== undefined && ctx.actor.type === 'user') {
+    // Ludy Desktop names an event only after the person confirmed it (ADR-0055 3.1 item 3, #5830): it must be one of the recorder's own that may be the call now. Anything else (another member's, gone, far,
+    // already recorded, a whole-day block) is refused alike, so the answer tells nothing about events that are not theirs, and no meeting is left.
+    // The same cap as the list the window was shown (meetings.capture.suggest): an event that was not offered is not accepted either. (A query has no ctx.now, so suggest reads the clock itself.)
+    const near = await eventsNear(ctx, ctx.actor.userId, ctx.now, new Date(ctx.now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
+    const event = near.find((e) => e.id === start.agendaId);
+    if (!event) throw new DomainError('CAPTURE_EVENT_NOT_NEAR', 422, 'This calendar event is not about to start');
+    agendaId = event.id;
+    eventKey = event.join_url === null ? null : captureKeyOf(ctx.orgId, event.join_url);
+    if ((joinUrl === null || captureCallOf(joinUrl) === null) && event.join_url !== null) joinUrl = event.join_url;
+  } else if (start?.agendaId !== undefined) {
     // The member's own event only (their row security shows no other); an id that is not theirs, or is gone, is left out rather than refused.
     const { rows } = await sql<{ id: string; join_url: string | null }>`
       SELECT id, join_url FROM ludy_meetings.calendar_agenda WHERE org_id = ${ctx.orgId}::uuid AND id = ${start.agendaId}::uuid`.execute(ctx.trx);
@@ -68,10 +88,19 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
   if (holder) {
     // Who holds the call, and since when, is told to an attendee only: a caller with their own calendar event for this very call (its address gives the same key, or the call is known by the event alone).
     // A member who merely knows the join address gets the same 409 without the details, so it cannot be used to learn that someone in the org is recording that call (#4538).
-    // A desktop start that named nothing can only conflict with the same recorder's own capture (capture_open's rule), which is theirs to be told of.
-    const ownCapture = kind === 'desktop' && agendaId === null && key === null;
-    const attendee = ownCapture || (agendaId !== null && (key === null || eventKey === key));
-    const details: CaptureRunning | undefined = attendee ? { kind: holder.kind, since: new Date(holder.since).toISOString() } : undefined;
+    // The recorder rule (capture_open, #5825, #5830, #5917) refuses a start of ANY kind while the same recorder has another live capture, and it answers first: when the recorder has one, it is the holder reported here, it is theirs to be told of,
+    // and it is told as theirs (`own`: "you are already recording another meeting"), whatever the start named. Their own captures are what their own row security shows them.
+    const ownLive =
+      ctx.actor.type === 'user' &&
+      (
+        await sql<{ one: number }>`
+          SELECT 1 AS one FROM ludy_meetings.capture_session
+           WHERE org_id = ${ctx.orgId}::uuid AND recorder_user_id = ${ctx.actor.userId}::uuid AND meeting_id <> ${meetingId}::uuid
+             AND ended_at IS NULL AND last_seen_at >= pg_catalog.now() - interval '90 seconds'
+           LIMIT 1`.execute(ctx.trx)
+      ).rows.length > 0;
+    const attendee = ownLive || (agendaId !== null && (key === null || eventKey === key));
+    const details: CaptureRunning | undefined = attendee ? { kind: holder.kind, since: new Date(holder.since).toISOString(), ...(ownLive ? { own: true as const } : {}) } : undefined;
     throw new DomainError('CAPTURE_ALREADY_RUNNING', 409, 'This meeting is already being recorded', details);
   }
   return kind;
@@ -121,4 +150,94 @@ export const meetingCaptureHeartbeat = defineCommand({
   },
 });
 
-export const captureCommands = [meetingCaptureHeartbeat];
+interface NearEvent {
+  id: string;
+  title: string;
+  starts_at: Date;
+  ends_at: Date;
+  join_url: string | null;
+}
+
+// The recorder's own events that overlap (from, to): from a connection that reads events now, not already linked to a meeting, and at most CAPTURE_EVENT_MAX_HOURS long (a whole-day block is nobody's call).
+async function eventsNear(ctx: Pick<CommandContext, 'trx' | 'orgId'>, userId: string, from: Date, to: Date, limit: number): Promise<NearEvent[]> {
+  const { rows } = await sql<NearEvent>`
+    SELECT a.id, a.title, a.starts_at, a.ends_at, a.join_url
+    FROM ludy_meetings.calendar_agenda a
+    JOIN ludy_kernel.calendar_connection c ON c.org_id = a.org_id AND c.id = a.connection_id
+    WHERE a.org_id = ${ctx.orgId}::uuid AND a.user_id = ${userId}::uuid AND c.status = 'active' AND c.read_events
+      AND a.meeting_id IS NULL AND a.ends_at - a.starts_at <= ${`${CAPTURE_EVENT_MAX_HOURS} hours`}::interval
+      AND a.starts_at < ${to}::timestamptz AND a.ends_at > ${from}::timestamptz
+    ORDER BY a.starts_at, a.id LIMIT ${limit}::integer`.execute(ctx.trx);
+  return rows;
+}
+
+function hostOf(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname.toLowerCase().slice(0, 100);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What Ludy Desktop's start window offers (ADR-0055 section 3.1 item 3, #5830): the recorder's own events that may be the call now (running, or starting within 30 minutes; at most 5) with their ids, and the id of
+ * the one the window may ASK about: the only one of them that starts within 15 minutes. Only a default for the screen: nothing is attached until the person confirms, and the server checks the id again when it comes
+ * back with meetings.meeting.create. The title and times are the member's own calendar's, as in the agenda card, and the join address is told as its host only. A browser extension token does not reach it.
+ */
+export const meetingCaptureSuggest = defineQuery({
+  name: 'meetings.capture.suggest',
+  input: zCaptureSuggestInput,
+  access: WRITERS,
+  extension: { scope: 'agenda' },
+  sensitive: true,
+  handler: async (ctx: QueryContext): Promise<CaptureSuggest> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+    if (ctx.actor.extension && ctx.actor.extension.client !== 'desktop') throw new DomainError('FORBIDDEN', 403, 'Only Ludy Desktop and the app can ask for this');
+    const { rows: connected } = await sql<{ connected: boolean }>`
+      SELECT EXISTS (SELECT 1 FROM ludy_kernel.calendar_connection c WHERE c.org_id = ${ctx.orgId}::uuid AND c.user_id = ${ctx.actor.userId}::uuid AND c.status = 'active' AND c.read_events) AS connected`.execute(ctx.trx);
+    if (connected[0]?.connected !== true) return zCaptureSuggest.parse({ enabled: false, events: [], suggestedId: null });
+    const now = new Date();
+    const events = await eventsNear(ctx, ctx.actor.userId, now, new Date(now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
+    const soon = events.filter((e) => e.starts_at.getTime() < now.getTime() + CAPTURE_SUGGEST_MINUTES * 60_000);
+    return zCaptureSuggest.parse({
+      enabled: true,
+      events: events.map((e) => ({ id: e.id, title: e.title, startsAt: e.starts_at.toISOString(), endsAt: e.ends_at.toISOString(), joinHost: hostOf(e.join_url) })),
+      suggestedId: soon.length === 1 && soon[0] ? soon[0].id : null,
+    });
+  },
+});
+
+/**
+ * "Không phải cuộc họp này" (#5830): the recorder takes the event and the address off the open capture of a meeting their own desktop token created, so the call is unknown again and another member's capture of
+ * the event is no longer refused because of it. The capture keeps recording and is still the recorder's one live capture (capture_open's recorder rule). The database function does the write.
+ */
+export const meetingCaptureDetachEvent = defineCommand({
+  name: 'meetings.capture.detach_event',
+  input: zCaptureDetachEvent,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  extension: { scope: 'meetings' },
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx: CommandContext, input): Promise<CaptureDetached> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+    const meeting = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['recorder_user_id', 'extension_token_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .executeTakeFirst();
+    if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    if (meeting.recorder_user_id !== ctx.actor.userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may do this');
+    if (ctx.actor.extension && meeting.extension_token_id !== ctx.actor.extension.tokenId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    const { rows } = await sql<{ done: boolean }>`SELECT ludy_meetings.capture_detach(${input.meetingId}::uuid) AS done`.execute(ctx.trx);
+    const detached = rows[0]?.done === true;
+    ctx.audit({ meetingId: input.meetingId, detached });
+    return zCaptureDetached.parse({ meetingId: input.meetingId, detached });
+  },
+});
+
+export const captureQueries = [meetingCaptureSuggest];
+
+export const captureCommands = [meetingCaptureHeartbeat, meetingCaptureDetachEvent];

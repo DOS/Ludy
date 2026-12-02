@@ -7,6 +7,7 @@ import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
+import { openMenu } from '../lib/finance-nav.ts';
 
 // Synthetic tax codes with a valid check digit (the draft's checks read the buyer's).
 const SELLER_TAX_CODE = '0100109106';
@@ -37,7 +38,7 @@ test('asks to issue a draft, sees it issued by the worker with its original stor
 
   await test.step('a draft for a business buyer is saved', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Hóa đơn bán ra' }).click();
+    await openMenu(page, 'Bán hàng');
     await page.getByTestId('invoice-new').click();
     const form = page.getByTestId('invoice-form');
     await form.getByLabel('Mã số thuế').fill(BUYER_TAX_CODE);

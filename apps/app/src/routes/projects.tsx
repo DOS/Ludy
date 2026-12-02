@@ -36,6 +36,8 @@ import { ProjectAcceptanceSignHandoff } from '../components/project-acceptance-s
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
+import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
+import { ProjectPortalPanel } from '../components/project-portal-panel.tsx';
 import { ProjectRoadmapPanel } from '../components/project-roadmap-panel.tsx';
 import { ProjectTriagePanel } from '../components/project-triage-panel.tsx';
 import { ProjectTasksFromSourceDialog } from '../components/project-tasks-from-source-dialog.tsx';
@@ -497,7 +499,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   });
   const timeTasksQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: id } }),
-    enabled: view === 'time',
+    enabled: view === 'time' || view === 'portal',
     retry: false,
   });
   const projectTriageBadgeQuery = useQuery(
@@ -844,6 +846,10 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                 </Badge>
               )}
             </TabsTrigger>
+            <TabsTrigger value="portal" data-testid="view-toggle-portal" className="h-auto min-h-11 flex-none gap-1.5 px-2.5 sm:min-h-9">
+              <ProjectIcon name="link" className="size-3.5" />
+              <span>{t('detail.viewPortal')}</span>
+            </TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -892,7 +898,20 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         )}
       </div>
 
-      {view === 'triage' ? (
+      <ProjectMeetingsCard projectId={project.id} />
+
+      {view === 'portal' ? (
+        <ProjectPortalPanel
+          key={project.id}
+          projectId={project.id}
+          projectStatus={project.status}
+          tasks={resolveTimeTabTasks({
+            boardFiltered,
+            boardTasks: board.tasks,
+            unfilteredTasks: timeTasksQuery.data?.tasks,
+          })}
+        />
+      ) : view === 'triage' ? (
         <ProjectTriagePanel key={project.id} orgSlug={slug} projectId={project.id} />
       ) : view === 'time' ? (
         <ProjectTimeTab

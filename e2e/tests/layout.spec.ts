@@ -6,7 +6,7 @@
 // one sign-up budget (auth-rate-limits.spec.ts).
 import { fileURLToPath } from 'node:url';
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { collectCspViolations } from '../lib/csp.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { createOrg, newEmail, signInNewUser, signUp } from '../lib/session.ts';
@@ -43,7 +43,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect.poll(sidebarWidth).toBe(64);
   await expect(topBar.getByTestId('sidebar-toggle-btn')).toHaveCount(0);
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' })).toBeVisible();
-  await expect(sidebar.getByRole('link', { name: 'Việc nhóm' })).toHaveCount(0);
+  await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' }).locator('[aria-current="true"]')).toHaveCount(0);
 
   const apps = sidebar.getByRole('list', { name: 'Ứng dụng' });
@@ -59,7 +59,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   expect(Math.round((await apps.getByRole('link', { name: 'Tài chính', exact: true }).boundingBox())?.y ?? -1)).toBe(financeY);
   expect(Math.round((await topBar.getByTestId('topbar-settings-link').boundingBox())?.x ?? -1)).toBe(settingsLinkX);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
-  await expect(sidebar.getByRole('link', { name: 'Việc nhóm' })).toHaveCount(0);
+  await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
 
   const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
   // Pressing `[` while focus sits inside the secondary sidebar restores focus to sidebar-toggle-btn instead of dropping to body.
@@ -91,7 +91,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect.poll(sidebarWidth).toBe(64);
   await quickInput.evaluate((el) => (el as HTMLElement).blur());
   await page.keyboard.press('[');
-  await expect(desktopSidebar.getByRole('link', { name: 'Việc của tôi' })).toBeVisible();
+  await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
   await expect.poll(sidebarWidth).toBe(288);
   await page.goto(`/o/${slug}/journal`);
 
@@ -115,6 +115,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     } else {
       expect(await menuScrolls(), `app ${i}`).toBe(false);
     }
+    await unfoldMore(desktopSidebar);
     for (const container of [topBar, desktopSidebar]) {
       for (const path of await container
         .getByRole('link')
@@ -138,6 +139,12 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page).toHaveURL(/\/login$/);
 });
 
+// An app's folded "Thêm" group (lean nav F2, #4792) holds screens too (Hàng hóa, Sổ sách): unfold it so the walk sees them.
+async function unfoldMore(sidebar: Locator): Promise<void> {
+  const more = sidebar.getByRole('button', { name: 'Thêm', exact: true });
+  if ((await more.count()) > 0 && (await more.getAttribute('aria-expanded')) === 'false') await more.click();
+}
+
 // The paths of every app's menu, gathered at desktop width where the sidebar shows: the app's own screens only, since
 // the sidebar also links out (the support address).
 async function appScreens(page: Page): Promise<string[]> {
@@ -152,6 +159,7 @@ async function appScreens(page: Page): Promise<string[]> {
   for (let i = 0; i < appCount; i++) {
     await apps.getByRole('link').nth(i).click();
     await page.waitForLoadState('networkidle');
+    await unfoldMore(sidebar);
     for (const container of [topBar, sidebar]) {
       const paths = await container
         .getByRole('link')
@@ -342,16 +350,24 @@ test.describe('at phone width', () => {
     const drawer = page.getByRole('dialog', { name: 'Menu chính' });
     // The overview shows the rail and no app menu (#3588); the app's menu comes with the app.
     await expect(drawer.getByRole('link', { name: 'Tài chính', exact: true })).toBeVisible();
-    await expect(drawer.getByRole('link', { name: 'Việc nhóm' })).toHaveCount(0);
+    await expect(drawer.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
     await drawer.getByRole('link', { name: 'Cộng tác', exact: true }).click();
-    await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc nhóm' })).toBeVisible();
+    await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
     await drawer.getByRole('link', { name: 'Tài chính', exact: true }).click();
     await expect(page).toHaveURL(/\/accounting$/);
-    await expect(drawer.getByRole('region', { name: 'Sổ sách & Thuế' }).getByRole('link', { name: 'Sổ sách' })).toBeVisible();
-    // The drawer scrolls as one column (#3588): the last group of Tài chính is reachable, and nothing scrolls inside the nav but the nav.
-    const tax = drawer.getByRole('region', { name: 'Sổ sách & Thuế' }).getByRole('link', { name: 'Thuế', exact: true });
-    await tax.scrollIntoViewIfNeeded();
-    await expect(tax).toBeInViewport();
+    // Tài chính is one group of job-named items, with Hàng hóa and Sổ sách folded under "Thêm" (lean nav F2, #4792).
+    const jobs = drawer.getByRole('region', { name: 'Ludy Tài chính' });
+    await expect(jobs.getByRole('link', { name: 'Bán hàng', exact: true })).toBeVisible();
+    await expect(jobs.getByRole('link', { name: 'Thuế', exact: true })).toBeVisible();
+    const more = drawer.getByRole('button', { name: 'Thêm', exact: true });
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect((await more.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    // The drawer scrolls as one column (#3588): the last item of Tài chính is reachable, and nothing scrolls inside the nav but the nav.
+    const books = drawer.getByRole('link', { name: 'Sổ sách', exact: true });
+    await books.scrollIntoViewIfNeeded();
+    await expect(books).toBeInViewport();
     const nestedScrollers = await drawer.evaluate(
       (root) =>
         [...root.querySelectorAll('*')].filter((el) => {
@@ -361,8 +377,8 @@ test.describe('at phone width', () => {
     );
     expect(nestedScrollers).toBeLessThanOrEqual(1);
     await expect(drawer.getByRole('button', { name: /^Tài khoản:/ })).toBeVisible();
-    await drawer.getByRole('link', { name: 'Sổ sách' }).click();
-    await expect(page).toHaveURL(/\/ledger$/);
+    await books.click();
+    await expect(page).toHaveURL(/\/journal$/);
     await expect(drawer).toBeHidden();
 
     await open.click();

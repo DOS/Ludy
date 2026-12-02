@@ -63,11 +63,13 @@ const FINANCE_SCREENS = {
     { path: 'accounting' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".
     { path: 'documents', app: 'finance', find: 'documentsAll' },
+    // The first tab of Sổ sách (Bút toán, Sổ sách, Tài sản; lean nav F2, #4792), in "Thêm".
     { path: 'journal' },
     // Opening balances from Excel (#320), reached from the journal.
     { path: 'bank/matched' },
     { path: 'journal/opening-balances' },
-    { path: 'vouchers' },
+    // The third tab of Chứng từ, after "Chờ duyệt" and "Tất cả chứng từ" (lean nav F3, #4793): not a menu item, and found with Ctrl K as "Phiếu thu chi".
+    { path: 'vouchers', app: 'finance', find: 'vouchers' },
     // The drafts of the sales e-invoices a business will issue (#2500).
     { path: 'sales-invoices' },
     // The items of stock, their moves and the goods lines not yet assigned to an item (#2512).
@@ -77,32 +79,30 @@ const FINANCE_SCREENS = {
     // Where each platform's money stands in the books: the Sàn screen (#2516), the second tab of Hàng hóa and found with Ctrl K.
     { path: 'marketplace', app: 'finance', find: 'marketplace' },
     { path: 'bank' },
-    { path: 'fixed-assets' },
-    { path: 'ledger' },
+    // The third and second tabs of Sổ sách: not menu items, and found with Ctrl K by their names.
+    { path: 'fixed-assets', app: 'finance', find: 'fixedAssets' },
+    { path: 'ledger', app: 'finance', find: 'ledger' },
     { path: 'vat' },
     // The tax portal's list: the second tab of Thuế, after the VAT return.
     { path: 'portal-invoices', app: 'finance', find: 'portalList' },
-    { path: 'customers' },
-    // The overdue customers and the reminder mails a person sends (#2488): the second tab of Khách hàng.
+    // The second tab of Bán hàng, after the sales invoices (lean nav F2, #4792): found with Ctrl K as "Khách hàng".
+    { path: 'customers', app: 'finance', find: 'customers' },
+    // The overdue customers and the reminder mails a person sends (#2488): the third tab of Bán hàng.
     { path: 'payment-reminders', app: 'finance', find: 'paymentReminders' },
     { path: 'vendors' },
     // The Vietnamese quick guide (issue #310), linked from the empty Inbox; it walks through finance screens.
     { path: 'guide', app: 'finance' },
   ],
-  // The menu of Tài chính (#3225): the overview and the documents first, then Bán hàng, Mua hàng and Sổ sách & Thuế, each a short list (apps/app/src/lib/apps.ts fixes the order). The
-  // Inbox is the kernel's, shown in the first group as "Chứng từ".
+  // The menu of Tài chính (lean nav F2, #4792): one group, the overview and the documents first (Chứng từ has the vouchers as its third tab), then Bán hàng (its tabs: the sales invoices, the customers, the payment reminders), Mua hàng (the vendors), Ngân hàng and Thuế;
+  // the goods and the books (Bút toán, Sổ sách, Tài sản as tabs) are `more`, in "Thêm" (apps/app/src/lib/apps.ts fixes the order). The Inbox is the kernel's, shown in this group as "Chứng từ".
   nav: [
     { app: 'finance', group: 'books', path: 'accounting', label: 'accountingOverview' },
-    { app: 'finance', group: 'books', path: 'vouchers', label: 'vouchers' },
     { app: 'finance', group: 'books', path: 'bank', label: 'bank' },
-    { app: 'finance', group: 'sell', path: 'sales-invoices', label: 'salesInvoices' },
-    { app: 'finance', group: 'sell', path: 'customers', label: 'customers' },
-    { app: 'finance', group: 'sell', path: 'stock', label: 'stock' },
-    { app: 'finance', group: 'buy', path: 'vendors', label: 'vendors' },
-    { app: 'finance', group: 'ledger', path: 'journal', label: 'journal' },
-    { app: 'finance', group: 'ledger', path: 'ledger', label: 'ledger' },
-    { app: 'finance', group: 'ledger', path: 'fixed-assets', label: 'fixedAssets' },
-    { app: 'finance', group: 'ledger', path: 'vat', label: 'tax' },
+    { app: 'finance', group: 'books', path: 'sales-invoices', label: 'salesInvoices' },
+    { app: 'finance', group: 'books', path: 'stock', label: 'stock', more: true },
+    { app: 'finance', group: 'books', path: 'vendors', label: 'vendors' },
+    { app: 'finance', group: 'books', path: 'journal', label: 'journal', more: true },
+    { app: 'finance', group: 'books', path: 'vat', label: 'tax' },
   ],
 } as const satisfies ModuleScreens;
 
@@ -117,8 +117,8 @@ const SOCIAL_SCREENS = {
     { path: 'social/ideas' },
     { path: 'social/feeds' },
     { path: 'social/bio' },
-    // The updates of the posts: the second tab of Bài đăng (#3225).
-    { path: 'social/notifications' },
+    // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
+    { path: 'social/notifications', app: 'engage', find: 'socialNotifications' },
     // The Inbox (CV3, #2306): comments and private messages together, in three panes. The path `inbox` is the kernel's documents Inbox, so Social's is
     // under `social/`. The comment inbox of CV1 (#2303) keeps its address and redirects here.
     { path: 'social/inbox' },
@@ -148,8 +148,8 @@ const SOCIAL_SCREENS = {
     { app: 'engage', group: 'inbox', path: 'social/inbox', label: 'socialInbox' },
     // The post updates are a tab of Bài đăng, not an item of their own.
     { app: 'engage', group: 'marketing', path: 'social', label: 'social' },
-    { app: 'engage', group: 'marketing', path: 'social/notifications', label: 'socialNotifications' },
-    { app: 'engage', group: 'reports', path: 'reports', label: 'reports' },
+    // Báo cáo is a look-back, not a task: in "Thêm" (lean nav F5, #4795).
+    { app: 'engage', group: 'reports', path: 'reports', label: 'reports', more: true },
   ],
 } as const satisfies ModuleScreens;
 
@@ -163,7 +163,7 @@ const CRM_SCREENS = {
     { path: 'contacts' },
     { path: 'contacts/import' },
     // The companies, apart from the people (#2438): the same parties, the kind `organization`.
-    { path: 'companies' },
+    { path: 'companies', app: 'engage', find: 'companies' },
     { path: 'crm', app: 'engage' },
     { path: 'crm/bookings', app: 'engage' },
     { path: 'crm/deals', app: 'engage' },
@@ -175,22 +175,19 @@ const CRM_SCREENS = {
   nav: [
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'engage', group: 'crm', path: 'contacts', label: 'contacts' },
-    // The companies the people work at (#2438).
-    { app: 'engage', group: 'crm', path: 'companies', label: 'companies' },
+    // The companies the people work at (#2438) are the second tab of Liên hệ, not an item of their own (lean nav F5, #4795).
     // The deals of the org's one pipeline (#2225, docs/plan/crm.md).
     { app: 'engage', group: 'crm', path: 'deals', label: 'deals' },
-    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings' },
+    // Lịch hẹn: core only for appointment businesses, in "Thêm" (lean nav F5, #4795); its setup is in Settings.
+    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings', more: true },
   ],
 } as const satisfies ModuleScreens;
 
 // Members' notes (#1671, notes plan §3.10): the notes screen (?note= opens one), in Cộng tác beside the team's tasks (#3225).
-// My work (#1673): the member's own to-dos, after it.
+// My work (#1673): the member's own to-dos, the first tab of Việc beside the team's tasks (lean nav F4, #4794): not a menu item, and found with Ctrl K as "Việc của tôi".
 const NOTES_SCREENS = {
-  routes: [{ path: 'notes' }, { path: 'my-work' }],
-  nav: [
-    { app: 'teamwork', group: 'work', path: 'notes', label: 'notes' },
-    { app: 'teamwork', group: 'work', path: 'my-work', label: 'myWork' },
-  ],
+  routes: [{ path: 'notes' }, { path: 'my-work', app: 'teamwork', find: 'myWork' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'notes', label: 'notes' }],
 } as const satisfies ModuleScreens;
 
 // Ads (#2217, ads plan docs/plan/ads.md section 2 "Where Ads sits in the app"): an item of the Marketing group of the Social app on the rail,
@@ -199,7 +196,7 @@ const NOTES_SCREENS = {
 const ADS_SCREENS = {
   // The campaign builder (W1c, #2295): drafts, the AI coworker's drafts and the requests for approval; the second tab of Quảng cáo, after the figures (#3225).
   routes: [{ path: 'ads' }, { path: 'ads/campaigns', find: 'adsCampaigns' }],
-  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads' }],
+  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads', more: true }],
 } as const satisfies ModuleScreens;
 
 // HR (#2530, payroll plan 6.1): the people payroll is run for, in an app of its own (Ludy Nhân sự, owner decision 2026-11-04). Owners and admins only, which the database's policies and
@@ -231,7 +228,10 @@ export const MEETINGS_SCREENS = {
 // Projects and a task board on kernel tasks (issue #2591, ADR-0048, projects plan P2): in Cộng tác beside Tasks, Notes and My work (#3225).
 export const PROJECTS_SCREENS = {
   routes: [{ path: 'projects' }, { path: 'projects/$id' }],
-  outside: [{ path: '/-/roadmap/$orgSlug/$boardSlug', public: true }],
+  outside: [
+    { path: '/-/roadmap/$orgSlug/$boardSlug', public: true },
+    { path: '/-/portal/$token', public: true },
+  ],
   nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],
 } as const satisfies ModuleScreens;
 

@@ -297,6 +297,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.member_capacity': ProjectsMemberCapacityTable;
+  'ludy_projects.portal_link': ProjectsPortalLinkTable;
+  'ludy_projects.portal_task': ProjectsPortalTaskTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
@@ -322,6 +324,7 @@ export interface LudySignSchema {
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
+  'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
   'ludy_sign.field': SignFieldTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
@@ -2754,6 +2757,7 @@ export interface HrPayslipReceiptTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  disputed_by: string | null;
 }
 
 /** ludy_hr.policy_acknowledgement */
@@ -3087,6 +3091,7 @@ export interface KernelCalendarConnectionTable {
   connected_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   read_events: Generated<boolean>;
+  url_hash: string | null;
 }
 
 /** ludy_kernel.calendar_event_link */
@@ -4380,6 +4385,7 @@ export interface MeetingsMeetingLinkTable {
   calendar_event_id: ColumnType<string | null, string | null, NotGranted>;
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  project_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_meetings.meeting_note */
@@ -4510,6 +4516,8 @@ export interface MeetingsMorningBriefLinesTable {
   lines: ColumnType<unknown, NotGranted, NotGranted>;
   expires_at: ColumnType<Date, NotGranted, NotGranted>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
+  source_meeting_id: ColumnType<string | null, NotGranted, NotGranted>;
+  party_id: ColumnType<string | null, NotGranted, NotGranted>;
 }
 
 /** ludy_meetings.morning_notice */
@@ -4643,6 +4651,7 @@ export interface NotesNoteTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   summary_run_ids: Generated<string[]>;
   notebook_id: string | null;
+  source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_notes.note_template */
@@ -4813,6 +4822,38 @@ export interface ProjectsMemberCapacityTable {
   weekly_minutes: Generated<number>;
   max_active_tasks: number | null;
   updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.portal_link */
+export interface ProjectsPortalLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  label: string;
+  token_hash: string;
+  allowed_emails: string[] | null;
+  allow_client_feedback: Generated<boolean>;
+  show_due_date: Generated<boolean>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.portal_task */
+export interface ProjectsPortalTaskTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  portal_link_id: ColumnType<string, string, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  task_id: ColumnType<string, string, NotGranted>;
+  client_title: string | null;
+  client_summary: string | null;
+  sort_order: Generated<number>;
+  added_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -5133,7 +5174,7 @@ export interface SignEnvelopeDepositTable {
   org_id: string;
   id: Generated<string>;
   envelope_id: string;
-  amount: string;
+  amount: string | null;
   currency: Generated<string>;
   memo_token: string;
   due_days: number | null;
@@ -5160,6 +5201,9 @@ export interface SignEnvelopeDepositTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  amount_mode: Generated<string>;
+  formula_field_key: string | null;
+  deposit_percent: number | null;
 }
 
 /** ludy_sign.envelope_document */
@@ -5206,6 +5250,22 @@ export interface SignEnvelopeObligationTable {
   next_pending_due_date: string | null;
   superseded_by_envelope_id: string | null;
   superseded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_sign.envelope_page_text */
+export interface SignEnvelopePageTextTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  document_id: string | null;
+  doc_index: Generated<number>;
+  page_number: number;
+  global_page_number: Generated<number>;
+  source_sha256: string | null;
+  page_text: Generated<string>;
+  search: ColumnType<string | null, never, never>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.envelope */

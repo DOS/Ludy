@@ -77,6 +77,8 @@ export const QUEUES = {
   notesAttachmentExtract: 'notes-attachment-extract',
   // Created by the member Vy sweeps migration (20261212100000): the daily expiry of results and purge of a former member's Vy data (#2822).
   memberVySweep: 'kernel-member-vy-sweep',
+  // Created by the kernel member Vy stale-run sweep migration (20270410140000): the sweep, every 5 minutes, that closes expired member-Vy runs (#2906, #5817, #5822).
+  memberVyRunsSweep: 'kernel-member-vy-runs-sweep',
   // Created by the wake-up delivery migration (20261224000000): one delivery of an MCP grant's wake-up webhook, and the sweep that hands deliveries over (ADR-0051 decision 4, #3024).
   mcpWake: 'kernel-mcp-wake',
   mcpWakeSweep: 'kernel-mcp-wake-sweep',
@@ -91,8 +93,6 @@ export const QUEUES = {
   meetingsWeekly: 'meetings-weekly',
   // Created by the daily morning brief migration (20270331050000): the sweep, every 5 minutes, of member-Vy daily prep lines for members opted into morning brief lines (#5073).
   meetingsBriefDaily: 'meetings-brief-daily',
-  // Created by the meetings summary sweep migration (20270404130000): the sweep, every 5 minutes, that closes expired meetings.summary runs (#2906).
-  meetingsSummarySweep: 'meetings-summary-sweep',
   // Meeting platform recordings (meetings integrations C1, #3173): one download of a recording the member chose to import, and the sweep that hands them over, lists suggestions and expires.
   meetingsImport: 'kernel-meeting-import',
   meetingsImportSweep: 'kernel-meeting-import-sweep',
@@ -175,6 +175,10 @@ export const SOCIAL_PUBLISH_QUEUES: readonly string[] = CHANNEL_PROVIDERS.map(so
 // migration (20261022050000).
 export const MAIL_QUEUES: readonly string[] = ['kernel-mail-send', 'kernel-mail-bulk'];
 
+// Legacy queues kept in the database during an expand-then-contract rollout for rollback safety (docs/runbooks/deploy.md);
+// unscheduled by the worker on startup and dropped once the release ships live (#5822 -> #5930).
+export const LEGACY_ROLLBACK_QUEUES: readonly string[] = ['meetings-summary-sweep'];
+
 // What a queue's jobs reach over the network (plan §4.6 `defineJob`, §7.7, #1653):
 // - 'none': only services of the stack itself, which `docker compose up` runs beside the worker: the database, the blob
 //   store, crove-extract and Supabase Auth. They are infrastructure the operator configures, holding the deployment's
@@ -225,8 +229,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.yearArchive]: 'none',
   [QUEUES.crmBooking]: 'none',
   [QUEUES.crmBookingRemind]: 'none',
-  // The live check reaches the calendar adapters (channels.calendars); the decision itself is a command.
-  [QUEUES.crmBookingLive]: ['provider:channel'],
+  // The live check reaches the calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV); the decision itself is a command.
+  [QUEUES.crmBookingLive]: ['provider:channel', 'tenant_url'],
   // The settle is a command; the Meet itself is made by the calendar write-back job.
   [QUEUES.crmBookingMeet]: 'none',
   [QUEUES.crmImportExpire]: 'none',
@@ -243,8 +247,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.meetingsWeekly]: 'none',
   // The sweep prepares checked member-Vy prep lines over calendar events and past meeting facts via the AI brief writer (#5073).
   [QUEUES.meetingsBriefDaily]: ['provider:ai'],
-  // The sweep reads the ids of expired running member-Vy runs, of every feature, through a worker-only definer and closes them via kernel.member_vy.run.finish (#2906, #5817); it reaches nothing.
-  [QUEUES.meetingsSummarySweep]: 'none',
+  // The sweep reads the ids of expired running member-Vy runs, of every feature, through a worker-only kernel definer and closes them via kernel.member_vy.run.finish (#2906, #5817, #5822); it reaches nothing.
+  [QUEUES.memberVyRunsSweep]: 'none',
   [QUEUES.memberVySweep]: 'none',
   // The one request to the receiver URL an org set, through the egress guard (egressFetch, https only): the delivery's only reach. The sweep reads and writes the database and hands jobs over, nothing else.
   [QUEUES.mcpWake]: ['tenant_url'],
@@ -304,8 +308,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The change of a live launch's objects (a status, the ad set's budget and end time, a read of the object), through the narrowed `channels.adManagers`: nothing that creates, finds by a
   // tag, verifies or revokes is reachable (#3835, W4).
   [QUEUES.adsManage]: ['provider:ad_platform'],
-  // The calendar adapters (channels.calendars): the provider's events are written through them.
-  [QUEUES.calendarWriteback]: ['provider:channel'],
+  // The calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV): the provider's events are written through them.
+  [QUEUES.calendarWriteback]: ['provider:channel', 'tenant_url'],
   // eSign jobs talk only to the internal crove-extract service or the database, never to an external origin (#3323).
   [QUEUES.signPdfInspect]: 'none',
   [QUEUES.signPdfSeal]: 'none',

@@ -6,6 +6,7 @@ import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openCustomers, openLedger } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 // The fixture's synthetic tax codes: checksum-invalid on purpose (#157). The org is the fixture's seller here.
@@ -30,7 +31,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
 
   await test.step('no customers yet', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Khách hàng' }).click();
+    await openCustomers(page);
     await expect(page.getByRole('heading', { name: 'Khách hàng' })).toBeVisible();
     await expect(page.getByText('Chưa có khách hàng')).toBeVisible();
   });
@@ -61,7 +62,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
 
   await test.step('the customer with its tax code, invoices, last invoice date and receivable', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Khách hàng' }).click();
+    await openCustomers(page);
     for (const header of ['Tên', 'Mã số thuế', 'Hóa đơn', 'Hóa đơn gần nhất', 'Công nợ phải thu']) {
       await expect(page.getByRole('columnheader', { name: header, exact: true })).toBeVisible();
     }
@@ -96,7 +97,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
 
   await test.step('the receivables report links the customer back to the customers screen', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Sổ sách' }).click();
+    await openLedger(page);
     await page.getByLabel('Kỳ báo cáo', { exact: true }).selectOption('month');
     await page.getByLabel('Năm', { exact: true }).selectOption('2026');
     await page.getByLabel('Tháng', { exact: true }).selectOption('9');

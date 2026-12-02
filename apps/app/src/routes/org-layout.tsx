@@ -16,7 +16,7 @@ import { VyDrawer } from '../components/vy-drawer.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { orpc, errorMessage } from '../lib/api.ts';
-import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, visibleApps } from '../lib/apps.ts';
+import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -338,7 +338,7 @@ export function OrgLayout() {
       ...NAV.map((item) => ({
         id: `go:${item.to}`,
         group: 'go' as const,
-        label: t(item.label),
+        label: paletteName(item.label, (key) => t(key)),
         ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}),
         run: () => void navigate({ to: item.to, params: { slug } }),
       })),
@@ -487,8 +487,8 @@ export function OrgLayout() {
     ];
   }, [found.data, notesFound.data, financeOn, notesOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
 
-  // The count on a tab: the pending proposals on Chứng từ's first tab.
-  const tabBadges = { inbox: menuBadges.inbox };
+  // The count on a tab: the pending proposals on Chứng từ's first tab, the unread updates on Bài đăng's second.
+  const tabBadges = { inbox: menuBadges.inbox, socialNotifications: unread };
 
   const shellNav = ({ mode, onNavigate }: { mode: 'sidebar' | 'drawer'; onNavigate?: () => void }) => (
     <ShellNav
@@ -496,8 +496,10 @@ export function OrgLayout() {
       apps={apps}
       app={screenApp}
       settingsItems={settingsItems}
+      // The unread post updates are the badge of Bài đăng's second tab: Engage's rail icon still shows the dot.
+      appDots={{ engage: unread !== null }}
       // The pending count sits on the Documents item, whose first tab is "Chờ duyệt" (#3225).
-      badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread, socialNotifications: unread }}
+      badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread }}
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
       mode={mode}

@@ -5,6 +5,7 @@
 import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openLedger } from '../lib/finance-nav.ts';
 
 const ORG = 'Công ty Hai pháp nhân';
 const BRANCH = 'Chi nhánh Đà Nẵng';
@@ -18,7 +19,7 @@ test('the finance screens follow the legal entity chosen in the sidebar', async 
 
   await test.step('with one legal entity there is nothing to choose', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Sổ sách' }).click();
+    await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await expect(page.getByText('Chưa khóa sổ tháng nào.', { exact: false })).toBeVisible();
     await expect(switcher).toHaveCount(0);
@@ -47,7 +48,7 @@ test('the finance screens follow the legal entity chosen in the sidebar', async 
 
   await test.step('September locked in the second entity', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Sổ sách' }).click();
+    await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await switcher.selectOption({ label: BRANCH });
     await expect(page.getByText('Chưa khóa sổ tháng nào.', { exact: false })).toBeVisible();

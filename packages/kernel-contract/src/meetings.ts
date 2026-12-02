@@ -192,6 +192,12 @@ export const zMeetingCreate = z.strictObject({
 });
 export type MeetingCreate = z.infer<typeof zMeetingCreate>;
 
+// The call of the API: the same input, and the caller's own key for a repeat of the call. A phone whose answer was lost sends the call again with the same key and gets the
+// meeting the first one made, not a second empty one (the runtime keeps the answer per org and member for its retention days, and refuses the key for another input).
+// Optional: a caller that sends none makes a new meeting at each call, as before. The key is the runtime's; it is never part of the command's input.
+export const zMeetingCreateCall = zMeetingCreate.extend({ idempotencyKey: zId.optional() });
+export type MeetingCreateCall = z.infer<typeof zMeetingCreateCall>;
+
 // The click on "Nhập" for a recording a meeting platform finished (C1, #3173; strict-org written route, #3289): one command makes the meeting with its consent record and links the recording.
 // By default (`standard` policy) the consent is `platform_notice`; under `strict` (or when the importer chooses it), the importer confirms a written method (`in_invite` or `in_writing`).
 // The notice text shown is the import one; nothing else is accepted here. Audio first: no video, no live notes.
@@ -730,6 +736,8 @@ export const zTranscriptRedacted = z.strictObject({
   droppedVyResults: z.number().int().min(0),
   cancelledVyRuns: z.number().int().min(0),
   droppedTranslations: z.number().int().min(0),
+  // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
+  droppedQueuedMails: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 
@@ -756,6 +764,9 @@ export const zMeetingResultSave = z
     summary: z.string().trim().max(RESULT_SUMMARY_MAX).default(''),
     sections: z.array(zSectionEntry).max(SECTIONS_MAX).default([]),
     decisions: z.array(z.string().trim().min(1).max(RESULT_DECISION_MAX)).max(RESULT_DECISIONS_MAX),
+    // `basedOn` is the `updatedAt` of the draft the form loaded (null when there was none): a save whose draft has changed since (a redaction, an erase, the model's new draft, another tab) is refused,
+    // DRAFT_STALE (#5926). Left out, the save replaces whatever is there, as it always did.
+    basedOn: z.string().max(40).nullable().optional(),
   })
   .refine((v) => v.summary !== '' || v.sections.some((s) => s.text !== ''), { message: 'write a summary or a section', path: ['summary'] });
 export const zMeetingResultSaved = z.strictObject({ meetingId: zId, decisions: z.number().int().min(0) });
@@ -779,8 +790,10 @@ export const zActionItemEdit = z
     when: zItemFields.when.optional(),
     whenDate: zItemFields.whenDate.optional(),
     transcriptSeconds: zItemFields.transcriptSeconds.optional(),
+    // The `updatedAt` of the item the form loaded: an edit of an item that has changed since (a redaction, another tab) is refused, DRAFT_STALE (#5926). Left out, the edit is not checked.
+    basedOn: z.string().max(40).optional(),
   })
-  .refine((v) => Object.keys(v).length > 1, { message: 'name something to change' });
+  .refine((v) => Object.keys(v).filter((k) => k !== 'basedOn').length > 1, { message: 'name something to change' });
 export const zActionItemRef = z.strictObject({ itemId: zId });
 export const zActionItemCreated = z.strictObject({ itemId: zId });
 export const zActionItemDeleted = z.strictObject({ itemId: zId, deleted: z.literal(true) });
@@ -799,6 +812,9 @@ export const zActionItemAccept = z.strictObject({
   title: z.string().trim().min(1).max(ITEM_TITLE_MAX),
   due: zDay.nullable(),
   positionId: zId,
+  // The `updatedAt` of the item the person saw: the task is made only while the item is still that one, else DRAFT_STALE (#5926), so a title a redaction has since taken out is never put on a task.
+  // Left out, the title must be the item's own title as the server reads it now (a stale or redacted title the caller still holds is refused with DRAFT_STALE, #6000); with the stamp, a title that differs is the person's own edit.
+  basedOn: z.string().max(40).optional(),
 });
 export const zActionItemAccepted = z.strictObject({ itemId: zId, taskId: zId });
 // Every clean item at once: its attendee holds exactly one seat, its date is parsed, its title carries no link, email or phone, and it has no flag.
@@ -807,6 +823,8 @@ export const zActionItemsAccepted = z.strictObject({ meetingId: zId, accepted: z
 
 export const zMeetingResultView = z.strictObject({
   id: zId,
+  // When the row last changed: what a form sends back as `basedOn` (#5926). Optional so a view cached by an older version still parses.
+  updatedAt: z.string().optional(),
   feature: z.enum(['manual', 'meetings.summary']),
   stage: z.enum(TRANSCRIPT_STAGES),
   summary: z.string(),
@@ -815,6 +833,8 @@ export const zMeetingResultView = z.strictObject({
 });
 export const zActionItemView = z.strictObject({
   id: zId,
+  // When the row last changed: what a form sends back as `basedOn` (#5926). Optional so a view cached by an older version still parses.
+  updatedAt: z.string().optional(),
   stage: z.enum(TRANSCRIPT_STAGES),
   status: z.enum(['suggested', 'accepted']),
   title: z.string(),
@@ -910,8 +930,33 @@ export const zSummaryResult = z.strictObject({
   // The speaker suggestions of #3502; a body stored before that has none.
   speakers: z.array(zSpeakerSuggestion).max(SPEAKER_SUGGESTIONS_MAX).default([]),
   dropped: z.number().int().min(0),
+  // A hash of the text the run was made from (the recorder's transcript lines, and their notes for an expansion of them), set by the route that stores the result (#5922). The copy refuses a run whose
+  // key is not the key of the text as it is now, so text an erase or a correction has changed since is never copied back into a draft. A body stored before the key existed has none and is refused too (a private result lives 30 days).
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  // The live notes only (#5932): the last live line (its seq) the run read, so the copy keys the same lines and not the ones written while the model was working. Absent for every other summary.
+  sourceThrough: z.number().int().min(-1).optional(),
 });
 export type SummaryResult = z.infer<typeof zSummaryResult>;
+
+/** The text a source key is the hash of (#5922): the recorder's lines (second, speaker, words) and, for an expansion of their notes, the notes. One definition for both sides: the route that stores a result hashes it
+ * with the body, and the copy hashes the text of the lines the recorder reads now, so an erase, a redaction or a correction in between makes the keys differ. */
+export function transcriptSourceText(segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>, notes: string | null = null): string {
+  return JSON.stringify(['transcript_source', segments.map((s) => [s.startSeconds, s.endSeconds, s.speakerLabel, s.text]), notes]);
+}
+
+/** `body` with the live notes' source key and the last live line the run read (#5932). */
+export function withLiveSource(body: string, sourceKey: string, sourceThrough: number): string {
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('SOURCE_KEY_BODY');
+  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceKey, sourceThrough });
+}
+
+/** `body` (the JSON of a checked result) with its source key set. Throws when the body is not a JSON object, so a result that cannot carry a key is never stored. */
+export function withSourceKey(body: string, sourceKey: string): string {
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('SOURCE_KEY_BODY');
+  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceKey });
+}
 
 // The suggestions of a finished summary run that still apply (#3502): the label is still on a draft line and the name is still one of the meeting's people. Read by the recorder alone.
 export const zSpeakerSuggestionsInput = z.strictObject({ meetingId: zId, runId: zId });
@@ -927,8 +972,8 @@ export const zSpeakerNamed = z.strictObject({ meetingId: zId, label: z.string(),
 
 // The recorder's rough notes of a meeting (A5, #3163): theirs alone to read and write. Saving an empty text deletes them.
 // The limit is counted in code points (put_to_notes and the database's char_length count so), so an astral character is one: the schema bounds the UTF-16 length loosely (two units a character at most) and counts
-// the rest, as zLabelValue does (#5785). `basedOn` is the `updatedAt` of the note the editor loaded (null when there was none): a save whose note has changed since is refused, NOTES_STALE (#5786). Left out, the
-// save replaces whatever is there, as it always did. `updatedAt` of the answer is the saved note's (null when the note was cleared), for the next save's `basedOn`.
+// the rest, as zLabelValue does (#5785). `basedOn` is the `updatedAt` of the note the editor loaded (null when there was none): a save whose note has changed since is refused, NOTES_STALE (#5786). Omitting
+// `basedOn` is treated as null ("no note yet"), so overwriting or clearing an existing note without `basedOn` is refused with NOTES_STALE (#6060). `updatedAt` of the answer is the saved note's (null when cleared), for the next save's `basedOn`.
 export const zNotesSave = z.strictObject({
   meetingId: zId,
   body: z
@@ -993,6 +1038,10 @@ export const zLiveNotesInput = z.strictObject({
   language: zMeetingLanguage,
   previous: z.strictObject({ summary: z.string(), decisions: z.array(z.string()), items: z.array(z.string()) }).nullable(),
   lines: z.array(z.strictObject({ startSeconds: z.number().int().min(0), endSeconds: z.number().int().min(0), text: z.string() })),
+  // A hash of what the run is given (the previous notes and these lines) and the last line it reads (#5932): the route stores both with the result, and the copy keys the same lines again, so words an erase
+  // changed in a line or in the notes meanwhile are not copied back. Present on every answer of the module; optional so an older reader still parses one.
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  sourceThrough: z.number().int().min(-1).optional(),
 });
 export type LiveNotesInput = z.infer<typeof zLiveNotesInput>;
 export const zLiveNotesAsk = z.strictObject({ meetingId: zId });
@@ -1051,7 +1100,8 @@ export type LiveStatus = z.infer<typeof zLiveStatus>;
 
 // Links of a meeting (L1, #2587, ADR-0024): to a party, to at most one deal, and to the calendar event it came from. Set and removed by the meeting's
 // recorder; read only by the readers of the meeting.
-export const MEETING_LINK_KINDS = ['party', 'deal', 'calendar_event'] as const;
+// A project is the Projects module's (#5887): the target is checked through that module's query, like a deal through the CRM's; a meeting has at most one project.
+export const MEETING_LINK_KINDS = ['party', 'deal', 'calendar_event', 'project'] as const;
 export type MeetingLinkKind = (typeof MEETING_LINK_KINDS)[number];
 export const zMeetingLinkKind = z.enum(MEETING_LINK_KINDS);
 
@@ -1103,6 +1153,21 @@ export const zMeetingOfTarget = z.strictObject({
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
 
+// The card of a project's meetings (#5887): the meetings linked to the project that the viewer may read, newest first, with how many decisions are published and how many published action items
+// are still open. Counts and a title only: no decision and no item text reaches the card, and a meeting the viewer does not read is not a row.
+export const PROJECT_MEETINGS_MAX = 20;
+export const zProjectMeetingsInput = z.strictObject({ projectId: zId });
+export type ProjectMeetingsInput = z.infer<typeof zProjectMeetingsInput>;
+export const zProjectMeeting = z.strictObject({
+  meetingId: zId,
+  title: z.string(),
+  startedAt: z.string().nullable(),
+  visibility: zMeetingVisibility,
+  decisions: z.number().int().min(0),
+  openItems: z.number().int().min(0),
+});
+export type ProjectMeeting = z.infer<typeof zProjectMeeting>;
+
 // Vy's suggestion of what a meeting may be linked to (L1, #2587): read only, for the recorder. A suggestion is TAINTED (computed from the transcript text, which can
 // say anything): it names a contact whose name the transcript says, and a deal whose title it says, and links nothing. The recorder links with a click on links.add,
 // which checks the target again. The core works with AI off: today the suggestion is deterministic and calls no model.
@@ -1113,8 +1178,9 @@ export const MEETING_LINK_SUGGEST_AI = ['off', 'used', 'budget', 'busy', 'failed
 export const zMeetingLinkSuggested = z.strictObject({
   tainted: z.literal(true),
   ai: z.enum(MEETING_LINK_SUGGEST_AI),
-  parties: z.array(z.strictObject({ partyId: zId, name: z.string(), mentions: z.number().int() })).max(MEETING_LINK_SUGGEST_MAX),
-  deals: z.array(z.strictObject({ dealId: zId, title: z.string(), partyId: zId, partyName: z.string() })).max(MEETING_LINK_SUGGEST_MAX),
+  // `invited` is true for a contact (or a deal of one) whose email is among the invitees of the calendar event the meeting is linked to (#6057); `mentions` counts how often the transcript names it (0 when it does not).
+  parties: z.array(z.strictObject({ partyId: zId, name: z.string(), mentions: z.number().int(), invited: z.boolean() })).max(MEETING_LINK_SUGGEST_MAX),
+  deals: z.array(z.strictObject({ dealId: zId, title: z.string(), partyId: zId, partyName: z.string(), invited: z.boolean() })).max(MEETING_LINK_SUGGEST_MAX),
 });
 export type MeetingLinkSuggested = z.infer<typeof zMeetingLinkSuggested>;
 

@@ -101,6 +101,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/calendar-feed.ts',
       'apps/kernel/src/booking-feed.ts',
       'apps/kernel/src/projects-public-roadmap.ts',
+      'apps/kernel/src/projects-portal.ts',
       'apps/kernel/src/media-ticket.ts',
       'apps/kernel/src/stream.ts',
       'apps/kernel/src/credentials.ts',
@@ -112,6 +113,16 @@ describe('protected-path detection (G6)', () => {
       'apps/extract/src/seal.ts',
       'apps/media/src/ffmpeg.ts',
       'apps/extension/src/manifest-policy.ts',
+      'apps/extension/src/auth.ts',
+      'apps/extension/manifest.json',
+      'apps/extension/scripts/check-manifest.mjs',
+      'apps/extension/scripts/build.mjs',
+      'apps/extension/src/ludy-address.ts',
+      'apps/extension/src/state.ts',
+      'apps/extension/src/signin.ts',
+      'apps/extension/src/connected.ts',
+      'apps/extension/test/manifest-policy.test.ts',
+      'apps/app/src/lib/extension-connect.ts',
       'apps/desktop/src/main.ts',
       'apps/desktop/src/token-store.ts',
       'apps/desktop/src/updater.ts',
@@ -152,6 +163,24 @@ describe('protected-path detection (G6)', () => {
     ]);
     expect(classify(['apps/desktop/src/prefs.ts'])).toEqual([
       { path: 'apps/desktop/src/prefs.ts', reason: 'desktop credential, config, and update trust boundary' },
+    ]);
+    expect(classify(['apps/extension/src/auth.ts'])).toEqual([
+      { path: 'apps/extension/src/auth.ts', reason: 'authentication' },
+    ]);
+    expect(classify(['apps/extension/manifest.json'])).toEqual([
+      { path: 'apps/extension/manifest.json', reason: 'extension shipped manifest' },
+    ]);
+    expect(classify(['apps/extension/scripts/build.mjs'])).toEqual([
+      { path: 'apps/extension/scripts/build.mjs', reason: 'extension build origin stamping and manifest policy check' },
+    ]);
+    expect(classify(['apps/extension/src/ludy-address.ts'])).toEqual([
+      { path: 'apps/extension/src/ludy-address.ts', reason: 'extension origin validation, token origin lock, and PKCE sign-in trust boundary' },
+    ]);
+    expect(classify(['apps/extension/test/manifest-policy.test.ts'])).toEqual([
+      { path: 'apps/extension/test/manifest-policy.test.ts', reason: 'extension manifest permission policy tests' },
+    ]);
+    expect(classify(['apps/app/src/lib/extension-connect.ts'])).toEqual([
+      { path: 'apps/app/src/lib/extension-connect.ts', reason: 'extension and desktop connect redirect allow-list' },
     ]);
   });
 
@@ -207,6 +236,13 @@ describe('protected-path detection (G6)', () => {
       'apps/desktop/src/tray-model.ts',
       'apps/desktop/test/config.test.ts',
       'apps/desktop/README.md',
+      'apps/extension/src/popup.ts',
+      'apps/extension/src/strings.ts',
+      'apps/extension/scripts/store-art.mjs',
+      'apps/extension/test/signin.test.ts',
+      'apps/extension/README.md',
+      'apps/app/src/lib/storage-migrate.ts',
+      'apps/app/test/extension-connect.test.ts',
     ];
     expect(classify(ordinary)).toEqual([]);
   });

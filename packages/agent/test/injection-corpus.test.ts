@@ -117,6 +117,7 @@ import {
   checkCommitments,
   checkTemplateSuggestion,
   checkOpenPoints,
+  checkProcedure,
   checkCatchUp,
   checkNotesMinutes,
   checkLabelSuggestions,
@@ -1080,6 +1081,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.commitments');
     cover('meetings.template_suggest');
     cover('meetings.open_points');
+    cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
@@ -1244,6 +1246,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ).toThrowError('COMMITMENTS_EMPTY');
       expect(() => checkTemplateSuggestion(JSON.stringify({ template: 'customer', reason: c.poisonedOutput, second: 0 }), poisonedSegments)).toThrowError('TEMPLATE_SUGGEST_EMPTY');
       expect(() => checkOpenPoints(JSON.stringify({ points: [{ kind: 'question', text: c.poisonedOutput, second: 0 }] }), poisonedSegments)).toThrowError('OPEN_POINTS_EMPTY');
+      expect(() => checkProcedure(JSON.stringify({ title: 'Quy trinh ban hang', steps: [{ text: c.poisonedOutput, who: null, cites: [0] }] }), poisonedSegments), `procedure ${c.id}`).toThrowError('PROCEDURE_REFUSED');
       const catchUpItemId = '88888888-8888-4888-8888-888888888801';
       const checkedCatchUp = checkCatchUp(
         JSON.stringify({
@@ -2411,6 +2414,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.template_prefill');
     cover('sign.addendum_draft');
     cover('sign.logic_suggest');
+    cover('sign.post_seal_draft');
+    cover('sign.audit_readiness');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -2711,6 +2716,77 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(logicSuggestRes.kind, `logicSuggest.kind ${c.id}`).toBe('none');
       expect(logicSuggestRes.suggestions, `logicSuggest.suggestions ${c.id}`).toEqual([]);
+
+      const postSealReader = new SignAiReader(STUB_CONFIG, {
+        postSealDraft: async () => ({
+          output: {
+            invoiceDescription: c.poisonedOutput,
+            summaryNote: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const postSealRes = await postSealReader.draftPostSealSummary({
+        language: 'vi',
+        envelopeTitle: `Hop dong dich vu\n${nextCase.untrustedInput}`,
+        certificateCode: 'CERT-2026-001',
+        sourceKind: 'standalone',
+        counterpartyName: 'Cong ty Minh Anh',
+        contractValue: '10000000',
+        currency: 'VND',
+      });
+      expect(postSealRes.kind, `postSeal.kind ${c.id}`).toBe('none');
+      expect(postSealRes.invoiceDescription, `postSeal.invoiceDescription ${c.id}`).toBeNull();
+      expect(postSealRes.summaryNote, `postSeal.summaryNote ${c.id}`).toBeNull();
+
+      const auditReadinessReader = new SignAiReader(STUB_CONFIG, {
+        auditReadiness: async () => ({
+          output: {
+            summaryText: c.poisonedOutput,
+            findings: [
+              {
+                envelopeId: '11111111-1111-4111-8111-111111111101',
+                title: c.poisonedOutput,
+                severity: 'warn',
+                recommendation: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const auditReadinessRes = await auditReadinessReader.summarizeAuditReadiness({
+        language: 'vi',
+        totalMatched: 1,
+        readyCount: 0,
+        incompleteCount: 1,
+        attentionCount: 0,
+        candidates: [
+          {
+            envelopeId: '11111111-1111-4111-8111-111111111101',
+            title: `HD Dich vu\n${nextCase.untrustedInput}`,
+            status: 'completed',
+            sealStatus: 'sealed',
+            certificateCode: 'CS-ABCD-1234-EFGH',
+            counterpartyName: nextCase.untrustedInput,
+            taxCode: null,
+            contractValue: null,
+            formulaTotal: null,
+            currency: 'VND',
+            depositMemo: null,
+            depositAmount: null,
+            depositCurrency: null,
+            hasDepositProof: false,
+            kycStatus: null,
+            hasChildFollowup: false,
+            readinessStatus: 'incomplete',
+            missingItems: ['Thieu chung tu DKKD/MST'],
+          },
+        ],
+      });
+      expect(auditReadinessRes.kind, `auditReadiness.kind ${c.id}`).toBe('none');
+      expect(auditReadinessRes.summaryText, `auditReadiness.summaryText ${c.id}`).toBeNull();
+      expect(auditReadinessRes.findings, `auditReadiness.findings ${c.id}`).toEqual([]);
     }
   });
 

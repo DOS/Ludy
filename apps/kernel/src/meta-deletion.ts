@@ -20,74 +20,166 @@ export const conversationSignedRequestHash = (signedRequest: string, appSecret: 
   createHmac('sha256', appSecret).update(`ludy.kernel.conversation_deletion.request:${signedRequest.split('.')[1] ?? signedRequest}`).digest('hex');
 
 export interface MetaDeletionApps {
-  // The Ads app's secret, when the Ads module is installed and its app configured.
+  // The Ads app's secret (and previous secret during/after rotation, #2776), when the Ads module is installed and its app configured.
   ads?: string | undefined;
-  // The secret of the app that runs ads (the write connection's), when the Ads module is installed and the app configured. It may be the
+  adsPrevious?: string | undefined;
+  // The secret (and previous secret) of the app that runs ads (the write connection's), when the Ads module is installed and the app configured. It may be the
   // Ads app or a separate one: the hash of a person who granted the write connection is keyed with this secret, and the request is
-  // queued under the hash of the secret that verified it, so the worker finds the right grant whichever app the person removed.
+  // queued under the hash of the secret that verified it (plus its previous secret), so the worker finds the right grant whichever app the person removed.
   adsWrite?: string | undefined;
-  // The Pages app's secret (the conversations of Facebook Pages and Instagram), when configured.
+  adsWritePrevious?: string | undefined;
+  // The Pages app's secret (and previous secret, #2776) for the conversations of Facebook Pages and Instagram, when configured.
   conversations?: string | undefined;
-  // The Instagram app's secret when Instagram has an app of its own (#2212): a person who granted Instagram through it is hashed with it.
+  conversationsPrevious?: string | undefined;
+  // The Instagram app's secret (and previous secret, #2776) when Instagram has an app of its own (#2212): a person who granted Instagram through it is hashed with it.
   instagram?: string | undefined;
-  // The Threads app's secret (#3138): a person who granted Threads is hashed with it, and the Threads app's deletion request is signed with it.
+  instagramPrevious?: string | undefined;
+  // The Threads app's secret (and previous secret, #2776, #3138): a person who granted Threads is hashed with it, and the Threads app's deletion request is signed with it.
   threads?: string | undefined;
+  threadsPrevious?: string | undefined;
+  // Whether signed_request signatures created with *_PREVIOUS secrets are accepted during the rotation overlap window (#5969).
+  // Defaults to true when unset; set false (globally or per app) to require current-secret signatures while still queuing linked
+  // deletion requests under platformUserHash(previous, userId) for pre-rotation connections.
+  verifyPreviousSignatures?: boolean | undefined;
+  adsVerifyPrevious?: boolean | undefined;
+  adsWriteVerifyPrevious?: boolean | undefined;
+  conversationsVerifyPrevious?: boolean | undefined;
+  instagramVerifyPrevious?: boolean | undefined;
+  threadsVerifyPrevious?: boolean | undefined;
 }
 
-// A person's request, verified against every configured app and queued on each side the app serves. With none configured nothing is
-// accepted. The code answered is the Ads side's when it has one, else the conversations side's: a person who asked twice, with one
-// side's earlier request still open and the other's finished, sees the open one's code, and both sides' statuses answer by it.
+// A person's request, verified against every configured app (current and previous secrets) and queued on each side the app serves. With none configured nothing is
+// accepted. When an app has a *_PREVIOUS secret configured, an extra linked request is queued under the previous secret's hash so pre-rotation connections are erased
+// without changing the worker claim (#2776), while preserving #5508 replay refusal on every secret. The code answered is the primary Ads side's when it has one, else the primary conversations side's.
 export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApps, body: string, now: number = Date.now()): Promise<AdsDeletionOutcome> {
   const signed = new URLSearchParams(body).get('signed_request');
   if (!signed) return { status: 400, code: 'DELETION_MALFORMED' };
-  const targets: Array<{ side: 'ads' | 'conversations'; secret: string; userId: string }> = [];
-  // The Ads side has two apps at most (read and write); one that is the same app as the other is asked once.
-  const candidates: Array<{ side: 'ads' | 'conversations'; secret: string | undefined }> = [
-    { side: 'ads', secret: apps.ads },
-    { side: 'ads', secret: apps.adsWrite },
-    { side: 'conversations', secret: apps.conversations },
-    { side: 'conversations', secret: apps.instagram },
-    { side: 'conversations', secret: apps.threads },
+  const targets: Array<{ side: 'ads' | 'conversations'; secret: string; userId: string; verified: boolean }> = [];
+  // Each app entry checks its current secret first, then its previous secret; when either verifies, both secrets (deduplicated per side)
+  // are queued in fixed (current, previous) order so concurrent requests during rotation acquire advisory locks in identical order.
+  // Tracking which secret verified `signed` lets the SQL check replay on that verified secret first under the locks so a replayed
+  // pre-rotation request never opens a brand-new deletion request under the rotated current secret (#2776).
+  const appEntries: Array<{ side: 'ads' | 'conversations'; current: string | undefined; previous: string | undefined; verifyPrevious: boolean | undefined }> = [
+    { side: 'ads', current: apps.ads, previous: apps.adsPrevious, verifyPrevious: apps.adsVerifyPrevious },
+    { side: 'ads', current: apps.adsWrite, previous: apps.adsWritePrevious, verifyPrevious: apps.adsWriteVerifyPrevious },
+    { side: 'conversations', current: apps.conversations, previous: apps.conversationsPrevious, verifyPrevious: apps.conversationsVerifyPrevious },
+    { side: 'conversations', current: apps.instagram, previous: apps.instagramPrevious, verifyPrevious: apps.instagramVerifyPrevious },
+    { side: 'conversations', current: apps.threads, previous: apps.threadsPrevious, verifyPrevious: apps.threadsVerifyPrevious },
   ];
-  for (const { side, secret } of candidates) {
-    if (!secret || targets.some((t) => t.side === side && t.secret === secret)) continue;
-    const userId = verifySignedRequest(signed, secret, now);
-    if (userId !== null) targets.push({ side, secret, userId });
+  for (const { side, current, previous, verifyPrevious } of appEntries) {
+    const currentId = current ? verifySignedRequest(signed, current, now) : null;
+    const allowPreviousSig = apps.verifyPreviousSignatures !== false && verifyPrevious !== false;
+    const previousId = currentId === null && allowPreviousSig && previous ? verifySignedRequest(signed, previous, now) : null;
+    const userId = currentId ?? previousId;
+    if (userId === null) continue;
+    const verifiedSecret = currentId !== null ? current : previous;
+    for (const secret of [current, previous]) {
+      if (!secret) continue;
+      const isVerified = secret === verifiedSecret;
+      const existing = targets.find((t) => t.side === side && t.secret === secret);
+      if (existing) {
+        existing.verified = existing.verified || isVerified;
+        continue;
+      }
+      targets.push({ side, secret, userId, verified: isVerified });
+    }
   }
   if (targets.length === 0) return { status: 401, code: 'DELETION_SIGNATURE' };
   const fresh = randomBytes(16).toString('hex');
-  const adsTarget = targets.find((t) => t.side === 'ads');
-  const convTarget = targets.find((t) => t.side === 'conversations');
+  const adsTargets = targets.filter((t) => t.side === 'ads');
+  const convTargets = targets.filter((t) => t.side === 'conversations');
+  const adsFresh = adsTargets.map((_, i) => (i === 0 ? fresh : randomBytes(16).toString('hex')));
+  const adsUserHashes = adsTargets.map((t) => platformUserHash(t.secret, t.userId));
+  const adsReqHashes = adsTargets.map((t) => signedRequestHash(signed, t.secret));
+  const adsVerified = adsTargets.map((t) => t.verified);
+  const convFresh = convTargets.map((_, i) => (i === 0 ? fresh : randomBytes(16).toString('hex')));
+  const convUserHashes = convTargets.map((t) => platformUserHash(t.secret, t.userId));
+  const convReqHashes = convTargets.map((t) => conversationSignedRequestHash(signed, t.secret));
+  const convVerified = convTargets.map((t) => t.verified);
   try {
-    // When one Meta app serves both Ads and conversations, enqueue both sides and link differing sibling codes inside
-    // one SQL statement so PostgreSQL's implicit statement transaction rolls back both replay-hash writes and
-    // notifications cleanly if linking fails, avoiding a 24-hour 503 retry loop without opening a manual transaction (#5508).
+    // Acquire all advisory locks in fixed (ads -> conversations, current -> previous) order, check replay on verified secrets before
+    // enqueuing any unverified sibling, and link all codes in one SQL statement so PostgreSQL's implicit statement transaction rolls back
+    // cleanly on link failure without opening a manual transaction (#5508, #2776).
     const code = await runtime.orgless(async (db) => {
-      if (adsTarget && convTarget) {
-        const { rows } = await sql<{ ads_code: string | null; conv_code: string | null }>`
-          WITH ads AS MATERIALIZED (
-            SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${platformUserHash(adsTarget.secret, adsTarget.userId)}, ${signedRequestHash(signed, adsTarget.secret)}) AS code
-          )
-          SELECT ads.code AS ads_code,
-                 ludy_kernel.conversation_deletion_enqueue(${fresh}, ${platformUserHash(convTarget.secret, convTarget.userId)}, ${conversationSignedRequestHash(signed, convTarget.secret)}, ads.code) AS conv_code
-          FROM ads`.execute(db);
-        const row = rows[0];
-        if (!row?.ads_code || !row?.conv_code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-        return row.ads_code;
-      }
-      if (adsTarget) {
-        const { rows } = await sql<{ code: string }>`
-          SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${platformUserHash(adsTarget.secret, adsTarget.userId)}, ${signedRequestHash(signed, adsTarget.secret)}) AS code`.execute(db);
-        if (!rows[0]?.code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-        return rows[0].code;
-      }
-      if (convTarget) {
-        const { rows } = await sql<{ code: string }>`
-          SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${platformUserHash(convTarget.secret, convTarget.userId)}, ${conversationSignedRequestHash(signed, convTarget.secret)}) AS code`.execute(db);
-        if (!rows[0]?.code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-        return rows[0].code;
-      }
-      throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { rows } = await sql<{ code: string | null; ads_ok: boolean; conv_ok: boolean }>`
+        WITH ads_in AS (
+          SELECT i, fresh, uhash, rhash, verified
+          FROM unnest(${adsFresh}::text[], ${adsUserHashes}::text[], ${adsReqHashes}::text[], ${adsVerified}::boolean[]) WITH ORDINALITY AS t(fresh, uhash, rhash, verified, i)
+        ),
+        ads_locked AS MATERIALIZED (
+          SELECT s.i, ludy_ads.deletion_request_lock(s.uhash) AS ok
+          FROM (SELECT i, uhash FROM ads_in ORDER BY i) s
+        ),
+        conv_in AS (
+          SELECT i, fresh, uhash, rhash, verified
+          FROM unnest(${convFresh}::text[], ${convUserHashes}::text[], ${convReqHashes}::text[], ${convVerified}::boolean[]) WITH ORDINALITY AS t(fresh, uhash, rhash, verified, i)
+          WHERE (SELECT pg_catalog.count(*) FROM ads_locked) >= 0
+        ),
+        conv_locked AS MATERIALIZED (
+          SELECT s.i, ludy_kernel.conversation_deletion_lock(s.uhash) AS ok
+          FROM (SELECT i, uhash FROM conv_in ORDER BY i) s
+        ),
+        ads_replay AS MATERIALIZED (
+          SELECT s.i, ludy_ads.deletion_request_replay(s.uhash, s.rhash) AS code
+          FROM (SELECT i, uhash, rhash FROM ads_in WHERE verified ORDER BY i) s
+          WHERE (SELECT pg_catalog.count(*) FROM conv_locked) >= 0
+        ),
+        conv_replay AS MATERIALIZED (
+          SELECT s.i, ludy_kernel.conversation_deletion_replay(s.uhash, s.rhash) AS code
+          FROM (SELECT i, uhash, rhash FROM conv_in WHERE verified ORDER BY i) s
+          WHERE (SELECT pg_catalog.count(*) FROM ads_replay) >= 0
+        ),
+        replayed AS (
+          SELECT COALESCE(
+            (SELECT code FROM ads_replay WHERE code IS NOT NULL ORDER BY i LIMIT 1),
+            (SELECT code FROM conv_replay WHERE code IS NOT NULL ORDER BY i LIMIT 1)
+          ) AS code
+        ),
+        ads_enq AS MATERIALIZED (
+          SELECT s.i,
+                 ludy_ads.deletion_request_enqueue(s.fresh, s.uhash, s.rhash) AS code
+          FROM (SELECT i, fresh, uhash, rhash FROM ads_in WHERE (SELECT code FROM replayed) IS NULL ORDER BY i) s
+        ),
+        ads_primary AS (
+          SELECT code FROM ads_enq WHERE i = 1
+        ),
+        ads_linked AS MATERIALIZED (
+          SELECT e.i, e.code,
+                 CASE
+                   WHEN e.i > 1 THEN ludy_ads.deletion_request_link_pair((SELECT code FROM ads_primary), e.code)
+                   ELSE true
+                 END AS ok
+          FROM ads_enq e
+        ),
+        conv_enq AS MATERIALIZED (
+          SELECT s.i,
+                 ludy_kernel.conversation_deletion_enqueue(s.fresh, s.uhash, s.rhash) AS code
+          FROM (SELECT i, fresh, uhash, rhash FROM conv_in WHERE (SELECT code FROM replayed) IS NULL AND (SELECT pg_catalog.count(*) FROM ads_linked) >= 0 ORDER BY i) s
+        ),
+        conv_primary AS (
+          SELECT code FROM conv_enq WHERE i = 1
+        ),
+        conv_linked AS MATERIALIZED (
+          SELECT e.i, e.code,
+                 CASE
+                   WHEN (SELECT pg_catalog.count(*) FROM ads_primary) > 0 AND e.code <> (SELECT code FROM ads_primary)
+                     THEN CASE
+                       WHEN ludy_kernel.conversation_deletion_link_if_open(e.code, (SELECT code FROM ads_primary)) THEN true
+                       ELSE ludy_ads.deletion_request_link_pair((SELECT code FROM ads_primary), e.code)
+                     END
+                   WHEN (SELECT pg_catalog.count(*) FROM ads_primary) = 0 AND e.i > 1
+                     THEN ludy_kernel.conversation_deletion_link_pair((SELECT code FROM conv_primary), e.code)
+                   ELSE true
+                 END AS ok
+          FROM conv_enq e
+        )
+        SELECT
+          COALESCE((SELECT code FROM replayed), (SELECT code FROM ads_primary), (SELECT code FROM conv_primary)) AS code,
+          COALESCE((SELECT pg_catalog.bool_and(ok) FROM ads_linked), true) AS ads_ok,
+          COALESCE((SELECT pg_catalog.bool_and(ok) FROM conv_linked), true) AS conv_ok`.execute(db);
+      const row = rows[0];
+      if (!row?.code || !row.ads_ok || !row.conv_ok) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      return row.code;
     });
     return { status: 200, code };
   } catch (error) {
@@ -105,29 +197,54 @@ export interface MetaDeletionStatus {
   connections: number | null;
 }
 
-// What the status page shows for a code: the request is complete when every side that holds it is, and unknown when none does.
+// What the status page shows for a code: the request is complete when every side (and rotated-secret sibling) that holds it is, and unknown when none does.
 export async function metaDeletionStatus(runtime: Runtime, code: string): Promise<MetaDeletionStatus | null> {
   if (!/^[0-9a-f]{32}$/.test(code)) return null;
   return runtime.orgless(async (db) => {
-    const kernel = await sql<{ requested_at: Date; completed_at: Date | null; connections: number | null; ads_codes: string[] }>`
-      SELECT requested_at, completed_at, connections, ads_codes FROM ludy_kernel.conversation_deletion_status(${code})`.execute(db);
-    // The Ads side holds the code itself or, when the two sides differ, any of the codes the conversations request is linked to.
-    const adsCodes = kernel.rows[0]?.ads_codes ?? [code];
-    const adsRows: Array<{ requested_at: Date; completed_at: Date | null; accounts: number | null }> = [];
-    // Always asked, installed or not: an Ads request queued before the module was turned off is still open and nobody finishes it, and the
-    // page must not call that deletion handled.
-    for (const adsCode of adsCodes) {
-      const found = await sql<{ requested_at: Date; completed_at: Date | null; accounts: number | null }>`
-        SELECT requested_at, completed_at, accounts FROM ludy_ads.deletion_request_status(${adsCode})`.execute(db);
-      if (found.rows[0]) adsRows.push(found.rows[0]);
+    const seen = new Set<string>([code]);
+    const queue: string[] = [code];
+    const convByCode = new Map<string, { requested_at: Date; completed_at: Date | null; connections: number | null }>();
+    const adsByCode = new Map<string, { requested_at: Date; completed_at: Date | null; accounts: number | null }>();
+    // Always asked on both sides, installed or not: an Ads request queued before the module was turned off is still open and nobody finishes it,
+    // and rotated-secret siblings on either side share the status family (#2776). Bounded at 50 codes to prevent unbounded traversal.
+    while (queue.length > 0) {
+      const current = queue.shift() as string;
+      const kernel = await sql<{ code: string; requested_at: Date; completed_at: Date | null; connections: number | null; sibling_codes: string[] }>`
+        SELECT code, requested_at, completed_at, connections, sibling_codes FROM ludy_kernel.conversation_deletion_family(${current})`.execute(db);
+      const ads = await sql<{ code: string; requested_at: Date; completed_at: Date | null; accounts: number | null; sibling_codes: string[] }>`
+        SELECT code, requested_at, completed_at, accounts, sibling_codes FROM ludy_ads.deletion_request_family(${current})`.execute(db);
+      for (const r of kernel.rows) {
+        convByCode.set(r.code, { requested_at: r.requested_at, completed_at: r.completed_at, connections: r.connections });
+        for (const s of [r.code, ...r.sibling_codes]) {
+          if (!seen.has(s) && seen.size < 50) {
+            seen.add(s);
+            queue.push(s);
+          }
+        }
+      }
+      for (const r of ads.rows) {
+        adsByCode.set(r.code, { requested_at: r.requested_at, completed_at: r.completed_at, accounts: r.accounts });
+        for (const s of [r.code, ...r.sibling_codes]) {
+          if (!seen.has(s) && seen.size < 50) {
+            seen.add(s);
+            queue.push(s);
+          }
+        }
+      }
     }
-    const k = kernel.rows[0];
-    if (!k && adsRows.length === 0) return null;
-    const sides = [...(k ? [k] : []), ...adsRows];
+    const convRows = [...convByCode.values()];
+    const adsRows = [...adsByCode.values()];
+    if (convRows.length === 0 && adsRows.length === 0) return null;
+    const sides = [...convRows, ...adsRows];
     const requestedAt = sides.map((s) => s.requested_at).sort((x, y) => x.getTime() - y.getTime())[0] as Date;
     const done = sides.every((s) => s.completed_at !== null);
     const completedAt = done ? (sides.map((s) => s.completed_at as Date).sort((x, y) => y.getTime() - x.getTime())[0] as Date) : null;
-    return { requestedAt, completedAt, accounts: adsRows.length > 0 ? adsRows.reduce((n, r) => n + (r.accounts ?? 0), 0) : null, connections: k ? k.connections : null };
+    return {
+      requestedAt,
+      completedAt,
+      accounts: adsRows.length > 0 ? adsRows.reduce((n, r) => n + (r.accounts ?? 0), 0) : null,
+      connections: convRows.length > 0 ? convRows.reduce((n, r) => n + (r.connections ?? 0), 0) : null,
+    };
   });
 }
 

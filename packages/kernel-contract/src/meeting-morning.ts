@@ -7,6 +7,7 @@
 // No model call, database or network access here.
 import { z } from 'zod';
 import { zDealAmount } from './crm-deals.ts';
+import { BRIEF_ITEMS_MAX } from './meeting-brief.ts';
 import { zId } from './schemas.ts';
 
 export const MORNING_KIND = 'meetings.morning';
@@ -205,6 +206,11 @@ export type MorningBriefingContent = z.infer<typeof zMorningBriefingContent>;
 export const zDailyBriefStoreLinesInput = z.strictObject({
   userId: zId,
   meetingId: zId,
+  sourceMeetingId: zId.nullable(),
+  customerPartyId: zId.nullable(),
+  sourceItemIds: z.array(zId).max(BRIEF_ITEMS_MAX),
+  checkCrm: z.boolean(),
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/),
   lines: z.array(zBoundedText(MORNING_BRIEFING_CAPS.vyLineTextMax, 1)).min(1).max(MORNING_BRIEFING_CAPS.vyLinesPerMeetingMax),
   expiresAt: z.iso.datetime({ offset: true }).max(64),
 });

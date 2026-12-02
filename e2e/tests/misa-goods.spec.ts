@@ -8,6 +8,7 @@ import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -68,7 +69,7 @@ test('set the MISA codes of a stock account, book a stock line, and export it in
 
   await test.step('the goods file holds the stock line with the codes; the services file the other lines', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Bút toán' }).click();
+    await openMoreItem(page, 'Sổ sách');
     let download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Xuất sổ nhật ký' }).click();
     await page.getByRole('menuitem', { name: 'Xuất chứng từ mua hàng nhập kho cho MISA' }).click();

@@ -7,11 +7,12 @@
 //     context, calls the MeetingsBriefWriter port under memberVyRunMeter, persists checked lines <= 240 code points through
 //     meetings.brief.store_lines, and records counts only in member_vy_result.
 // Never imports @ludy/agent/member-vy or member-vy-ports.ts (member-vy-sinks.test.ts). Logs carry org prefixes and codes only.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, AiMeterMissingError, withAiScope } from '@ludy/agent';
 import type { Db } from '@ludy/db';
 import { MEMBER_VY_RUN_ERROR_CODES, type MemberVyRunErrorCode } from '@ludy/kernel';
-import { MORNING_BRIEFING_CAPS, briefLines, type DailyBriefFacts, type DailyBriefItem } from '@ludy/kernel-contract';
+import { MORNING_BRIEFING_CAPS, briefLines, type BriefFacts, type DailyBriefFacts, type DailyBriefItem } from '@ludy/kernel-contract';
 import { DomainError, memberVyRuntime, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { memberVyRunMeter, type AiPrice } from './ai-meter.ts';
 
@@ -99,6 +100,19 @@ function fitMorningLines(rawSentences: readonly string[]): { lines: string[]; ex
 
 function targetMeetingIdOf(item: DailyBriefItem): string | null {
   return item.meetingId ?? item.brief.previous?.meetingId ?? null;
+}
+
+/** Computes a deterministic SHA-256 key over the rendered brief facts (#5924). */
+export function computeBriefFactsKey(facts: BriefFacts): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        facts.previous?.meetingId ?? null,
+        facts.customer?.partyId ?? null,
+        briefLines(facts).map((l) => [l.kind, l.text]),
+      ]),
+    )
+    .digest('hex');
 }
 
 /** Maps a daily brief failure to one of MEMBER_VY_RUN_ERROR_CODES accepted by kernel.member_vy.run.finish. */
@@ -240,6 +254,8 @@ export async function runMeetingsBriefDailyForMember(
       const numbered = briefLines(item.brief);
       if (numbered.length === 0) continue;
 
+      const initialFactsKey = computeBriefFactsKey(item.brief);
+
       seenMeetings.add(targetMeetingId);
       meetingsCount += 1;
       factsCount += numbered.length;
@@ -268,16 +284,45 @@ export async function runMeetingsBriefDailyForMember(
       // Re-check run state and switches right before writing derived lines into morning_brief_lines.
       await vy.query('kernel.member_vy.run.check', {});
 
+      // Re-query the exact agenda item's facts right before storing so mid-run erasure or edits drop stale lines (#5924).
+      const freshResult = await vy.query<DailyBriefFacts>('meetings.brief.daily_facts', {
+        from: toIsoTimestamp(row.window_from),
+        to: toIsoTimestamp(row.window_to),
+        connectionIds,
+        agendaId: item.agendaId,
+      });
+      const freshItem = freshResult.items.find((f) => f.agendaId === item.agendaId);
+      if (
+        !freshItem ||
+        freshItem.brief.empty ||
+        targetMeetingIdOf(freshItem) !== targetMeetingId ||
+        freshItem.sourceKey !== item.sourceKey ||
+        computeBriefFactsKey(freshItem.brief) !== initialFactsKey
+      ) {
+        droppedCount += lines.length;
+        continue;
+      }
+
       try {
         await deps.runtime.execute(
           'meetings.brief.store_lines',
-          { userId: row.user_id, meetingId: targetMeetingId, lines, expiresAt },
+          {
+            userId: row.user_id,
+            meetingId: targetMeetingId,
+            sourceMeetingId: item.brief.previous?.meetingId ?? null,
+            customerPartyId: item.brief.customer?.partyId ?? null,
+            sourceItemIds: item.brief.items.map((it) => it.id),
+            checkCrm: item.crmChecked,
+            sourceKey: item.sourceKey,
+            lines,
+            expiresAt,
+          },
           { actor: ACTOR, orgId: row.org_id },
         );
         linesCount += lines.length;
         storedMeetings += 1;
       } catch (storeError: unknown) {
-        if (storeError instanceof DomainError && storeError.code === 'MEETING_NOT_FOUND') {
+        if (storeError instanceof DomainError && (storeError.code === 'MEETING_NOT_FOUND' || storeError.code === 'BRIEF_SOURCE_STALE')) {
           droppedCount += lines.length;
           continue;
         }

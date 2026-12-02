@@ -9,6 +9,7 @@ import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -42,7 +43,7 @@ test('with AI off the coworker says so, the line is assigned by hand, and nothin
 
   await test.step('on the stock screen the line waits; nothing is running low, so there is no such section', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Hàng hóa' }).click();
+    await openMoreItem(page, 'Hàng hóa');
     await expect(page.getByRole('heading', { name: 'Hàng hóa' })).toBeVisible();
     await expect(page.getByTestId('stock-unassigned-line')).toHaveCount(1);
     await expect(page.getByTestId('stock-low')).toHaveCount(0);
@@ -90,7 +91,7 @@ test('an item that sells faster than it lasts shows as running low, with the sup
 
   await test.step('an item bought from a supplier 60 days ago and sold at a unit a day since: ten are left, ten days of sales', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Hàng hóa' }).click();
+    await openMoreItem(page, 'Hàng hóa');
     await page.getByTestId('stock-new').click();
     const form = page.getByTestId('stock-item-form');
     await form.getByLabel('Mã', { exact: true }).fill('A1');

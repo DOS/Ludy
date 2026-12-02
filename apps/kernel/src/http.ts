@@ -24,6 +24,7 @@ import {
   MAX_SOCIAL_VIDEO_MS,
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
+  PROJECT_PORTAL_PAGE_PREFIX,
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
@@ -192,7 +193,7 @@ import {
   isGithubHookKey,
   type GithubAppWebhookConfig,
 } from './projects-github-webhook.ts';
-import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback } from './misa-amis-callback.ts';
+import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
 import { ZALO_SIGNATURE_HEADER, ZALO_WEBHOOK_PATH, ZaloReplayCache, acceptZaloWebhook, type ZaloWebhookConfig } from './zalo-webhook.ts';
@@ -225,6 +226,7 @@ import {
 } from './hr-careers-http.ts';
 import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
+import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
   SIGN_DIRECT_EMAIL_OTP_REQUESTS_PER_MINUTE,
   SIGN_DIRECT_OTP_REQUESTS_PER_MINUTE,
@@ -281,6 +283,7 @@ import {
   runPublicRoadmapVote,
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
+import { PORTAL_PUBLIC_VIEWS_PER_MINUTE, portalView } from './projects-portal.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_ATTACHMENT_UPLOADS_MAX,
@@ -427,6 +430,7 @@ export interface HttpDeps {
   // The HMAC keys of the callback's signature: one ClientID (MISA AMIS's), or one per product the deployment holds (MISA AMIS and MISA ASP, #4103), tried all, never told apart.
   misaAmisCallback?: { clientId: string } | { keys: readonly AmisCallbackKey[] };
   misaAmisCallbackLimit?: RateLimiter;
+  misaAmisCallbackUnsignedLimit?: RateLimiter;
   // Zalo OA's webhook for the conversation core (#2304): the app id and the OA secret key that sign its notices. Unset: the route does
   // not exist.
   zaloWebhook?: ZaloWebhookConfig;
@@ -460,15 +464,23 @@ export interface HttpDeps {
   whatsappWebhookLimit?: RateLimiter;
   // The events that route has parked lately (replay guard); unset: its own, one per process.
   whatsappReplays?: WhatsAppReplayCache;
-  // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret that signs the request. Unset
+  // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret (and previous secret, #2776) that signs the request. Unset
   // (no Meta ads app configured): the route does not exist. With ads installed only.
-  adsDeletion?: { appSecret: string };
+  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
   // The app that runs ads (the write connection's), when it is set (#2366): the same callback also verifies a request signed by it, and a
-  // person's write grant is found by the hash keyed with its secret. With ads installed only.
-  adsWriteDeletion?: { appSecret: string };
+  // person's write grant is found by the hash keyed with its secret (and previous secret, #2776). With ads installed only.
+  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
   // The Pages app's secret for the conversations of the Facebook Pages and Instagram accounts, answered by the same callback (CV6, #2305).
   // The Threads app's secret rides along (#3138): a Threads-only deployment has no Pages secret, so appSecret is optional.
-  conversationsDeletion?: { appSecret?: string; instagramAppSecret?: string; threadsAppSecret?: string };
+  conversationsDeletion?: {
+    appSecret?: string | undefined;
+    appSecretPrevious?: string | undefined;
+    instagramAppSecret?: string | undefined;
+    instagramAppSecretPrevious?: string | undefined;
+    threadsAppSecret?: string | undefined;
+    threadsAppSecretPrevious?: string | undefined;
+    verifyPreviousSignatures?: boolean | undefined;
+  };
   // Requests per minute per client address for that callback and its status page.
   adsDeletionLimit?: RateLimiter;
   // Per-client budget for Supabase Auth's emails (#190). Unset: the database limiter on `pool`.
@@ -554,6 +566,10 @@ export interface HttpDeps {
     otpVerify: RateLimiter;
     ideas: RateLimiter;
     votes: RateLimiter;
+  }>;
+  // Per-client rate limiter for Projects Client Portal public routes (#5893).
+  portalLimits?: Partial<{
+    views: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
   careersLimits?: Partial<{
@@ -1095,8 +1111,8 @@ export function createHttpApp(deps: HttpDeps) {
   const { config, runtime, store, authenticate } = deps;
   const app = new Hono<{ Variables: { user: AuthUser } }>();
   // One drafts budget (#386) for the API: a person's own drafts and the MCP draft tool of an AI app take their turns from the same counters and the same one-at-a-time rule.
-  const drafts = new DraftBudget();
-  const rpc = createRpcHandler(runtime, deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined, deps.channels, deps.socialWriter, deps.taxLookup, drafts, undefined, deps.portalSync, deps.bookingReader, deps.aiMeter, deps.aiEnabled, deps.conversationReader, deps.summaryModel ?? null, deps.aiPrice, deps.signAi ?? null, store);
+  const drafts = new DraftBudget({ replicas: config.LUDY_API_REPLICAS });
+  const rpc = createRpcHandler(runtime, deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined, deps.channels, deps.socialWriter, deps.taxLookup, drafts, undefined, deps.portalSync, deps.bookingReader, deps.aiMeter, deps.aiEnabled, deps.conversationReader, deps.summaryModel ?? null, deps.aiPrice, deps.signAi ?? null, store, undefined, drafts.replicas);
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
 
@@ -1412,11 +1428,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/webhooks/mail/:provider',
       async (c, next) => {
-        if (c.req.param('provider') !== mailer.name) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (c.req.param('provider') !== mailer.name) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = mailLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1460,11 +1480,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/bank-feed/:provider/webhook',
       async (c, next) => {
-        if (!Object.hasOwn(bankFeedWebhooks, c.req.param('provider'))) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (!Object.hasOwn(bankFeedWebhooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = noticeLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1499,11 +1523,15 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/bank-feed/:provider/webhook/:hookKey',
       async (c, next) => {
-        if (!Object.hasOwn(bankFeedHooks, c.req.param('provider'))) return c.json({ code: 'NOT_FOUND' }, 404);
+        if (!Object.hasOwn(bankFeedHooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
         const decision = hookAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
@@ -1702,14 +1730,18 @@ export function createHttpApp(deps: HttpDeps) {
     }
   }
 
-  // MISA AMIS's callback with the result of a save (#3903, S4 of #3854; MISA ASP posts to it too, #4103): public, checked by the HMAC of its signed `data` before anything else is read, capped in size and rate limited per client
-  // address before the body is read. The signature proves MISA sent it, not for which organisation (one key per product the deployment holds): the organisation is found from our own stored push row, never from the
+  // MISA AMIS's callback with the result of a save (#3903, S4 of #3854; MISA ASP posts to it too, #4103): public, checked by the HMAC of its signed `data` before anything else is read. Order before reading the body:
+  // callbackLimit (per-IP 429) -> unsignedLimit (per-runtime global 503 with cooldown-throttled warn logging) -> bodyLimit -> c.req.text() -> acceptMisaAmisCallback (which refunds the global token once the signature verifies).
+  // The signature proves MISA sent it, not for which organisation (one key per product the deployment holds): the organisation is found from our own stored push row, never from the
   // envelope (misa-amis-callback.ts). A verified message is always answered 200, so the answer says nothing about an org_refid; a refusal is a fixed code, and nothing of the body, the signature,
   // MISA's text or the ClientID is logged or kept. Without the ClientID the route is not registered: a POST to the path falls through to the session check of /api/* (401) and reaches nothing.
   const misaAmisCallback = deps.misaAmisCallback;
   if (misaAmisCallback && runtime.installed('finance')) {
     const callbackLimit = deps.misaAmisCallbackLimit ?? new RateLimiter({ perMinute: BANK_FEED_WEBHOOKS_PER_MINUTE });
-    // The limit is its own middleware, ahead of the body cap: a chunked body (no Content-Length) is read up to the cap before the cap's own check passes, and that read must not be free for a flooder.
+    const getUnsignedLimit = () => deps.misaAmisCallbackUnsignedLimit ?? unsignedMisaAmisLimiterFor(runtime);
+    const MISA_AMIS_SHED_LOG_COOLDOWN_MS = 60_000;
+    let lastUnsignedShedLogAt = -Infinity;
+    // Both limiters sit in one middleware ahead of bodyLimit: a chunked body (no Content-Length) is read up to the cap before bodyLimit passes, so a per-IP flood or global unsigned overload is shed before any body read.
     app.post(
       '/api/webhooks/misa-amis',
       async (c, next) => {
@@ -1717,14 +1749,29 @@ export function createHttpApp(deps: HttpDeps) {
         if (!decision.allowed) {
           warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
           c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        if (!getUnsignedLimit().take('global').allowed) {
+          const now = Date.now();
+          if (now - lastUnsignedShedLogAt >= MISA_AMIS_SHED_LOG_COOLDOWN_MS) {
+            lastUnsignedShedLogAt = now;
+            console.warn('[misa-amis-callback] unsigned budget exhausted: CALLBACK_UNAVAILABLE');
+          }
+          c.header('connection', 'close');
+          return c.json({ code: 'CALLBACK_UNAVAILABLE' }, 503);
         }
         await next();
       },
       bodyLimit({ maxSize: MAX_MISA_AMIS_CALLBACK_BYTES }),
       async (c) => {
         try {
-          const outcome = await acceptMisaAmisCallback(runtime, 'keys' in misaAmisCallback ? misaAmisCallback.keys : [{ product: 'amis' as const, clientId: misaAmisCallback.clientId }], await c.req.text());
+          const outcome = await acceptMisaAmisCallback(
+            runtime,
+            'keys' in misaAmisCallback ? misaAmisCallback.keys : [{ product: 'amis' as const, clientId: misaAmisCallback.clientId }],
+            await c.req.text(),
+            { unsignedLimit: getUnsignedLimit(), unsignedTaken: true },
+          );
           if (outcome.status === 401 || outcome.status === 400) return c.json({ code: outcome.code }, outcome.status);
           return c.json({ ok: true }, 200);
         } catch {
@@ -1758,6 +1805,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!decision.allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
             return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
           }
         }
@@ -1790,6 +1838,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!decision.allowed) {
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
             return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
           }
         }
@@ -1847,6 +1896,7 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
+  const metaPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
   const facebookWebhook = deps.facebookWebhook;
   if (facebookWebhook) {
     const facebookLimit = deps.facebookWebhookLimit ?? new RateLimiter({ perMinute: FACEBOOK_WEBHOOKS_PER_MINUTE });
@@ -1856,6 +1906,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
     app.get(FACEBOOK_WEBHOOK_PATH, (c) => {
@@ -1871,7 +1922,11 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(FACEBOOK_WEBHOOK_PATH, bodyLimit({ maxSize: FACEBOOK_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const outcome = await acceptFacebookWebhook(runtime, facebookWebhook, { signature: c.req.header(FACEBOOK_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, facebookReplays);
+        const webhookConfig =
+          metaPreviousSignatures || facebookWebhook.verifyPreviousSignatures === false
+            ? facebookWebhook
+            : { ...facebookWebhook, verifyPreviousSignatures: false };
+        const outcome = await acceptFacebookWebhook(runtime, webhookConfig, { signature: c.req.header(FACEBOOK_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, facebookReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
           const limited = chargeRefusal(c);
@@ -1897,6 +1952,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
     app.get(WHATSAPP_WEBHOOK_PATH, (c) => {
@@ -1912,7 +1968,11 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(WHATSAPP_WEBHOOK_PATH, bodyLimit({ maxSize: WHATSAPP_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const outcome = await acceptWhatsAppWebhook(runtime, whatsappWebhook, { signature: c.req.header(WHATSAPP_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, whatsappReplays);
+        const webhookConfig =
+          metaPreviousSignatures || whatsappWebhook.verifyPreviousSignatures === false
+            ? whatsappWebhook
+            : { ...whatsappWebhook, verifyPreviousSignatures: false };
+        const outcome = await acceptWhatsAppWebhook(runtime, webhookConfig, { signature: c.req.header(WHATSAPP_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, whatsappReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
           const limited = chargeWhatsAppRefusal(c);
@@ -1940,20 +2000,49 @@ export function createHttpApp(deps: HttpDeps) {
       if (decision.allowed) return null;
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
       c.header('retry-after', String(decision.retryAfterSeconds));
+      c.header('connection', 'close');
       return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
-    app.post(ADS_DELETION_PATH, bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }), async (c) => {
-      const limited = take(c);
-      if (limited) return limited;
-      try {
-        const outcome = await acceptMetaDeletion(runtime, { ads: adsDeletion?.appSecret, adsWrite: adsWriteDeletion?.appSecret, conversations: conversationsDeletion?.appSecret, instagram: conversationsDeletion?.instagramAppSecret, threads: conversationsDeletion?.threadsAppSecret }, await c.req.text());
-        if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
-        // What Meta asks for: where the person can see the request's status, and the code that names it.
-        return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+    // Rate limit before bodyLimit so a throttled chunked POST is refused before reading any body (#4092).
+    app.post(
+      ADS_DELETION_PATH,
+      async (c, next) => {
+        const limited = take(c);
+        if (limited) return limited;
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }),
+      async (c) => {
+        try {
+          const outcome = await acceptMetaDeletion(
+            runtime,
+            {
+              ads: adsDeletion?.appSecret,
+              adsPrevious: adsDeletion?.appSecretPrevious,
+              adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
+              adsWrite: adsWriteDeletion?.appSecret,
+              adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
+              adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
+              conversations: conversationsDeletion?.appSecret,
+              conversationsPrevious: conversationsDeletion?.appSecretPrevious,
+              conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              instagram: conversationsDeletion?.instagramAppSecret,
+              instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
+              instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              threads: conversationsDeletion?.threadsAppSecret,
+              threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
+              threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+            },
+            await c.req.text(),
+          );
+          if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
+          // What Meta asks for: where the person can see the request's status, and the code that names it.
+          return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     app.get(ADS_DELETION_PATH, async (c) => {
       const limited = take(c);
       if (limited) return limited;
@@ -1972,17 +2061,28 @@ export function createHttpApp(deps: HttpDeps) {
     const domain = config.INBOUND_DOMAIN;
     // The previous value too while a rotation is under way (#1214): the mail worker and the kernel switch apart.
     const secrets = config.INBOUND_SECRET_PREVIOUS ? [config.INBOUND_SECRET, config.INBOUND_SECRET_PREVIOUS] : [config.INBOUND_SECRET];
-    app.post('/api/inbound/email', bodyLimit({ maxSize: MAX_EMAIL_BYTES }), async (c) => {
-      if (!secretMatches(c.req.header('authorization'), secrets)) return c.json({ code: 'UNAUTHENTICATED' }, 401);
-      try {
-        const raw = new Uint8Array(await c.req.arrayBuffer());
-        // Stored and queued only; the worker parses it and files the attachments (External-tenant gate T5).
-        const result = await acceptInboundEmail({ runtime, store, domain }, raw, readRecipientHeader(c));
-        return c.json(result, 202);
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+    // Check shared secret before bodyLimit so an unauthenticated chunked POST is refused before reading any body (#4092).
+    app.post(
+      '/api/inbound/email',
+      async (c, next) => {
+        if (!secretMatches(c.req.header('authorization'), secrets)) {
+          c.header('connection', 'close');
+          return c.json({ code: 'UNAUTHENTICATED' }, 401);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_EMAIL_BYTES }),
+      async (c) => {
+        try {
+          const raw = new Uint8Array(await c.req.arrayBuffer());
+          // Stored and queued only; the worker parses it and files the attachments (External-tenant gate T5).
+          const result = await acceptInboundEmail({ runtime, store, domain }, raw, readRecipientHeader(c));
+          return c.json(result, 202);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The public booking page (#1318), with the crm module: no account. GET reads an event type's free slots; POST either
@@ -3208,6 +3308,42 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'not_found') return roadmapOpaqueNotFound(c);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    // Orgless public Projects Client Portal view (#5893, ADR-0062, ADR-0053):
+    // 43-char capability token in POST JSON body only, SHA-256 lookup, uniform 404, 60/min IP rate limit,
+    // 2 KB body cap, and no-store/no-referrer/noindex headers.
+    const portalViewLimit = deps.portalLimits?.views ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_VIEWS_PER_MINUTE });
+    app.post('/api/projects/portal/view', roadmapBodyLimit(2048), async (c) => {
+      setRoadmapSecurityHeaders(c);
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = portalViewLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      try {
+        const view = await portalView(runtime, await c.req.json().catch(() => null));
+        return view
+          ? c.json(view)
+          : c.json(
+              {
+                code: 'PORTAL_LINK_INVALID',
+                message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+              },
+              404,
+            );
       } catch (error) {
         return problem(c, error);
       }
@@ -5699,6 +5835,17 @@ export function createHttpApp(deps: HttpDeps) {
   // One user may hold two slots, so the buttons of one page (the journal has four) do not refuse each other. The slot
   // is held until the handler is done, the audit row included.
   const exportSlots = deps.exports ?? new ConcurrencyLimiter({ total: config.EXPORT_CONCURRENCY, perKey: Math.min(2, config.EXPORT_CONCURRENCY) });
+  if (runtime.installed('sign')) {
+    registerSignDossierRoutes(app, {
+      runtime,
+      store,
+      exportSlots,
+      requireAppOn,
+      brandName: config.BRAND_NAME,
+      problem,
+      held: (bytes, release, c) => releaseOnResponseClose(bytes, release, c),
+    });
+  }
   // The org export's owner-run tables (#2676) take a slot too, held until their response has ended.
 
   // A quote as a PDF (issue #2695, plan docs/plan/crm-quotes.md step Q3): the same quote a member reads on screen, in the org's own words and the
@@ -6711,8 +6858,11 @@ export function createHttpApp(deps: HttpDeps) {
       const isCareersPage =
         c.req.path === CAREERS_PAGE_PREFIX ||
         c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`);
+      const isPortalPage =
+        c.req.path === PROJECT_PORTAL_PAGE_PREFIX ||
+        c.req.path.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`);
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage || isCareersPage ? signCsp : csp;
+      let pageCsp = isSignPage || isCareersPage || isPortalPage ? signCsp : csp;
       if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
@@ -6721,10 +6871,13 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
+      }
+      if (isPortalPage) {
+        c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');
       return c.html(indexHtml);

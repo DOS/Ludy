@@ -4,6 +4,7 @@
 // and sign-out. Escape closes layered popups cleanly, and on a phone all controls inside the drawer stay >= 44px.
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openLedger } from '../lib/finance-nav.ts';
 
 const accountButton = (scope: Locator | Page) => scope.getByRole('button', { name: /^Tài khoản:/ });
 const orgButton = (scope: Locator | Page) => scope.getByRole('button', { name: /^Tổ chức:/ });
@@ -99,7 +100,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
   });
 
   await test.step('Cmd+K tracks org-isolated recents and runs quick actions cleanly (#4525)', async () => {
-    await sidebar.getByRole('link', { name: 'Sổ sách', exact: true }).click();
+    await openLedger(page);
     await expect(page).toHaveURL(new RegExp(`/o/${first}/ledger$`));
 
     await page.keyboard.press('Control+k');

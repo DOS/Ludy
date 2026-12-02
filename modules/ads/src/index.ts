@@ -52,6 +52,7 @@ export * from './spend-flags.ts';
 export * from './summary.ts';
 export * from './sync.ts';
 export * from './today.ts';
+export { isLastRevokeTry } from './token-revoke.ts';
 export * from './weekly-note.ts';
 export * from './write.ts';
 

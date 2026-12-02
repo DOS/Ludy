@@ -9,6 +9,7 @@ import ExcelJS from 'exceljs';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 test('import opening balances from the Excel template', async ({ page }) => {
   const email = newEmail('opening');
@@ -19,8 +20,8 @@ test('import opening balances from the Excel template', async ({ page }) => {
 
   const template = await test.step('open the screen from the journal and download the template', async () => {
     await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Bút toán' }).click();
-    await page.getByRole('button', { name: 'Thêm', exact: true }).click();
+    await openMoreItem(page, 'Sổ sách');
+    await page.getByRole('main').getByRole('button', { name: 'Thêm', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Nhập số dư đầu kỳ' }).click();
     await expect(page.getByRole('heading', { name: 'Số dư đầu kỳ' })).toBeVisible();
     const download = page.waitForEvent('download');

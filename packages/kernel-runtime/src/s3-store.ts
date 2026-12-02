@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   AbortMultipartUploadCommand,
@@ -20,6 +21,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { EgressError, egressTarget, isPublicAddress } from './egress.ts';
 import {
   BlobConflictError,
   BlobIntegrityError,
@@ -79,8 +81,10 @@ export interface S3StoreOptions {
   versioning?: S3Versioning | undefined;
   // Presigned URLs for browsers (plan §7.6): on unless false.
   presign?: boolean | undefined;
-  // Signed read URLs for platforms that fetch media by URL (#2192): on unless false (#2208). false is the explicit opt-out for a deployment that must
-  // never hand a platform a signed address, whatever the endpoint looks like (a plain https host that is internal passes the reachability test below).
+  // Signed read URLs for platforms that fetch media by URL (#2192): on unless false (#2208) and the endpoint is a
+  // public https address (#2201: private/loopback/link-local IPs and internal hostnames are refused automatically).
+  // false is the explicit opt-out for a deployment whose external-looking https host is still internal or must never
+  // hand a platform a signed address.
   platformFetchUrls?: boolean | undefined;
   // The endpoint browsers reach, when it differs from `endpoint` (for example http://localhost:9000 for a MinIO the
   // kernel reaches as http://minio:9000). The host is part of the signature, so presigned URLs are signed for it.
@@ -103,6 +107,25 @@ export const EVIDENCE_LOCK_MODE = 'GOVERNANCE';
 export type S3Sender = Pick<S3Client, 'send'>;
 
 const GOOGLE_HOST = 'storage.googleapis.com';
+const INTERNAL_HOST_SUFFIXES = ['.localhost', '.internal', '.local', '.localdomain', '.arpa', '.lan', '.home', '.intranet', '.corp', '.private'] as const;
+
+// Whether a URL is a public https address a third-party platform can reach over the internet (#2201): reuses the
+// egress guard's URL and IP range checks so loopback, private, link-local, metadata, CGNAT, and internal hostnames
+// are rejected before signing or sending a signed media URL.
+export function isPublicPlatformUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = egressTarget(raw, true);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:') return false;
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+  if (!host) return false;
+  if (isIP(host) !== 0) return isPublicAddress(host);
+  if (host === 'localhost' || !host.includes('.')) return false;
+  return !INTERNAL_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
 const CONFLICT_RETRIES = 3;
 // ListObjectsV2 returns at most 1000 keys per page; the sweep deletes this many keys at a time.
 const LIST_PAGE = 1000;
@@ -365,7 +388,12 @@ export class S3BlobStore implements BlobStore {
         }
       : undefined;
     const fetchSigner = options.fetchSigner;
-    this.fetchUrls = fetchSigner ? { presign: (ref, file, options) => this.presignFetch(fetchSigner, ref, file, options) } : undefined;
+    this.fetchUrls = fetchSigner
+      ? {
+          presign: (ref, file, options) => this.presignFetch(fetchSigner, ref, file, options),
+          canPinVersion: (ref) => this.pinned(ref.generation) !== null,
+        }
+      : undefined;
     this.holds = { available: () => this.holdsAvailable(), hold: (ref, retainUntil) => this.hold(ref, retainUntil) };
   }
 
@@ -377,10 +405,11 @@ export class S3BlobStore implements BlobStore {
     // Browser transfers can be off (Cloudflare R2 has no POST policy uploads) while platforms still fetch media by a
     // signed read (#2192).
     const presigner = options.presign === false ? undefined : signer;
-    // A platform fetches over the internet: a plain http endpoint (a MinIO the kernel reaches as http://minio:9000) would
-    // only hand it an address it cannot reach, and name an internal host. AWS (no endpoint) is https.
+    // A platform fetches over the internet: a plain http endpoint or a private/loopback/link-local/internal host
+    // (for example http://minio:9000 or https://127.0.0.1:9000 or https://minio.internal) cannot be reached by a
+    // third-party platform (#2201). AWS (no endpoint) is public https.
     const signedFor = options.publicEndpoint || options.endpoint;
-    const fetchSigner = options.platformFetchUrls === false || (signedFor && new URL(signedFor).protocol !== 'https:') ? undefined : signer;
+    const fetchSigner = options.platformFetchUrls === false || (signedFor && !isPublicPlatformUrl(signedFor)) ? undefined : signer;
     return new S3BlobStore(client, options.bucket, {
       versioning: options.versioning,
       presigner,
@@ -408,7 +437,7 @@ export class S3BlobStore implements BlobStore {
 
   // A streamed create-only write (see StagedWrite). The content address is the sha256 of the whole object, known only at the
   // end, so the pieces go to a multipart upload under a random staging key (parts of MULTIPART_PART_BYTES, each sent with its
-  // own SHA-256 checksum, which S3 verifies), and commit() completes it, checks the stored size, and copies the object to
+  // own SHA-256 checksum, which S3 verifies; on GCS none is sent and digestCurrent() is the check, #5870), and commit() completes it, checks the stored size, and copies the object to
   // its org key (CopyObject, one request for the 2 GB the caps allow) before the staging key is deleted. A key that already
   // exists is accepted only if its bytes hash to the same sha256 (digestCurrent streams them), as put does. CopyObject has no
   // create-only condition, so two identical writes racing may each copy once: the same bytes, one more version. Memory is one
@@ -429,7 +458,10 @@ export class S3BlobStore implements BlobStore {
     );
     const uploadId = created.UploadId;
     if (!uploadId) throw new Error(`multipart upload not started: ${staging}`);
-    const parts: Array<{ ETag: string; PartNumber: number; ChecksumSHA256: string }> = [];
+    // The per-part checksums ride on the algorithm chosen at create: where none was (GCS, whose XML API takes only MD5 or CRC32C per part and lists only PartNumber and ETag in the complete body, #5870),
+    // neither the part request nor the complete body carries one. The staged object is then verified by digestCurrent() after the copy, as for any part the server does not confirm.
+    const partChecksums = this.flavor === 's3';
+    const parts: Array<{ ETag: string; PartNumber: number; ChecksumSHA256?: string }> = [];
     const whole = createHash('sha256');
     const part = Buffer.allocUnsafe(MULTIPART_PART_BYTES);
     let partLength = 0;
@@ -449,13 +481,13 @@ export class S3BlobStore implements BlobStore {
           PartNumber: parts.length + 1,
           Body: body,
           ContentLength: body.byteLength,
-          ChecksumSHA256: checksum,
+          ...(partChecksums ? { ChecksumSHA256: checksum } : {}),
         }),
       );
       if (!out.ETag) throw new Error(`part ${parts.length + 1} was not acknowledged: ${staging}`);
       if (out.ChecksumSHA256 !== undefined && out.ChecksumSHA256 !== checksum) throw new Error(`part ${parts.length + 1} failed its sha256 check: ${staging}`);
       if (out.ChecksumSHA256 === undefined) allPartsConfirmed = false;
-      parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ChecksumSHA256: checksum });
+      parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ...(partChecksums ? { ChecksumSHA256: checksum } : {}) });
       partLength = 0;
     };
     const cleanup = async () => {
@@ -1043,7 +1075,7 @@ export class S3BlobStore implements BlobStore {
       if (read.sha256 !== ref.sha256) throw new BlobIntegrityError(ref);
       if (this.versioning !== 'off' && read.versionId && read.versionId !== 'null') versionId = read.versionId;
     }
-    return getSignedUrl(
+    const signedUrl = await getSignedUrl(
       signer,
       new GetObjectCommand({
         Bucket: this.bucket,
@@ -1055,6 +1087,10 @@ export class S3BlobStore implements BlobStore {
       }),
       { expiresIn: DOWNLOAD_TTL_SECONDS },
     );
+    if (!isPublicPlatformUrl(signedUrl)) {
+      throw new EgressError('blocked', 'signed platform media URL is not a public https address');
+    }
+    return signedUrl;
   }
 
   // How long the read-back of a staged object of this size may take in all.

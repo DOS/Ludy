@@ -13,6 +13,7 @@ import {
 } from '@ludy/extract-contract';
 import { DocxError } from './docx-text.ts';
 import { PdfFontContext, type FontWeight } from './fonts.ts';
+import { extractPdfPagesText } from './pdf-pages-text.ts';
 import { inspectPdf } from './seal.ts';
 import { ArchiveError, readZipParts, type ZipLimits } from './zip.ts';
 
@@ -2280,6 +2281,8 @@ export async function mergeDocxToPdf(bytes: Uint8Array): Promise<DocxMergeToPdfR
   const docxBytes = Buffer.from(input.docxBase64, 'base64');
   const rendered = await renderDocxToPdfInternal(docxBytes, input.variables);
   const inspected = await inspectPdf(rendered.pdfBytes);
+  const extractedPages = await extractPdfPagesText(rendered.pdfBytes);
+  const pageTextByNum = new Map(extractedPages.pages.map((p) => [p.page, p.text]));
   return {
     ok: true,
     kind: 'docx_merge_to_pdf',
@@ -2290,6 +2293,10 @@ export async function mergeDocxToPdf(bytes: Uint8Array): Promise<DocxMergeToPdfR
       widthPt: p.widthPt,
       heightPt: p.heightPt,
       rotation: p.rotation,
+    })),
+    pages: inspected.pages.map((p) => ({
+      ...p,
+      text: pageTextByNum.get(p.page) ?? p.text,
     })),
     warnings: rendered.warnings,
     detectedVariables: rendered.detectedVariables,

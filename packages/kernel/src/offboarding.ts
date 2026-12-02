@@ -250,7 +250,7 @@ export const EXPORT_TABLES = {
   // a definer that answers counts only). Never drafts, expired rows, attendees-only meetings, audio, or video.
   'meetings.meeting': { from: 'ludy_kernel.meeting_export_rows()', omit: [] },
   'meetings.private_count': { from: 'ludy_kernel.meeting_private_counts()', omit: [] },
-  // The links (a party, a deal, a calendar event) of those shared meetings (L1, #2587): ids only, never of an attendees-only meeting.
+  // The links (a party, a deal, a calendar event, a project) of those shared meetings (L1, #2587): ids only, never of an attendees-only meeting.
   'meetings.link': { from: 'ludy_kernel.meeting_link_export_rows()', omit: [] },
   // The labels the recorder put on those shared, unexpired meetings (#4955): short plain texts, never of an attendees-only meeting.
   'meetings.label': { from: 'ludy_kernel.meeting_label_export_rows()', omit: [] },
@@ -318,6 +318,8 @@ export const EXPORT_TABLES = {
   // worker's system context). Never a body: the results and the memory are sealed to their member, and a person who leaves is purged, so an export carries only that they existed.
   'kernel.member_vy_private_count': { from: 'ludy_kernel.member_vy_private_counts()', omit: [] },
   'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
+  'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
+  'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
@@ -357,6 +359,10 @@ export const EXPORT_TABLES = {
   'sign.envelope_obligation': {
     from: '(SELECT o.* FROM ludy_sign.envelope_obligation o WHERE ludy_sign.is_exportable_envelope_id(o.org_id, o.envelope_id))',
     omit: [],
+  },
+  'sign.envelope_page_text': {
+    from: '(SELECT pt.* FROM ludy_sign.envelope_page_text pt WHERE ludy_sign.is_exportable_envelope_id(pt.org_id, pt.envelope_id))',
+    omit: ['search'],
   },
   'sign.signer': {
     from: '(SELECT s.* FROM ludy_sign.signer s WHERE ludy_sign.is_exportable_envelope_id(s.org_id, s.envelope_id))',
