@@ -124,14 +124,60 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     setSummaryEnabled(false);
     const meetingId = await seedMeeting('recorder');
     expect(await query('recorder', 'meetings.notes.get', { meetingId })).toMatchObject({ body: '', updatedAt: null });
-    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: `  ${NOTES}  ` })).toEqual({ meetingId, saved: true });
+    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: `  ${NOTES}  ` })).toEqual({ meetingId, saved: true, updatedAt: expect.any(String) });
     expect(await query('recorder', 'meetings.notes.get', { meetingId })).toMatchObject({ body: NOTES });
     await exec('recorder', 'meetings.notes.save', { meetingId, body: 'một dòng mới' });
     expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['một dòng mới']);
-    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: '   ' })).toEqual({ meetingId, saved: false });
+    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: '   ' })).toEqual({ meetingId, saved: false, updatedAt: null });
     expect(await noteRows(meetingId)).toEqual([]);
     // Too long for the contract.
     expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'a'.repeat(6001) }))).not.toBeNull();
+  });
+
+  it('counts the limit in code points: 6000 characters outside the BMP are saved, one more is refused (#5785)', async () => {
+    setSummaryEnabled(false);
+    const meetingId = await seedMeeting('recorder');
+    const EMOJI = '\u{1F600}';
+    const full = EMOJI.repeat(6000);
+    expect(full.length).toBe(12000);
+    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: full })).toMatchObject({ saved: true });
+    expect((await noteRows(meetingId)).map((r) => Array.from(r.body).length)).toEqual([6000]);
+    // The note reads back whole, and the same text can be saved again unchanged (the editor sends back what it loaded).
+    const read = await query<{ body: string; updatedAt: string }>('recorder', 'meetings.notes.get', { meetingId });
+    expect(Array.from(read.body)).toHaveLength(6000);
+    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: read.body, basedOn: read.updatedAt })).toMatchObject({ saved: true });
+    // One character more is too long, whatever its size; the note is as it was.
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: `${full}${EMOJI}` }))).not.toBeNull();
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: `${full}a` }))).not.toBeNull();
+    expect((await noteRows(meetingId)).map((r) => Array.from(r.body).length)).toEqual([6000]);
+  });
+
+  it('refuses a save whose notes changed since they were loaded, and answers with the stamp the next save carries (#5786)', async () => {
+    setSummaryEnabled(false);
+    const meetingId = await seedMeeting('recorder');
+    // No note yet: the editor loaded none (null), and that is the current state.
+    const first = await exec<{ saved: boolean; updatedAt: string | null }>('recorder', 'meetings.notes.save', { meetingId, body: 'một', basedOn: null });
+    expect(first).toMatchObject({ saved: true, updatedAt: expect.any(String) });
+    // The answer's stamp is the one the notes read carries.
+    expect(await query('recorder', 'meetings.notes.get', { meetingId })).toMatchObject({ body: 'một', updatedAt: first.updatedAt });
+    // Another writer (a brief put into the notes, another tab) replaces the note after the editor loaded it.
+    await exec('recorder', 'meetings.notes.save', { meetingId, body: 'một\n\nbản tóm tắt vừa thêm' });
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'một (sửa)', basedOn: first.updatedAt }))).toBe('NOTES_STALE');
+    expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['một\n\nbản tóm tắt vừa thêm']);
+    // A save from the latest stamp goes through, and its answer carries the next one.
+    const latest = await query<{ updatedAt: string }>('recorder', 'meetings.notes.get', { meetingId });
+    const next = await exec<{ updatedAt: string | null }>('recorder', 'meetings.notes.save', { meetingId, body: 'một\n\nbản tóm tắt vừa thêm\nthêm dòng', basedOn: latest.updatedAt });
+    expect(next).toMatchObject({ saved: true });
+    expect(next.updatedAt).not.toBe(latest.updatedAt);
+    // "No note" is stale once a note exists, and an old stamp is stale for a clear too.
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'x', basedOn: null }))).toBe('NOTES_STALE');
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: '', basedOn: first.updatedAt }))).toBe('NOTES_STALE');
+    expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['một\n\nbản tóm tắt vừa thêm\nthêm dòng']);
+    // Clearing from the latest stamp works and answers null; a save with no stamp at all replaces whatever is there, as it always did.
+    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: '  ', basedOn: next.updatedAt })).toEqual({ meetingId, saved: false, updatedAt: null });
+    expect(await noteRows(meetingId)).toEqual([]);
+    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: 'không cần dấu thời gian' })).toMatchObject({ saved: true });
+    expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: 'cũng vậy' })).toMatchObject({ saved: true });
   });
 
   it('shows the notes to no one but the recorder: an attendee, an owner, a member outside the meeting, and the table itself', async () => {

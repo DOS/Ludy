@@ -699,6 +699,7 @@ export const KERNEL_ERROR_CODES = [
   // The recorder's rough notes (Meetings A5, #3163).
   'NOTES_EMPTY',
   'NOTES_TOO_LONG',
+  'NOTES_STALE',
   // The member's Vy translating the summary they read (meetings integrations E1, #3184).
   'TRANSLATE_OFF',
   // The same for the transcript (E2, #3185).
