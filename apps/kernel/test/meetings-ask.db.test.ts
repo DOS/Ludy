@@ -442,4 +442,17 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
     expect(await askThis('attendee', expired, 'Expiredone là gì?')).toMatchObject({ state: 'none' });
     expect(modelCalls).toBe(0);
   });
+
+  it('a question with no matching line gives its ticket back, so no-match questions do not use up the minute; a question that reached the model keeps it (#6031)', async () => {
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    // Three questions that match nothing: no model call, no slot spent.
+    for (let i = 0; i < 3; i += 1) expect(await ask('attendee', `Refundnomatch${i}zz là gì?`, { budget })).toMatchObject({ state: 'none' });
+    expect(modelCalls).toBe(0);
+    // The one slot of the minute is still there for a question that has a line, and that one is spent: a second inside the minute is refused.
+    const m = await meeting('recorder', 'Họp hoàn vé', 'attendees', ['attendee'], '2026-11-12T05:31:00Z');
+    await line(m, 'Refundmatch chốt giá 3 triệu', 'published', 5);
+    const model = answering((lines) => [{ text: 'Chốt giá 3 triệu.', cites: [lines[0]?.n] }]);
+    expect(await ask('attendee', 'Refundmatch chốt giá bao nhiêu?', { budget, model })).toMatchObject({ state: 'answered' });
+    expect(await refuses(ask('attendee', 'Refundmatch chốt giá bao nhiêu?', { budget, model }))).toBe('ASK_BUSY');
+  });
 });
