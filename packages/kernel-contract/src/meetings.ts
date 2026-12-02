@@ -820,6 +820,7 @@ export const zRedactionCountsByKind = z.strictObject({
 });
 export type RedactionCountsByKind = z.infer<typeof zRedactionCountsByKind>;
 
+export const REDACTION_TASK_LINKS_MAX = 20;
 export const zTranscriptRedacted = z.strictObject({
   meetingId: zId,
   redactedCount: z.number().int().min(0),
@@ -831,6 +832,9 @@ export const zTranscriptRedacted = z.strictObject({
   droppedQueuedMails: z.number().int().min(0),
   // Redacted action items that already have a task: the task was made from the title as it was and keeps it, whatever is redacted here (#6071). The screen says so.
   tasksKeepTitle: z.number().int().min(0),
+  // Those tasks the recorder may open (their own row security decides, so a task of a private project or another legal entity they are not part of is not here), at most REDACTION_TASK_LINKS_MAX, for the screen to
+  // link so the recorder edits each title by hand (#6090). Ids only: a title holds the value that was redacted. The tasks that are not listed are tasksKeepTitle minus the length of this list, as a number only.
+  taskIds: z.array(zId).max(REDACTION_TASK_LINKS_MAX),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 
