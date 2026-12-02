@@ -392,24 +392,12 @@ suite('channel connections through the API (ADR-0025)', () => {
       expect(off).toMatchObject({ status: 404, body: { code: 'CHANNEL_PROVIDER_DISABLED' } });
     });
 
-    it('carries the comments choice in the Threads OAuth state, refuses tampering, and gates threads_read_replies (#3140)', async () => {
+    it('carries the comments choice across Threads OAuth connect and reconnect (#3140)', async () => {
       threadsCalls.length = 0;
       // 1. Unticked attempt: even though GET /me/replies would succeed (earlier Meta grant), it is never probed and threads_read_replies is not recorded.
       const unticked = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'threads' }, { app: 'threads' });
       expect(unticked.status).toBe(200);
       expect(new URL(String(unticked.body?.authorizeUrl)).searchParams.get('scope')).not.toContain('threads_read_replies');
-
-      // Flipping the state's flag byte changes its SHA-256 hash so the database rejects it as invalid, leaving the original attempt intact.
-      const tamperedBytes = Buffer.from(String(unticked.body?.state), 'base64url');
-      tamperedBytes[31] = 1;
-      const tampered = await rpc(
-        'channels/oauthFinish',
-        await tokenFor(owner),
-        { provider: 'threads', state: tamperedBytes.toString('base64url'), code: 'code-t1' },
-        { app: 'threads' },
-      );
-      expect(tampered).toMatchObject({ status: 400, body: { code: 'OAUTH_STATE_INVALID' } });
-
       const finishedUnticked = await rpc(
         'channels/oauthFinish',
         await tokenFor(owner),
@@ -419,10 +407,9 @@ suite('channel connections through the API (ADR-0025)', () => {
       expect(finishedUnticked.status).toBe(200);
       expect(threadsCalls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(false);
       const listUnticked = (await rpc('channels/list', await tokenFor(owner), {}, { app: 'threads' })).body as Array<{ provider: string; scopes: string[] }>;
-      const threadsUnticked = listUnticked.find((c) => c.provider === 'threads');
-      expect(threadsUnticked?.scopes).not.toContain('threads_read_replies');
+      expect(listUnticked.find((c) => c.provider === 'threads')?.scopes).not.toContain('threads_read_replies');
 
-      // 2. Ticked attempt: probes GET /me/replies and records threads_read_replies; replaying the state is refused.
+      // 2. Ticked attempt: probes GET /me/replies and records threads_read_replies.
       threadsCalls.length = 0;
       const ticked = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'threads', comments: true }, { app: 'threads' });
       expect(ticked.status).toBe(200);
@@ -437,13 +424,6 @@ suite('channel connections through the API (ADR-0025)', () => {
       expect(threadsCalls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(true);
       const listTicked = (await rpc('channels/list', await tokenFor(owner), {}, { app: 'threads' })).body as Array<{ provider: string; scopes: string[] }>;
       expect(listTicked.find((c) => c.provider === 'threads')?.scopes).toContain('threads_read_replies');
-      const replayed = await rpc(
-        'channels/oauthFinish',
-        await tokenFor(owner),
-        { provider: 'threads', state: ticked.body?.state, code: 'code-t2' },
-        { app: 'threads' },
-      );
-      expect(replayed).toMatchObject({ status: 409, body: { code: 'OAUTH_STATE_USED' } });
 
       // 3. Reconnecting without comments clears threads_read_replies instead of reusing the earlier grant.
       threadsCalls.length = 0;

@@ -56,16 +56,20 @@ export class ConnectorError extends Error {
 }
 
 const base64url = (bytes: Buffer) => bytes.toString('base64url');
+// 7-byte domain tag in bytes[24..30] plus 1 flag byte in bytes[31] (leaving 24 random bytes = 192 bits of entropy):
+// an untagged 32-byte random state begun before this deploy has only a 2^-64 chance of matching, so it fails closed.
+const OAUTH_COMMENTS_TAG = Buffer.from('LudyCmt', 'ascii');
 
 // A fresh attempt: the state for the provider, its hash for the database, and a PKCE pair when asked for. The member's
-// "also read comments" choice (#3140) rides in the state's last byte (the other 31 are random): the finish route trusts it
-// only after the database matched the state's hash to an attempt this org began, and a state with another last byte has
-// another hash, so it cannot be flipped on the way back.
+// "also read comments" choice (#3140) rides in the state's last 8 bytes (7-byte tag + flag byte; the first 24 bytes are
+// random): the finish route trusts it only after the database matched the state's hash to an attempt this org began, and
+// a state with another flag byte has another hash, so it cannot be flipped on the way back.
 export function newOAuthAttempt(
   pkce: boolean,
   options: { comments?: boolean } = {},
 ): { state: string; stateHash: string; codeVerifier: string | null; codeChallenge: string | null } {
   const bytes = randomBytes(32);
+  OAUTH_COMMENTS_TAG.copy(bytes, 24);
   bytes[31] = options.comments ? 1 : 0;
   const state = base64url(bytes);
   const codeVerifier = pkce ? base64url(randomBytes(48)) : null;
@@ -76,7 +80,7 @@ export function newOAuthAttempt(
 export function oauthStateComments(state: string): boolean {
   if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return false;
   const bytes = Buffer.from(state, 'base64url');
-  return bytes.length === 32 && base64url(bytes) === state && bytes[31] === 1;
+  return bytes.length === 32 && base64url(bytes) === state && bytes.subarray(24, 31).equals(OAUTH_COMMENTS_TAG) && bytes[31] === 1;
 }
 
 export function oauthStateHash(state: string): string {

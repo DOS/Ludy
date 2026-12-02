@@ -103,10 +103,16 @@ describe('ThreadsConnector', () => {
     expect(oauthStateComments(plain.state)).toBe(false);
     expect(oauthStateComments(chosen.state)).toBe(true);
     expect(chosen.stateHash).toBe(oauthStateHash(chosen.state));
-    // The state with the flag byte flipped is another state: the database finds no attempt for its hash.
+    // Flipping the flag byte produces a state that decodes to comments=true, yet hashes to another value so the database rejects it.
     const flipped = Buffer.from(plain.state, 'base64url');
     flipped[31] = 1;
-    expect(oauthStateHash(flipped.toString('base64url'))).not.toBe(plain.stateHash);
+    const flippedState = flipped.toString('base64url');
+    expect(oauthStateComments(flippedState)).toBe(true);
+    expect(oauthStateHash(flippedState)).not.toBe(plain.stateHash);
+    // An untagged 32-byte random state (e.g. from before deploy) with byte 31 = 1 still fails closed as false.
+    const legacy = Buffer.alloc(32, 0xaa);
+    legacy[31] = 1;
+    expect(oauthStateComments(legacy.toString('base64url'))).toBe(false);
     expect(oauthStateComments('short')).toBe(false);
     expect(oauthStateComments('!'.repeat(43))).toBe(false);
   });
