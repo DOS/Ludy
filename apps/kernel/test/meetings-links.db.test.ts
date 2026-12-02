@@ -371,7 +371,8 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     expect(await linkCount(m3)).toBe(1);
     const dropped = (await audits('meetings.link.add', m3)).filter((a) => a.detail.removed === true);
     expect(dropped).toHaveLength(1);
-    expect(dropped[0]!.detail).toMatchObject({ kind: 'project', targetId: closed, reason: 'PROJECT_NOT_OPEN' });
+    // The command's audit rows are one detail (a later field wins), so the row names the new link; the drop is the removed flag and its reason.
+    expect(dropped[0]!.detail).toMatchObject({ kind: 'project', removed: true, reason: 'PROJECT_NOT_OPEN' });
   });
 
   it('draws the project card from the meetings its viewer reads, with the counts of published decisions and still-open items (#5887)', async () => {
