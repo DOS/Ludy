@@ -11,7 +11,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { AD_PROVIDERS } from '@ludy/kernel-contract';
 import { kernelCommands, kernelQueries, type SealedChannelCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
-import { ConnectorError, type ConnectedAccount, type OAuthConnector } from '@ludy/channel';
+import { ConnectorError, ThreadsConnector, type ConnectedAccount, type Fetch, type OAuthConnector } from '@ludy/channel';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { noCredentialBroker } from '../src/credentials.ts';
@@ -66,7 +66,18 @@ suite('channel connections through the API (ADR-0025)', () => {
   let db: Db;
   let worker: Runtime;
   let config: ReturnType<typeof loadConfig>;
-  let apps: Record<'on' | 'noKey' | 'sandboxOff', ReturnType<typeof createHttpApp>>;
+  let apps: Record<'on' | 'noKey' | 'sandboxOff' | 'threads', ReturnType<typeof createHttpApp>>;
+  const threadsCalls: string[] = [];
+  const threadsFetch: Fetch = async (input, init) => {
+    const pathname = new URL(input).pathname;
+    threadsCalls.push(`${init?.method ?? 'GET'} ${pathname}`);
+    if (pathname.endsWith('/oauth/access_token')) return new Response(JSON.stringify({ access_token: 'short', user_id: '17841400000000777' }), { status: 200 });
+    if (pathname.endsWith('/access_token')) return new Response(JSON.stringify({ access_token: 'long-threads-token', token_type: 'bearer', expires_in: 5_184_000 }), { status: 200 });
+    if (pathname.endsWith('/v1.0/me')) return new Response(JSON.stringify({ id: '17841400000000777', username: 'quan.threads' }), { status: 200 });
+    if (pathname.endsWith('/v1.0/me/replies')) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    return new Response('{}', { status: 500 });
+  };
+  const threadsConnector = new ThreadsConnector({ appId: '987654321', appSecret: 'test-threads-secret' }, threadsFetch);
   // The OAuth connector the 'on' app uses for facebook_page: a stand-in for Meta that records what it was asked.
   const fake = fakeConnector();
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
@@ -146,6 +157,7 @@ suite('channel connections through the API (ADR-0025)', () => {
       on: make({ broker: vault, sandbox: true, connectors: { facebook_page: fake.connector }, publicUrl: 'https://ludy.example/' }),
       noKey: make({ broker: noCredentialBroker, sandbox: true, connectors: { facebook_page: fake.connector }, publicUrl: 'https://ludy.example/' }),
       sandboxOff: make({ broker: vault, sandbox: false }),
+      threads: make({ broker: vault, sandbox: true, connectors: { threads: threadsConnector }, publicUrl: 'https://ludy.example/' }),
     };
 
     for (const who of [owner, viewer]) {
@@ -378,6 +390,68 @@ suite('channel connections through the API (ADR-0025)', () => {
     it('answers 404 for a provider the deployment did not configure', async () => {
       const off = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'facebook_page' }, { app: 'sandboxOff' });
       expect(off).toMatchObject({ status: 404, body: { code: 'CHANNEL_PROVIDER_DISABLED' } });
+    });
+
+    it('carries the comments choice in the Threads OAuth state, refuses tampering, and gates threads_read_replies (#3140)', async () => {
+      threadsCalls.length = 0;
+      // 1. Unticked attempt: even though GET /me/replies would succeed (earlier Meta grant), it is never probed and threads_read_replies is not recorded.
+      const unticked = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'threads' }, { app: 'threads' });
+      expect(unticked.status).toBe(200);
+      expect(new URL(String(unticked.body?.authorizeUrl)).searchParams.get('scope')).not.toContain('threads_read_replies');
+
+      // Flipping the state's flag byte changes its SHA-256 hash so the database rejects it as invalid, leaving the original attempt intact.
+      const tamperedBytes = Buffer.from(String(unticked.body?.state), 'base64url');
+      tamperedBytes[31] = 1;
+      const tampered = await rpc(
+        'channels/oauthFinish',
+        await tokenFor(owner),
+        { provider: 'threads', state: tamperedBytes.toString('base64url'), code: 'code-t1' },
+        { app: 'threads' },
+      );
+      expect(tampered).toMatchObject({ status: 400, body: { code: 'OAUTH_STATE_INVALID' } });
+
+      const finishedUnticked = await rpc(
+        'channels/oauthFinish',
+        await tokenFor(owner),
+        { provider: 'threads', state: unticked.body?.state, code: 'code-t1' },
+        { app: 'threads' },
+      );
+      expect(finishedUnticked.status).toBe(200);
+      expect(threadsCalls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(false);
+      const listUnticked = (await rpc('channels/list', await tokenFor(owner), {}, { app: 'threads' })).body as Array<{ provider: string; scopes: string[] }>;
+      const threadsUnticked = listUnticked.find((c) => c.provider === 'threads');
+      expect(threadsUnticked?.scopes).not.toContain('threads_read_replies');
+
+      // 2. Ticked attempt: probes GET /me/replies and records threads_read_replies; replaying the state is refused.
+      threadsCalls.length = 0;
+      const ticked = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'threads', comments: true }, { app: 'threads' });
+      expect(ticked.status).toBe(200);
+      expect(new URL(String(ticked.body?.authorizeUrl)).searchParams.get('scope')).toContain('threads_read_replies');
+      const finishedTicked = await rpc(
+        'channels/oauthFinish',
+        await tokenFor(owner),
+        { provider: 'threads', state: ticked.body?.state, code: 'code-t2' },
+        { app: 'threads' },
+      );
+      expect(finishedTicked.status).toBe(200);
+      expect(threadsCalls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(true);
+      const listTicked = (await rpc('channels/list', await tokenFor(owner), {}, { app: 'threads' })).body as Array<{ provider: string; scopes: string[] }>;
+      expect(listTicked.find((c) => c.provider === 'threads')?.scopes).toContain('threads_read_replies');
+      const replayed = await rpc(
+        'channels/oauthFinish',
+        await tokenFor(owner),
+        { provider: 'threads', state: ticked.body?.state, code: 'code-t2' },
+        { app: 'threads' },
+      );
+      expect(replayed).toMatchObject({ status: 409, body: { code: 'OAUTH_STATE_USED' } });
+
+      // 3. Reconnecting without comments clears threads_read_replies instead of reusing the earlier grant.
+      threadsCalls.length = 0;
+      const untickedAgain = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'threads' }, { app: 'threads' });
+      expect((await rpc('channels/oauthFinish', await tokenFor(owner), { provider: 'threads', state: untickedAgain.body?.state, code: 'code-t3' }, { app: 'threads' })).status).toBe(200);
+      expect(threadsCalls.some((c) => c.endsWith('/v1.0/me/replies'))).toBe(false);
+      const listReconnected = (await rpc('channels/list', await tokenFor(owner), {}, { app: 'threads' })).body as Array<{ provider: string; scopes: string[] }>;
+      expect(listReconnected.find((c) => c.provider === 'threads')?.scopes).not.toContain('threads_read_replies');
     });
   });
 
