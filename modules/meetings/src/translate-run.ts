@@ -34,6 +34,7 @@ import {
   type Translations,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { sourceSegments } from './minutes-segments.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -75,25 +76,6 @@ export function translationHash(segments: ReadonlyArray<{ key: string; text: str
 /** The size of what a translation sends to the model, in UTF-8 bytes (the numbered JSON of the segments): the route turns it into the cost shown before the click, without reading the text. */
 export function translationBytes(segments: ReadonlyArray<{ text: string }>): number {
   return new TextEncoder().encode(JSON.stringify(segments.map((s, index) => ({ n: index + 1, text: s.text })))).length;
-}
-
-/**
- * The segments of a stage's text, in the order a translation (and a second-language version) holds them: the summary, then each decision by its place in the list, then each action item by its id. A
- * blank text has no segment. One rule for the translation source, the publish of a version (which must hold every one of these) and the readers of a version (which refuse one that lacks one).
- */
-export function sourceSegments(
-  result: { summary: string; decisions: unknown } | null | undefined,
-  items: ReadonlyArray<{ id: string; title: string }>,
-): Array<{ key: string; text: string }> {
-  const segments: Array<{ key: string; text: string }> = [];
-  if (result) {
-    if (result.summary.trim() !== '') segments.push({ key: 'summary', text: result.summary });
-    (Array.isArray(result.decisions) ? (result.decisions as unknown[]) : []).forEach((decision, index) => {
-      if (typeof decision === 'string' && decision.trim() !== '') segments.push({ key: `decision:${index}`, text: decision });
-    });
-  }
-  for (const item of items) if (item.title.trim() !== '') segments.push({ key: `item:${item.id}`, text: item.title });
-  return segments;
 }
 
 /**

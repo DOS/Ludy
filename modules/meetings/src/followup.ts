@@ -50,7 +50,7 @@ import { recorderMeeting } from './results.ts';
 import { vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { openMeeting, userOf } from './transcript.ts';
-import { sourceSegments } from './translate-run.ts';
+import { sourceSegments } from './minutes-segments.ts';
 
 export const FOLLOWUP_NOTE_FEATURE = 'meetings.followup_note';
 

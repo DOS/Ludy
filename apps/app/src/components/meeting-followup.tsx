@@ -714,6 +714,7 @@ function FollowupBody({ meetingId, onSent }: { meetingId: string; onSent: (queue
         initialStyle={style}
         versionLanguage={effectiveVersionChoice}
         onStageChange={(next) => {
+          setVersionNotice(null);
           setStageChoice(next);
           if (next === 'draft') setVersionChoice(undefined);
         }}

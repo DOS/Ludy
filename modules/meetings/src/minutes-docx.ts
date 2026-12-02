@@ -27,7 +27,7 @@ import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { buildMinutesDocx, cleanLine, dueText, minutesFilename, vnMoment, type MinutesDoc, type MinutesDocSection } from './minutes-docx-file.ts';
 import { missingVersionKeys, versionIncomplete } from './minutes-version.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
-import { sourceSegments } from './translate-run.ts';
+import { sourceSegments } from './minutes-segments.ts';
 
 // A member with no display name (an email address is never a name) or no longer in the org.
 const UNKNOWN_MEMBER: Record<MeetingLanguage, string> = {

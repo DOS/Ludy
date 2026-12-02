@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { DomainError } from '@ludy/kernel-runtime';
 import { missingVersionKeys, versionIncomplete } from '../src/minutes-version.ts';
-import { sourceSegments } from '../src/translate-run.ts';
+import { sourceSegments } from '../src/minutes-segments.ts';
 
 const ITEM_A = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const ITEM_B = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5c';
