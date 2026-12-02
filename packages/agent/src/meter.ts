@@ -215,6 +215,10 @@ export const AI_FEATURES = {
   'hr.receipt_ocr': 'hr',
   // Ly's payroll raise & PIT-split allowance impact summary (#5424 Stage 8C): reads aggregated raise simulation totals and randomized D1..Dn department deltas only; tainted advisory output, human approves before modifying salary records.
   'hr.raise_impact_summary': 'hr',
+  // Ly's public job description draft (#5383 Stage 7F): drafts tainted summary, responsibilities, requirements, and benefits from structured role facts; human HR reviews and saves before any public careers exposure.
+  'hr.job_description_draft': 'hr',
+  // Ly's pseudonymized multi-interviewer scorecard synthesis (#5383 Stage 7F): reads alias C1, deterministic criterion averages, recommendation counts, and optional scrubbed notes only; never auto-rejects or decides hire/offer.
+  'hr.scorecard_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
