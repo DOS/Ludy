@@ -144,6 +144,21 @@ describe('a failed send (IN-10)', () => {
     expect(viewerUncertainVisible).toContain('Not clear if hidden');
     expect(viewerUncertainVisible).not.toContain('>Hidden<');
     expect(viewerUncertainVisible).not.toContain('Could not change it.');
+
+    const uncertainAndRejected = wrap(
+      <MessageRow
+        message={failed({ sendState: 'sent', hidden: true, hideErrorCode: 'RATE_LIMITED', hideUncertain: true, hideRejected: true })}
+        detail={detailOf('direct')}
+        members={[]}
+        userId="u1"
+        canWrite
+        contact="Lan Nguyễn"
+      />,
+      'vi',
+    );
+    expect(uncertainAndRejected).toContain('Chưa rõ đang ẩn hay hiện');
+    expect(uncertainAndRejected).toContain('Chưa đổi được.');
+    expect(uncertainAndRejected).not.toContain('Đã ẩn');
   });
 
   // The whole catalog: a sentence for a shop owner, never a provider's scope, product or API, a numeric error code, a field name or "máy chủ".

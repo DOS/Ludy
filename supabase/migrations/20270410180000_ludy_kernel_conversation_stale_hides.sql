@@ -1,0 +1,215 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Tracks unresolved platform hide/unhide uncertainty and request timestamps on conversation_message, and defines
+-- the worker-only paginated query for stale comment hides (#2331 item 6) using indexed lookups per candidate page.
+SET LOCAL lock_timeout = '2s';
+
+ALTER TABLE ludy_kernel.conversation_message
+  ADD COLUMN IF NOT EXISTS hide_uncertain boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS hide_requested_at timestamptz;
+GRANT UPDATE (hide_uncertain, hide_requested_at) ON ludy_kernel.conversation_message TO ludy_tenant;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
+  p_limit integer,
+  p_after_org uuid DEFAULT NULL,
+  p_after_id uuid DEFAULT NULL
+)
+RETURNS TABLE (
+  org_id uuid,
+  message_id uuid,
+  hide_attempt integer,
+  dead_lettered boolean,
+  cursor_org uuid,
+  cursor_id uuid
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 1), 1), 1000);
+  v_batch integer := LEAST(GREATEST(v_limit * 4, 200), 1000);
+  v_jobs boolean := pg_catalog.to_regclass('ludy_jobs.job') IS NOT NULL;
+  v_after_org uuid := p_after_org;
+  v_after_id uuid := p_after_id;
+  v_last_org uuid;
+  v_last_id uuid;
+  v_scanned integer := 0;
+  v_found integer := 0;
+  v_pages integer := 0;
+  rec record;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.hide_request IS NOT NULL) THEN
+    RETURN;
+  END IF;
+
+  LOOP
+    v_pages := v_pages + 1;
+    v_last_org := NULL;
+    v_last_id := NULL;
+    v_scanned := 0;
+
+    FOR rec IN
+      WITH candidates AS MATERIALIZED (
+        SELECT
+          m.org_id,
+          m.id,
+          m.hide_attempt,
+          m.hide_requested_at
+        FROM ludy_kernel.conversation_message m
+        JOIN ludy_kernel.tenant t ON t.org_id = m.org_id AND t.status = 'active'
+        WHERE m.hide_request IS NOT NULL
+          AND (
+            v_after_org IS NULL
+            OR (m.org_id, m.id) > (v_after_org, COALESCE(v_after_id, '00000000-0000-0000-0000-000000000000'::uuid))
+          )
+        ORDER BY m.org_id, m.id
+        LIMIT v_batch
+      ),
+      evaluated AS (
+        SELECT
+          c.org_id,
+          c.id AS message_id,
+          c.hide_attempt,
+          (
+            v_jobs
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_jobs.job j
+              WHERE j.name = 'kernel-conversation-reply'
+                AND j.data->>'action' = 'hide'
+                AND j.data->>'orgId' = c.org_id::text
+                AND j.data->>'messageId' = c.id::text
+                AND j.state = 'failed'
+                AND j.singleton_key LIKE (c.org_id::text || ':kernel-conversation-reply:hide:' || c.id::text || ':%')
+                AND (j.group_id IS NULL OR j.group_id = c.org_id::text || ':kernel-conversation-reply:org')
+                AND COALESCE(j.completed_on, j.created_on) < pg_catalog.now() - pg_catalog.make_interval(mins => 1)
+                AND (j.data->>'hideAttempt' IS NULL OR j.data->>'hideAttempt' = c.hide_attempt::text)
+            )
+          ) AS is_dead_lettered,
+          (
+            v_jobs
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_jobs.job j
+              WHERE j.name = 'kernel-conversation-reply'
+                AND j.data->>'action' = 'hide'
+                AND j.data->>'orgId' = c.org_id::text
+                AND j.data->>'messageId' = c.id::text
+                AND j.state IN ('created', 'retry', 'active')
+                AND (j.data->>'hideAttempt' IS NULL OR j.data->>'hideAttempt' = c.hide_attempt::text)
+            )
+          ) AS has_live_job,
+          EXISTS (
+            SELECT 1
+            FROM ludy_kernel.external_call ec
+            WHERE ec.org_id = c.org_id
+              AND ec.key = 'conversation.hide:' || c.id::text || ':' || c.hide_attempt::text
+          ) AS has_any_call,
+          EXISTS (
+            SELECT 1
+            FROM ludy_kernel.external_call ec
+            WHERE ec.org_id = c.org_id
+              AND ec.key = 'conversation.hide:' || c.id::text || ':' || c.hide_attempt::text
+              AND ec.state IN ('started', 'ambiguous')
+              AND ec.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10)
+          ) AS has_stale_call,
+          (
+            EXISTS (
+              SELECT 1
+              FROM ludy_kernel.outbox_pending op
+              JOIN ludy_kernel.outbox_event oe ON oe.org_id = op.org_id AND oe.id = op.event_id
+              WHERE oe.org_id = c.org_id
+                AND oe.type = 'kernel.conversation.hide_queued'
+                AND oe.payload->>'messageId' = c.id::text
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM ludy_kernel.outbox_held oh
+              JOIN ludy_kernel.outbox_event oe ON oe.org_id = oh.org_id AND oe.id = oh.event_id
+              WHERE oe.org_id = c.org_id
+                AND oe.type = 'kernel.conversation.hide_queued'
+                AND oe.payload->>'messageId' = c.id::text
+            )
+          ) AS has_pending_outbox,
+          (
+            c.hide_requested_at IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_kernel.audit_event a
+              WHERE a.org_id = c.org_id
+                AND a.occurred_at >= pg_catalog.now() - pg_catalog.make_interval(mins => 10)
+                AND a.command = 'kernel.conversation.hide'
+                AND a.target_id = c.id
+            )
+          ) AS has_recent_legacy_audit,
+          c.hide_requested_at
+        FROM candidates c
+      ),
+      classified AS (
+        SELECT
+          e.org_id,
+          e.message_id,
+          e.hide_attempt,
+          (
+            e.is_dead_lettered
+            OR (
+              NOT e.has_any_call
+              AND NOT e.has_pending_outbox
+              AND (
+                (e.hide_requested_at IS NOT NULL AND e.hide_requested_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10))
+                OR (e.hide_requested_at IS NULL AND NOT e.has_recent_legacy_audit)
+              )
+            )
+          ) AS can_force,
+          e.has_live_job,
+          e.has_stale_call
+        FROM evaluated e
+      )
+      SELECT
+        cl.org_id,
+        cl.message_id,
+        cl.hide_attempt,
+        cl.can_force AS is_dead_lettered,
+        (NOT cl.has_live_job AND (cl.has_stale_call OR cl.can_force)) AS is_stale
+      FROM classified cl
+      ORDER BY cl.org_id, cl.message_id
+    LOOP
+      v_scanned := v_scanned + 1;
+      v_last_org := rec.org_id;
+      v_last_id := rec.message_id;
+      IF rec.is_stale THEN
+        org_id := rec.org_id;
+        message_id := rec.message_id;
+        hide_attempt := rec.hide_attempt;
+        dead_lettered := rec.is_dead_lettered;
+        cursor_org := NULL;
+        cursor_id := NULL;
+        RETURN NEXT;
+        v_found := v_found + 1;
+        EXIT WHEN v_found >= v_limit;
+      END IF;
+    END LOOP;
+
+    EXIT WHEN v_found >= v_limit OR v_scanned < v_batch OR v_pages >= 20;
+    v_after_org := v_last_org;
+    v_after_id := v_last_id;
+  END LOOP;
+
+  IF v_last_org IS NOT NULL AND (v_found >= v_limit OR (v_pages >= 20 AND v_scanned >= v_batch)) THEN
+    org_id := NULL;
+    message_id := NULL;
+    hide_attempt := NULL;
+    dead_lettered := NULL;
+    cursor_org := v_last_org;
+    cursor_id := v_last_id;
+    RETURN NEXT;
+  END IF;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_stale_hides(integer, uuid, uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_stale_hides(integer, uuid, uuid) FROM %I', r.rolname);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_stale_hides(integer, uuid, uuid) TO ludy_worker;

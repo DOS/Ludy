@@ -455,6 +455,7 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await rows('DELETE FROM ludy_jobs.job WHERE id = $1', [liveJobId]);
     expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'TIMEOUT', hideUncertain: true });
+    expect((await detail(o, t1)).messages[0]?.hideRejected).toBeUndefined();
     expect(await rows('SELECT hidden_by FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id', [o.orgId, [m1, m2]])).toEqual([
       { hidden_by: null },
       { hidden_by: null },
@@ -472,7 +473,7 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       hide: async () => ({ kind: 'rejected', error: 'rate_limited', code: 'RATE_LIMITED' }),
     };
     expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('rejected');
-    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true });
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true, hideRejected: true });
 
     // A person can still reverse the uncertain hide (unhide even when hidden_at stayed null), and an older hideAttempt job does nothing.
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
@@ -499,14 +500,14 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     };
     await expect(runConversationJob(jobDeps(unknownHide), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 5 })).rejects.toThrow('hide outcome unknown');
     expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 5 })).toBe('rejected');
-    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true });
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true, hideRejected: true });
 
     // If a worker dies after hide_begin (leaving external_call in started) and an automatic retry is later rejected,
     // hideUncertain is still marked true on the message and clears once a hide/unhide succeeds.
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     await worker.execute('kernel.conversation.hide_begin', { messageId: m1, hideAttempt: 6 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 6 })).toBe('rejected');
-    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true });
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true, hideRejected: true });
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 7 })).toBe('done');
     expect((await detail(o, t1)).messages[0]?.hideUncertain).toBeUndefined();
@@ -539,5 +540,14 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'HIDE_FAILED' });
     await rows('DELETE FROM ludy_jobs.job WHERE id = $1', [failedJobId]);
+
+    // A request whose job vanished before hide_begin (no external_call, no outbox_pending, aged > 10m) is also swept.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(0);
+    await admin(async (c) => {
+      await c.query("UPDATE ludy_kernel.conversation_message SET hide_requested_at = now() - interval '11 minutes' WHERE org_id = $1 AND id = $2", [o.orgId, m2]);
+    });
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'HIDE_FAILED' });
   });
 });

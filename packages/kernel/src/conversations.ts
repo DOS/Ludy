@@ -917,20 +917,20 @@ async function ingestEvent(
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
       }
-      if (event.hidden !== undefined && existing.direction === 'in') {
-        const pendingMatches = existing.hide_request === null || event.hidden === (existing.hide_request === 'hide');
+      if (event.hidden !== undefined && existing.direction === 'in' && existing.hide_request === null && !existing.hide_uncertain) {
         const hiddenChanged = event.hidden ? existing.hidden_at === null : existing.hidden_at !== null;
-        if (hiddenChanged || (pendingMatches && (existing.hide_request !== null || existing.hide_uncertain))) {
+        if (hiddenChanged) {
           await ctx.trx
             .updateTable('ludy_kernel.conversation_message')
             .set({
               hidden_at: event.hidden ? ctx.now : null,
               ...(event.hidden ? {} : { hidden_by: null }),
-              // Do not cancel an active hide/unhide request if a history sync still reports the stale pre-change state.
-              ...(pendingMatches ? { hide_request: null, hide_error_code: null, hide_uncertain: false } : {}),
+              hide_error_code: null,
             })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', existing.id)
+            .where('hide_request', 'is', null)
+            .where('hide_uncertain', '=', false)
             .execute();
         }
       }
@@ -1513,12 +1513,28 @@ export const conversationGet = defineQuery({
     if (!row) throw notFound();
     const messages = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'platform_removed_at'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'platform_removed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('seq', 'desc')
       .limit(CONVERSATION_MESSAGES_MAX)
       .execute();
+    const uncertainFailed = messages.filter((m) => m.hide_uncertain && m.hide_request === null && m.hide_error_code !== null && m.hide_attempt > 0);
+    const rejectedUncertainHides = new Set<string>();
+    if (uncertainFailed.length > 0) {
+      const keyToMessage = new Map(uncertainFailed.map((m) => [hideCallKey(m.id, m.hide_attempt), m.id]));
+      const latestCalls = await ctx.trx
+        .selectFrom('ludy_kernel.external_call')
+        .select(['key', 'error_kind'])
+        .where('org_id', '=', ctx.orgId)
+        .where('key', 'in', [...keyToMessage.keys()])
+        .execute();
+      const callByKey = new Map(latestCalls.map((c) => [c.key, c]));
+      for (const [k, msgId] of keyToMessage) {
+        const c = callByKey.get(k);
+        if (!c || c.error_kind !== 'unknown') rejectedUncertainHides.add(msgId);
+      }
+    }
     const privateReplies = new Map<string, string>();
     if (row.kind === 'comment_thread' && messages.length > 0) {
       const children = await ctx.trx
@@ -1663,6 +1679,7 @@ export const conversationGet = defineQuery({
           hideRequest: m.hide_request as ConversationDetail['messages'][number]['hideRequest'],
           hideErrorCode: m.hide_error_code,
           ...(m.hide_uncertain ? { hideUncertain: true } : {}),
+          ...(rejectedUncertainHides.has(m.id) ? { hideRejected: true } : {}),
           removed: m.platform_removed_at !== null,
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
@@ -2480,7 +2497,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       const nextAttempt = message.hide_attempt + 1;
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: nextAttempt, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
+        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: nextAttempt, hide_requested_at: ctx.now, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -2516,6 +2533,7 @@ async function refuseHideBegin(
     .updateTable('ludy_kernel.conversation_message')
     .set({
       hide_request: null,
+      hide_requested_at: null,
       hide_error_code: errorCode,
       hidden_by: message.hidden_at ? message.hidden_by : null,
       ...(priorCallUncertain ? { hide_uncertain: true } : {}),
@@ -2624,7 +2642,7 @@ export const conversationHideRecord = defineCommand({
       const hide = message.hide_request === 'hide';
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hidden_at: hide ? ctx.now : null, hidden_by: hide ? message.hidden_by : null, hide_request: null, hide_error_code: null, hide_uncertain: false })
+        .set({ hidden_at: hide ? ctx.now : null, hidden_by: hide ? message.hidden_by : null, hide_request: null, hide_requested_at: null, hide_error_code: null, hide_uncertain: false })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -2642,7 +2660,7 @@ export const conversationHideRecord = defineCommand({
     const failure = code(result.code, result.error.toUpperCase());
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
-      .set({ hide_request: null, hide_error_code: failure, hidden_by: message.hidden_at ? message.hidden_by : null })
+      .set({ hide_request: null, hide_requested_at: null, hide_error_code: failure, hidden_by: message.hidden_at ? message.hidden_by : null })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
@@ -2693,6 +2711,7 @@ export const conversationHideStale = defineCommand({
       .updateTable('ludy_kernel.conversation_message')
       .set({
         hide_request: null,
+        hide_requested_at: null,
         hide_error_code: errorCode,
         hidden_by: message.hidden_at ? message.hidden_by : null,
         ...(callStartedOrAmbiguous ? { hide_uncertain: true } : {}),
