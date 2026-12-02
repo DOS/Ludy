@@ -83,7 +83,8 @@ export function editState(calls: readonly CommentCall[], v: { edit_state: string
   if (v.edit_state === 'unknown') return { state: 'unknown', code: v.edit_error_code ?? asked?.error_code ?? 'OUTCOME_UNKNOWN' };
   if (!asked) return now.getTime() - v.edit_requested_at.getTime() > EDIT_STALE_MS ? { state: 'failed', code: 'EDIT_NOT_RUN' } : { state: 'pending', code: null };
   if (asked.state === 'failed') {
-    return now.getTime() - asked.started_at.getTime() > EDIT_STALE_MS
+    // Align with editBegin/editRecord's edit_requested_at + EDIT_STALE_MS cutoff so a late transient retry does not appear pending after expiration.
+    return now.getTime() - v.edit_requested_at.getTime() > EDIT_STALE_MS
       ? { state: 'failed', code: v.edit_error_code ?? asked.error_code ?? 'EDIT_NOT_RUN' }
       : { state: 'pending', code: null };
   }
