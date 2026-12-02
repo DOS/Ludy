@@ -553,7 +553,7 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
     expect(JSON.stringify(out)).not.toContain('evil.example/pay.');
   });
 
-  it('the plain list of one customer takes a ticket of the question budget: one past the limit is refused ASK_BUSY (429), and the list of one meeting is not limited (#5980)', async () => {
+  it('the plain list of one customer or of one meeting takes a ticket of the question budget: one past the limit is refused ASK_BUSY (429) for each (#5980, #6030)', async () => {
     const party = await newParty('Khách giới hạn');
     const m = await meeting('recorder', 'Họp giới hạn', 'attendees', ['attendee'], '2026-11-12T05:31:00Z');
     await linkTo(m, 'party', party);
@@ -565,9 +565,12 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
     // The second read of the customer inside the minute is refused, with the wait it asks for.
     const refusal = await read(target).then(() => null, (error: unknown) => error as { code?: string; status?: number; details?: { retryAfterSeconds?: number } });
     expect(refusal).toMatchObject({ code: 'ASK_BUSY', status: 429 });
-    // The list of one meeting takes no ticket, as before.
-    expect((await read({ meetingId: m })).lines).toHaveLength(1);
-    expect((await read({ meetingId: m })).lines).toHaveLength(1);
+    // The list of one meeting takes the same ticket (it reads up to 4000 lines and writes an audit row a call): the member's first inside the minute is answered, the second refused. Another member is not held.
+    const budgetMeeting = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    const readMeeting = (who: string) => plainAskLines({ runtime, budget: budgetMeeting }, orgId, asUser(who), { question: 'Ratelimitask là gì?', meetingId: m });
+    expect((await readMeeting('attendee')).lines).toHaveLength(1);
+    expect(await readMeeting('attendee').then(() => null, (error: unknown) => error as { code?: string; status?: number })).toMatchObject({ code: 'ASK_BUSY', status: 429 });
+    expect((await readMeeting('recorder')).lines.length).toBeGreaterThanOrEqual(0);
   });
 
   it("asking about one customer gives the recorder their working draft through the target, and a reader of the meeting none of it (#5980)", async () => {
