@@ -88,6 +88,22 @@ describe('ZoomRtmsClient', () => {
     expect(await codeOf(new ZoomRtmsClient({ fetch: failing.fetchImpl }).setStatus(REQUEST))).toBe('platform_unavailable');
   });
 
+  it('gives up on a Zoom that never answers: the request is aborted after the timeout and ends as platform_unavailable', async () => {
+    let signalSeen: AbortSignal | undefined;
+    // A transport that honours the abort signal, as fetch does, and otherwise never answers.
+    const hanging: Fetch = (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        signalSeen = init?.signal ?? undefined;
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    const started = Date.now();
+    expect(await codeOf(new ZoomRtmsClient({ fetch: hanging, timeoutMs: 30 }).setStatus(REQUEST))).toBe('platform_unavailable');
+    expect(signalSeen?.aborted).toBe(true);
+    // It returned because of the timeout, not because something else ended it.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(25);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it('refuses a meeting that is not a numeric meeting number, an empty token or an empty client id, before any request', async () => {
     const t = transport({ status: 200 });
     const client = new ZoomRtmsClient({ fetch: t.fetchImpl });
