@@ -1,7 +1,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Index and worker-only query for stale conversation comment hide requests (#2331 item 6) whose job retries ran out or
--- whose worker died after hide_begin, excluding messages that still have a queued, retrying, or active pg-boss job.
+-- Tracks unresolved platform hide/unhide uncertainty on conversation_message, adds a partial index for active
+-- hide_request rows, and defines the worker-only paginated query for stale comment hides (#2331 item 6).
 SET LOCAL lock_timeout = '2s';
+
+ALTER TABLE ludy_kernel.conversation_message
+  ADD COLUMN IF NOT EXISTS hide_uncertain boolean NOT NULL DEFAULT false;
+GRANT UPDATE (hide_uncertain) ON ludy_kernel.conversation_message TO ludy_tenant;
 
 CREATE INDEX IF NOT EXISTS conversation_message_hide_request_idx
   ON ludy_kernel.conversation_message (org_id, id)
@@ -12,7 +16,14 @@ CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
   p_after_org uuid DEFAULT NULL,
   p_after_id uuid DEFAULT NULL
 )
-RETURNS TABLE (org_id uuid, message_id uuid, hide_attempt integer, dead_lettered boolean)
+RETURNS TABLE (
+  org_id uuid,
+  message_id uuid,
+  hide_attempt integer,
+  dead_lettered boolean,
+  cursor_org uuid,
+  cursor_id uuid
+)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 1), 1), 1000);
@@ -22,7 +33,7 @@ DECLARE
   v_after_id uuid := p_after_id;
   v_last_org uuid;
   v_last_id uuid;
-  v_scanned integer;
+  v_scanned integer := 0;
   v_found integer := 0;
   v_pages integer := 0;
   rec record;
@@ -138,6 +149,8 @@ BEGIN
         message_id := rec.message_id;
         hide_attempt := rec.hide_attempt;
         dead_lettered := rec.is_dead_lettered;
+        cursor_org := NULL;
+        cursor_id := NULL;
         RETURN NEXT;
         v_found := v_found + 1;
         EXIT WHEN v_found >= v_limit;
@@ -148,6 +161,16 @@ BEGIN
     v_after_org := v_last_org;
     v_after_id := v_last_id;
   END LOOP;
+
+  IF v_last_org IS NOT NULL AND (v_found >= v_limit OR (v_pages >= 20 AND v_scanned >= v_batch)) THEN
+    org_id := NULL;
+    message_id := NULL;
+    hide_attempt := NULL;
+    dead_lettered := NULL;
+    cursor_org := v_last_org;
+    cursor_id := v_last_id;
+    RETURN NEXT;
+  END IF;
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_stale_hides(integer, uuid, uuid) FROM PUBLIC;

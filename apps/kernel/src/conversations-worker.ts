@@ -356,13 +356,23 @@ export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; no
   if (!deps.force && now - lastStaleHideSweep < STALE_SWEEP_MS) return 0;
   lastStaleHideSweep = now;
   const cursor = deps.force ? null : staleHideCursor;
-  const { rows } = await sql<{ org_id: string; message_id: string; hide_attempt: number; dead_lettered: boolean }>`
-    SELECT org_id, message_id, hide_attempt, dead_lettered
+  const { rows } = await sql<{
+    org_id: string | null;
+    message_id: string | null;
+    hide_attempt: number | null;
+    dead_lettered: boolean | null;
+    cursor_org: string | null;
+    cursor_id: string | null;
+  }>`
+    SELECT org_id, message_id, hide_attempt, dead_lettered, cursor_org, cursor_id
     FROM ludy_kernel.conversation_stale_hides(${STALE_HIDE_LIMIT}::int, ${cursor?.orgId ?? null}::uuid, ${cursor?.id ?? null}::uuid)`.execute(deps.workerDb);
-  const last = rows.at(-1);
-  if (!deps.force) staleHideCursor = rows.length >= STALE_HIDE_LIMIT && last ? { orgId: last.org_id, id: last.message_id } : null;
+  const cursorRow = rows.find((row) => row.org_id === null && row.cursor_org !== null && row.cursor_id !== null);
+  if (!deps.force) {
+    staleHideCursor = cursorRow?.cursor_org && cursorRow?.cursor_id ? { orgId: cursorRow.cursor_org, id: cursorRow.cursor_id } : null;
+  }
   let settled = 0;
   for (const row of rows) {
+    if (!row.org_id || !row.message_id || row.hide_attempt === null) continue;
     const res = await deps.runtime.execute<{ settled: boolean }>(
       'kernel.conversation.hide_stale',
       { messageId: row.message_id, hideAttempt: row.hide_attempt, ...(row.dead_lettered ? { force: true } : {}) },
