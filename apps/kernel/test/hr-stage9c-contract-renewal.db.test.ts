@@ -101,21 +101,26 @@ function decodePdfUnicode(b64: string): string {
     fmaps.set(fm[1] ?? '', gm);
   }
   const kids = /\/Kids \[([^\]]+)\]/.exec(pagesDict)?.[1] ?? '';
-  const out: string[] = [];
+  const pages: string[] = [];
   for (const pm of kids.matchAll(/(\d+) 0 R/g)) {
     const cid = Number(/\/Contents (\d+) 0 R/.exec(objs.get(Number(pm[1]))?.dict ?? '')?.[1] ?? 0);
     const cs = objs.get(cid)?.stream?.toString('latin1') ?? '';
-    for (const tj of cs.matchAll(/\/(F\d+) [\d.]+ Tf [\d.]+ [\d.]+ Td <([0-9a-fA-F]+)> Tj/g)) {
+    const linesByY: Array<{ y: string; text: string }> = [];
+    for (const tj of cs.matchAll(/\/(F\d+) [\d.]+ Tf [\d.]+ ([\d.]+) Td <([0-9a-fA-F]+)> Tj/g)) {
       const gm = fmaps.get(tj[1] ?? '');
-      const hx = tj[2] ?? '';
+      const y = tj[2] ?? '';
+      const hx = tj[3] ?? '';
       let txt = '';
       for (let i = 0; i < hx.length; i += 4) {
         txt += gm?.get(Number.parseInt(hx.slice(i, i + 4), 16)) ?? '';
       }
-      out.push(txt);
+      const prev = linesByY.at(-1);
+      if (prev && prev.y === y) prev.text += txt;
+      else linesByY.push({ y, text: txt });
     }
+    pages.push(linesByY.map((l) => l.text).join(' '));
   }
-  return out.join(' ');
+  return pages.join(' ').replace(/\s+/g, ' ');
 }
 
 suite('HR Stage 9C probation conversion & Art. 20 contract renewal (#6011)', () => {
@@ -744,21 +749,26 @@ suite('HR Stage 9C probation conversion & Art. 20 contract renewal (#6011)', () 
       displayName: 'Aaa Không Hết Hạn',
       employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
     });
-    // Seed expired fixed-term contract with termMonths=12 and contract_end_on=NULL to verify PostgreSQL interval subtraction SQL.
+    // Seed expired fixed-term contract with termMonths=12 and contract_end_on=NULL (append-only INSERT) to verify PostgreSQL interval subtraction SQL.
     const computedEndEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       displayName: 'Zzz Hết Hạn Theo Thời Hạn',
       employment: {
         effectiveFrom: '2025-01-01',
         contractType: 'fixed_term',
-        termMonths: 12,
-        fixedTermSequence: 1,
         region: 'I',
         baseWage: '14000000',
       },
     });
-    // Explicitly remove contract_end_on if derived by prepareEmploymentTerms, simulating legacy row with term_months only.
     await adminPool.query(
-      `UPDATE ludy_hr.payroll_employment SET contract_end_on = NULL WHERE org_id = $1 AND employee_id = $2`,
+      `INSERT INTO ludy_hr.payroll_employment (
+         org_id, legal_entity_id, employee_id, effective_from, contract_type,
+         region, base_wage, pay_function, term_months, contract_end_on, fixed_term_sequence
+       )
+       SELECT org_id, legal_entity_id, employee_id, '2025-02-01'::date, 'fixed_term',
+              region, base_wage, pay_function, 12, NULL::date, 1
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND employee_id = $2
+        LIMIT 1`,
       [o.orgId, computedEndEmp.employeeId],
     );
 
