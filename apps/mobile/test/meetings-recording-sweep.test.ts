@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
+import {
+  createExpoAudioFilePort,
+  type ExpoDirectoryLike,
+  type ExpoFileLike,
+  type ExpoFileSystemModuleLike,
+} from '../src/platform/audio-file-port.ts';
 import type { LocalAudioFileEntry, LocalAudioFilePort } from '../src/platform/audio-recorder.ts';
 import { CONSENT_NOTICE_VERSION } from '../src/screens/meetings/recording-model.ts';
 import {
@@ -8,7 +14,7 @@ import {
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from '../src/screens/meetings/recording-queue.ts';
-import { createDroppedFileCleaner, createRecordingSweeper, fileKeyOf, ORPHAN_RECORDING_GRACE_MS } from '../src/screens/meetings/recording-sweep.ts';
+import { createDroppedFileCleaner, createRecordingSweeper, fileKeyOf, MIN_PLAUSIBLE_MODIFIED_MS, ORPHAN_RECORDING_GRACE_MS } from '../src/screens/meetings/recording-sweep.ts';
 import { SERVER, memoryStore } from './helpers.ts';
 
 const NOW = 1_764_700_000_000;
@@ -244,6 +250,33 @@ describe('the sweep of audio files no entry names', () => {
     expect(deleted).toEqual([uriOf(90)]);
   });
 
+  it('keeps a young file whose modified time comes as seconds, and judges a plausible millisecond time as before (#5987)', async () => {
+    const seconds = (ms: number) => Math.floor(ms / 1000);
+    const { port, deleted } = fakePort([
+      // The file the queue names must be in the listing, or the sweep judges nothing at all.
+      { uri: uriOf(1), modifiedMs: OLD },
+      // A file made yesterday that the platform reports in seconds (about 1.7e9): read as milliseconds it is a day in January 1970, and the grace period would go by the first-run day alone.
+      { uri: uriOf(90), modifiedMs: seconds(NOW - DAY) },
+      // Even a seconds value of an old file is never judged: its unit is not known.
+      { uri: uriOf(91), modifiedMs: seconds(OLD) },
+      // Zero, a small number and a negative one are garbage.
+      { uri: uriOf(92), modifiedMs: 0 },
+      { uri: uriOf(93), modifiedMs: 12_345 },
+      { uri: uriOf(94), modifiedMs: -OLD },
+      // Just below the bound is unknown; at the bound, and an ordinary old time in milliseconds, are judged.
+      { uri: uriOf(95), modifiedMs: MIN_PLAUSIBLE_MODIFIED_MS - 1 },
+      { uri: uriOf(96), modifiedMs: MIN_PLAUSIBLE_MODIFIED_MS },
+      { uri: uriOf(97), modifiedMs: OLD },
+    ]);
+    // The first run of this version was long ago (the default of the rig), so only a file's own time can keep it.
+    const { store, sweeper } = await rig(memoryStore(), port);
+    await store.save(SCOPE, [entry(1)]);
+
+    const res = await sweeper.run();
+    expect(deleted.sort()).toEqual([uriOf(96), uriOf(97)].sort());
+    expect(res.orphansDeleted).toBe(2);
+  });
+
   it('judges only files in the recorder\'s own folder: an old audio file in the cache root or in another folder is kept', async () => {
     const { port, deleted } = fakePort([
       { uri: uriOf(1), modifiedMs: OLD },
@@ -355,6 +388,83 @@ describe('the sweep does not judge files on the first run of this version, or af
     clock.t = NOW + 8 * DAY;
     expect((await sweeper.run()).orphansDeleted).toBe(1);
     expect(deleted).toEqual([uriOf(90)]);
+  });
+
+  it('preserves an orphan whose platform reported seconds even ten days after the first run', async () => {
+    const cacheRoot = 'file:///var/mobile/Library/Caches';
+    const expoAudioDir = `${cacheRoot}/ExpoAudio`;
+    const stored = new Map<string, { lastModified?: number | null; modificationTime?: number | null }>([
+      [`${expoAudioDir}/meeting-1.m4a`, { lastModified: NOW - DAY }],
+      [`${expoAudioDir}/orphan-seconds-lm.m4a`, { lastModified: Math.floor((NOW - DAY) / 1000) }],
+      [`${expoAudioDir}/orphan-seconds-mt.m4a`, { modificationTime: Math.floor((NOW - DAY) / 1000) }],
+      [`${expoAudioDir}/orphan-valid-old.m4a`, { lastModified: NOW - 40 * DAY }],
+    ]);
+    const deleted: string[] = [];
+
+    const toUri = (parts: unknown[]): string =>
+      parts
+        .map((part) => (typeof part === 'string' ? part : ((part as { uri?: string })?.uri ?? '')))
+        .filter(Boolean)
+        .map((seg, index) => (index === 0 ? seg.replace(/\/+$/, '') : seg.replace(/^\/+/, '')))
+        .join('/');
+
+    class MockFile implements ExpoFileLike {
+      readonly uri: string;
+      constructor(...uris: unknown[]) {
+        this.uri = toUri(uris);
+      }
+      get exists(): boolean {
+        return stored.has(this.uri);
+      }
+      get size(): number {
+        return stored.has(this.uri) ? 4096 : 0;
+      }
+      get lastModified(): number | null {
+        const meta = stored.get(this.uri);
+        return meta && 'lastModified' in meta ? (meta.lastModified ?? null) : null;
+      }
+      get modificationTime(): number | null {
+        const meta = stored.get(this.uri);
+        return meta && 'modificationTime' in meta ? (meta.modificationTime ?? null) : null;
+      }
+      delete(): void {
+        if (!stored.delete(this.uri)) throw new Error('missing');
+        deleted.push(this.uri);
+      }
+    }
+
+    class MockDirectory implements ExpoDirectoryLike {
+      readonly uri: string;
+      constructor(...uris: unknown[]) {
+        this.uri = toUri(uris);
+      }
+      get exists(): boolean {
+        return this.uri === cacheRoot || this.uri === expoAudioDir;
+      }
+      list(): (ExpoDirectoryLike | ExpoFileLike)[] {
+        if (this.uri !== expoAudioDir) return [];
+        return [...stored.keys()].map((uri) => new MockFile(uri));
+      }
+    }
+
+    const mod: ExpoFileSystemModuleLike = {
+      File: MockFile,
+      Directory: MockDirectory,
+      Paths: { cache: new MockDirectory(cacheRoot) },
+    };
+
+    const port = createExpoAudioFilePort({ loadModule: async () => mod });
+    const { store, sweeper, clock } = await rig(memoryStore(), port, { epoch: null });
+    await store.save(SCOPE, [entry(1, { uri: `${expoAudioDir}/meeting-1.m4a` })]);
+
+    expect((await sweeper.run()).orphansDeleted).toBe(0);
+    clock.t = NOW + 5 * DAY;
+    expect((await sweeper.run()).orphansDeleted).toBe(0);
+    clock.t = NOW + 10 * DAY;
+    expect((await sweeper.run()).orphansDeleted).toBe(1);
+    expect(deleted).toEqual([`${expoAudioDir}/orphan-valid-old.m4a`]);
+    expect(stored.has(`${expoAudioDir}/orphan-seconds-lm.m4a`)).toBe(true);
+    expect(stored.has(`${expoAudioDir}/orphan-seconds-mt.m4a`)).toBe(true);
   });
 
   it('judges no file on a run that follows a gap longer than the retention, and none until seven days after it', async () => {

@@ -11,6 +11,7 @@ import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openLedger } from '../lib/finance-nav.ts';
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url)), 'utf8');
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -40,7 +41,7 @@ test('post an invoice of a locked month in the first open month, keeping its inv
 
   await test.step('lock the month before last', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Sổ sách' }).click();
+    await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await page.getByLabel('Tháng khóa sổ').fill(LOCKED);
     await page.getByRole('button', { name: `Khóa sổ tháng ${my(LOCKED)}` }).click();

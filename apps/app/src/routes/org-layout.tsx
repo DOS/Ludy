@@ -16,7 +16,7 @@ import { VyDrawer } from '../components/vy-drawer.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { orpc, errorMessage } from '../lib/api.ts';
-import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, visibleApps } from '../lib/apps.ts';
+import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -338,7 +338,7 @@ export function OrgLayout() {
       ...NAV.map((item) => ({
         id: `go:${item.to}`,
         group: 'go' as const,
-        label: t(item.label),
+        label: paletteName(item.label, (key) => t(key)),
         ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}),
         run: () => void navigate({ to: item.to, params: { slug } }),
       })),

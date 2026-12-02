@@ -341,6 +341,56 @@ describe('createExpoAudioFilePort', () => {
     const unavailablePort = createExpoAudioFilePort({ loadModule: async () => null });
     expect(await unavailablePort.listFiles?.()).toEqual([]);
   });
+
+  it('rejects seconds-valued and implausible modified times as null while keeping valid millisecond timestamps', async () => {
+    const cacheRoot = 'file:///var/mobile/Library/Caches';
+    const fake = createFakeExpoFileSystem({
+      cacheRoot,
+      existingDirs: [cacheRoot, `${cacheRoot}/ExpoAudio`],
+      files: {
+        [`${cacheRoot}/ExpoAudio/seconds-last-modified.m4a`]: { size: 100, lastModified: 1_700_000_000 },
+        [`${cacheRoot}/ExpoAudio/seconds-float.m4a`]: { size: 100, lastModified: 1_700_000_000.75 },
+        [`${cacheRoot}/ExpoAudio/seconds-mod-time.m4a`]: { size: 100, modificationTime: 1_700_000_000 },
+        [`${cacheRoot}/ExpoAudio/seconds-info-only.m4a`]: {
+          size: 100,
+          lastModified: null,
+          modificationTime: null,
+          infoModificationTime: 1_700_000_000,
+        },
+        [`${cacheRoot}/ExpoAudio/zero.m4a`]: { size: 100, lastModified: 0 },
+        [`${cacheRoot}/ExpoAudio/negative.m4a`]: { size: 100, lastModified: -1 },
+        [`${cacheRoot}/ExpoAudio/nan.m4a`]: { size: 100, lastModified: Number.NaN },
+        [`${cacheRoot}/ExpoAudio/infinity.m4a`]: { size: 100, lastModified: Number.POSITIVE_INFINITY },
+        [`${cacheRoot}/ExpoAudio/below-threshold.m4a`]: { size: 100, lastModified: 1e11 - 1 },
+        [`${cacheRoot}/ExpoAudio/at-threshold.m4a`]: { size: 100, lastModified: 1e11 },
+        [`${cacheRoot}/ExpoAudio/valid-ms.m4a`]: { size: 100, lastModified: 1_700_000_000_000 },
+        [`${cacheRoot}/ExpoAudio/valid-info-ms.m4a`]: {
+          size: 100,
+          lastModified: null,
+          modificationTime: null,
+          infoModificationTime: 1_700_000_000_123,
+        },
+      },
+    });
+
+    const port = createExpoAudioFilePort({ loadModule: async () => fake.mod });
+    const entries = await port.listFiles?.();
+
+    expect(entries).toEqual([
+      { uri: `${cacheRoot}/ExpoAudio/seconds-last-modified.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/seconds-float.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/seconds-mod-time.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/seconds-info-only.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/zero.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/negative.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/nan.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/infinity.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/below-threshold.m4a`, modifiedMs: null },
+      { uri: `${cacheRoot}/ExpoAudio/at-threshold.m4a`, modifiedMs: 100_000_000_000 },
+      { uri: `${cacheRoot}/ExpoAudio/valid-ms.m4a`, modifiedMs: 1_700_000_000_000 },
+      { uri: `${cacheRoot}/ExpoAudio/valid-info-ms.m4a`, modifiedMs: 1_700_000_000_123 },
+    ]);
+  });
 });
 
 describe('Expo SDK 58 AudioModule.AudioRecorder compatibility', () => {

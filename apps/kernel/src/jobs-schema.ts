@@ -229,8 +229,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.yearArchive]: 'none',
   [QUEUES.crmBooking]: 'none',
   [QUEUES.crmBookingRemind]: 'none',
-  // The live check reaches the calendar adapters (channels.calendars); the decision itself is a command.
-  [QUEUES.crmBookingLive]: ['provider:channel'],
+  // The live check reaches the calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV); the decision itself is a command.
+  [QUEUES.crmBookingLive]: ['provider:channel', 'tenant_url'],
   // The settle is a command; the Meet itself is made by the calendar write-back job.
   [QUEUES.crmBookingMeet]: 'none',
   [QUEUES.crmImportExpire]: 'none',
@@ -308,8 +308,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The change of a live launch's objects (a status, the ad set's budget and end time, a read of the object), through the narrowed `channels.adManagers`: nothing that creates, finds by a
   // tag, verifies or revokes is reachable (#3835, W4).
   [QUEUES.adsManage]: ['provider:ad_platform'],
-  // The calendar adapters (channels.calendars): the provider's events are written through them.
-  [QUEUES.calendarWriteback]: ['provider:channel'],
+  // The calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV): the provider's events are written through them.
+  [QUEUES.calendarWriteback]: ['provider:channel', 'tenant_url'],
   // eSign jobs talk only to the internal crove-extract service or the database, never to an external origin (#3323).
   [QUEUES.signPdfInspect]: 'none',
   [QUEUES.signPdfSeal]: 'none',
