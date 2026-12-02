@@ -44,7 +44,7 @@ describe('a save and its answer (#5786)', () => {
 });
 
 describe('a line of the notes handed to the minutes run counts code points too (#5881)', () => {
-  const facts = (line: string) => ({ meetingId: MEETING, language: 'vi', noteLines: [line], attendees: [], glossary: [] });
+  const facts = (line: string) => ({ meetingId: MEETING, language: 'vi', noteLines: [line], attendees: [], glossary: [], notesHash: 'a'.repeat(64) });
   it('accepts one line of 6000 emoji, which a save accepts, and refuses one more character', () => {
     const full = EMOJI.repeat(NOTES_BODY_MAX);
     expect(zNotesMinutesFacts.safeParse(facts(full)).success).toBe(true);

@@ -10,10 +10,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, MeetingLink, MeetingLinkSuggested, MeetingOfTarget } from '@ludy/kernel-contract';
+import type { Deal, MeetingLink, MeetingLinkSuggested, MeetingOfTarget, ProjectMeeting } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -86,8 +87,11 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     login.password = 'test-app-pw';
     pool = createPool({ connectionString: login.toString(), max: 4 });
     const db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...crmCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries] });
-    // A deployment without the CRM module: its queries are not installed.
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
+    });
+    // A deployment without the CRM module (and without Projects): their queries are not installed.
     rtNoCrm = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
     for (const key of ['owner', 'recorder', 'attendee', 'other', 'viewer']) {
       users[key] = await upsertIdentity(db, { issuer: 'links', subject: key, email: `${key}@links.test`, name: null });
@@ -242,10 +246,14 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // A deal that is deleted leaves its link: a new deal replaces it instead of being refused.
     const p = await party('Công ty có cơ hội bị xóa');
     const d1 = await deal('recorder', p);
-    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d1 });
+    const first = await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d1 });
     await exec('recorder', 'crm.deal.delete', { dealId: d1, version: 1 });
     const d2 = await deal('recorder', p);
     expect((await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d2 })).targetId).toBe(d2);
+    // The audit of that add names the link that went and its deal apart from the new link (#5933).
+    const droppedDeal = (await audits('meetings.link.add', m)).filter((a) => a.detail.removed === true);
+    expect(droppedDeal).toHaveLength(1);
+    expect(droppedDeal[0]!.detail).toMatchObject({ kind: 'deal', reason: 'DEAL_DELETED', droppedLinkId: first.id, droppedTargetId: d1 });
     expect((await query<MeetingLink[]>('recorder', 'meetings.link.list', { meetingId: m })).filter((l) => l.kind === 'deal').map((l) => l.targetId)).toEqual([d2]);
   });
 
@@ -330,5 +338,90 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     expect(await linkCount(m)).toBe(1);
     await exec('recorder', 'meetings.meeting.delete', { meetingId: m });
     expect(await linkCount(m)).toBe(0);
+  });
+
+  it('links a meeting to a project (#5887): one project a meeting, checked through the Projects module as the caller, and gone with the meeting', async () => {
+    const m = await meeting('recorder', 'Họp khởi động dự án', 'org');
+    const project = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án website', visibility: 'org' })).projectId;
+    const link = await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: project });
+    expect(link).toMatchObject({ meetingId: m, kind: 'project', targetId: project, createdBy: users.recorder });
+    expect((await query<MeetingLink[]>('recorder', 'meetings.link.list', { meetingId: m })).map((l) => l.kind)).toEqual(['project']);
+    // The same link again is the same link; a second project is refused until the first is removed.
+    expect((await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: project })).id).toBe(link.id);
+    const second = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án hai', visibility: 'org' })).projectId;
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: second }))).toBe('MEETING_HAS_PROJECT');
+    expect(await linkCount(m)).toBe(1);
+    // A project that is not there, one the recorder cannot open (a private project of another member) and a deployment without Projects are each refused with their own word.
+    const m2 = await meeting('recorder', 'Họp thứ hai', 'org');
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: m2, kind: 'project', targetId: randomUUID() }))).toBe('LINK_TARGET_NOT_FOUND');
+    const secret = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án riêng', visibility: 'private', memberUserIds: [] })).projectId;
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: m2, kind: 'project', targetId: secret }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: m2, kind: 'project', targetId: project }, rtNoCrm))).toBe('PROJECT_LINK_UNAVAILABLE');
+    expect(await linkCount(m2)).toBe(0);
+    // Only the recorder links, as for every kind.
+    expect(await refuses(exec('attendee', 'meetings.link.add', { meetingId: m2, kind: 'project', targetId: project }))).toMatch(/FORBIDDEN|MEETING_NOT_FOUND/);
+    // Removal is audited with ids only, and the link goes with the meeting.
+    await exec('recorder', 'meetings.link.remove', { meetingId: m, linkId: link.id });
+    expect(await linkCount(m)).toBe(0);
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: project });
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: m });
+    expect(await linkCount(m)).toBe(0);
+    // A link whose project the recorder can no longer open (here a private project of another member, written in by the admin) is dropped when the recorder links another project, and the audit names it as
+    // a project not open to the recorder, never as a deletion (the module does not say whether it is gone or only closed).
+    const closed = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án đã đóng với người ghi', visibility: 'private', memberUserIds: [] })).projectId;
+    const m3 = await meeting('recorder', 'Họp có liên kết dự án không còn mở được');
+    const closedLinkId = randomUUID();
+    await admin((c) => c.query('INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4, $5)', [orgId, closedLinkId, m3, closed, users.recorder]));
+    await exec('recorder', 'meetings.link.add', { meetingId: m3, kind: 'project', targetId: project });
+    expect(await linkCount(m3)).toBe(1);
+    const dropped = (await audits('meetings.link.add', m3)).filter((a) => a.detail.removed === true);
+    expect(dropped).toHaveLength(1);
+    // The command's audit rows are one detail (a later field wins), so the dropped link's ids carry their own names (#5933): the row names which link and which project went.
+    expect(dropped[0]!.detail).toMatchObject({ kind: 'project', removed: true, reason: 'PROJECT_NOT_OPEN', droppedLinkId: closedLinkId, droppedTargetId: closed });
+  });
+
+  it('draws the project card from the meetings its viewer reads, with the counts of published decisions and still-open items (#5887)', async () => {
+    const project = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án có họp', visibility: 'org' })).projectId;
+    const shared = await meeting('recorder', 'Họp chung của dự án', 'org');
+    const closed = await meeting('recorder', SECRET_TITLE, 'attendees');
+    for (const m of [shared, closed]) await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: project });
+    await admin(async (c) => {
+      // The shared meeting: two published decisions (one blank), a draft decision that is not counted, one published item still open and one draft item that is not counted.
+      await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Tóm tắt', '["Chốt phạm vi", "  "]'::jsonb, 'manual', 'published')`, [orgId, shared]);
+      await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Nháp', '["Chỉ là nháp"]'::jsonb, 'manual', 'draft')`, [orgId, shared]);
+      for (const stage of ['published', 'draft']) {
+        await c.query(
+          `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+           VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', $6, 'suggested', NULL, false, 10)`,
+          [orgId, randomUUID(), shared, `Việc ${stage}`, users.recorder, stage],
+        );
+      }
+    });
+    const card = async (who: string) => query<ProjectMeeting[]>(who, 'meetings.link.project_card', { projectId: project });
+    // The recorder reads both meetings; the shared one carries its counts, counts per meeting.
+    const mine = await card('recorder');
+    expect(mine.map((r) => r.title).sort()).toEqual([SECRET_TITLE, 'Họp chung của dự án'].sort());
+    expect(mine.find((r) => r.meetingId === shared)).toMatchObject({ decisions: 1, openItems: 1, visibility: 'org' });
+    expect(mine.find((r) => r.meetingId === closed)).toMatchObject({ decisions: 0, openItems: 0 });
+    // Another member reads the org-shared meeting only: no row and no title of the attendees-only one.
+    const theirs = await card('other');
+    expect(theirs.map((r) => r.meetingId)).toEqual([shared]);
+    expect(JSON.stringify(theirs)).not.toContain('lương');
+    // A project the caller cannot open has no card, as one with no meetings (the link of a private project is not confirmed): the owner of a private project links to it, a member outside it reads [].
+    const hidden = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án kín', visibility: 'private', memberUserIds: [] })).projectId;
+    const hiddenMeeting = await meeting('other', 'Họp của dự án kín', 'org');
+    await exec('other', 'meetings.link.add', { meetingId: hiddenMeeting, kind: 'project', targetId: hidden });
+    expect((await query<ProjectMeeting[]>('other', 'meetings.link.project_card', { projectId: hidden })).map((r) => r.meetingId)).toEqual([hiddenMeeting]);
+    expect(await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: hidden })).toEqual([]);
+    // The generic page of the kind answers the same way: the owner lists the meeting, a member outside the private project learns neither its id nor its meetings.
+    expect((await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'project', targetId: hidden })).map((r) => r.meetingId)).toEqual([hiddenMeeting]);
+    expect(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'project', targetId: hidden })).toEqual([]);
+    // A deployment without Projects lists nothing for a project, as for one with no meetings.
+    expect(await rtNoCrm.query('meetings.link.by_target', { kind: 'project', targetId: project }, { actor: asUser('recorder'), orgId })).toEqual([]);
+    // A viewer and a project with no linked meeting get nothing (a viewer is refused as for every target page).
+    expect(await refuses(card('viewer'))).toBe('FORBIDDEN');
+    expect(await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: randomUUID() })).toEqual([]);
+    // The page of the kind lists the same meetings through the generic query.
+    expect((await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'project', targetId: project })).map((r) => r.meetingId)).toEqual([shared]);
   });
 });
