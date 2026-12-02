@@ -82,7 +82,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
       const { rows } = await sql<{ code: string | null; ads_ok: boolean; conv_ok: boolean }>`
         WITH ads_in AS (
           SELECT i, fresh, uhash, rhash
-          FROM pg_catalog.unnest(${adsFresh}::text[], ${adsUserHashes}::text[], ${adsReqHashes}::text[]) WITH ORDINALITY AS t(fresh, uhash, rhash, i)
+          FROM unnest(${adsFresh}::text[], ${adsUserHashes}::text[], ${adsReqHashes}::text[]) WITH ORDINALITY AS t(fresh, uhash, rhash, i)
         ),
         ads_enq AS MATERIALIZED (
           SELECT i, ludy_ads.deletion_request_enqueue(fresh, uhash, rhash) AS code
@@ -102,7 +102,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
         ),
         conv_in AS (
           SELECT i, fresh, uhash, rhash
-          FROM pg_catalog.unnest(${convFresh}::text[], ${convUserHashes}::text[], ${convReqHashes}::text[]) WITH ORDINALITY AS t(fresh, uhash, rhash, i)
+          FROM unnest(${convFresh}::text[], ${convUserHashes}::text[], ${convReqHashes}::text[]) WITH ORDINALITY AS t(fresh, uhash, rhash, i)
           WHERE (SELECT pg_catalog.count(*) FROM ads_linked) >= 0
         ),
         conv_enq AS MATERIALIZED (
