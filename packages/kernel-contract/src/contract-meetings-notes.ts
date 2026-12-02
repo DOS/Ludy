@@ -27,6 +27,7 @@ import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
+import { zReminderOverdueItems } from './meeting-reminder.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
@@ -501,6 +502,11 @@ export const meetingsContract = {
     projectCard: oc.input(zProjectMeetingsInput).output(z.array(zProjectMeeting)),
     // Vy's tainted suggestion for the recorder (L1, #2587): contacts and deals the transcript names. Nothing is linked by it.
     suggest: oc.input(zMeetingRef).output(zMeetingLinkSuggested),
+  },
+  // A reminder for an overdue action item (#6055): the published items of a meeting that are still open and past their due day, for the callers who read the meeting. Nothing is stored or sent;
+  // the text is built on the screen by code from one item's title and due day and handed to the customer's reply box in Hộp thư.
+  reminder: {
+    overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
   },
   // The follow-up email after a meeting (L3, #2590, #4292): the recorder drafts it from the published summary (or, for the recorder alone, an unpublished draft), picks either structured
   // minutes or a personal note (optionally drafted by their own member-scoped Vy), edits it and sends it, one mail per address, checked recipients. Nothing is sent without `send`.
