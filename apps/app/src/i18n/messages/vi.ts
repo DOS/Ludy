@@ -14405,6 +14405,7 @@ export const vi = {
       meetings_commitments: 'Liệt kê mỗi người nói đã cam kết hay quyết định gì trong cuộc họp, từ bản ghi, khi người ghi bấm',
       meetings_template_suggest: 'Gợi ý mẫu biên bản của cuộc họp từ bản ghi khi không còn gì khác cho biết, khi người ghi bấm',
       meetings_open_points: 'Liệt kê câu hỏi chưa thấy trả lời và việc chưa quyết trong cuộc họp, từ bản ghi, khi người ghi bấm',
+      meetings_decision_conflict: 'Cảnh báo người ghi biên bản khi một quyết định trong bản nháp mâu thuẫn với quyết định đã đăng trước đó của cùng chuỗi cuộc họp',
       meetings_procedure: 'Viết quy trình có đánh số bước từ bản ghi của cuộc họp, khi người ghi bấm',
       meetings_catch_up: 'Tóm tắt nhanh biên bản đã chia sẻ cho người dự họp vắng mặt, từ kết quả đã công bố, khi người đọc bấm',
       meetings_notes_minutes: 'Soạn đề xuất tóm tắt, quyết định và việc cần làm từ ghi chú đã gõ cho cuộc họp không ghi âm, khi người ghi bấm',
