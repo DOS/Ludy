@@ -264,7 +264,9 @@ describe('HR Stage 8A soft duplicate-receipt UI & i18n (#5734)', () => {
 
     const selfEn = wrap(<HrSelfTripExpensesCard />, 'en');
     expect(selfEn).toContain(en.hrMy.stage8a.duplicateBadge);
-    expect(selfEn).toContain('Matches both invoice details (number, amount, date) and receipt SHA-256 digest');
+    expect(selfEn).toContain(
+      'Matches 2 other active (unrejected) claim(s) by invoice details (number, amount, date) and/or receipt SHA-256 digest.',
+    );
 
     const mgrData: HrTripExpenseListResult = {
       items: [
@@ -303,6 +305,9 @@ describe('HR Stage 8A soft duplicate-receipt UI & i18n (#5734)', () => {
     const mgrEn = wrap(<HrManagerTripExpensesCard />, 'en');
     expect(mgrEn).toContain('Possible duplicate (1)');
     expect(mgrEn).toContain('identical SHA-256 digest');
+
+    expect(viMessages.commands.hr.self.business_trip_expense.check_duplicate).toBeTruthy();
+    expect(en.commands.hr.self.business_trip_expense.check_duplicate).toBeTruthy();
 
     // Symmetric VI/EN keys and zero em/en dashes
     const serialized = JSON.stringify({

@@ -11,6 +11,7 @@ import {
   tableWrite,
   zHrReceiptOcrAuditInput,
   zHrReceiptOcrAuthorizeInput,
+  zHrSelfTripExpenseDuplicateCheck,
   zHrSelfTripExpenseList,
   zHrSelfTripExpenseSubmit,
   zHrTripExpenseApprove,
@@ -21,6 +22,7 @@ import {
   type HrReceiptAttachmentMeta,
   type HrReceiptOcrAllowedMime,
   type HrReceiptOcrAuthorizeResult,
+  type HrSelfTripExpenseDuplicateCheckResult,
   type HrSelfTripExpenseListResult,
   type HrTripExpenseActionResult,
   type HrTripExpenseCategory,
@@ -126,12 +128,6 @@ function buildReceiptMeta(row: RawExpenseRow): HrReceiptAttachmentMeta | null {
   };
 }
 
-const ACTIVE_UNREJECTED_EXPENSE_STATUSES = [
-  'draft',
-  'submitted',
-  'approved',
-] as const satisfies readonly HrTripExpenseStatus[];
-
 export function isUnrejectedExpenseStatus(status: HrTripExpenseStatus): boolean {
   return status === 'draft' || status === 'submitted' || status === 'approved';
 }
@@ -227,62 +223,115 @@ export function evaluateExpenseDuplicates(
   return result;
 }
 
+const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
+
 async function loadDuplicateExpenseInfos(
   trx: QueryContext['trx'],
   orgId: string,
   targets: readonly DuplicateExpenseCandidate[],
+  options: { employeeId?: string | undefined } = {},
 ): Promise<Map<string, DuplicateExpenseInfo>> {
-  const activeTargets = targets.filter((t) => isUnrejectedExpenseStatus(t.status));
-  const normInvoices = [
-    ...new Set(
-      activeTargets
-        .map((t) => normalizeExpenseInvoiceNumber(t.invoiceNumber))
-        .filter((v): v is string => v !== null),
-    ),
-  ];
-  const sha256s = [
-    ...new Set(activeTargets.map((t) => t.receiptSha256).filter((v): v is string => v !== null)),
-  ];
-  if (normInvoices.length === 0 && sha256s.length === 0) {
-    return evaluateExpenseDuplicates(targets, []);
+  const result = new Map<string, DuplicateExpenseInfo>();
+  for (const t of targets) {
+    result.set(t.id, NO_DUPLICATE_INFO);
   }
 
-  const poolRows = await trx
-    .selectFrom('ludy_hr.business_trip_expense')
-    .select(['id', 'status', 'invoice_number', 'amount', 'expense_on', 'receipt_sha256'])
-    .where('org_id', '=', orgId)
-    .where('status', 'in', [...ACTIVE_UNREJECTED_EXPENSE_STATUSES])
-    .where((eb) => {
-      const invMatch =
-        normInvoices.length > 0
-          ? eb.and([
-              eb('invoice_number', 'is not', null),
-              eb(sql<string>`pg_catalog.lower(pg_catalog.btrim(invoice_number))`, 'in', normInvoices),
-            ])
-          : null;
-      const shaMatch =
-        sha256s.length > 0
-          ? eb.and([
-              eb('receipt_sha256', 'is not', null),
-              eb('receipt_sha256', 'in', sha256s),
-            ])
-          : null;
-      if (invMatch && shaMatch) return eb.or([invMatch, shaMatch]);
-      return invMatch ?? shaMatch!;
-    })
-    .limit(1000)
-    .execute();
+  const probeRows = targets
+    .filter((t) => isUnrejectedExpenseStatus(t.status))
+    .map((t) => ({
+      id: t.id,
+      norm_inv: normalizeExpenseInvoiceNumber(t.invoiceNumber),
+      expense_on: iso(t.expenseOn),
+      amount: normalizeStage6bMoney(t.amount),
+      sha256: t.receiptSha256,
+    }))
+    .filter((t) => t.norm_inv !== null || t.sha256 !== null);
 
-  const pool: DuplicateExpenseCandidate[] = poolRows.map((r) => ({
-    id: r.id,
-    status: r.status as HrTripExpenseStatus,
-    invoiceNumber: r.invoice_number,
-    amount: r.amount,
-    expenseOn: r.expense_on,
-    receiptSha256: r.receipt_sha256,
-  }));
+  if (probeRows.length === 0) {
+    return result;
+  }
 
-  return evaluateExpenseDuplicates(targets, pool);
+  const empFilter =
+    options.employeeId !== undefined
+      ? sql`AND x.employee_id = ${options.employeeId}::uuid`
+      : sql``;
+
+  const { rows: aggRows } = await sql<{
+    target_id: string;
+    match_count: number;
+    invoice_count: number;
+    sha_count: number;
+  }>`
+    WITH targets AS (
+      SELECT
+        t.id AS target_key,
+        CASE
+          WHEN t.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN t.id::uuid
+          ELSE ${ZERO_UUID}::uuid
+        END AS target_uuid,
+        t.norm_inv,
+        t.expense_on::date AS expense_on,
+        t.amount::numeric(14, 2) AS amount,
+        t.sha256
+      FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(probeRows)}::jsonb) AS t(
+        id text,
+        norm_inv text,
+        expense_on text,
+        amount text,
+        sha256 text
+      )
+    )
+    SELECT
+      t.target_key AS target_id,
+      pg_catalog.count(DISTINCT x.id)::int AS match_count,
+      pg_catalog.count(DISTINCT x.id) FILTER (
+        WHERE t.norm_inv IS NOT NULL
+          AND x.invoice_number IS NOT NULL
+          AND pg_catalog.lower(pg_catalog.btrim(x.invoice_number)) = t.norm_inv
+          AND x.expense_on = t.expense_on
+          AND x.amount = t.amount
+      )::int AS invoice_count,
+      pg_catalog.count(DISTINCT x.id) FILTER (
+        WHERE t.sha256 IS NOT NULL
+          AND x.receipt_sha256 IS NOT NULL
+          AND x.receipt_sha256 = t.sha256
+      )::int AS sha_count
+    FROM targets t
+    JOIN ludy_hr.business_trip_expense x
+      ON x.org_id = ${orgId}::uuid
+     AND x.id <> t.target_uuid
+     ${empFilter}
+     AND x.status IN ('draft', 'submitted', 'approved')
+     AND (
+       (
+         t.norm_inv IS NOT NULL
+         AND x.invoice_number IS NOT NULL
+         AND pg_catalog.lower(pg_catalog.btrim(x.invoice_number)) = t.norm_inv
+         AND x.expense_on = t.expense_on
+         AND x.amount = t.amount
+       )
+       OR (
+         t.sha256 IS NOT NULL
+         AND x.receipt_sha256 IS NOT NULL
+         AND x.receipt_sha256 = t.sha256
+       )
+     )
+    GROUP BY t.target_key
+  `.execute(trx);
+
+  for (const row of aggRows) {
+    const reasons: HrTripExpenseDuplicateReason[] = [];
+    if (row.invoice_count > 0) reasons.push('invoice_tuple');
+    if (row.sha_count > 0) reasons.push('receipt_sha256');
+    result.set(row.target_id, {
+      duplicateWarning: row.match_count > 0,
+      duplicateMatchCount: row.match_count,
+      duplicateReasons: reasons,
+    });
+  }
+
+  return result;
 }
 
 function mapExpenseView(
@@ -496,16 +545,22 @@ export const selfBusinessTripExpenseSubmit = defineCommand({
       .returning(['id', 'status'])
       .executeTakeFirstOrThrow();
 
-    const dupMap = await loadDuplicateExpenseInfos(ctx.trx, ctx.orgId, [
-      {
-        id: inserted.id,
-        status: inserted.status,
-        invoiceNumber: input.invoiceNumber ?? null,
-        amount,
-        expenseOn: input.expenseOn,
-        receiptSha256: input.receipt?.sha256 ?? null,
-      },
-    ]);
+    const isOwnerOrAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    const dupMap = await loadDuplicateExpenseInfos(
+      ctx.trx,
+      ctx.orgId,
+      [
+        {
+          id: inserted.id,
+          status: inserted.status,
+          invoiceNumber: input.invoiceNumber ?? null,
+          amount,
+          expenseOn: input.expenseOn,
+          receiptSha256: input.receipt?.sha256 ?? null,
+        },
+      ],
+      isOwnerOrAdmin ? {} : { employeeId: emp.id },
+    );
     const dup = dupMap.get(inserted.id) ?? NO_DUPLICATE_INFO;
 
     ctx.audit({
@@ -608,16 +663,22 @@ export const selfBusinessTripExpenseSubmitDraft = defineCommand({
       throw invalidExpenseState('Trạng thái khoản hoàn ứng đã thay đổi, vui lòng thử lại');
     }
 
-    const dupMap = await loadDuplicateExpenseInfos(ctx.trx, ctx.orgId, [
-      {
-        id: existing.id,
-        status: 'submitted',
-        invoiceNumber: existing.invoice_number,
-        amount: existing.amount,
-        expenseOn: existing.expense_on,
-        receiptSha256: existing.receipt_sha256,
-      },
-    ]);
+    const isOwnerOrAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    const dupMap = await loadDuplicateExpenseInfos(
+      ctx.trx,
+      ctx.orgId,
+      [
+        {
+          id: existing.id,
+          status: 'submitted',
+          invoiceNumber: existing.invoice_number,
+          amount: existing.amount,
+          expenseOn: existing.expense_on,
+          receiptSha256: existing.receipt_sha256,
+        },
+      ],
+      isOwnerOrAdmin ? {} : { employeeId: emp.id },
+    );
     const dup = dupMap.get(existing.id) ?? NO_DUPLICATE_INFO;
 
     ctx.audit({
@@ -819,6 +880,7 @@ export const selfBusinessTripExpenseList = defineQuery({
       .limit(input.limit)
       .execute()) as Array<Omit<RawExpenseRow, 'employee_name'>>;
 
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
     const dupMap = await loadDuplicateExpenseInfos(
       ctx.trx,
       ctx.orgId,
@@ -830,6 +892,7 @@ export const selfBusinessTripExpenseList = defineQuery({
         expenseOn: r.expense_on,
         receiptSha256: r.receipt_sha256,
       })),
+      isOwnerOrAdmin ? {} : { employeeId: emp.id },
     );
 
     const items = rows.map((row) =>
@@ -1378,8 +1441,39 @@ export const hrBusinessTripExpenseCommands = [
   adminReceiptOcrAudit,
 ];
 
+export const selfBusinessTripExpenseCheckDuplicate = defineQuery({
+  name: 'hr.self.business_trip_expense.check_duplicate',
+  input: zHrSelfTripExpenseDuplicateCheck,
+  access: STAFF_ROLES,
+  handler: async (ctx, input): Promise<HrSelfTripExpenseDuplicateCheckResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    if (!emp) return NO_DUPLICATE_INFO;
+
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+    const dupMap = await loadDuplicateExpenseInfos(
+      ctx.trx,
+      ctx.orgId,
+      [
+        {
+          id: '__probe__',
+          status: 'submitted',
+          invoiceNumber: input.invoiceNumber ?? null,
+          amount: normalizeStage6bMoney(input.amount),
+          expenseOn: input.expenseOn,
+          receiptSha256: input.receiptSha256 ?? null,
+        },
+      ],
+      isOwnerOrAdmin ? {} : { employeeId: emp.id },
+    );
+    return dupMap.get('__probe__') ?? NO_DUPLICATE_INFO;
+  },
+});
+
 export const hrBusinessTripExpenseQueries = [
   selfBusinessTripExpenseList,
+  selfBusinessTripExpenseCheckDuplicate,
   businessTripExpenseList,
   selfReceiptOcrAuthorize,
   adminReceiptOcrAuthorize,

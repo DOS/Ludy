@@ -3615,7 +3615,7 @@ export const vi = {
       duplicateBadge: 'Trùng chứng từ ({count, number})',
       duplicateInvoiceAlert: 'Cảnh báo trùng chứng từ: Khoản này trùng số hóa đơn, số tiền và ngày chứng từ với {count, number} khoản hoàn ứng chưa bị từ chối khác trong đơn vị. Vui lòng kiểm tra trước khi bấm Duyệt hoàn ứng.',
       duplicateShaAlert: 'Cảnh báo trùng chứng từ: Tệp đính kèm có cùng mã băm SHA-256 với {count, number} khoản hoàn ứng chưa bị từ chối khác trong đơn vị. Vui lòng kiểm tra trước khi bấm Duyệt hoàn ứng.',
-      duplicateBothAlert: 'Cảnh báo trùng chứng từ: Trùng cả thông tin hóa đơn (số hóa đơn, số tiền, ngày) và mã băm tệp SHA-256 với {count, number} khoản hoàn ứng chưa bị từ chối khác trong đơn vị. Vui lòng kiểm tra trước khi bấm Duyệt hoàn ứng.',
+      duplicateBothAlert: 'Cảnh báo trùng chứng từ: Khớp với {count, number} khoản hoàn ứng chưa bị từ chối khác trong đơn vị theo thông tin hóa đơn (số hóa đơn, số tiền, ngày) hoặc mã băm tệp SHA-256. Vui lòng kiểm tra trước khi bấm Duyệt hoàn ứng.',
     },
     addendum: {
       toggle: 'Phụ lục hợp đồng',
@@ -4447,7 +4447,7 @@ export const vi = {
       duplicateSubmitNotice: 'Đã lưu khoản hoàn ứng kèm cảnh báo mềm: trùng thông tin chứng từ hoặc mã băm tệp với {count, number} khoản hoàn ứng chưa bị từ chối khác.',
       duplicateItemInvoiceWarning: 'Cảnh báo: Trùng số hóa đơn, số tiền và ngày chứng từ với {count, number} khoản hoàn ứng khác chưa bị từ chối.',
       duplicateItemShaWarning: 'Cảnh báo: Tệp chứng từ đính kèm có cùng mã băm đối chiếu với {count, number} khoản hoàn ứng khác chưa bị từ chối.',
-      duplicateItemBothWarning: 'Cảnh báo: Trùng cả thông tin hóa đơn (số hóa đơn, số tiền, ngày) và mã băm tệp chứng từ với {count, number} khoản hoàn ứng khác chưa bị từ chối.',
+      duplicateItemBothWarning: 'Cảnh báo: Khớp với {count, number} khoản hoàn ứng khác chưa bị từ chối theo thông tin hóa đơn (số hóa đơn, số tiền, ngày) hoặc mã băm tệp chứng từ.',
     },
     coworker: {
       title: 'Cộng sự nhân sự {finance}',
@@ -21957,6 +21957,7 @@ export const vi = {
         },
         business_trip_expense: {
           cancel: 'Hủy khoản hoàn ứng công tác đang ở trạng thái nháp hoặc chờ duyệt của bạn',
+          check_duplicate: 'Kiểm tra chứng từ hoàn ứng công tác có trùng số hóa đơn hoặc mã băm tệp của chính bạn hay không',
           list: 'Xem danh sách các khoản hoàn ứng công tác và chuyến công tác đã duyệt của bạn',
           ocr_audit: 'Ghi nhận lượt đọc nháp hóa đơn hoàn ứng công tác trên bộ nhớ đệm (không lưu ảnh hay số tiền)',
           ocr_authorize: 'Kiểm tra quyền nhân viên tự phục vụ trước khi đọc nháp hóa đơn công tác',

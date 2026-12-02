@@ -286,7 +286,7 @@ describe('HR self-service portal UI (#4300)', () => {
   });
 
   it('mentions non-taxable expenseReimbursement explicitly in deterministic payslip explanation when > 0 (#5734)', () => {
-    const makeTranslator = (bundle: typeof viMessages.hrMy) =>
+    const makeTranslator = (bundle: Record<string, unknown>) =>
       ((key: string, params?: Record<string, unknown>) => {
         const parts = key.split('.');
         let cur: unknown = bundle;

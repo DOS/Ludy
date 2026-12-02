@@ -1695,6 +1695,9 @@ export function createRpcHandler(
         },
         businessTripExpenses: {
           list: os.hr.self.businessTripExpenses.list.handler(hrQuery('hr.self.business_trip_expense.list')),
+          checkDuplicate: os.hr.self.businessTripExpenses.checkDuplicate.handler(
+            hrQuery('hr.self.business_trip_expense.check_duplicate'),
+          ),
           submit: os.hr.self.businessTripExpenses.submit.handler(hrCommand('hr.self.business_trip_expense.submit')),
           submitDraft: os.hr.self.businessTripExpenses.submitDraft.handler(hrCommand('hr.self.business_trip_expense.submit_draft')),
           cancel: os.hr.self.businessTripExpenses.cancel.handler(hrCommand('hr.self.business_trip_expense.cancel')),

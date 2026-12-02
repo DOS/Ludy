@@ -3616,7 +3616,7 @@ export const en = {
       duplicateBadge: 'Possible duplicate ({count, number})',
       duplicateInvoiceAlert: 'Duplicate receipt warning: Shares invoice number, amount, and receipt date with {count, number} other unrejected claim(s) in this organization. Review carefully before approving.',
       duplicateShaAlert: 'Duplicate receipt warning: Receipt attachment shares an identical SHA-256 digest with {count, number} other unrejected claim(s) in this organization. Review carefully before approving.',
-      duplicateBothAlert: 'Duplicate receipt warning: Matches both invoice details (number, amount, date) and receipt SHA-256 digest of {count, number} other unrejected claim(s) in this organization. Review carefully before approving.',
+      duplicateBothAlert: 'Duplicate receipt warning: Matches {count, number} other unrejected claim(s) in this organization by invoice details (number, amount, date) and/or receipt SHA-256 digest. Review carefully before approving.',
     },
     addendum: {
       toggle: 'Contract addendums',
@@ -4448,7 +4448,7 @@ export const en = {
       duplicateSubmitNotice: 'Saved expense claim with a soft warning: matches invoice details or receipt file hash of {count, number} other active (unrejected) claim(s).',
       duplicateItemInvoiceWarning: 'Warning: Shares invoice number, amount, and receipt date with {count, number} other active (unrejected) claim(s).',
       duplicateItemShaWarning: 'Warning: Attached receipt file matches the SHA-256 digest of {count, number} other active (unrejected) claim(s).',
-      duplicateItemBothWarning: 'Warning: Matches both invoice details (number, amount, date) and receipt SHA-256 digest of {count, number} other active (unrejected) claim(s).',
+      duplicateItemBothWarning: 'Warning: Matches {count, number} other active (unrejected) claim(s) by invoice details (number, amount, date) and/or receipt SHA-256 digest.',
     },
     coworker: {
       title: 'HR coworker {finance}',
@@ -21956,6 +21956,7 @@ export const en = {
         },
         business_trip_expense: {
           cancel: 'Cancel your own draft or pending business trip expense claim',
+          check_duplicate: 'Check whether a trip expense receipt matches any of your own active claims',
           list: 'View your business trip expense claims and approved business trips',
           ocr_audit: 'Record a self-service in-memory receipt OCR draft run (metadata only, zero raw image or amount)',
           ocr_authorize: 'Verify linked self-service access before sandboxed receipt OCR autofill',

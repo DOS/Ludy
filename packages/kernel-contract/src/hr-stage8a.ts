@@ -243,6 +243,23 @@ export const zHrSelfTripExpenseListResult = z.object({
 });
 export type HrSelfTripExpenseListResult = z.infer<typeof zHrSelfTripExpenseListResult>;
 
+export const zHrSelfTripExpenseDuplicateCheck = z.strictObject({
+  expenseOn: zLocalDate,
+  amount: zHrTripExpensePositiveMoney,
+  invoiceNumber: z.string().trim().min(1).max(100).optional(),
+  receiptSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+});
+export type HrSelfTripExpenseDuplicateCheck = z.input<typeof zHrSelfTripExpenseDuplicateCheck>;
+
+export const zHrSelfTripExpenseDuplicateCheckResult = z.object({
+  duplicateWarning: z.boolean(),
+  duplicateMatchCount: z.number().int().min(0),
+  duplicateReasons: z.array(z.enum(HR_TRIP_EXPENSE_DUPLICATE_REASONS)),
+});
+export type HrSelfTripExpenseDuplicateCheckResult = z.infer<
+  typeof zHrSelfTripExpenseDuplicateCheckResult
+>;
+
 export const zHrTripExpenseList = z.strictObject({
   legalEntityId: zId.optional(),
   tripRequestId: zId.optional(),

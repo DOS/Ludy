@@ -24,6 +24,7 @@ import type {
   HrPayrollPreviewDiff,
   HrRunSheet,
   HrRunWritten,
+  HrSelfTripExpenseDuplicateCheckResult,
   HrSelfTripExpenseListResult,
   HrSelfTripSubmitResult,
   HrTripActionResult,
@@ -819,9 +820,41 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
       selfAfterCancel.items.find((it) => it.id === selfDupDraft.expenseId)?.duplicateWarning,
     ).toBe(false);
 
+    // Self pre-submit duplicate probe (`check_duplicate`) detects own active receipt regardless of list page size,
+    // while never probing another employee's receipt!
+    const ownProbe = await o1.query<HrSelfTripExpenseDuplicateCheckResult>(
+      o1.member1,
+      'hr.self.business_trip_expense.check_duplicate',
+      {
+        expenseOn: '2026-10-11',
+        amount: '850000',
+        invoiceNumber: 'dup-inv-01',
+      },
+    );
+    expect(ownProbe).toEqual({
+      duplicateWarning: true,
+      duplicateMatchCount: 1,
+      duplicateReasons: ['invoice_tuple'],
+    });
+    const peerProbe = await o1.query<HrSelfTripExpenseDuplicateCheckResult>(
+      o1.member2,
+      'hr.self.business_trip_expense.check_duplicate',
+      {
+        expenseOn: '2026-10-11',
+        amount: '850000',
+        invoiceNumber: 'DUP-INV-01',
+        receiptSha256: sharedSha,
+      },
+    );
+    expect(peerProbe).toEqual({
+      duplicateWarning: false,
+      duplicateMatchCount: 0,
+      duplicateReasons: [],
+    });
+
     // 4. Second employee (`member2`) in same org submits a claim sharing identical OCR receipt digest (`sharedSha`)
-    //    even with a different invoice number -> manager approval queue flags BOTH unrejected claims across the org,
-    //    exposes zero unauthorized peer PII to `member2`, and still allows intentional approval or rejection!
+    //    even with a different invoice number -> `member2`'s own submit & self list MUST return `duplicateWarning: false`
+    //    (zero peer receipt oracle or PII leak!), while manager approval queue flags BOTH unrejected claims across the org!
     const peerShaDup = await o1.exec<HrTripExpenseActionResult>(
       o1.member2,
       'hr.self.business_trip_expense.submit',
@@ -839,12 +872,22 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
         },
       },
     );
-    // Regular `member2` cannot probe `member1`'s private expenses across departments via self list/submit
+    expect(peerShaDup.duplicateWarning).toBe(false);
+    expect(peerShaDup.duplicateMatchCount).toBe(0);
+    expect(peerShaDup.duplicateReasons).toEqual([]);
+
     const member2SelfList = await o1.query<HrSelfTripExpenseListResult>(
       o1.member2,
       'hr.self.business_trip_expense.list',
       {},
     );
+    expect(member2SelfList.items).toHaveLength(1);
+    expect(member2SelfList.items[0]).toMatchObject({
+      id: peerShaDup.expenseId,
+      duplicateWarning: false,
+      duplicateMatchCount: 0,
+      duplicateReasons: [],
+    });
     expect(JSON.stringify(member2SelfList)).not.toContain('Nguyễn Minh Quân');
     expect(JSON.stringify(member2SelfList)).not.toContain('Khách sạn Biển Xanh');
 

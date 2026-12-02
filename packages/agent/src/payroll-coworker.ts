@@ -1001,14 +1001,20 @@ export function diffFactsText(sheet: PayrollDiffSheet): string {
     const reasons = reasonsList.join(', ');
     const prevLeave = new Decimal(r.priorLeaveDays ?? '0');
     const currLeave = new Decimal(r.currentLeaveDays ?? '0');
+    const reimbNote =
+      r.expenseReimbursementDelta !== undefined && !new Decimal(r.expenseReimbursementDelta).isZero()
+        ? language === 'vi'
+          ? `; hoàn chi công tác ${signedDeltaText(r.expenseReimbursementDelta, language)}`
+          : `; trip reimbursement ${signedDeltaText(r.expenseReimbursementDelta, language)}`
+        : '';
     const leaveNote = !prevLeave.equals(currLeave)
       ? language === 'vi'
         ? `; ngày nghỉ: ${formatLeaveDaysCount(prevLeave.toFixed(), language)} -> ${formatLeaveDaysCount(currLeave.toFixed(), language)}`
         : `; leave days: ${formatLeaveDaysCount(prevLeave.toFixed(), language)} -> ${formatLeaveDaysCount(currLeave.toFixed(), language)}`
       : '';
     return language === 'vi'
-      ? `- ${r.alias}: lý do [${reasons}]; tổng chi phí ${signedDeltaText(r.employerCostDelta, language)}; thực nhận ${signedDeltaText(r.netDelta, language)}${leaveNote}`
-      : `- ${r.alias}: reasons [${reasons}]; employer cost ${signedDeltaText(r.employerCostDelta, language)}; net pay ${signedDeltaText(r.netDelta, language)}${leaveNote}`;
+      ? `- ${r.alias}: lý do [${reasons}]; tổng chi phí ${signedDeltaText(r.employerCostDelta, language)}; thực nhận ${signedDeltaText(r.netDelta, language)}${reimbNote}${leaveNote}`
+      : `- ${r.alias}: reasons [${reasons}]; employer cost ${signedDeltaText(r.employerCostDelta, language)}; net pay ${signedDeltaText(r.netDelta, language)}${reimbNote}${leaveNote}`;
   });
 
   return [...totalsLines, ...(rowLines.length > 0 ? ['', ...(language === 'vi' ? ['Nhân sự có biến động:'] : ['Changed employees:']), ...rowLines] : [])].join('\n');
