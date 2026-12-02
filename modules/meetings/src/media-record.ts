@@ -4,7 +4,7 @@
 // path and one set of rules for the key, the file row, the segment and the live pieces.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import { IMPORT_CONSENT_NOTICE_VERSION, type MeetingMediaRecord } from '@ludy/kernel-contract';
+import { IMPORT_CONSENT_NOTICE_VERSIONS, type MeetingMediaRecord } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { endCapture } from './capture.ts';
 import { readRetentionSettings, retentionDates } from './retention.ts';
@@ -58,7 +58,7 @@ export async function recordSealedMedia(ctx: CommandContext, p: RecordSealedMedi
   const { rows: made } = await sql<{ imported: boolean; claimed: boolean }>`
     SELECT (
              m.consent_method = 'platform_notice'
-             OR m.consent_notice_version = ${IMPORT_CONSENT_NOTICE_VERSION}
+             OR m.consent_notice_version IN (${sql.join(IMPORT_CONSENT_NOTICE_VERSIONS)})
              OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_platform_recording r WHERE r.org_id = m.org_id AND r.meeting_id = m.id)
            ) AS imported,
            EXISTS (SELECT 1 FROM ludy_kernel.meeting_platform_recording r

@@ -16,6 +16,11 @@
 export const REVOKE_MAX_AGE_MS = 7 * 86_400_000;
 export const REVOKE_MAX_ATTEMPTS = 10;
 
+// True when this try of a revoke obligation is its last chance (the tenth try, or inside the last day of its seven-day window),
+// so a pending pause must not hold the revoke back past it.
+export const isLastRevokeTry = (attempts: number, createdAt: Date, now: Date): boolean =>
+  attempts >= REVOKE_MAX_ATTEMPTS || now.getTime() - createdAt.getTime() >= REVOKE_MAX_AGE_MS - 86_400_000;
+
 // The wait after the n-th try (1-based) that failed: a minute, five, a quarter of an hour, an hour, three, six, twelve, then a day, so the ten tries are
 // spread over the seven days and a platform that is down for a day is still asked.
 const BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000, 3 * 60 * 60_000, 6 * 60 * 60_000, 12 * 60 * 60_000, 86_400_000, 86_400_000, 86_400_000] as const;

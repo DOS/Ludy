@@ -27,15 +27,17 @@ export async function generateMeetingNotesMinutesText(
   try {
     const { text, usage } = await metered(
       'meetings.notes_minutes',
-      () =>
-        generateText({
+      (sent) => {
+        sent();
+        return generateText({
           model: chatModel(config),
           system: prompt.system,
           prompt: prompt.user,
           abortSignal: AbortSignal.timeout(timeoutMs),
           maxRetries: 0,
           maxOutputTokens: NOTES_MINUTES_MAX_OUTPUT_TOKENS,
-        }),
+        });
+      },
       undefined,
       prompt.expected,
     );

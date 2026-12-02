@@ -13,6 +13,7 @@ import {
   conversationsCache,
   heldRecordingStore,
   meetingRecordingController,
+  meetingRecordingSweeper,
   meetingsCache,
   queryClient,
   session,
@@ -38,6 +39,11 @@ export default function App() {
   useEffect(() => {
     void session.start();
   }, []);
+
+  // Once the member is in: failed recordings past their 7 days, and audio files no queue entry names, are cleaned (waits while a recording is made or sent).
+  useEffect(() => {
+    if (state.status === 'active') void meetingRecordingSweeper.run();
+  }, [state.status]);
 
   // Locks after a while in the background, and forgets everything a lock or a sign-out should: the step-up confirmation and the
   // cached answers of the server (they belong to the person who was signed in).

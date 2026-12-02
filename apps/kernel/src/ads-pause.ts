@@ -50,7 +50,7 @@ export async function runAdsPause(deps: AdsPauseDeps, job: AdsPauseJob): Promise
   // A worker that cannot open a token (no credential key) begins nothing: a begin counts a run, and a run that cannot be made must not use up the ten.
   if (deps.broker.id === 'none') return { ran: false, ended: 'no_broker' };
   const options = { actor: SYSTEM, orgId: job.orgId };
-  const work = await deps.runtime.execute<PauseBegin>('ads.pause.begin', { launchId: job.launchId, via: 'connection' }, options);
+  const work = await deps.runtime.execute<PauseBegin>('ads.pause.begin', { launchId: job.launchId, via: 'connection', providers: Object.keys(deps.pausers) }, options);
   if (work.action === 'none') return { ran: false, ended: work.reason };
   const record = (result: PauseResultInput) => deps.runtime.execute<PauseRecorded>('ads.pause.record', { launchId: work.launchId, callKey: work.callKey, via: 'connection', result }, options);
   const pauser = work.provider && Object.hasOwn(deps.pausers, work.provider) ? deps.pausers[work.provider] : undefined;

@@ -25,7 +25,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingNotes, NotesPreviewPanel } = await import('../src/components/meeting-notes.tsx');
+const { MeetingNotes, NotesPreviewPanel, draftAfterSave, editNotes, notesSaveInput, withinNotesLimit } = await import('../src/components/meeting-notes.tsx');
 
 function wrap(node: React.ReactNode) {
   return renderToStaticMarkup(
@@ -146,5 +146,42 @@ describe('the expansion', () => {
     expect(html).not.toContain('<h4');
     expect(html).not.toContain('were dropped');
     expect(html.match(/data-own=/g)).toHaveLength(2);
+  });
+});
+
+describe('saving the notes (#5786)', () => {
+  it('sends the text trimmed with the updatedAt the notes were loaded from, null when there were none, so a note that changed since is refused and not overwritten', () => {
+    expect(notesSaveInput('m1', '  báo giá khách A \n', '2026-12-02T03:00:00.123Z')).toEqual({ meetingId: 'm1', body: 'báo giá khách A', basedOn: '2026-12-02T03:00:00.123Z' });
+    expect(notesSaveInput('m1', 'dòng đầu', null)).toEqual({ meetingId: 'm1', body: 'dòng đầu', basedOn: null });
+  });
+
+  it('keeps the stamp a draft started from while the notes are refetched under it, so the save of the older text is refused and not passed (#5786)', () => {
+    const first = editNotes(null, 'a', '2026-12-02T03:00:00.000Z');
+    // A carried line landed meanwhile: the cache now holds a newer stamp, and the next keystroke must not take it.
+    const next = editNotes(first, 'ab', '2026-12-02T03:05:00.000Z');
+    expect(next).toEqual({ text: 'ab', basedOn: '2026-12-02T03:00:00.000Z' });
+    expect(editNotes(null, 'x', null)).toEqual({ text: 'x', basedOn: null });
+  });
+
+  it('lets go of the draft after a save only when nothing was typed meanwhile, else keeps the newer text based on the stamp the save returned', () => {
+    const at = '2026-12-02T03:10:00.000Z';
+    expect(draftAfterSave({ text: 'abc', basedOn: null }, 'abc', at)).toBeNull();
+    expect(draftAfterSave({ text: 'abcd', basedOn: null }, 'abc', at)).toEqual({ text: 'abcd', basedOn: at });
+    expect(draftAfterSave(null, 'abc', at)).toBeNull();
+  });
+
+  it('counts the box limit in code points: 6000 emoji fit, 6001 do not', () => {
+    expect(withinNotesLimit('😀'.repeat(6000))).toBe(true);
+    expect(withinNotesLimit('😀'.repeat(6001))).toBe(false);
+    expect(withinNotesLimit('a'.repeat(6000))).toBe(true);
+    expect(withinNotesLimit('a'.repeat(6001))).toBe(false);
+  });
+
+  it('has words in both languages for the refusal and the button that loads the latest notes', async () => {
+    const { vi } = await import('../src/i18n/messages/vi.ts');
+    expect(en.kernelErrors.codes.NOTES_STALE).toBeTruthy();
+    expect(vi.kernelErrors.codes.NOTES_STALE).toBeTruthy();
+    expect(en.meetings.notes.reloadLatest).toBeTruthy();
+    expect(vi.meetings.notes.reloadLatest).toBeTruthy();
   });
 });

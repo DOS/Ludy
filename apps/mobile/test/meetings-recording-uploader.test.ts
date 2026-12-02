@@ -878,3 +878,142 @@ describe('the create call carries its own key (#5866)', () => {
     expect(done.items[0]?.serverMeetingId).toBe(MEETING_ID_2);
   });
 });
+
+describe('clearing the uploaded entries', () => {
+  it('deletes the audio file of every entry it removes, and no other', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    await store.save(SCOPE, [storedItem(1, 'uploaded'), storedItem(2, 'queued'), storedItem(3, 'uploaded'), storedItem(4, 'failed')]);
+    const controller = queueTestController(store, deletedUris);
+
+    const kept = await controller.clearCompleted(SCOPE);
+    expect(kept.map((i) => i.id)).toEqual(['rec-2', 'rec-4']);
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-1.m4a', 'file:///var/mobile/meeting-3.m4a']);
+  });
+
+  it('keeps the audio file of a removed entry while another entry still names the same file', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    await store.save(SCOPE, [storedItem(1, 'queued'), { ...storedItem(2, 'failed'), uri: 'file:///other/place/meeting-1.m4a' }, storedItem(3, 'uploaded')]);
+    const controller = queueTestController(store, deletedUris);
+
+    // Entries 1 and 2 name one file (the same name under another path): removing one leaves the file to the other.
+    await controller.removeItem(SCOPE, 'rec-1');
+    expect(deletedUris).toEqual([]);
+    await controller.removeItem(SCOPE, 'rec-2');
+    expect(deletedUris).toEqual(['file:///other/place/meeting-1.m4a']);
+  });
+
+  it('deletes the audio file after an upload, but not while another entry still names the same file', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID }), jsonResponse(200, { fileId: FILE_ID })],
+    });
+    // Entry 1 is uploaded first and names a file that entry 2 (queued, another recording of the same name) names too.
+    await store.save(SCOPE, [{ ...storedItem(1, 'queued'), serverMeetingId: MEETING_ID }, { ...storedItem(2, 'failed'), uri: 'file:///other/place/meeting-1.m4a' }]);
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async (uri) => {
+        deletedUris.push(uri);
+      },
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+    const res = await controller.drain(SCOPE);
+    expect(res.uploadedCount).toBe(1);
+    // The other entry still names the same file name: the uploaded entry's file is kept.
+    expect(deletedUris).toEqual([]);
+  });
+
+  it('keeps the audio file of a removed entry while an entry of another account names the same file', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const other: MeetingRecordingScope = { ...SCOPE, orgId: '22222222-2222-4222-8222-222222222222', orgSlug: 'other-org' };
+    await store.save(SCOPE, [storedItem(1, 'queued')]);
+    await store.save(other, [{ ...storedItem(2, 'failed'), uri: 'file:///another/container/meeting-1.m4a' }]);
+    const controller = queueTestController(store, deletedUris);
+
+    await controller.removeItem(SCOPE, 'rec-1');
+    expect(deletedUris).toEqual([]);
+    await controller.removeItem(other, 'rec-2');
+    expect(deletedUris).toEqual(['file:///another/container/meeting-1.m4a']);
+  });
+
+  it('signing an account out deletes the files only that account named, never one an entry of another account still names', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const other: MeetingRecordingScope = { ...SCOPE, orgId: '22222222-2222-4222-8222-222222222222', orgSlug: 'other-org' };
+    await store.save(SCOPE, [storedItem(1, 'queued'), storedItem(2, 'failed')]);
+    await store.save(other, [{ ...storedItem(3, 'failed'), uri: 'file:///another/container/meeting-1.m4a' }]);
+    const controller = queueTestController(store, deletedUris);
+
+    await controller.clearScope(SCOPE);
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-2.m4a']);
+    expect(await store.load(SCOPE)).toEqual([]);
+    expect((await store.load(other)).map((i) => i.id)).toEqual(['rec-3']);
+  });
+
+  it('clears the uploaded entries with one look at the other accounts, keeping the file another account still names', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const other: MeetingRecordingScope = { ...SCOPE, orgId: '22222222-2222-4222-8222-222222222222', orgSlug: 'other-org' };
+    await store.save(SCOPE, [storedItem(1, 'uploaded'), storedItem(3, 'uploaded'), storedItem(4, 'queued')]);
+    await store.save(other, [{ ...storedItem(2, 'failed'), uri: 'file:///another/container/meeting-1.m4a' }]);
+    let looks = 0;
+    const snapshot = store.snapshot.bind(store);
+    store.snapshot = () => {
+      looks += 1;
+      return snapshot();
+    };
+    const controller = queueTestController(store, deletedUris);
+
+    await controller.clearCompleted(SCOPE);
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-3.m4a']);
+    expect(looks).toBe(1);
+  });
+
+  it('prunes an uploaded entry to make room without deleting a file another account names', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const other: MeetingRecordingScope = { ...SCOPE, orgId: '22222222-2222-4222-8222-222222222222', orgSlug: 'other-org' };
+    const full = [storedItem(1, 'uploaded'), ...Array.from({ length: MAX_RECORDING_QUEUE_ITEMS - 1 }, (_, i) => storedItem(i + 2, 'queued'))];
+    expect(await store.save(SCOPE, full)).toBe(true);
+    await store.save(other, [{ ...storedItem(900, 'failed'), uri: 'file:///another/container/meeting-1.m4a' }]);
+    const controller = queueTestController(store, deletedUris);
+
+    expect((await controller.enqueue(SCOPE, NEW_RECORDING, { autoDrain: false })).ok).toBe(true);
+    expect((await store.load(SCOPE)).map((i) => i.id)).not.toContain('rec-1');
+    expect(deletedUris).toEqual([]);
+  });
+
+  it('reports a busy upload pass only while one runs', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    await store.save(SCOPE, [storedItem(1, 'queued')]);
+    let release: (token: string | null) => void = () => undefined;
+    const gate = new Promise<string | null>((resolve) => {
+      release = resolve;
+    });
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort(),
+      fetchFn: scriptedFetch({}).fn,
+      getAccessToken: () => gate,
+      now: () => 1_764_700_000_000,
+    });
+    expect(controller.isBusy()).toBe(false);
+    const pass = controller.drain(SCOPE);
+    expect(controller.isBusy()).toBe(true);
+    release(null);
+    await pass;
+    expect(controller.isBusy()).toBe(false);
+  });
+});

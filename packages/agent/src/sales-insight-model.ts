@@ -26,15 +26,17 @@ export async function generateMeetingSalesInsightText(
   try {
     const { text, usage } = await metered(
       'meetings.sales_insight',
-      () =>
-        generateText({
+      (sent) => {
+        sent();
+        return generateText({
           model: chatModel(config),
           system: prompt.system,
           prompt: prompt.user,
           abortSignal: AbortSignal.timeout(timeoutMs),
           maxRetries: 0,
           maxOutputTokens: SALES_INSIGHT_MAX_OUTPUT_TOKENS,
-        }),
+        });
+      },
       undefined,
       prompt.expected,
     );

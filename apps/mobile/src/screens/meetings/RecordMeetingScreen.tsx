@@ -60,6 +60,7 @@ import {
   type MeetingLanguage,
 } from './recording-model.ts';
 import {
+  failedRecordingDaysLeft,
   MAX_RECORDING_QUEUE_ITEMS,
   queueHasRoomForRecording,
   type MeetingRecordingScope,
@@ -167,6 +168,20 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   useSyncExternalStore(activeStore.subscribe, activeStore.get);
   const heldRecording = useSyncExternalStore(heldStore.subscribe, heldStore.get);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  // The day this version first ran: a failed recording counts its days from it at the earliest. Unknown until read, and then no days are shown.
+  const [expiryEpoch, setExpiryEpoch] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void meetingRecordingQueueStore
+      .sweepState(Date.now())
+      .then((state) => {
+        if (!cancelled) setExpiryEpoch(state.expiryEpoch);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const scope = useMemo<MeetingRecordingScope | null>(
     () => (resolvedOrgId && userId ? { serverUrl, orgId: resolvedOrgId, orgSlug, userId } : null),
@@ -871,6 +886,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           items.map((item) => {
             const badge = queueStatusBadge(item);
             const errText = queueErrorText(item);
+            const daysLeft = expiryEpoch === null ? null : failedRecordingDaysLeft(item, Date.now(), expiryEpoch);
             const metaLine = [
               formatFileSize(item.sizeBytes),
               item.lengthSeconds ? formatRecordingClock(item.lengthSeconds * 1000) : null,
@@ -896,6 +912,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                     <Body tone="danger">{errText}</Body>
                   </Banner>
                 ) : null}
+
+                {daysLeft !== null ? <Body tone="muted">{t('meetings.record.failedExpires', { days: String(daysLeft) })}</Body> : null}
 
                 {scope && item.status !== 'uploading' && item.status !== 'uploaded' ? (
                   <View style={styles.actionsRow}>

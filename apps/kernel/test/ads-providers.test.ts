@@ -5,10 +5,21 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { adPlatformsOf, channelConnectors, metaWriteAppShared } from '../src/kernel.ts';
-import { META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES } from '@ludy/ad-platform';
-import { ADS_SPEND_SCOPES, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdProviderId, isAdWriteProviderId } from '@ludy/kernel-contract';
+import { AD_PLATFORM_PROVIDERS, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES } from '@ludy/ad-platform';
+import { ADS_SPEND_SCOPES, AD_PROVIDERS, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdProviderId, isAdWriteProviderId } from '@ludy/kernel-contract';
 
-describe('the write providers of running ads', () => {
+describe('the read and write providers of ads', () => {
+  it('keep the contract read list equal to the ad-platform registry and exclude Social _ads providers (#2249)', () => {
+    expect([...AD_READ_PROVIDERS].sort()).toEqual([...AD_PLATFORM_PROVIDERS].sort());
+    expect([...AD_PROVIDERS].sort()).toEqual([...AD_READ_PROVIDERS, ...AD_WRITE_PROVIDERS].sort());
+    for (const provider of AD_PROVIDERS) {
+      expect(isAdProviderId(provider), provider).toBe(true);
+    }
+    for (const socialProvider of ['social_ads', 'page_ads', 'threads_social_ads']) {
+      expect(isAdProviderId(socialProvider), socialProvider).toBe(false);
+    }
+  });
+
   it('are the adapters’ own, each an ad provider id whose read provider is registered', () => {
     expect([...AD_WRITE_PROVIDERS].sort()).toEqual([META_WRITE_PROVIDER, SANDBOX_WRITE_PROVIDER].sort());
     for (const provider of AD_WRITE_PROVIDERS) {

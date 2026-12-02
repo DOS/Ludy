@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { metered, type AiUsage, type CampaignDraftRequest, type CampaignDraftResult } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -134,6 +134,10 @@ suite('the AI coworker’s campaign drafts on PostgreSQL (ads W1b, #2295)', () =
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   afterAll(async () => {
     await pool?.end();
     await workerPool?.end();
@@ -186,6 +190,9 @@ suite('the AI coworker’s campaign drafts on PostgreSQL (ads W1b, #2295)', () =
   });
 
   it('writes a draft with origin ai in the name of the member who asked, through the AI budget meter, and sets no money of its own', async () => {
+    const at = new Date('2026-11-15T10:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
     const o = await org();
     const asked = await ask(o, o.member);
     const m = model(written);
@@ -198,7 +205,7 @@ suite('the AI coworker’s campaign drafts on PostgreSQL (ads W1b, #2295)', () =
     const draft = await draftOf(o, request?.draftId as string);
     // The dates are the rules' (tomorrow in the account's own time zone, seven days) and the daily budget is below every cap in force: the lowest of the
     // daily cap (200 000) and the monthly cap spread over 31 days (5 000 000 / 31 = 161 290.3, rounded down to the dong).
-    const tomorrow = addDays(todayIn('Asia/Ho_Chi_Minh', new Date()), 1);
+    const tomorrow = addDays(todayIn('Asia/Ho_Chi_Minh', at), 1);
     expect(draft).toMatchObject({ origin: 'ai', status: 'draft', plan: { name: 'Cà phê Mộc Quận 3', dailyBudget: '161290', startOn: tomorrow, endOn: addDays(tomorrow, 6), objective: 'traffic' }, maxSpend: '1129030', days: 7 });
     expect(draft.aiFields.sort()).toEqual(['dailyBudget', 'endOn', 'linkUrl', 'name', 'startOn', 'targeting', 'variants']);
     // The draft is the member's: created in their name, editable by them like one they wrote, and it passes no cap check wrongly.
