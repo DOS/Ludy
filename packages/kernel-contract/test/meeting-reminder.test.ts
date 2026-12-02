@@ -112,5 +112,9 @@ describe('the words of the reminder (#6055 step 2)', () => {
     expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: '𠀀'.repeat(REMINDER_GREETING_MAX + 1), closing: 'ok' } }).success).toBe(false);
     expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: 'a', closing: 'b', title: 'x' } }).success).toBe(false);
     expect(zReminderWording.safeParse({ ai: 'maybe', words: null }).success).toBe(false);
+    // Words come with `used` and only with it, in either direction.
+    const lines = { greeting: 'Chào anh/chị.', closing: 'Cảm ơn anh/chị.' };
+    for (const ai of ['off', 'busy', 'budget', 'failed'] as const) expect(zReminderWording.safeParse({ ai, words: lines }).success, `words with ${ai}`).toBe(false);
+    expect(zReminderWording.safeParse({ ai: 'used', words: null }).success).toBe(false);
   });
 });

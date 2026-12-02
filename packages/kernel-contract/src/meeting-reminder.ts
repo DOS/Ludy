@@ -112,5 +112,7 @@ export const zReminderWording = z.strictObject({
   ai: z.enum(REMINDER_WORDS_AI_STATES),
   // Counted in code points, as the agent's checks and the route count them (zod's max counts UTF-16 units).
   words: z.strictObject({ greeting: boundedLine(REMINDER_GREETING_MAX), closing: boundedLine(REMINDER_CLOSING_MAX) }).nullable(),
-});
+})
+  // Words come with `used` and only with it: every other state has none, and the screen applies words in no other state.
+  .refine((answer) => (answer.ai === 'used') === (answer.words !== null), { message: 'words only with ai used' });
 export type ReminderWording = z.infer<typeof zReminderWording>;

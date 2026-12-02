@@ -204,7 +204,7 @@ export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Wo
   return (
     <div className="space-y-1" data-testid="meeting-reminder-vy-box">
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="outline" loading={wording.isPending} onClick={() => wording.mutate(undefined, { onSuccess: (answer: ReminderWording) => onWords(answer.words) })} data-testid="meeting-reminder-vy">
+        <Button type="button" size="sm" variant="outline" loading={wording.isPending} onClick={() => wording.mutate(undefined, { onSuccess: (answer: ReminderWording) => onWords(answer.ai === 'used' ? answer.words : null) })} data-testid="meeting-reminder-vy">
           {t('vy')}
         </Button>
         {words && (

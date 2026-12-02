@@ -55,6 +55,9 @@ describe('what is kept of the answer', () => {
   it('keeps two plain lines', () => {
     expect(none(GOOD.lead, GOOD.closing)).toEqual({ kind: 'words', words: { greeting: GOOD.lead, closing: GOOD.closing } });
     expect(none('  Em chào anh/chị ạ.  ', 'Cảm ơn anh/chị.')).toEqual({ kind: 'words', words: { greeting: 'Em chào anh/chị ạ.', closing: 'Cảm ơn anh/chị.' } });
+    // A form of address after a comma, "Quý khách" and an English answer (the English "I", a second sentence) are not names.
+    expect(none('Dạ, Anh/chị ơi, em nhắn nhắc nhẹ ạ.', 'Cảm ơn Quý khách nhiều.')).toMatchObject({ kind: 'words' });
+    expect(none('Hello, I hope you are well.', "Please let us know when it is done. I'm grateful. Thank you.")).toMatchObject({ kind: 'words' });
   });
 
   it('refuses the whole answer, each rule on its own, in the greeting and in the closing', () => {
@@ -73,11 +76,29 @@ describe('what is kept of the answer', () => {
       ['LINK', 'Chào anh/chị.', 'Xem thêm tại www.congty.vn nhé.', 'a link in the closing'],
       ['LINK', 'Chào anh/chị, nhắn ten@example.com nhé.', 'Cảm ơn anh/chị.', 'an address in the greeting'],
       ['NAME', 'Chào anh Lan.', 'Cảm ơn anh/chị.', 'a name in the greeting'],
+      ['FIGURES', 'Chào anh/chị, việc \u216B ạ.', 'Cảm ơn anh/chị.', 'a Roman numeral, a number before the fold and letters after it'],
+      ['FIGURES', 'Chào anh/chị, việc \uFF11\uFF12 ạ.', 'Cảm ơn anh/chị.', 'full-width digits'],
+      ['LINK', 'Chào anh/chị.', 'Vào congty\u3002vn nhé.', 'a domain with an ideographic full stop'],
+      ['LINK', 'Chào anh/chị.', 'Vào congty . vn nhé.', 'a domain with a dot between spaces'],
+      ['LINK', 'Chào anh/chị.', 'Vào congty chấm vn nhé.', 'a domain with the dot said in Vietnamese'],
+      ['LINK', 'Chào anh/chị.', 'Vào congty dot vn nhé.', 'a domain with the dot said in English'],
+      ['NAME', 'Chào anh/chị.', 'Cảm ơn:Lan nhé.', 'a name after a colon with no space'],
+      ['NAME', 'Chào anh,Lan ơi.', 'Cảm ơn anh/chị.', 'a name after a comma with no space'],
+      ['NAME', 'Chào anh/chị, Ludy nhắc nhẹ ạ.', 'Cảm ơn anh/chị.', 'the product name, which the message does not need'],
+      ['NAME', 'Chào anh/chị.', 'Cảm ơn Quý Lan.', 'Quý of a name, not of Quý khách'],
+      ['NAME', 'Chào anh/chị.', 'Làm GẤP giúp em nhé.', 'a shouted word'],
+      ['NAME', 'Hello Mr Smith,', 'Thank you.', 'a name in an English greeting'],
+      ['LINES', 'Chào anh/chị \u202E', 'Cảm ơn anh/chị.', 'a right-to-left override'],
+      ['LINES', 'Chào anh/chị.', 'Cảm ơn anh/chị.\u200F', 'a right-to-left mark'],
+      ['SCRIPT', 'Chào anh/chị.', 'مرحبا شكرا', 'a closing in Arabic'],
+      ['SCRIPT', 'שלום anh/chị.', 'Cảm ơn anh/chị.', 'a Hebrew word in the greeting'],
       ['NAME', 'Chào anh/chị.', 'Cảm ơn anh Hùng nhiều.', 'a name in the closing'],
     ];
     for (const [code, lead, closing, why] of cases) expect(none(lead, closing), why).toEqual({ kind: 'none', code });
     expect(none('Chào anh/chị ' + 'x '.repeat(MEETING_REMINDER_GREETING_MAX), 'Cảm ơn anh/chị.')).toEqual({ kind: 'none', code: 'TOO_LONG' });
     expect(none('Chào anh/chị.', 'Cảm ơn anh/chị ' + 'x '.repeat(MEETING_REMINDER_CLOSING_MAX))).toEqual({ kind: 'none', code: 'TOO_LONG' });
+    // A name after a full stop with no space is refused (as a name, or earlier as an address: either way no words).
+    expect(none('Chào anh/chị.Lan ơi,', 'Cảm ơn anh/chị.').kind).toBe('none');
     expect(checkMeetingReminderWords(null)).toEqual({ kind: 'none', code: 'EMPTY' });
     expect(checkMeetingReminderWords({})).toEqual({ kind: 'none', code: 'EMPTY' });
   });
