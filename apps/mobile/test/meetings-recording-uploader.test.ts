@@ -8,7 +8,12 @@ import {
 import type { ReceiptBlobPort } from '../src/platform/media.ts';
 import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
 import { DIRECT_MEETING_UPLOAD_MAX_BYTES } from '../src/screens/meetings/recording-model.ts';
-import { createMeetingRecordingQueueStore, type MeetingRecordingScope } from '../src/screens/meetings/recording-queue.ts';
+import {
+  createMeetingRecordingQueueStore,
+  MAX_RECORDING_QUEUE_ITEMS,
+  type MeetingRecordingScope,
+  type QueuedMeetingRecording,
+} from '../src/screens/meetings/recording-queue.ts';
 import { createMeetingRecordingController } from '../src/screens/meetings/recording-uploader.ts';
 import { SERVER, jsonResponse, memoryStore, nodeCrypto, scriptedFetch } from './helpers.ts';
 
@@ -612,5 +617,128 @@ describe('meeting recording uploader & offline drain controller', () => {
     );
     await controller.clearAll();
     expect(deletedUris).toContain('file:///var/mobile/clear-all.m4a');
+  });
+});
+
+function storedItem(index: number, status: QueuedMeetingRecording['status']): QueuedMeetingRecording {
+  return {
+    id: `rec-${index}`,
+    idempotencyKey: `idem-${index}`,
+    title: `Họp số ${index}`,
+    language: 'vi',
+    visibility: 'attendees',
+    consentMethod: 'told_at_start',
+    consentNoticeVersion: '1',
+    consentConfirmed: true,
+    filename: `meeting-${index}.m4a`,
+    mimeType: 'audio/mp4',
+    sizeBytes: 512_000,
+    lengthSeconds: 120,
+    uri: `file:///var/mobile/meeting-${index}.m4a`,
+    status,
+    attempts: 0,
+    nextRetryAt: null,
+    retryable: status !== 'uploaded',
+    lastErrorCode: null,
+    serverMeetingId: null,
+    serverFileId: null,
+    createdAt: 1_764_500_000_000 + index * 1000,
+    updatedAt: 1_764_500_000_000 + index * 1000,
+  };
+}
+
+function queueTestController(store: ReturnType<typeof createMeetingRecordingQueueStore>, deletedUris: string[]) {
+  return createMeetingRecordingController({
+    store,
+    crypto: nodeCrypto,
+    createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+    blobPort: fakeBlobPort(),
+    deleteLocalFile: async (uri) => {
+      deletedUris.push(uri);
+    },
+    fetchFn: scriptedFetch({}).fn,
+    getAccessToken: async () => 'token-valid',
+    now: () => 1_764_700_000_000,
+  });
+}
+
+const NEW_RECORDING = {
+  title: 'Họp thứ mười sáu',
+  language: 'vi' as const,
+  visibility: 'attendees' as const,
+  consentMethod: 'told_at_start' as const,
+  consentConfirmed: true as const,
+  consentPolicy: 'standard' as const,
+  role: 'member' as const,
+  asset: {
+    uri: 'file:///var/mobile/meeting-new.m4a',
+    filename: 'meeting-new.m4a',
+    mimeType: 'audio/mp4',
+    sizeBytes: AUDIO_BYTES.byteLength,
+    durationMs: 65_000,
+  },
+};
+
+describe('the recording queue limit and the uploaded entries', () => {
+  it('accepts a new recording when the queue is full of uploaded entries, dropping the oldest uploaded ones to make room', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const uploaded = Array.from({ length: MAX_RECORDING_QUEUE_ITEMS }, (_, i) => storedItem(i + 1, 'uploaded'));
+    expect(await store.save(SCOPE, uploaded)).toBe(true);
+
+    const controller = queueTestController(store, deletedUris);
+    const res = await controller.enqueue(SCOPE, NEW_RECORDING, { autoDrain: false });
+    expect(res.ok).toBe(true);
+
+    const items = await store.load(SCOPE);
+    expect(items.length).toBe(MAX_RECORDING_QUEUE_ITEMS);
+    expect(items.map((i) => i.id)).not.toContain('rec-1');
+    const newest = items[items.length - 1];
+    expect(newest?.title).toBe('Họp thứ mười sáu');
+    expect(newest?.status).toBe('queued');
+    // The recording that was just made is never touched; only the dropped entry's own (already gone) file is asked to go.
+    expect(deletedUris).not.toContain('file:///var/mobile/meeting-new.m4a');
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-1.m4a']);
+  });
+
+  it('drops the oldest uploaded entry, not the oldest entry, when the queue is full of a mix', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const mix = [
+      storedItem(1, 'queued'),
+      ...Array.from({ length: 5 }, (_, i) => storedItem(i + 2, 'uploaded')),
+      ...Array.from({ length: MAX_RECORDING_QUEUE_ITEMS - 6 }, (_, i) => storedItem(i + 7, i % 2 === 0 ? 'queued' : 'failed')),
+    ];
+    expect(mix.length).toBe(MAX_RECORDING_QUEUE_ITEMS);
+    expect(await store.save(SCOPE, mix)).toBe(true);
+
+    const controller = queueTestController(store, deletedUris);
+    expect((await controller.enqueue(SCOPE, NEW_RECORDING, { autoDrain: false })).ok).toBe(true);
+
+    const ids = (await store.load(SCOPE)).map((i) => i.id);
+    expect(ids.length).toBe(MAX_RECORDING_QUEUE_ITEMS);
+    expect(ids).toContain('rec-1');
+    expect(ids).not.toContain('rec-2');
+    expect(ids).toContain('rec-3');
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-2.m4a']);
+  });
+
+  it('keeps recent uploaded entries while there is room, and refuses with queue_full only when every entry still waits, touching nothing', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const controller = queueTestController(store, deletedUris);
+
+    const mixed = [storedItem(1, 'uploaded'), ...Array.from({ length: 3 }, (_, i) => storedItem(i + 2, 'queued'))];
+    await store.save(SCOPE, mixed);
+    expect((await controller.enqueue(SCOPE, NEW_RECORDING, { autoDrain: false })).ok).toBe(true);
+    expect((await store.load(SCOPE)).map((i) => i.id)).toContain('rec-1');
+
+    const waiting = Array.from({ length: MAX_RECORDING_QUEUE_ITEMS }, (_, i) => storedItem(i + 1, i % 2 === 0 ? 'queued' : 'failed'));
+    await store.save(SCOPE, waiting);
+    const refused = await controller.enqueue(SCOPE, NEW_RECORDING, { autoDrain: false });
+    expect(refused).toEqual({ ok: false, reason: 'queue_full' });
+    const after = await store.load(SCOPE);
+    expect(after.map((i) => i.id)).toEqual(waiting.map((i) => i.id));
+    expect(deletedUris).toEqual([]);
   });
 });
