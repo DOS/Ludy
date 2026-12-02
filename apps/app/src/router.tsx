@@ -1,4 +1,4 @@
-import { CAREERS_PAGE_PREFIX, MINUTES_PAGE_PATH, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, notFound, redirect, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -143,6 +143,7 @@ import {
 } from './lib/sign-hash.ts';
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
+import { PublicPortalPage } from './routes/portal.$token.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
 
 async function requireSession() {
@@ -354,6 +355,17 @@ const publicRoadmapRoute = createRoute({
   component: function PublicRoadmapRouteView() {
     const { orgSlug, boardSlug } = publicRoadmapRoute.useParams();
     return <PublicRoadmapPage orgSlug={orgSlug} boardSlug={boardSlug} />;
+  },
+});
+
+// Public read-only Client Portal (#5893, ADR-0062): /-/portal/$token, no account.
+const publicPortalRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: `${PROJECT_PORTAL_PAGE_PREFIX}/$token`,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicPortalRouteView() {
+    const { token } = publicPortalRoute.useParams();
+    return <PublicPortalPage token={token} />;
   },
 });
 
@@ -869,6 +881,7 @@ const routeTree = rootRoute.addChildren([
   signDirectRoute,
   signPublicHubRoute,
   publicRoadmapRoute,
+  publicPortalRoute,
   publicCareersRoute,
   shareRoute,
   socialPlanPrintRoute,
