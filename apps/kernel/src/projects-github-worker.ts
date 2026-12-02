@@ -911,116 +911,116 @@ export async function runGithubOutboundJob(
     return 'skipped';
   }
 
-  const targetState =
-    claimed.target_remote_state === 'open' || claimed.target_remote_state === 'closed'
-      ? claimed.target_remote_state
-      : null;
-  if (!claimed.task_id || !claimed.link_id || !targetState) {
-    await finishOutboundDelivery(
-      deps.workerDb,
-      job.orgId,
-      claimed.id,
-      'skipped',
-      claimed.task_id,
-      'INVALID_TARGET',
-      'Outbound delivery missing task, link, or target state',
-    );
-    return 'skipped';
-  }
-
-  const outCtx = await deps.runtime.query<GithubOutboundContextResult>(
-    'projects.github.outbound_context',
-    { projectId: claimed.project_id, taskId: claimed.task_id, linkId: claimed.link_id },
-    { actor: SYSTEM, orgId: job.orgId },
-  );
-
-  if (
-    outCtx.projectArchived ||
-    !outCtx.binding ||
-    !outCtx.binding.githubEnabled ||
-    !outCtx.binding.outboundCloseIssueOnDone ||
-    outCtx.binding.pausedAt !== null ||
-    outCtx.binding.connectionStatus !== 'active' ||
-    !outCtx.binding.channelConnectionId ||
-    !outCtx.repoBound ||
-    !outCtx.link ||
-    outCtx.link.kind !== 'issue'
-  ) {
-    await finishOutboundDelivery(
-      deps.workerDb,
-      job.orgId,
-      claimed.id,
-      'skipped',
-      claimed.task_id,
-      'PRECONDITION_SKIPPED',
-      'Opt-in outbound sync disabled, paused, unbound, or link is not an issue',
-    );
-    return 'skipped';
-  }
-
-  const taskMatchesTarget =
-    (targetState === 'closed' && outCtx.taskStatus === 'done') ||
-    (targetState === 'open' && outCtx.taskStatus !== null && outCtx.taskStatus !== 'done' && outCtx.taskStatus !== 'cancelled');
-  if (!taskMatchesTarget) {
-    await finishOutboundDelivery(
-      deps.workerDb,
-      job.orgId,
-      claimed.id,
-      'skipped',
-      claimed.task_id,
-      'TASK_STATE_CHANGED',
-      'Task status changed before outbound delivery ran',
-    );
-    return 'skipped';
-  }
-
-  // Layer 2 check before credential open and PATCH: skip cleanly if remote link state already matches target.
-  if (outCtx.link.externalState === targetState) {
-    await finishOutboundDelivery(
-      deps.workerDb,
-      job.orgId,
-      claimed.id,
-      'skipped',
-      claimed.task_id,
-      null,
-      `Issue ${outCtx.link.repoFullName}#${outCtx.link.externalNumber} already ${targetState}`,
-    );
-    return 'skipped';
-  }
-
-  const auth = await resolveGithubBindingAuth(deps, job.orgId, outCtx.binding.channelConnectionId);
-  if (!auth) {
-    const finalized = await finishOutboundDelivery(
-      deps.workerDb,
-      job.orgId,
-      claimed.id,
-      'failed',
-      claimed.task_id,
-      'CREDENTIALS_UNAVAILABLE',
-      'GitHub credentials could not be opened for outbound sync',
-    );
-    return finalized === 'skipped' ? 'skipped' : 'failed';
-  }
-
-  // Abort cleanly without patching GitHub if a newer task transition already superseded this delivery before PATCH.
-  if (!(await isOutboundDeliveryActive(deps.workerDb, job.orgId, claimed.id))) {
-    await finishOutboundDelivery(
-      deps.workerDb,
-      job.orgId,
-      claimed.id,
-      'skipped',
-      claimed.task_id,
-      null,
-      'Superseded before GitHub update',
-    );
-    return 'skipped';
-  }
-
-  const slashIdx = outCtx.link.repoFullName.indexOf('/');
-  const owner = slashIdx > 0 ? outCtx.link.repoFullName.slice(0, slashIdx) : '';
-  const repo = slashIdx > 0 ? outCtx.link.repoFullName.slice(slashIdx + 1) : '';
-
   try {
+    const targetState =
+      claimed.target_remote_state === 'open' || claimed.target_remote_state === 'closed'
+        ? claimed.target_remote_state
+        : null;
+    if (!claimed.task_id || !claimed.link_id || !targetState) {
+      await finishOutboundDelivery(
+        deps.workerDb,
+        job.orgId,
+        claimed.id,
+        'skipped',
+        claimed.task_id,
+        'INVALID_TARGET',
+        'Outbound delivery missing task, link, or target state',
+      );
+      return 'skipped';
+    }
+
+    const outCtx = await deps.runtime.query<GithubOutboundContextResult>(
+      'projects.github.outbound_context',
+      { projectId: claimed.project_id, taskId: claimed.task_id, linkId: claimed.link_id },
+      { actor: SYSTEM, orgId: job.orgId },
+    );
+
+    if (
+      outCtx.projectArchived ||
+      !outCtx.binding ||
+      !outCtx.binding.githubEnabled ||
+      !outCtx.binding.outboundCloseIssueOnDone ||
+      outCtx.binding.pausedAt !== null ||
+      outCtx.binding.connectionStatus !== 'active' ||
+      !outCtx.binding.channelConnectionId ||
+      !outCtx.repoBound ||
+      !outCtx.link ||
+      outCtx.link.kind !== 'issue'
+    ) {
+      await finishOutboundDelivery(
+        deps.workerDb,
+        job.orgId,
+        claimed.id,
+        'skipped',
+        claimed.task_id,
+        'PRECONDITION_SKIPPED',
+        'Opt-in outbound sync disabled, paused, unbound, or link is not an issue',
+      );
+      return 'skipped';
+    }
+
+    const taskMatchesTarget =
+      (targetState === 'closed' && outCtx.taskStatus === 'done') ||
+      (targetState === 'open' && outCtx.taskStatus !== null && outCtx.taskStatus !== 'done' && outCtx.taskStatus !== 'cancelled');
+    if (!taskMatchesTarget) {
+      await finishOutboundDelivery(
+        deps.workerDb,
+        job.orgId,
+        claimed.id,
+        'skipped',
+        claimed.task_id,
+        'TASK_STATE_CHANGED',
+        'Task status changed before outbound delivery ran',
+      );
+      return 'skipped';
+    }
+
+    // Layer 2 check before credential open and PATCH: skip cleanly if remote link state already matches target.
+    if (outCtx.link.externalState === targetState) {
+      await finishOutboundDelivery(
+        deps.workerDb,
+        job.orgId,
+        claimed.id,
+        'skipped',
+        claimed.task_id,
+        null,
+        `Issue ${outCtx.link.repoFullName}#${outCtx.link.externalNumber} already ${targetState}`,
+      );
+      return 'skipped';
+    }
+
+    const auth = await resolveGithubBindingAuth(deps, job.orgId, outCtx.binding.channelConnectionId);
+    if (!auth) {
+      const finalized = await finishOutboundDelivery(
+        deps.workerDb,
+        job.orgId,
+        claimed.id,
+        'failed',
+        claimed.task_id,
+        'CREDENTIALS_UNAVAILABLE',
+        'GitHub credentials could not be opened for outbound sync',
+      );
+      return finalized === 'skipped' ? 'skipped' : 'failed';
+    }
+
+    // Abort cleanly without patching GitHub if a newer task transition already superseded this delivery before PATCH.
+    if (!(await isOutboundDeliveryActive(deps.workerDb, job.orgId, claimed.id))) {
+      await finishOutboundDelivery(
+        deps.workerDb,
+        job.orgId,
+        claimed.id,
+        'skipped',
+        claimed.task_id,
+        null,
+        'Superseded before GitHub update',
+      );
+      return 'skipped';
+    }
+
+    const slashIdx = outCtx.link.repoFullName.indexOf('/');
+    const owner = slashIdx > 0 ? outCtx.link.repoFullName.slice(0, slashIdx) : '';
+    const repo = slashIdx > 0 ? outCtx.link.repoFullName.slice(slashIdx + 1) : '';
+
     const updatedItem = await deps.github.setIssueState({
       auth,
       owner,

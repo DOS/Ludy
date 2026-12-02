@@ -11712,7 +11712,7 @@ function hasUnhandledMeteredInScan(
       const prev = i > 0 ? tokens[i - 1] : undefined;
       const isTag = Boolean(
         prev &&
-          ((prev.kind === 'ident' && !NON_TAG_TEMPLATE_PREV_IDENTS.has(prev.value)) ||
+          ((prev.kind === 'ident' && (!NON_TAG_TEMPLATE_PREV_IDENTS.has(prev.value) || isMemberPrev(tokens, i - 1))) ||
             (prev.kind === 'punct' && (prev.value === ')' || prev.value === ']')) ||
             prev.kind === 'template' ||
             prev.kind === 'template_tail' ||
@@ -19463,5 +19463,14 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     expect(disallowedMeteredNotes('other.ts', nonJsxCondDeep)).toContain('unresolved metered key (excessive nesting)');
     expect(disallowedMeteredNotes('other.ts', nonJsxTaggedDeep)).toContain('unresolved metered key (excessive nesting)');
     expect(disallowedMeteredNotes('other.ts', nonJsxDirectDeep)).toContain('unresolved metered key (dynKey)');
+
+    // #5442: member keyword property tagged templates (e.g. obj.as`${metered}`) must be treated as tagged templates,
+    // while untagged template holes (e.g. return `${metered}`) remain permitted.
+    const nonJsxMemberAsTaggedDeep = `${'('.repeat(15_000)}obj.as\`\${metered}\`${')'.repeat(15_000)}`;
+    const nonJsxOptMemberReturnTaggedDeep = `${'('.repeat(15_000)}obj?.return\`\${metered}\`${')'.repeat(15_000)}`;
+    const nonJsxUntaggedReturnDeep = `${'('.repeat(15_000)}(() => { return \`\${metered}\`; })()${')'.repeat(15_000)}`;
+    expect(disallowedMeteredNotes('other.ts', nonJsxMemberAsTaggedDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxOptMemberReturnTaggedDeep)).toContain('unresolved metered key (excessive nesting)');
+    expect(disallowedMeteredNotes('other.ts', nonJsxUntaggedReturnDeep)).toEqual([]);
   }, 30_000);
 });
