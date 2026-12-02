@@ -795,7 +795,7 @@ describe('the create call carries its own key (#5866)', () => {
     expect(sent[1]?.idempotencyKey).toBe(item.createKey);
   });
 
-  it('creates an entry saved before the key existed without a key, as before', async () => {
+  it('gives an entry saved before the key existed a key BEFORE its first create, keeps it in the queue, and sends the same key again when the answer was lost', async () => {
     clearCaptureConfigCache();
     const store = createMeetingRecordingQueueStore(memoryStore());
     const sent: Record<string, unknown>[] = [];
@@ -804,17 +804,66 @@ describe('the create call carries its own key (#5866)', () => {
       [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
     });
     await store.save(SCOPE, [storedItem(1, 'queued')]);
+    expect((await store.load(SCOPE))[0]?.createKey).toBeNull();
+    let first = true;
     const controller = keyedController(
       store,
       async (input) => {
         sent.push(input);
+        // The first answer is lost: the call reaches the server (it would have made the meeting) and the phone sees a network error.
+        if (first) {
+          first = false;
+          throw Object.assign(new Error('network request failed'), { name: 'TypeError' });
+        }
         return { meetingId: MEETING_ID };
       },
       fetchFn,
       () => 1_764_700_000_000,
     );
-    expect((await controller.drain(SCOPE)).uploadedCount).toBe(1);
-    expect(Object.keys(sent[0] ?? {})).not.toContain('idempotencyKey');
+    const lost = await controller.drain(SCOPE);
+    expect(lost.uploadedCount).toBe(0);
+    const keyed = (await store.load(SCOPE))[0];
+    expect(keyed?.createKey).toMatch(UUID_RE);
+    expect(sent[0]?.idempotencyKey).toBe(keyed?.createKey);
+
+    expect((await controller.drain(SCOPE, { force: true })).uploadedCount).toBe(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.idempotencyKey).toBe(keyed?.createKey);
+  });
+
+  it('fails an entry visibly when the server saw its create key with other details (422 IDEMPOTENCY_MISMATCH), not tried again by itself, and the member\'s retry sends a new key', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const sent: Record<string, unknown>[] = [];
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+    const firstKey = '11111111-1111-4111-8111-111111111111';
+    await store.save(SCOPE, [{ ...storedItem(1, 'queued'), createKey: firstKey }]);
+    let mismatched = true;
+    const controller = keyedController(
+      store,
+      async (input) => {
+        sent.push(input);
+        if (mismatched) throw Object.assign(new Error('the key was used with other details'), { status: 422, code: 'IDEMPOTENCY_MISMATCH' });
+        return { meetingId: MEETING_ID };
+      },
+      fetchFn,
+      () => 1_764_700_000_000,
+    );
+    const failed = await controller.drain(SCOPE);
+    expect(failed.items[0]).toMatchObject({ status: 'failed', lastErrorCode: 'IDEMPOTENCY_MISMATCH', retryable: true, createKey: firstKey });
+    // Not tried again by itself.
+    expect((await controller.drain(SCOPE)).uploadedCount).toBe(0);
+    expect(sent).toHaveLength(1);
+
+    mismatched = false;
+    const retried = await controller.retryItem(SCOPE, 'rec-1', { isOffline: true });
+    expect(retried[0]?.createKey).toMatch(UUID_RE);
+    expect(retried[0]?.createKey).not.toBe(firstKey);
+    expect((await controller.drain(SCOPE, { force: true })).uploadedCount).toBe(1);
+    expect(sent[1]?.idempotencyKey).toBe(retried[0]?.createKey);
   });
 
   it('asks again, as a transient failure, when the first call with the key is still being handled (409 RETRY)', async () => {

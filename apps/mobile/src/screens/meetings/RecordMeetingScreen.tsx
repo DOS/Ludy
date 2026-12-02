@@ -109,6 +109,7 @@ function queueErrorText(item: QueuedMeetingRecording): string | null {
   if (item.lastErrorCode === 'EMPTY_FILE') return t('meetings.record.error.emptyAudio');
   // Only an entry the member can retry says so: one that failed this way before the retry existed, or at the create call, falls through to the generic text.
   if (item.lastErrorCode === 'MEETING_NOT_FOUND' && item.retryable) return t('meetings.record.error.meetingGone');
+  if (item.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && item.retryable) return t('meetings.record.error.keyMismatch');
   if (item.lastErrorCode === 'MFA_REQUIRED' || item.lastErrorCode === 'STEP_UP_REQUIRED') {
     return t('stepUp.kernel');
   }

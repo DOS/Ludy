@@ -618,6 +618,7 @@ const vi = {
   'meetings.record.error.forbidden': 'Tài khoản này không có quyền tạo cuộc họp hoặc tải âm thanh.',
   'meetings.record.error.localMissing': 'Không tìm thấy tệp âm thanh tạm trên máy.',
   'meetings.record.error.meetingGone': 'Cuộc họp này không còn trên máy chủ. Bấm "Thử tải lại" để tạo cuộc họp mới và tải bản ghi lên đó.',
+  'meetings.record.error.keyMismatch': 'Máy chủ thấy bản ghi này đã được gửi trước đó với thông tin khác. Bấm "Thử tải lại" để gửi lại như một cuộc họp mới.',
   'meetings.record.error.generic': 'Chưa tải được bản ghi lên máy chủ. Hãy thử lại.',
 } as const;
 
@@ -1236,6 +1237,7 @@ const en: Record<MessageKey, string> = {
   'meetings.record.error.forbidden': 'This account does not have permission to create meetings or upload audio.',
   'meetings.record.error.localMissing': 'Local temporary audio file could not be read.',
   'meetings.record.error.meetingGone': 'This meeting is no longer on the server. Tap "Retry upload" to create a new meeting and upload the recording to it.',
+  'meetings.record.error.keyMismatch': 'The server saw this recording sent before with different details. Tap "Retry upload" to send it again as a new meeting.',
   'meetings.record.error.generic': 'Could not upload recording. Please try again.',
 };
 
