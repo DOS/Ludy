@@ -10,11 +10,11 @@
 // Nothing a person typed goes into an item: no meeting title, no name. A title is a message key with numbers (a count, a clock time) and `href` is the in-app screen. No model is called: with AI off the items are the
 // same, and what Vy does (the draft, the minutes from typed notes) stays on the pages the items lead to.
 import { sql } from 'kysely';
-import { AGENDA_OVERLAP_MINUTES, zMeetingsHomeTodayAsk, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
+import { zMeetingsHomeTodayAsk, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { agendaOf, hasReadableCalendar } from './agenda.ts';
-import { vnDay, vnDayStart } from './retention.ts';
+import { hasReadableCalendar, nextMeetingToday, unrecordedEventsToday } from './agenda.ts';
+import { vnDay } from './retention.ts';
 import { userOf } from './transcript.ts';
 
 // Not ROLES: a viewer runs this read through `kernel.today` too, and gets nothing (a viewer records no meeting) instead of a refusal that Home would count as a failed line.
@@ -26,17 +26,13 @@ const VIETNAM_OFFSET_MS = 7 * 3_600_000;
 const DRAFT_WAIT_MS = DAY_MS;
 // Counts read at most this far (a longer list is a number that says "many", not a list).
 const COUNT_MAX = 200;
-// An event longer than this is a block of the day (a trip, a conference), not a meeting to record.
-const EVENT_MAX_HOURS = 12;
-// A meeting someone else is part of, or that has a join address: a solo block ("focus time") is neither asked about nor counted as left today. The same rule in both reads.
-const MEETING_LIKE = sql<boolean>`(a.join_url IS NOT NULL OR a.invitee_count > 0)`;
 
 /** The clock time in Vietnam (no daylight saving), "14:30". */
 export function vietnamClock(at: Date): string {
   return new Date(at.getTime() + VIETNAM_OFFSET_MS).toISOString().slice(11, 16);
 }
 
-type Trx = Parameters<typeof agendaOf>[0];
+type Trx = Parameters<typeof hasReadableCalendar>[0];
 
 /** The minutes drafts of the member's own meetings that were left unpublished for a day or more, oldest first: their meeting ids (at most COUNT_MAX). */
 async function draftsWaiting(trx: Trx, orgId: string, userId: string, now: Date): Promise<string[]> {
@@ -56,42 +52,6 @@ async function draftsWaiting(trx: Trx, orgId: string, userId: string, now: Date)
     ORDER BY d.updated_at, m.id
     LIMIT ${COUNT_MAX}`.execute(trx);
   return rows.map((r) => r.id);
-}
-
-/** How many of the member's calendar events that ended earlier today are meetings with nothing recorded for them. */
-async function unrecordedToday(trx: Trx, orgId: string, userId: string, now: Date): Promise<number> {
-  const dayStart = new Date(vnDayStart(vnDay(now)));
-  const overlap = `${AGENDA_OVERLAP_MINUTES} minutes`;
-  const rows = await agendaOf(trx, orgId, userId)
-    .where('a.starts_at', '>=', dayStart)
-    .where('a.ends_at', '<=', now)
-    .where('a.meeting_id', 'is', null)
-    .where(MEETING_LIKE)
-    .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${EVENT_MAX_HOURS} hours`}::interval`)
-    .where(sql<boolean>`NOT EXISTS (
-      SELECT 1 FROM ludy_meetings.meeting m
-      WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at IS NOT NULL
-        AND m.started_at < a.ends_at + ${overlap}::interval
-        AND coalesce(m.ended_at, m.started_at + pg_catalog.make_interval(secs => coalesce(m.length_seconds, 0))) > a.starts_at - ${overlap}::interval)`)
-    .limit(COUNT_MAX)
-    .execute();
-  return rows.length;
-}
-
-/** The member's meetings that start later today: the next one's start and how many are left (the next one included). */
-async function nextToday(trx: Trx, orgId: string, userId: string, now: Date): Promise<{ at: Date; left: number } | null> {
-  const dayEnd = new Date(new Date(vnDayStart(vnDay(now))).getTime() + DAY_MS);
-  const rows = await agendaOf(trx, orgId, userId)
-    .where('a.starts_at', '>', now)
-    .where('a.starts_at', '<', dayEnd)
-    .where(MEETING_LIKE)
-    .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${EVENT_MAX_HOURS} hours`}::interval`)
-    .orderBy('a.starts_at')
-    .orderBy('a.id')
-    .limit(COUNT_MAX)
-    .execute();
-  const first = rows[0];
-  return first ? { at: first.starts_at, left: rows.length } : null;
 }
 
 export const todayHome = defineQuery({
@@ -121,7 +81,7 @@ export const todayHome = defineQuery({
 
     // The calendar is the member's own and is read only when they let Ludy read it: without it there is no event, and the item is simply absent.
     if (await hasReadableCalendar(ctx.trx, ctx.orgId, userId)) {
-      const unrecorded = await unrecordedToday(ctx.trx, ctx.orgId, userId, now);
+      const unrecorded = await unrecordedEventsToday(ctx.trx, ctx.orgId, userId, now);
       if (unrecorded > 0) {
         items.push({
           kind: 'flag',
@@ -133,7 +93,7 @@ export const todayHome = defineQuery({
           href: '/meetings',
         });
       }
-      const next = await nextToday(ctx.trx, ctx.orgId, userId, now);
+      const next = await nextMeetingToday(ctx.trx, ctx.orgId, userId, now);
       if (next) {
         items.push({
           kind: 'deadline',
