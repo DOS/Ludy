@@ -188,6 +188,7 @@ export * from './meeting-agenda.ts';
 export * from './meeting-capture.ts';
 export * from './meeting-chat.ts';
 export * from './meeting-ask.ts';
+export * from './meeting-deal-minutes.ts';
 export * from './meeting-brief.ts';
 export * from './meeting-digest.ts';
 export * from './meeting-load.ts';
