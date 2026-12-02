@@ -31,7 +31,7 @@ import {
   createMeetingRecordingQueueStore,
   type MeetingRecordingQueueStore,
 } from './screens/meetings/recording-queue.ts';
-import { createRecordingSweeper, type RecordingSweeper } from './screens/meetings/recording-sweep.ts';
+import { createDroppedFileCleaner, createRecordingSweeper, type RecordingSweeper } from './screens/meetings/recording-sweep.ts';
 import {
   createMeetingRecordingController,
   type MeetingRecordingController,
@@ -46,13 +46,13 @@ export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
 export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
-// An entry that leaves the queue without anyone removing it (cut by the size fit, by the limit, or with an evicted account) takes its audio file with it.
+// An uploaded entry the queue drops to make room takes its audio file with it, unless an entry of any account still names that file or the queue cannot be read to tell.
+const droppedFiles = createDroppedFileCleaner({
+  snapshot: () => meetingRecordingQueueStore.snapshot(),
+  deleteFile: (uri) => deviceAudioRecorder.deleteLocalFile(uri),
+});
 export const meetingRecordingQueueStore: MeetingRecordingQueueStore = createMeetingRecordingQueueStore(secureKeyValue, {
-  onDropped: (items) => {
-    for (const item of items) {
-      if (item.uri) void deviceAudioRecorder.deleteLocalFile(item.uri).catch(() => undefined);
-    }
-  },
+  onDropped: (items) => droppedFiles(items),
 });
 
 // Inlined by Expo at build time; public settings, never secrets (config.ts serverPolicy).

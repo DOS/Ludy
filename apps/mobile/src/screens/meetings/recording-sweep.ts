@@ -14,6 +14,7 @@ import {
   FUTURE_SLACK_MS,
   type MeetingRecordingQueueStore,
   type MeetingRecordingScope,
+  type MeetingRecordingSnapshot,
   type QueuedMeetingRecording,
 } from './recording-queue.ts';
 
@@ -49,6 +50,24 @@ export interface RecordingSweeper {
   run(): Promise<RecordingSweepResult>;
 }
 
+// What the queue does with an entry it dropped on its own (an uploaded one cut to make room): its file goes, unless an entry of any account still names it, or the queue cannot be read
+// to tell. Runs after the store call that reported it, never inside it.
+export function createDroppedFileCleaner(deps: {
+  snapshot(): Promise<MeetingRecordingSnapshot>;
+  deleteFile(uri: string): Promise<void>;
+}): (items: readonly QueuedMeetingRecording[]) => void {
+  return (items) => {
+    void (async () => {
+      const snapshot = await deps.snapshot();
+      if (!snapshot.readable) return;
+      const named = new Set(snapshot.names.map(fileKeyOf));
+      for (const item of items) {
+        if (item.uri && !named.has(fileKeyOf(item.uri))) await deps.deleteFile(item.uri).catch(() => undefined);
+      }
+    })().catch(() => undefined);
+  };
+}
+
 export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweeper {
   const now = deps.now ?? (() => Date.now());
   const log = deps.log ?? (() => undefined);
@@ -62,7 +81,7 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
       .catch(() => false);
   }
 
-  async function expireScope(scope: MeetingRecordingScope, notBefore: number): Promise<number> {
+  async function expireScope(scope: MeetingRecordingScope, notBefore: number): Promise<QueuedMeetingRecording[]> {
     let expired: QueuedMeetingRecording[] = [];
     const res = await deps.store.update(
       scope,
@@ -74,17 +93,10 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
       },
       { expectedEpoch: deps.store.epoch() },
     );
-    // The entry goes first, then its file: a failed delete leaves a file the orphan sweep finds, never an entry without a file. A file any entry of any account still names
-    // stays; so does one when the queue cannot be read to tell.
-    if (!res.saved) return 0;
-    const snapshot = await deps.store.snapshot();
-    const stillNamed = new Set(snapshot.names.map(fileKeyOf));
-    for (const { items } of snapshot.scopes) for (const item of items) if (item.uri) stillNamed.add(fileKeyOf(item.uri));
-    for (const item of expired) {
-      deps.store.deleteMemoryBytes(scope, item.id);
-      if (item.uri && snapshot.readable && !stillNamed.has(fileKeyOf(item.uri))) await removeFile(item.uri);
-    }
-    return expired.length;
+    // The entry goes first (the files follow, once, after every account was done): a failed delete leaves a file the orphan sweep finds, never an entry without a file.
+    if (!res.saved) return [];
+    for (const item of expired) deps.store.deleteMemoryBytes(scope, item.id);
+    return expired;
   }
 
   return {
@@ -99,16 +111,31 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         // A gap longer than the retention since the last sweep is a phone that was off for long, or a clock that jumped ahead: this run expires nothing, and the next one counts again.
         const gap = state.lastSweepAt === null ? 0 : now() - state.lastSweepAt;
         const longGap = gap > FAILED_RECORDING_MAX_AGE_MS;
+        let epoch = state.expiryEpoch;
+        const expiredEntries: QueuedMeetingRecording[] = [];
         if (!longGap) {
           for (const scope of scopes) {
             if (deps.isBusy()) return { ...result, skipped: true };
-            result.expired += await expireScope(scope, state.expiryEpoch);
+            expiredEntries.push(...(await expireScope(scope, epoch)));
           }
         } else {
+          // The retention clocks start again from now (for the entries and for the files), so a clock that is still wrong does not expire anything on the run after this one either.
+          epoch = now();
+          await deps.store.restartExpiry(epoch);
           log('recording sweep: no entry expired after a long gap');
         }
+        result.expired = expiredEntries.length;
         if (result.expired > 0) deps.onChanged?.();
         await deps.store.recordSweep(now());
+        if (expiredEntries.length > 0) {
+          // One look at the whole queue for all of them: a file any entry of any account still names stays, and so does every file when the queue cannot be read to tell.
+          const after = await deps.store.snapshot();
+          const stillNamed = new Set(after.names.map(fileKeyOf));
+          for (const { items } of after.scopes) for (const item of items) if (item.uri) stillNamed.add(fileKeyOf(item.uri));
+          for (const item of expiredEntries) {
+            if (item.uri && after.readable && !stillNamed.has(fileKeyOf(item.uri))) await removeFile(item.uri);
+          }
+        }
 
         const port = deps.port;
         if (!port?.listFiles || !port.deleteFile) return result;
@@ -148,7 +175,7 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
           // Unknown, or ahead of the clock (the clock is wrong now): never judged. Inside the grace period: kept.
           if (at === null || !Number.isFinite(at) || at - now() > FUTURE_SLACK_MS) continue;
           // The grace counts from the file's own time or from the day this version first ran, whichever is later: no file is deleted before seven days after the first run.
-          if (now() - Math.max(at, state.expiryEpoch) <= ORPHAN_RECORDING_GRACE_MS) continue;
+          if (now() - Math.max(at, epoch) <= ORPHAN_RECORDING_GRACE_MS) continue;
           if (named.has(fileKeyOf(file.uri))) continue;
           if (await removeFile(file.uri)) result.orphansDeleted += 1;
         }

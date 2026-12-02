@@ -796,6 +796,20 @@ describe('clearing the uploaded entries', () => {
     expect(deletedUris).toEqual([]);
   });
 
+  it('keeps the audio file of a removed entry while an entry of another account names the same file', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const other: MeetingRecordingScope = { ...SCOPE, orgId: '22222222-2222-4222-8222-222222222222', orgSlug: 'other-org' };
+    await store.save(SCOPE, [storedItem(1, 'queued')]);
+    await store.save(other, [{ ...storedItem(2, 'failed'), uri: 'file:///another/container/meeting-1.m4a' }]);
+    const controller = queueTestController(store, deletedUris);
+
+    await controller.removeItem(SCOPE, 'rec-1');
+    expect(deletedUris).toEqual([]);
+    await controller.removeItem(other, 'rec-2');
+    expect(deletedUris).toEqual(['file:///another/container/meeting-1.m4a']);
+  });
+
   it('reports a busy upload pass only while one runs', async () => {
     const store = createMeetingRecordingQueueStore(memoryStore());
     await store.save(SCOPE, [storedItem(1, 'queued')]);

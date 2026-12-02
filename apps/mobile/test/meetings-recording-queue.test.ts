@@ -486,6 +486,8 @@ describe('the fail-closed rules hold in the cases a review found', () => {
     expect(await store.save(SCOPE_B_ORG, [makeRecording(2)])).toBe(true);
     expect(kv.data.get('ludy.meetings.recqueue.slot.meta.v1.1')).toBe(slotMetaBefore);
     expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+    // The first account's slot is listed again by the rebuilt manifest: its entry is still there.
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
   });
 
   it('does not drop, to make room, a slot that holds an entry this version would reject (an entry another version wrote)', async () => {
@@ -536,6 +538,102 @@ describe('the fail-closed rules hold in the cases a review found', () => {
     const firstSlotAt = removed.findIndex((key) => key.startsWith('ludy.meetings.recqueue.slot.'));
     expect(manifestAt).toBeGreaterThanOrEqual(0);
     expect(firstSlotAt).toBeGreaterThan(manifestAt);
+  });
+});
+
+describe('a manifest rebuilt after it went invalid keeps every slot that is still on the store (#5885)', () => {
+  const T0 = 1_764_700_000_000;
+  const DAY_ = 24 * 60 * 60 * 1000;
+
+  it('lists the other accounts\' slots again from their metas, so none of their entries is forgotten', async () => {
+    const kv = memoryStore();
+    const clock = { t: T0 };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    await store.save(SCOPE_B_ORG, [makeRecording(2)]);
+    await store.save(SCOPE_B_USER, [makeRecording(3)]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+    expect(await store.load(SCOPE_A)).toEqual([]);
+
+    // A day later the next save, by a fourth account, rebuilds the manifest from the slot metas.
+    clock.t = T0 + DAY_ + 1000;
+    const fourth: MeetingRecordingScope = { ...SCOPE_A, orgId: '33333333-3333-4333-8333-333333333333', orgSlug: 'cong-ty-d' };
+    expect(await store.save(fourth, [makeRecording(4)])).toBe(true);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+    expect((await store.load(SCOPE_B_USER)).map((i) => i.id)).toEqual(['rec-3']);
+    expect((await store.load(fourth)).map((i) => i.id)).toEqual(['rec-4']);
+    expect((await store.listScopes()).length).toBe(4);
+  });
+
+  it('rebuilds the account\'s own slot before the update reads it, so its entries are kept and the new one is added', async () => {
+    const kv = memoryStore();
+    const clock = { t: T0 };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1), makeRecording(2)]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    clock.t = T0 + DAY_ + 1000;
+    const res = await store.update(SCOPE_A, (current) => ({ items: [...current, makeRecording(3)], write: true, result: 'added' as const }));
+    expect(res.saved).toBe(true);
+    expect(res.items.map((i) => i.id)).toEqual(['rec-1', 'rec-2', 'rec-3']);
+  });
+
+  it('gives each unreadable thing its own day of protection: a slot found unreadable two days after a manifest failure is not written over', async () => {
+    const kv = memoryStore();
+    const clock = { t: T0 };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    await store.save(SCOPE_B_ORG, [makeRecording(2)]);
+    const good = kv.data.get('ludy.meetings.recqueue.manifest.v1') ?? '';
+    // Day 0: the manifest is found unreadable (marked), then it heals.
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{flaky');
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', good);
+
+    // Day 2: a chunk of the second account's slot goes missing. Its day of protection starts now, not at day 0.
+    clock.t = T0 + 2 * DAY_;
+    for (const key of kv.data.keys()) {
+      if (key.startsWith('ludy.meetings.recqueue.slot.v1.2.')) kv.data.delete(key);
+    }
+    const refused = await store.update(SCOPE_B_ORG, (current) => ({ items: [...current, makeRecording(9)], write: true, result: 'added' as const }));
+    expect(refused.saved).toBe(false);
+    clock.t = T0 + 3 * DAY_ + 1000;
+    expect((await store.update(SCOPE_B_ORG, (current) => ({ items: [...current, makeRecording(9)], write: true, result: 'added' as const }))).saved).toBe(true);
+  });
+
+  it('keeps the sweep off while a slot is on the store that the manifest does not list, and never hands its id to a new account', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    expect((await store.snapshot()).readable).toBe(true);
+    // The manifest goes missing (not invalid): the slot is still there, unlisted.
+    kv.data.delete('ludy.meetings.recqueue.manifest.v1');
+    expect((await store.snapshot()).readable).toBe(false);
+
+    const metaBefore = kv.data.get('ludy.meetings.recqueue.slot.meta.v1.1');
+    expect(await store.save(SCOPE_B_ORG, [makeRecording(2)])).toBe(true);
+    expect(kv.data.get('ludy.meetings.recqueue.slot.meta.v1.1')).toBe(metaBefore);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+    // Slot 1 is still outside the manifest: the sweep stays off.
+    expect((await store.snapshot()).readable).toBe(false);
+  });
+
+  it('wipes every slot on sign-out, those a lost manifest no longer lists included', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    await store.save(SCOPE_B_ORG, [makeRecording(2)]);
+    kv.data.delete('ludy.meetings.recqueue.manifest.v1');
+    await store.clear();
+    expect([...kv.data.keys()].filter((key) => key.startsWith('ludy.meetings.recqueue.slot.'))).toEqual([]);
+  });
+
+  it('restarts the retention clock on request', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    expect((await store.sweepState(T0)).expiryEpoch).toBe(T0);
+    await store.restartExpiry(T0 + 20 * DAY_);
+    expect((await store.sweepState(T0 + 21 * DAY_)).expiryEpoch).toBe(T0 + 20 * DAY_);
   });
 });
 
