@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMeetingRecordingQueueStore,
   expiredFailedRecordings,
+  UNREADABLE_HOLD_MS,
+  UNREADABLE_OVERWRITE_AFTER_MS,
   failedRecordingDaysLeft,
   FAILED_RECORDING_MAX_AGE_MS,
   MAX_RECORDING_QUEUE_ITEMS,
@@ -159,7 +161,7 @@ describe('meeting recording persistent queue store', () => {
         orgSlug: `org-${i}`,
         userId: 'user-same-ms',
       };
-      expect(await store.save(scope, [makeRecording(i)])).toBe(true);
+      expect(await store.save(scope, [makeRecording(i, { status: 'uploaded' })])).toBe(true);
       expect((await store.load(scope)).map((r) => r.id)).toEqual([`rec-${i}`]);
     }
     nowSpy.mockRestore();
@@ -287,7 +289,7 @@ describe('the entries that leave the queue by themselves are told to the app, so
     expect(dropped).toEqual(['rec-100']);
   });
 
-  it('reports the entries of an account evicted by a ninth account', async () => {
+  it('reports the uploaded entries of an account evicted by a ninth account', async () => {
     const dropped: string[] = [];
     const store = createMeetingRecordingQueueStore(memoryStore(), { onDropped: (items) => dropped.push(...items.map((i) => i.id)) });
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_764_600_000_000);
@@ -299,7 +301,7 @@ describe('the entries that leave the queue by themselves are told to the app, so
           orgSlug: `org-${i}`,
           userId: 'user-same-ms',
         };
-        expect(await store.save(scope, [makeRecording(i)])).toBe(true);
+        expect(await store.save(scope, [makeRecording(i, { status: 'uploaded' })])).toBe(true);
       }
     } finally {
       nowSpy.mockRestore();
@@ -319,33 +321,131 @@ describe('the entries that leave the queue by themselves are told to the app, so
   });
 });
 
-describe('saving a scope never cuts that scope', () => {
-  it('keeps the slot just saved when the manifest is cut for size, and never reports its entry as dropped', async () => {
+describe('saving a scope never cuts a scope that holds a recording not yet uploaded', () => {
+  const NOW_ = 1_764_700_000_000;
+  // Realistic scopes: a UUID user id and org id, a deployment address of real length. Eight of them make a manifest of more than 1600 bytes.
+  const realScope = (n: number): MeetingRecordingScope => ({
+    serverUrl: 'https://ludy-demo.example.com.vn',
+    orgId: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    orgSlug: `cong-ty-${n}`,
+    userId: `1000000${n}-0000-4000-8000-000000000001`,
+  });
+
+  it('keeps all eight accounts, and reports nothing dropped, when the manifest grows past the old size cut', async () => {
+    const kv = memoryStore();
+    const dropped: string[] = [];
+    const store = createMeetingRecordingQueueStore(kv, { onDropped: (items) => dropped.push(...items.map((i) => i.id)) });
+    for (let n = 1; n <= MAX_RECORDING_SCOPES; n += 1) expect(await store.save(realScope(n), [makeRecording(n)])).toBe(true);
+
+    expect(new TextEncoder().encode(kv.data.get('ludy.meetings.recqueue.manifest.v1') ?? '').length).toBeGreaterThan(1600);
+    for (let n = 1; n <= MAX_RECORDING_SCOPES; n += 1) expect((await store.load(realScope(n))).map((i) => i.id)).toEqual([`rec-${n}`]);
+    expect(dropped).toEqual([]);
+  });
+
+  it('holds a ninth account beside eight that all have recordings waiting, instead of dropping one of them', async () => {
     const dropped: string[] = [];
     const store = createMeetingRecordingQueueStore(memoryStore(), { onDropped: (items) => dropped.push(...items.map((i) => i.id)) });
-    const scopeOf = (n: number, orgSlug = `org-${n}`): MeetingRecordingScope => ({
-      serverUrl: SERVER,
-      orgId: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
-      orgSlug,
-      userId: 'user-1',
-    });
-    for (const n of [1, 2, 3]) expect(await store.save(scopeOf(n), [makeRecording(n)])).toBe(true);
+    for (let n = 1; n <= MAX_RECORDING_SCOPES + 1; n += 1) expect(await store.save(realScope(n), [makeRecording(n)])).toBe(true);
+    for (let n = 1; n <= MAX_RECORDING_SCOPES + 1; n += 1) expect((await store.load(realScope(n))).map((i) => i.id)).toEqual([`rec-${n}`]);
+    expect(dropped).toEqual([]);
+  });
 
-    // The oldest scope is saved again with a very long org slug: the manifest outgrows its size limit and is cut.
-    expect(await store.save(scopeOf(1, 'x'.repeat(1800)), [makeRecording(100)])).toBe(true);
-    expect((await store.load(scopeOf(1, 'x'.repeat(1800)))).map((i) => i.id)).toEqual(['rec-100']);
-    expect(dropped).not.toContain('rec-100');
+  it('drops, to make room, the account with nothing unsent (only uploaded entries, or none), oldest first, and never the account being saved', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const nowSpy = vi.spyOn(Date, 'now');
+    try {
+      for (let n = 1; n <= MAX_RECORDING_SCOPES; n += 1) {
+        nowSpy.mockReturnValue(NOW_ + n * 1000);
+        // Account 1 (the oldest) waits for an upload; account 2 holds only an uploaded entry.
+        expect(await store.save(realScope(n), [makeRecording(n, { status: n === 2 ? 'uploaded' : 'queued' })])).toBe(true);
+      }
+      nowSpy.mockReturnValue(NOW_ + 100_000);
+      expect(await store.save(realScope(9), [makeRecording(9)])).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect((await store.load(realScope(1))).map((i) => i.id)).toEqual(['rec-1']);
+    expect(await store.load(realScope(2))).toEqual([]);
+    expect((await store.load(realScope(9))).map((i) => i.id)).toEqual(['rec-9']);
   });
 
   it('reads the whole queue for the sweep, and says when something could not be read', async () => {
     const kv = memoryStore();
     const store = createMeetingRecordingQueueStore(kv);
-    expect(await store.snapshot()).toEqual({ readable: true, scopes: [] });
+    expect(await store.snapshot()).toEqual({ readable: true, scopes: [], names: [] });
     await store.save(SCOPE_A, [makeRecording(1)]);
     const ok = await store.snapshot();
     expect(ok.readable).toBe(true);
     expect(ok.scopes.map((entry) => entry.items.map((i) => i.id))).toEqual([['rec-1']]);
     kv.failGet = true;
-    expect(await store.snapshot()).toEqual({ readable: false, scopes: [] });
+    expect(await store.snapshot()).toEqual({ readable: false, scopes: [], names: [] });
   });
 });
+
+describe('what the store cannot read is neither empty nor overwritten at once', () => {
+  const T0 = 1_764_700_000_000;
+
+  it('keeps an invalid manifest for a day (a flaky read is not a lost queue), then rebuilds it, and keeps the sweep off for 30 days from the day it was found', async () => {
+    const kv = memoryStore();
+    const clock = { t: T0 };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{not json');
+
+    // The first save finds it unreadable: nothing is written over it.
+    expect(await store.save(SCOPE_A, [makeRecording(1), makeRecording(2)])).toBe(false);
+    expect(kv.data.get('ludy.meetings.recqueue.manifest.v1')).toBe('{not json');
+    expect((await store.snapshot()).readable).toBe(false);
+
+    // A day on, it is taken for lost and rebuilt; the sweep is still off.
+    clock.t = T0 + UNREADABLE_OVERWRITE_AFTER_MS + 1000;
+    expect(await store.save(SCOPE_A, [makeRecording(3)])).toBe(true);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-3']);
+    expect((await store.snapshot()).readable).toBe(false);
+
+    // Thirty days after it was last found, the sweep may judge again.
+    clock.t = T0 + UNREADABLE_OVERWRITE_AFTER_MS + 1000 + UNREADABLE_HOLD_MS + 1000;
+    expect((await store.snapshot()).readable).toBe(true);
+  });
+
+  it('does not write over a slot whose chunk is missing until it has stayed unreadable for a day', async () => {
+    const kv = memoryStore();
+    const clock = { t: T0 };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    for (const key of kv.data.keys()) {
+      if (key.startsWith('ludy.meetings.recqueue.slot.v1.')) kv.data.delete(key);
+    }
+
+    // It reads as no entries to a screen, but the next update does not write over it.
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    const refused = await store.update(SCOPE_A, (current) => ({ items: [...current, makeRecording(2)], write: true, result: 'added' as const }));
+    expect(refused.saved).toBe(false);
+    expect((await store.snapshot()).readable).toBe(false);
+
+    clock.t = T0 + UNREADABLE_OVERWRITE_AFTER_MS + 1000;
+    const allowed = await store.update(SCOPE_A, (current) => ({ items: [...current, makeRecording(2)], write: true, result: 'added' as const }));
+    expect(allowed.saved).toBe(true);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-2']);
+    // The sweep stays off: the old entries may have named files.
+    expect((await store.snapshot()).readable).toBe(false);
+  });
+
+  it('counts the days of a failed entry from the day this version first ran at the earliest', () => {
+    const failed = makeRecording(1, { status: 'failed', updatedAt: T0 - 30 * 24 * 60 * 60 * 1000 });
+    expect(failedRecordingDaysLeft(failed, T0)).toBe(0);
+    expect(failedRecordingDaysLeft(failed, T0, T0)).toBe(7);
+    expect(expiredFailedRecordings([failed], T0)).toHaveLength(1);
+    expect(expiredFailedRecordings([failed], T0, T0)).toEqual([]);
+    expect(expiredFailedRecordings([failed], T0 + 8 * 24 * 60 * 60 * 1000, T0)).toHaveLength(1);
+  });
+
+  it('keeps the first day this version ran, and the last sweep, in the store', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    expect(await store.sweepState(T0)).toEqual({ expiryEpoch: T0, lastSweepAt: null });
+    expect(await store.sweepState(T0 + 5000)).toEqual({ expiryEpoch: T0, lastSweepAt: null });
+    await store.recordSweep(T0 + 9000);
+    expect(await store.sweepState(T0 + 10_000)).toEqual({ expiryEpoch: T0, lastSweepAt: T0 + 9000 });
+  });
+});
+

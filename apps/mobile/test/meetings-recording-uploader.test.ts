@@ -755,6 +755,19 @@ describe('clearing the uploaded entries', () => {
     expect(deletedUris).toEqual(['file:///var/mobile/meeting-1.m4a', 'file:///var/mobile/meeting-3.m4a']);
   });
 
+  it('keeps the audio file of a removed entry while another entry still names the same file', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    await store.save(SCOPE, [storedItem(1, 'queued'), { ...storedItem(2, 'failed'), uri: 'file:///other/place/meeting-1.m4a' }, storedItem(3, 'uploaded')]);
+    const controller = queueTestController(store, deletedUris);
+
+    // Entries 1 and 2 name one file (the same name under another path): removing one leaves the file to the other.
+    await controller.removeItem(SCOPE, 'rec-1');
+    expect(deletedUris).toEqual([]);
+    await controller.removeItem(SCOPE, 'rec-2');
+    expect(deletedUris).toEqual(['file:///other/place/meeting-1.m4a']);
+  });
+
   it('reports a busy upload pass only while one runs', async () => {
     const store = createMeetingRecordingQueueStore(memoryStore());
     await store.save(SCOPE, [storedItem(1, 'queued')]);

@@ -39,6 +39,7 @@ import {
 import type { MeetingVisibility } from './model.ts';
 import {
   MAX_RECORDING_QUEUE_ITEMS,
+  fileKeyOf,
   queueHasRoomForRecording,
   MAX_RECORDING_RETRY_ATTEMPTS,
   type MeetingRecordingQueueStore,
@@ -618,6 +619,12 @@ export interface MeetingRecordingController {
 
 const MAX_DRAIN_PASSES = 3;
 
+// True when another entry of the scope names the same audio file (a recording saved again from the held card, say): its file is never deleted under it.
+function fileStillNamed(uri: string, remaining: readonly QueuedMeetingRecording[]): boolean {
+  const key = fileKeyOf(uri);
+  return remaining.some((item) => item.uri !== null && fileKeyOf(item.uri) === key);
+}
+
 export function createMeetingRecordingController(deps: MeetingRecordingControllerDeps): MeetingRecordingController {
   const listeners = new Set<() => void>();
   const activeDrains = new Map<string, Promise<MeetingRecordingDrainResult>>();
@@ -1053,7 +1060,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       for (const dropped of pruned) {
         deps.store.deleteMemoryBytes(scope, dropped.id);
         // The file went with the upload; this only covers a delete that failed then.
-        if (dropped.uri && deps.deleteLocalFile) await deps.deleteLocalFile(dropped.uri).catch(() => undefined);
+        if (dropped.uri && deps.deleteLocalFile && !fileStillNamed(dropped.uri, updateRes.items)) await deps.deleteLocalFile(dropped.uri).catch(() => undefined);
       }
 
       emit();
@@ -1124,7 +1131,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       );
       if (res.saved) {
         deps.store.deleteMemoryBytes(scope, itemId);
-        if (removedUri && deps.deleteLocalFile) {
+        if (removedUri && deps.deleteLocalFile && !fileStillNamed(removedUri, res.items)) {
           await deps.deleteLocalFile(removedUri).catch(() => undefined);
         }
         emit();
@@ -1155,7 +1162,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         for (const entry of removed) {
           deps.store.deleteMemoryBytes(scope, entry.id);
           // The file went with the upload; this covers a delete that failed then (the entry is the only thing that names it).
-          if (entry.uri && deps.deleteLocalFile) await deps.deleteLocalFile(entry.uri).catch(() => undefined);
+          if (entry.uri && deps.deleteLocalFile && !fileStillNamed(entry.uri, res.items)) await deps.deleteLocalFile(entry.uri).catch(() => undefined);
         }
         emit();
       }
