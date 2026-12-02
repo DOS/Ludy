@@ -25,9 +25,12 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
   const dbName = `ludy_test_contacts_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
+  let worker: Runtime;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -73,9 +76,15 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
     pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries] });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries] });
   });
 
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -83,6 +92,26 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
     await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
     await root.end();
   });
+
+  async function liveAgent(o: Org) {
+    const installed = await rt.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'crm.scheduler' },
+      { actor: asMfa(o.owner), orgId: o.orgId },
+    );
+    await rt.execute(
+      'kernel.task.create',
+      { title: 'Wake scheduler for test', assigneePositionId: installed.positionId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const started = await worker.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId: installed.agentId },
+      { actor: { type: 'system' as const, component: 'kernel.agent' }, orgId: o.orgId },
+    );
+    expect(started.runId).toMatch(/^[0-9a-f-]{36}$/);
+    return { type: 'agent' as const, agentId: installed.agentId, runId: started.runId as string };
+  }
 
   it('gives every phone of the one table of cases the same key in SQL as in TypeScript', async () => {
     // The TypeScript side runs the same table in packages/kernel-contract/test/phone.test.ts.
@@ -107,13 +136,71 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
         .map((r) => r['QUERY PLAN'])
         .join('\n');
     });
-    expect(plan).toContain('party_phone_key_idx');
+    expect(plan).toMatch(/party_phone_key(?:_pattern)?_idx/);
     const executable = await admin((c) =>
       c.query<{ ok: boolean }>("SELECT has_function_privilege('ludy_tenant', 'ludy_kernel.phone_key(text)', 'EXECUTE') AS ok, has_function_privilege('public', 'ludy_kernel.phone_key(text)', 'EXECUTE') AS pub"),
     );
     expect(executable.rows[0]).toMatchObject({ ok: true, pub: false });
     // The stored phone is never rewritten.
     expect((await admin((c) => c.query<{ phone: string }>('SELECT phone FROM ludy_kernel.party WHERE org_id = $1', [o.orgId]))).rows[0]?.phone).toBe('0912 345 678');
+  });
+
+  it('uses party_contact_search_idx and party_phone_key_pattern_idx for contact search and phone prefix queries', async () => {
+    const o = await org();
+    await create(o, o.lan, { kind: 'organization', name: 'Công ty Nguyễn Hoàng', email: 'hoang@example.vn', phone: '0912 345 678', taxCode: '0101234567' });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, kind, name, email, phone)
+         SELECT $1, 'person', 'Khách hàng ' || g, 'khach' || g || '@example.test', '098' || lpad(g::text, 7, '0')
+         FROM generate_series(1, 2000) g`,
+        [o.orgId],
+      );
+      await c.query('VACUUM ANALYZE ludy_kernel.party');
+    });
+    const plans = await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL enable_seqscan = off');
+      const phonePrefix = (
+        await c.query<{ 'QUERY PLAN': string }>(
+          `EXPLAIN SELECT p.id FROM ludy_kernel.party p WHERE p.org_id = $1 AND p.phone IS NOT NULL AND ludy_kernel.phone_key(p.phone) LIKE $2`,
+          [o.orgId, '0912345%'],
+        )
+      ).rows
+        .map((r) => r['QUERY PLAN'])
+        .join('\n');
+      const textSearch = (
+        await c.query<{ 'QUERY PLAN': string }>(
+          `EXPLAIN SELECT p.id FROM ludy_kernel.party p
+           WHERE p.org_id = $1 AND p.duplicate_of IS NULL
+             AND ludy_kernel.search_vector(p.name || ' ' || COALESCE(p.email, '') || ' ' || COALESCE(p.phone, '') || ' ' || COALESCE(p.tax_code, '')) @@ ludy_kernel.search_query($2)`,
+          [o.orgId, 'nguyen'],
+        )
+      ).rows
+        .map((r) => r['QUERY PLAN'])
+        .join('\n');
+      const combinedSearch = (
+        await c.query<{ 'QUERY PLAN': string }>(
+          `EXPLAIN SELECT p.id FROM ludy_kernel.party p
+           WHERE p.org_id = $1 AND p.duplicate_of IS NULL
+             AND (
+               ludy_kernel.search_vector(p.name || ' ' || COALESCE(p.email, '') || ' ' || COALESCE(p.phone, '') || ' ' || COALESCE(p.tax_code, '')) @@ ludy_kernel.search_query($2)
+               OR (p.phone IS NOT NULL AND ludy_kernel.phone_key(p.phone) LIKE $3)
+             )`,
+          [o.orgId, '0912 345', '0912345%'],
+        )
+      ).rows
+        .map((r) => r['QUERY PLAN'])
+        .join('\n');
+      await c.query('ROLLBACK');
+      return { phonePrefix, textSearch, combinedSearch };
+    });
+    console.info('[contacts EXPLAIN phonePrefix]\n' + plans.phonePrefix);
+    console.info('[contacts EXPLAIN textSearch]\n' + plans.textSearch);
+    console.info('[contacts EXPLAIN combinedSearch]\n' + plans.combinedSearch);
+    expect(plans.phonePrefix).toContain('party_phone_key_pattern_idx');
+    expect(plans.textSearch).toContain('party_contact_search_idx');
+    expect(plans.combinedSearch).toContain('party_contact_search_idx');
+    expect(plans.combinedSearch).toContain('party_phone_key_pattern_idx');
   });
 
   it('adds a person or a company by hand, checked as an edit is, and refuses a used tax code naming the party', async () => {
@@ -144,6 +231,16 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
     // Another org may use the same tax code.
     const other = await org();
     await expect(create(other, other.owner, { name: 'Ở tổ chức khác', taxCode: '0101234567' })).resolves.toBeTruthy();
+
+    // A conflict with an existing person's tax code (national ID, #2255) returns a generic 409 without naming or identifying that person.
+    const secretPerson = await create(o, o.lan, { kind: 'person', name: 'Nguyễn Thị Bí Mật', taxCode: '012345678901' });
+    for (const kind of ['person', 'organization'] as const) {
+      const personDup = await create(o, o.admin, { kind, name: 'Bản sao cá nhân', taxCode: '012345678901' }).catch((e: unknown) => e);
+      expect(personDup).toMatchObject({ code: 'PARTY_TAX_CODE_TAKEN', status: 409 });
+      expect((personDup as { details?: unknown }).details).toBeUndefined();
+      expect((personDup as Error).message).not.toContain('Nguyễn Thị Bí Mật');
+      expect((personDup as Error).message).not.toContain(secretPerson.partyId);
+    }
   });
 
   it('lets owners, admins and members add contacts, never viewers or agents, and keeps names and contact details out of the audit row', async () => {
@@ -152,8 +249,12 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
     await create(o, o.admin, { name: 'Do quản trị' });
     await create(o, o.lan, { name: 'Do thành viên' });
     await expect(create(o, o.viewer, { name: 'Do người xem' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    const agent = { type: 'agent' as const, agentId: randomUUID(), runId: randomUUID() };
-    await expect(rt.execute('kernel.party.create', { kind: 'person', name: 'Do máy' }, { actor: agent, orgId: o.orgId })).rejects.toBeTruthy();
+    const agent = await liveAgent(o);
+    await expect(worker.execute('kernel.party.create', { kind: 'person', name: 'Do máy' }, { actor: agent, orgId: o.orgId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+      details: { rule: 'agent_access' },
+    });
     expect((await admin((c) => c.query("SELECT count(*)::int AS n FROM ludy_kernel.party WHERE org_id = $1 AND name LIKE 'Do %'", [o.orgId]))).rows[0]?.n).toBe(3);
 
     const made = await create(o, o.lan, { kind: 'organization', name: 'Công ty Bí Mật', taxCode: '0108888880', address: '9 Phố Bí Mật', email: 'bi-mat@example.vn', phone: '0988 777 777' });
@@ -456,8 +557,10 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
       expect(await row(lan.partyId)).toMatchObject({ company: null });
       // A viewer and an agent cannot link.
       await expect(link(o.viewer, lan.partyId, acme.partyId, lan.version)).rejects.toMatchObject({ status: 403 });
-      const agent = { type: 'agent' as const, agentId: randomUUID(), runId: randomUUID() };
-      await expect(rt.execute('kernel.party.set_company', { partyId: lan.partyId, companyId: acme.partyId, version: lan.version }, { actor: agent, orgId: o.orgId })).rejects.toBeTruthy();
+      const agent = await liveAgent(o);
+      await expect(
+        worker.execute('kernel.party.set_company', { partyId: lan.partyId, companyId: acme.partyId, version: lan.version }, { actor: agent, orgId: o.orgId }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403, details: { rule: 'agent_access' } });
     });
 
     it('holds the same rules in the table for any writer: the kind of both, the same org, itself, a merged company and the kind of a company with people', async () => {
