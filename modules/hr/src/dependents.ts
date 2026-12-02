@@ -3,10 +3,11 @@
 // Employees submit dependent registration requests on /hr/my (optionally using Stage 7D zero-LLM
 // sandboxed OCR autofill with zero raw image persistence); HR owners/admins verify and approve
 // before committing to ludy_hr.payroll_dependent.
+import { sql } from 'kysely';
 import {
   auditValue,
   tableWrite,
-  vietnamDay,
+  vietnamToday,
   zHrDependentRequestDecide,
   zHrDependentRequestList,
   zHrDependentRequestRef,
@@ -25,9 +26,9 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import {
   DEPENDENT,
   DEPENDENT_COLUMNS,
-  IDENTITY_PLACE,
+  DEPENDENT_IDENTITY_PLACE,
+  DEPENDENT_TAX_CODE_PLACE,
   MANAGERS,
-  TAX_CODE_PLACE,
   lockEmployeeErasure,
   subjectOf,
   userOf,
@@ -164,34 +165,29 @@ export const selfDependentsGet = defineQuery({
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!emp) throw selfNotLinked();
 
-    const erased = emp.erased_at !== null;
-    const depRows = await ctx.trx
-      .selectFrom('ludy_hr.payroll_dependent')
-      .select([
-        'id',
-        'display_name',
-        'relation',
-        'birth_date',
-        'registered_on',
-        'ended_on',
-        'national_id_sealed',
-        'tax_code_sealed',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', '=', emp.id)
-      .orderBy('registered_on', 'asc')
-      .orderBy('id', 'asc')
-      .execute();
+    const depResult = await sql<{
+      id: string;
+      display_name: string;
+      relation: string;
+      birth_date: string | null;
+      registered_on: string;
+      ended_on: string | null;
+      has_identity_number: boolean;
+      has_tax_code: boolean;
+    }>`
+      SELECT id, display_name, relation, birth_date, registered_on, ended_on, has_identity_number, has_tax_code
+      FROM ludy_hr.self_payroll_dependents(${ctx.orgId}::uuid)
+    `.execute(ctx.trx);
 
-    const dependents: HrDependentView[] = depRows.map((d) => ({
+    const dependents: HrDependentView[] = depResult.rows.map((d) => ({
       id: d.id,
       displayName: d.display_name,
       relation: d.relation as HrRelation,
-      birthDate: !erased && d.birth_date !== null ? iso(d.birth_date) : null,
-      registeredOn: iso(d.registered_on),
-      endedOn: d.ended_on === null ? null : iso(d.ended_on),
-      hasIdentityNumber: !erased && d.national_id_sealed !== null,
-      hasTaxCode: !erased && d.tax_code_sealed !== null,
+      birthDate: d.birth_date,
+      registeredOn: d.registered_on,
+      endedOn: d.ended_on,
+      hasIdentityNumber: d.has_identity_number,
+      hasTaxCode: d.has_tax_code,
     }));
 
     const requests = await queryDependentRequestViews(ctx.trx, ctx.orgId, {
@@ -253,10 +249,10 @@ export const selfDependentSubmit = defineCommand({
 
     const subject = subjectOf(emp.id);
     const nationalIdSealed =
-      input.identityNumber !== undefined ? await ctx.seal(subject, IDENTITY_PLACE, input.identityNumber) : null;
+      input.identityNumber !== undefined ? await ctx.seal(subject, DEPENDENT_IDENTITY_PLACE, input.identityNumber) : null;
     const taxCodeSealed =
-      input.taxCode !== undefined ? await ctx.seal(subject, TAX_CODE_PLACE, input.taxCode) : null;
-    const registeredOn = input.registeredOn ?? vietnamDay(ctx.now);
+      input.taxCode !== undefined ? await ctx.seal(subject, DEPENDENT_TAX_CODE_PLACE, input.taxCode) : null;
+    const registeredOn = input.registeredOn ?? vietnamToday(ctx.now);
 
     const inserted = await ctx.trx
       .insertInto('ludy_hr.dependent_request')

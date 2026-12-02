@@ -15,6 +15,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  HR_ERASED_NAME,
   vietnamToday,
   type HrDeclarationDocument,
   type HrDepartmentWritten,
@@ -22,7 +23,7 @@ import {
   type HrDependentRequestApproveResult,
   type HrDependentRequestView,
   type HrEmployee,
-  type HrPayrollRunSummary,
+  type HrRunWritten,
   type HrSelfDependentSubmitResult,
   type HrSelfDependentsState,
   type HrSelfLeaveSubmitResult,
@@ -184,18 +185,18 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
 
     const emp1 = await addStaff('Nguyễn Thị Lan', staff1, deptA, {
       baseWage: '12000000',
-      identityNumber: 'SYNTH-EMP-ID-1',
-      taxCode: 'SYNTH-EMP-TAX-1',
-      insuranceNumber: 'SYNTH-BHXH-1',
+      identityNumber: '999093000001',
+      taxCode: '1111111111',
+      insuranceNumber: '9912345678',
     });
     const emp2 = await addStaff('Trần Văn Bình', staff2, deptA, {
       baseWage: '15000000',
-      identityNumber: 'SYNTH-EMP-ID-2',
+      identityNumber: '999093000002',
       // Deliberately omit insuranceNumber & taxCode so Ly & 01B-HSB / 20-DK-TH-TCT flag them cleanly.
     });
     const empAdmin = await addStaff('Quản Trị Nhân Sự', admin, null, {
       baseWage: '20000000',
-      identityNumber: 'SYNTH-EMP-ID-3',
+      identityNumber: '999093000003',
     });
 
     const defaultLeId = (
@@ -284,9 +285,9 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     // 1. BHXH Sickness & Maternity Claims -> Draft Payroll Sync -> 01B-HSB
     // =========================================================================
     // Open a draft payroll run for 2027-04 first so leave approval sync recalculates the draft run.
-    await o1.exec<HrPayrollRunSummary>(o1.owner, 'hr.payroll.runs.open', { month: claimMonth });
+    await o1.exec<HrRunWritten>(o1.owner, 'hr.payroll.run.open', { month: claimMonth });
 
-    const sickSub = await o1.exec<HrSelfLeaveSubmitResult>(o1.staff1, 'hr.self.leave.submit', {
+    const sickSub = await o1.exec<HrSelfLeaveSubmitResult>(o1.staff1, 'hr.self.leave.request_submit', {
       startOn: '2027-04-05',
       endOn: '2027-04-08',
       kind: 'sickness_bhxh',
@@ -302,7 +303,7 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     await o1.exec(o1.admin, 'hr.leave_request.approve_final', { requestId: sickSub.requestId });
 
     // Second BHXH claim (maternity without discharge date or insurance number -> flagged by Ly & 01B-HSB).
-    const matSub = await o1.exec<HrSelfLeaveSubmitResult>(o1.staff2, 'hr.self.leave.submit', {
+    const matSub = await o1.exec<HrSelfLeaveSubmitResult>(o1.staff2, 'hr.self.leave.request_submit', {
       startOn: '2027-04-10',
       endOn: '2027-04-15',
       kind: 'maternity_bhxh',
@@ -310,11 +311,31 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     });
     await o1.exec(o1.admin, 'hr.leave_request.approve_final', { requestId: matSub.requestId });
 
-    // Confirm payroll_leave_entry recorded sickness_bhxh_days=4 and maternity_bhxh_days=6.
-    const ledger = await adminPool.query<{ sickness_bhxh_days: string; maternity_bhxh_days: string }>(
-      `SELECT sickness_bhxh_days::text, maternity_bhxh_days::text
+    // Pending manual BHXH ledger entry for another employee must NOT be silently auto-approved alongside a leave request.
+    await o1.exec(o1.owner, 'hr.payroll.leave.set', {
+      employeeId: o1.empAdmin,
+      month: claimMonth,
+      kind: 'sickness_bhxh',
+      days: '5',
+      approved: false,
+    });
+    const pendingConflictReq = await o1.exec<HrSelfLeaveSubmitResult>(o1.admin, 'hr.self.leave.request_submit', {
+      startOn: '2027-04-20',
+      endOn: '2027-04-21',
+      kind: 'sickness_bhxh',
+      days: '2',
+    });
+    await expect(
+      o1.exec(o1.owner, 'hr.leave_request.approve_final', { requestId: pendingConflictReq.requestId }),
+    ).rejects.toMatchObject({ code: 'HR_LEAVE_REQUEST_INVALID_STATE' });
+
+    // Confirm payroll_leave_entry recorded approved sickness_bhxh=4 and maternity_bhxh=6 rows.
+    const ledger = await adminPool.query<{ employee_id: string; kind: string; days: string; approved: boolean }>(
+      `SELECT employee_id, kind, days::text, approved
        FROM ludy_hr.payroll_leave_entry
        WHERE org_id = $1 AND month = $2 AND employee_id IN ($3, $4)
+         AND kind IN ('sickness_bhxh', 'maternity_bhxh')
+         AND approved = true
        ORDER BY employee_id`,
       [o1.orgId, claimMonth, o1.emp1, o1.emp2],
     );
@@ -334,14 +355,14 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     expect(doc01b.kind).toBe('01bhsb');
     expect(doc01b.draft).toContain('BẢN NHÁP');
     expect(doc01b.sheets[0]?.rows.length).toBe(2);
-    // staff1 sickness: 75% * (12,000,000 / 24) * 4 = 1,500,000; staff2 maternity: 100% * (15,000,000 / 30) * 6 = 3,000,000
+    // staff1 sickness: 75% * (12,000,000 / 24) * 4 = 1500000.00; staff2 maternity: 100% * (15,000,000 / 30) * 6 = 3000000.00
     const rowStaff1 = doc01b.sheets[0]?.rows.find((r) => r.name === 'Nguyễn Thị Lan');
     const rowStaff2 = doc01b.sheets[0]?.rows.find((r) => r.name === 'Trần Văn Bình');
-    expect(rowStaff1?.insuranceNumber).toBe('SYNTH-BHXH-1');
+    expect(rowStaff1?.insuranceNumber).toBe('9912345678');
     expect(rowStaff1?.hospitalDischargeOn).toBe('2027-04-08');
     expect(rowStaff1?.certificateNo).toBe('001234/C65-HD');
-    expect(rowStaff1?.estimatedBenefit).toBe('1500000');
-    expect(rowStaff2?.estimatedBenefit).toBe('3000000');
+    expect(rowStaff1?.estimatedBenefit).toBe('1500000.00');
+    expect(rowStaff2?.estimatedBenefit).toBe('3000000.00');
 
     // Verify 01bhsb export audit command succeeds with digit-prefixed kind.
     await o1.exec(o1.owner, 'hr.payroll.declaration.export', {
@@ -360,7 +381,7 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       fullName: 'Bé Nháp',
       relationship: 'child',
       registeredOn: today,
-      identityNumber: 'SYNTH-DEP-DRAFT',
+      identityNumber: '999320000001',
     });
     expect(depCancelDraft.status).toBe('pending');
     await o1.exec<HrDependentRequestActionResult>(o1.staff1, 'hr.self.dependents.cancel', {
@@ -374,13 +395,13 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       relationship: 'child',
       birthDate: dobTurning18,
       registeredOn: '2025-01-01',
-      identityNumber: 'SYNTH-DEP-ID-1',
-      taxCode: 'SYNTH-DEP-TAX-1',
+      identityNumber: '999209000001',
+      taxCode: '2222222222',
       note: 'Giấy khai sinh số 12',
     });
 
-    // Submit child already turned 18 (10 days ago) for staff2 without taxCode (to trigger turning/turned-18 block & Ly warning).
-    const dobTurned18 = birthDateTurning18In(today, -10);
+    // Submit child turning 18 TODAY (daysRemaining === 0 -> block alert in hr.today matching childAge18Status).
+    const dobTurned18 = birthDateTurning18In(today, 0);
     const depReq2 = await o1.exec<HrSelfDependentSubmitResult>(o1.staff2, 'hr.self.dependents.submit', {
       fullName: 'Trần Gia Bảo',
       relationship: 'child',
@@ -441,9 +462,9 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     expect(doc20.draft).toContain('BẢN NHÁP');
     expect(doc20.sheets[0]?.rows.length).toBe(2);
     const depRowAn = doc20.sheets[0]?.rows.find((r) => r.dependentName === 'Nguyễn Minh An');
-    expect(depRowAn?.taxCode).toBe('SYNTH-DEP-TAX-1');
-    expect(depRowAn?.identityNumber).toBe('SYNTH-DEP-ID-1');
-    expect(depRowAn?.employeeTaxCode).toBe('SYNTH-EMP-TAX-1');
+    expect(depRowAn?.taxCode).toBe('2222222222');
+    expect(depRowAn?.identityNumber).toBe('999209000001');
+    expect(depRowAn?.employeeTaxCode).toBe('1111111111');
 
     // =========================================================================
     // 3. hr.today Age-18 Monitoring
@@ -533,11 +554,28 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       c.release();
     }
 
+    // Prepare emp1 as ended + past 10-year retention window before calling PDPL employee.erase.
+    const erasePrep = await adminPool.connect();
+    try {
+      await erasePrep.query('BEGIN');
+      await erasePrep.query('SET LOCAL session_replication_role = replica');
+      await erasePrep.query(
+        `UPDATE ludy_hr.payroll_employee
+            SET status = 'ended',
+                ended_on = ((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date
+          WHERE org_id = $1 AND id = $2`,
+        [o1.orgId, o1.emp1],
+      );
+      await erasePrep.query('COMMIT');
+    } finally {
+      erasePrep.release();
+    }
+
     // PDPL employee erasure clears dependent_request PII, payroll_dependent sealed/birthDate, and leave_request BHXH metadata.
     await o1.exec(o1.owner, 'hr.payroll.employee.erase', { employeeId: o1.emp1 }, asMfa(o1.owner));
-    const emp1After = await o1.query<HrEmployee>(o1.owner, 'hr.payroll.employees.get', { employeeId: o1.emp1 }, asMfa(o1.owner));
+    const emp1After = await o1.query<HrEmployee>(o1.owner, 'hr.payroll.employee.get', { employeeId: o1.emp1 }, asMfa(o1.owner));
     expect(emp1After.erased).toBe(true);
-    expect(emp1After.dependents[0]?.displayName).toBe('[Đã xóa theo yêu cầu]');
+    expect(emp1After.dependents[0]?.displayName).toBe(HR_ERASED_NAME);
     expect(emp1After.dependents[0]?.birthDate).toBeNull();
     expect(emp1After.dependents[0]?.hasIdentityNumber).toBe(false);
     expect(emp1After.dependents[0]?.hasTaxCode).toBe(false);
@@ -552,7 +590,7 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
        FROM ludy_hr.dependent_request WHERE org_id = $1 AND employee_id = $2`,
       [o1.orgId, o1.emp1],
     );
-    expect(reqRowsAfterErase.rows.every((r) => r.full_name === '[erased]' && r.birth_date === null && r.national_id_sealed === null && r.tax_code_sealed === null)).toBe(true);
+    expect(reqRowsAfterErase.rows.every((r) => r.full_name === HR_ERASED_NAME && r.birth_date === null && r.national_id_sealed === null && r.tax_code_sealed === null)).toBe(true);
 
     const leaveAfterErase = await adminPool.query<{
       hospital_discharge_on: string | null;
@@ -563,8 +601,34 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     );
     expect(leaveAfterErase.rows[0]).toEqual({ hospital_discharge_on: null, bhxh_certificate_no: null });
 
-    // org_purge cleanly removes all org data including dependent_request.
-    await purgeOrg(workerRt, o1.orgId, o1.owner);
+    // Prepare org offboarding + export audit trail before calling org_purge.
+    const dayMs = 24 * 60 * 60 * 1000;
+    const pClient = await adminPool.connect();
+    try {
+      await pClient.query('BEGIN');
+      await pClient.query('SET LOCAL session_replication_role = replica');
+      await pClient.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o1.orgId]);
+      await pClient.query('COMMIT');
+      await pClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}')`,
+        [
+          o1.orgId,
+          new Date(Date.now() - 40 * dayMs),
+          o1.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+    } finally {
+      pClient.release();
+    }
+
+    const purged = await purgeOrg(workerRt, 30, { ref: o1.orgId, reason: 'Stage 9B cleanup' });
+    expect(purged.kind).toBe('purged');
     const leftCount = await adminPool.query<{ c: string }>(
       `SELECT count(*)::text AS c FROM ludy_hr.dependent_request WHERE org_id = $1`,
       [o1.orgId],

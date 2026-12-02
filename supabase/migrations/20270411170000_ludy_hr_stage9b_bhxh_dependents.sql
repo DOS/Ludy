@@ -469,3 +469,60 @@ BEGIN
     'CREATE POLICY hr_dependent_request_delete ON ludy_hr.dependent_request AS RESTRICTIVE FOR DELETE TO ludy_tenant '
     'USING (false)';
 END $$;
+
+-- ============================================================================
+-- 4. Narrow SECURITY DEFINER self-service reader for registered dependents
+--    (`payroll_dependent` keeps owner_admin RLS; members see only non-sealed
+--    display fields and boolean presence flags for their own linked employee).
+-- ============================================================================
+CREATE OR REPLACE FUNCTION ludy_hr.self_payroll_dependents(p_org_id uuid)
+RETURNS TABLE (
+  id uuid,
+  display_name text,
+  relation text,
+  birth_date text,
+  registered_on text,
+  ended_on text,
+  has_identity_number boolean,
+  has_tax_code boolean
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor text := ludy_kernel.ctx_actor_type();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_le_scope text[] := COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[]);
+BEGIN
+  IF v_org IS NULL OR p_org_id IS DISTINCT FROM v_org THEN
+    RETURN;
+  END IF;
+  IF v_actor IS DISTINCT FROM 'user' OR v_user IS NULL THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    d.id,
+    d.display_name,
+    d.relation,
+    CASE WHEN e.erased_at IS NULL AND d.birth_date IS NOT NULL THEN d.birth_date::text ELSE NULL END AS birth_date,
+    d.registered_on::text AS registered_on,
+    CASE WHEN d.ended_on IS NOT NULL THEN d.ended_on::text ELSE NULL END AS ended_on,
+    (e.erased_at IS NULL AND d.national_id_sealed IS NOT NULL) AS has_identity_number,
+    (e.erased_at IS NULL AND d.tax_code_sealed IS NOT NULL) AS has_tax_code
+  FROM ludy_hr.payroll_dependent d
+  JOIN ludy_hr.payroll_employee e
+    ON e.org_id = d.org_id
+   AND e.id = d.employee_id
+  WHERE d.org_id = v_org
+    AND e.user_id = v_user
+    AND ('*' = ANY (v_le_scope) OR d.legal_entity_id::text = ANY (v_le_scope))
+  ORDER BY d.registered_on ASC, d.id ASC;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_hr.self_payroll_dependents(uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant, ludy_definer_einvoice, ludy_auth_reader, ludy_prober, ludy_reporter;
+GRANT EXECUTE ON FUNCTION ludy_hr.self_payroll_dependents(uuid) TO ludy_tenant;

@@ -22,8 +22,9 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { HrIdOcrAutofill } from './hr-id-ocr-autofill.tsx';
 import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, ONCE, orpc } from '../lib/api.ts';
+import { client, errorMessage, orpc } from '../lib/api.ts';
 
+const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11 max-md:text-base';
 
@@ -110,7 +111,7 @@ export function HrSelfDependentsCard({ linked }: { linked: boolean }) {
   });
 
   const handleApplyOcrDraft = (draft: HrIdOcrProposalDraftContract) => {
-    if (draft.fullName) setFullName(draft.fullName);
+    if (draft.displayName) setFullName(draft.displayName);
     if (draft.birthDate) setBirthDate(draft.birthDate);
     if (draft.idNumber) setIdentityNumber(draft.idNumber);
     setOcrDrafted(true);

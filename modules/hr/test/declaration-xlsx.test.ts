@@ -146,7 +146,7 @@ describe('the declaration contract matches the module', () => {
     });
     const parsed01b = zHrDeclarationDocument.parse({ ...doc01b, used: { months: ['2027-03'] } });
     expect(parsed01b.draft).toContain('BẢN NHÁP');
-    expect(parsed01b.sheets[0]?.rows[0]?.estimatedBenefit).toBe('1500000');
+    expect(parsed01b.sheets[0]?.rows[0]?.estimatedBenefit).toBe('1500000.00');
     const bytes01b = await buildDeclarationWorkbook(parsed01b, 'Ludy');
     const wb01b = new ExcelJS.Workbook();
     await wb01b.xlsx.load(bytes01b.buffer.slice(bytes01b.byteOffset, bytes01b.byteOffset + bytes01b.byteLength) as ArrayBuffer);

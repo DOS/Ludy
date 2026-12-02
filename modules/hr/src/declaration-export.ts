@@ -38,7 +38,14 @@ import {
   type Dependent20DkRow,
 } from './declarations.ts';
 import { build01PliReport, buildLaborRegister, parse01PliPeriod, type LaborRegisterPerson } from './labor-register.ts';
-import { IDENTITY_PLACE, INSURANCE_PLACE, TAX_CODE_PLACE, subjectOf } from './employees.ts';
+import {
+  DEPENDENT_IDENTITY_PLACE,
+  DEPENDENT_TAX_CODE_PLACE,
+  IDENTITY_PLACE,
+  INSURANCE_PLACE,
+  TAX_CODE_PLACE,
+  subjectOf,
+} from './employees.ts';
 import { monthEnd, monthStart } from './payroll-dates.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -207,11 +214,11 @@ async function openDependentSealedFor(
     if (dep.erased) continue;
     const ref = subjectOf(dep.employee_id);
     if (dep.national_id_sealed !== null) {
-      items.push({ sealed: dep.national_id_sealed, place: IDENTITY_PLACE, ref });
+      items.push({ sealed: dep.national_id_sealed, place: DEPENDENT_IDENTITY_PLACE, ref });
       slots.push({ id: dep.id, field: 'identityNumber' });
     }
     if (dep.tax_code_sealed !== null) {
-      items.push({ sealed: dep.tax_code_sealed, place: TAX_CODE_PLACE, ref });
+      items.push({ sealed: dep.tax_code_sealed, place: DEPENDENT_TAX_CODE_PLACE, ref });
       slots.push({ id: dep.id, field: 'taxCode' });
     }
   }
@@ -269,33 +276,33 @@ async function load01BhsbCandidates(ctx: QueryContext, entityId: string, month: 
 
   const leaveEntries = await ctx.trx
     .selectFrom('ludy_hr.payroll_leave_entry')
-    .select(['employee_id', 'sickness_bhxh_days', 'maternity_bhxh_days'])
+    .select(['employee_id', 'kind', 'days'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entityId)
     .where('month', '=', month)
-    .where('status', '=', 'approved')
-    .where((eb) =>
-      eb.or([eb('sickness_bhxh_days', '>', '0'), eb('maternity_bhxh_days', '>', '0')]),
-    )
+    .where('approved', '=', true)
+    .where('kind', 'in', ['sickness_bhxh', 'maternity_bhxh'])
     .execute();
 
-  const coveredKinds = new Set<string>();
-  for (const r of leaveRequests) coveredKinds.add(`${r.employee_id}:${r.kind}`);
+  const requestDaysByEmpKind = new Map<string, ReturnType<typeof money>>();
+  for (const r of leaveRequests) {
+    const key = `${r.employee_id}:${r.kind}`;
+    const prev = requestDaysByEmpKind.get(key) ?? money('0');
+    const inMonth = daysInMonthRange(iso(r.start_on), iso(r.end_on), mStart, mEnd, String(r.days));
+    requestDaysByEmpKind.set(key, prev.plus(money(inMonth)));
+  }
 
   const ledgerFallbacks: Array<{ employeeId: string; claimKind: Bhxh01BhsbClaimKind; days: string }> = [];
   for (const entry of leaveEntries) {
-    if (money(String(entry.sickness_bhxh_days)).gt(0) && !coveredKinds.has(`${entry.employee_id}:sickness_bhxh`)) {
+    const claimKind = entry.kind as Bhxh01BhsbClaimKind;
+    const ledgerDays = money(String(entry.days));
+    const reqDays = requestDaysByEmpKind.get(`${entry.employee_id}:${claimKind}`) ?? money('0');
+    const unlinkedDays = ledgerDays.minus(reqDays);
+    if (unlinkedDays.gt(0)) {
       ledgerFallbacks.push({
         employeeId: entry.employee_id,
-        claimKind: 'sickness_bhxh',
-        days: String(entry.sickness_bhxh_days),
-      });
-    }
-    if (money(String(entry.maternity_bhxh_days)).gt(0) && !coveredKinds.has(`${entry.employee_id}:maternity_bhxh`)) {
-      ledgerFallbacks.push({
-        employeeId: entry.employee_id,
-        claimKind: 'maternity_bhxh',
-        days: String(entry.maternity_bhxh_days),
+        claimKind,
+        days: unlinkedDays.toFixed(),
       });
     }
   }
@@ -346,7 +353,12 @@ async function load20DkthtctCandidates(ctx: QueryContext, entityId: string, peri
     .where((eb) => eb.or([eb('dep.ended_on', 'is', null), eb('dep.ended_on', '>=', windowStart)]))
     .orderBy('dep.registered_on', 'asc')
     .orderBy('dep.id', 'asc')
+    .limit(HR_DECLARATION_MAX_PEOPLE + 1)
     .execute();
+
+  if (rows.length > HR_DECLARATION_MAX_PEOPLE) {
+    throw new DomainError('EXPORT_TOO_LARGE', 422, `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người phụ thuộc trong bảng kê này; không xuất được một lần`);
+  }
 
   const pendingRow = await ctx.trx
     .selectFrom('ludy_hr.dependent_request')

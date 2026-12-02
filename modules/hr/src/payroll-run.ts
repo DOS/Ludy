@@ -251,16 +251,21 @@ export function figuresOf(person: Person, inputs: HrPayrollInputs, month: string
 }
 
 // The people a month pays and the terms and dependents each has on it, read in the user's context (the people tables are owner and admin only in the database).
-export async function peopleOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>, legalEntityId: string, month: string): Promise<Person[]> {
+export async function peopleOf(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  month: string,
+  employeeId?: string,
+): Promise<Person[]> {
   const start = monthStart(month);
   const end = monthEnd(month);
-  const employees = await ctx.trx
+  let empQuery = ctx.trx
     .selectFrom('ludy_hr.payroll_employee')
     .select(['id', 'ended_on', 'erased_at', 'is_foreign', 'work_permit_exempt', 'work_permit_expires_on'])
     .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', legalEntityId)
-    .orderBy('id')
-    .execute();
+    .where('legal_entity_id', '=', legalEntityId);
+  if (employeeId !== undefined) empQuery = empQuery.where('id', '=', employeeId);
+  const employees = await empQuery.orderBy('id').execute();
   const paid = employees.filter((e) => e.erased_at === null && (e.ended_on === null || iso(e.ended_on) >= start));
   if (paid.length === 0) return [];
   const ids = paid.map((e) => e.id);
@@ -1935,8 +1940,8 @@ export async function syncEmployeeDraftPayrollOvertime(
   if (!line) return false;
   const parsed = parseInputs(line.inputs);
   if (!shouldSyncLineOvertimeFromRequests(parsed.overtimeFromRequests, parsed.overtime)) return false;
-  const people = await peopleOf(ctx, legalEntityId, month);
-  const person = people.find((p) => p.employeeId === employeeId);
+  const people = await peopleOf(ctx, legalEntityId, month, employeeId);
+  const person = people[0];
   if (!person) return false;
   const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, [employeeId], month);
   const patch = syncOvertimePatch(parsed, overtimeByEmployee.get(employeeId) ?? []);
@@ -1982,8 +1987,8 @@ export async function syncEmployeeDraftPayrollLeave(
     .executeTakeFirst();
   if (!line) return false;
 
-  const people = await peopleOf(ctx, legalEntityId, month);
-  const person = people.find((p) => p.employeeId === employeeId);
+  const people = await peopleOf(ctx, legalEntityId, month, employeeId);
+  const person = people[0];
   if (!person) return false;
 
   const entries = await ctx.trx
@@ -2004,33 +2009,45 @@ export async function syncEmployeeDraftPayrollLeave(
     else if (e.approved && e.kind === 'maternity_bhxh') ledgerMaternity = formatSyncBhxhDays(e.days);
   }
 
+  const resolveSyncedField = (
+    ledgerDays: string | undefined,
+    currentDays: string,
+    currentFromLedger: boolean | null,
+  ): { days: string; fromLedger: boolean | null } => {
+    if (ledgerDays !== undefined) return { days: ledgerDays, fromLedger: true };
+    if (currentFromLedger === true) return { days: '0', fromLedger: false };
+    return { days: currentDays, fromLedger: currentFromLedger };
+  };
+
   const existing = parseInputs(line.inputs);
-  const nextUnpaidDays = existing.unpaidLeaveFromLedger === false ? existing.unpaidLeaveDays : (ledgerUnpaid ?? existing.unpaidLeaveDays);
-  const nextUnpaidFromLedger = existing.unpaidLeaveFromLedger === false ? false : (ledgerUnpaid !== undefined ? true : existing.unpaidLeaveFromLedger);
-  const nextSicknessDays = existing.sicknessBhxhFromLedger === false ? existing.sicknessBhxhDays : (ledgerSickness ?? existing.sicknessBhxhDays);
-  const nextSicknessFromLedger = existing.sicknessBhxhFromLedger === false ? false : (ledgerSickness !== undefined ? true : existing.sicknessBhxhFromLedger);
-  const nextMaternityDays = existing.maternityBhxhFromLedger === false ? existing.maternityBhxhDays : (ledgerMaternity ?? existing.maternityBhxhDays);
-  const nextMaternityFromLedger = existing.maternityBhxhFromLedger === false ? false : (ledgerMaternity !== undefined ? true : existing.maternityBhxhFromLedger);
+  const nextUnpaid = resolveSyncedField(ledgerUnpaid, existing.unpaidLeaveDays, existing.unpaidLeaveFromLedger);
+  const nextSickness = resolveSyncedField(ledgerSickness, existing.sicknessBhxhDays, existing.sicknessBhxhFromLedger);
+  const nextMaternity = resolveSyncedField(ledgerMaternity, existing.maternityBhxhDays, existing.maternityBhxhFromLedger);
 
   if (
-    nextUnpaidDays === existing.unpaidLeaveDays &&
-    nextUnpaidFromLedger === existing.unpaidLeaveFromLedger &&
-    nextSicknessDays === existing.sicknessBhxhDays &&
-    nextSicknessFromLedger === existing.sicknessBhxhFromLedger &&
-    nextMaternityDays === existing.maternityBhxhDays &&
-    nextMaternityFromLedger === existing.maternityBhxhFromLedger
+    nextUnpaid.days === existing.unpaidLeaveDays &&
+    nextUnpaid.fromLedger === existing.unpaidLeaveFromLedger &&
+    nextSickness.days === existing.sicknessBhxhDays &&
+    nextSickness.fromLedger === existing.sicknessBhxhFromLedger &&
+    nextMaternity.days === existing.maternityBhxhDays &&
+    nextMaternity.fromLedger === existing.maternityBhxhFromLedger
   ) {
     return false;
   }
 
+  const contractTermPatch =
+    person.terms.termMonths !== null && line.employment_id !== person.terms.id
+      ? { contractTermMonths: person.terms.termMonths }
+      : {};
   const merged = zHrPayrollInputs.parse({
     ...existing,
-    unpaidLeaveDays: nextUnpaidDays,
-    unpaidLeaveFromLedger: nextUnpaidFromLedger,
-    sicknessBhxhDays: nextSicknessDays,
-    sicknessBhxhFromLedger: nextSicknessFromLedger,
-    maternityBhxhDays: nextMaternityDays,
-    maternityBhxhFromLedger: nextMaternityFromLedger,
+    ...contractTermPatch,
+    unpaidLeaveDays: nextUnpaid.days,
+    unpaidLeaveFromLedger: nextUnpaid.fromLedger,
+    sicknessBhxhDays: nextSickness.days,
+    sicknessBhxhFromLedger: nextSickness.fromLedger,
+    maternityBhxhDays: nextMaternity.days,
+    maternityBhxhFromLedger: nextMaternity.fromLedger,
   });
   const f = figuresOf(person, merged, payRun.month, payRun.working_days);
   await applyBatchLineUpdates(ctx, payRun.id, [{ lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: f }]);

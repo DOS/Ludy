@@ -2439,7 +2439,7 @@ export interface HrLeaveRequestTable {
   reason: string | null;
   decision_note: string | null;
   payroll_leave_entry_id: string | null;
-  hospital_discharge_on: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  hospital_discharge_on: ColumnType<string | null, string | null | undefined, string | null>;
   bhxh_certificate_no: ColumnType<string | null, string | null | undefined, string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
@@ -2454,8 +2454,8 @@ export interface HrDependentRequestTable {
   employee_id: ColumnType<string, string, NotGranted>;
   full_name: string;
   relationship: ColumnType<string, string, NotGranted>;
-  birth_date: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  registered_on: ColumnType<Date, Date | string | undefined, NotGranted>;
+  birth_date: ColumnType<string | null, string | null | undefined, string | null>;
+  registered_on: ColumnType<string, string, NotGranted>;
   national_id_sealed: string | null;
   tax_code_sealed: string | null;
   status: Generated<string>;
@@ -2637,7 +2637,7 @@ export interface HrPayrollDependentTable {
   employee_id: ColumnType<string, string, NotGranted>;
   display_name: string;
   relation: ColumnType<string, string, NotGranted>;
-  birth_date: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  birth_date: ColumnType<string | null, string | null | undefined, string | null>;
   registered_on: ColumnType<string, string, NotGranted>;
   ended_on: string | null;
   national_id_sealed: string | null;

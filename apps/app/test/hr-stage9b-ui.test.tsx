@@ -39,7 +39,6 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return {
     orpc: node([]),
-    ONCE: { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false },
     apiFetch: vi.fn(),
     client: {
       hr: {
@@ -92,12 +91,14 @@ describe('HR Stage 9B UI & i18n (#6010)', () => {
 
   it('computes child age-18 warning and block thresholds deterministically', () => {
     expect(childAge18Status('2009-05-05', '2027-04-20')).toBe('turning18Soon');
+    expect(childAge18Status('2009-04-20', '2027-04-20')).toBe('turned18');
     expect(childAge18Status('2009-04-10', '2027-04-20')).toBe('turned18');
     expect(childAge18Status('2015-05-05', '2027-04-20')).toBeNull();
   });
 
   it('renders HrSelfDependentsCard with Stage 7D OCR autofill, age-18 badge, and >=44px mobile targets', () => {
     const selfState: HrSelfDependentsState = {
+      employeeId: 'e1',
       dependents: [
         {
           id: 'd1',

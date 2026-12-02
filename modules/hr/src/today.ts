@@ -435,37 +435,61 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
 
   const todayCal = parseIsoCalendarDate(todayVn);
   if (todayCal !== null) {
-    const childDeps = await ctx.trx
-      .selectFrom('ludy_hr.payroll_dependent as d')
-      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
-        join.onRef('e.org_id', '=', 'd.org_id').onRef('e.id', '=', 'd.employee_id'),
-      )
-      .select(['d.birth_date'])
-      .where('d.org_id', '=', ctx.orgId)
-      .where('d.relation', '=', 'child')
-      .where('d.ended_on', 'is', null)
-      .where('d.birth_date', 'is not', null)
-      .where('e.erased_at', 'is', null)
-      .where('e.status', '=', 'active')
-      .execute();
+    const windowEndIso = new Date(
+      Date.UTC(todayCal.year, todayCal.month - 1, todayCal.day + HR_DEPENDENT_AGE18_NOTICE_DAYS),
+    )
+      .toISOString()
+      .slice(0, 10);
+    // Include +1 day before subtracting 18 years so a Feb-29 birthday turning 18 on Feb-28 is never missed by the coarse cutoff.
+    const coarseBirthUpper = new Date(
+      Date.UTC(todayCal.year - 18, todayCal.month - 1, todayCal.day + HR_DEPENDENT_AGE18_NOTICE_DAYS + 1),
+    )
+      .toISOString()
+      .slice(0, 10);
+    const bday18Expr = sql<string>`pg_catalog.make_date(
+      EXTRACT(YEAR FROM d.birth_date)::int + 18,
+      EXTRACT(MONTH FROM d.birth_date)::int,
+      CASE
+        WHEN EXTRACT(MONTH FROM d.birth_date)::int = 2
+         AND EXTRACT(DAY FROM d.birth_date)::int = 29
+         AND NOT (
+           ((EXTRACT(YEAR FROM d.birth_date)::int + 18) % 4 = 0 AND (EXTRACT(YEAR FROM d.birth_date)::int + 18) % 100 <> 0)
+           OR (EXTRACT(YEAR FROM d.birth_date)::int + 18) % 400 = 0
+         )
+        THEN 28
+        ELSE EXTRACT(DAY FROM d.birth_date)::int
+      END
+    )`;
+    const ageAgg = await sql<{
+      turned_18_count: number;
+      turning_18_count: number;
+      earliest_turning_18: string | null;
+    }>`
+      SELECT
+        pg_catalog.count(*) FILTER (WHERE b.bday18 <= ${todayVn}::date)::int AS turned_18_count,
+        pg_catalog.count(*) FILTER (WHERE b.bday18 > ${todayVn}::date AND b.bday18 <= ${windowEndIso}::date)::int AS turning_18_count,
+        pg_catalog.min(b.bday18) FILTER (WHERE b.bday18 > ${todayVn}::date AND b.bday18 <= ${windowEndIso}::date)::text AS earliest_turning_18
+      FROM (
+        SELECT ${bday18Expr} AS bday18
+        FROM ludy_hr.payroll_dependent d
+        JOIN ludy_hr.payroll_employee e
+          ON e.org_id = d.org_id
+         AND e.id = d.employee_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.relation = 'child'
+          AND d.ended_on IS NULL
+          AND d.birth_date IS NOT NULL
+          AND d.birth_date <= ${coarseBirthUpper}::date
+          AND e.erased_at IS NULL
+          AND e.status = 'active'
+      ) b
+    `.execute(ctx.trx);
 
-    let turning18Count = 0;
-    let turning18Earliest: string | null = null;
-    let turned18Count = 0;
-    for (const row of childDeps) {
-      if (row.birth_date === null) continue;
-      const bday18 = dependentEighteenthBirthday(isoDate(row.birth_date));
-      if (bday18 === null) continue;
-      const bday18Cal = parseIsoCalendarDate(bday18);
-      if (bday18Cal === null) continue;
-      const daysRemaining = diffCalendarDays(todayCal, bday18Cal);
-      if (daysRemaining < 0) {
-        turned18Count += 1;
-      } else if (daysRemaining <= HR_DEPENDENT_AGE18_NOTICE_DAYS) {
-        turning18Count += 1;
-        turning18Earliest = minDate(turning18Earliest, bday18);
-      }
-    }
+    const aggRow = ageAgg.rows[0];
+    const turning18Count = Number(aggRow?.turning_18_count ?? 0);
+    const turning18Earliest = aggRow?.earliest_turning_18 ?? null;
+    const turned18Count = Number(aggRow?.turned_18_count ?? 0);
+
     if (turning18Count > 0 && turning18Earliest !== null) {
       items.push({
         app: 'hr',

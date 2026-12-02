@@ -73,6 +73,8 @@ export const ACCOUNT_PLACE = 'crove_hr.payroll_employee.bank_account_sealed';
 export const TAX_CODE_PLACE = 'crove_hr.payroll_employee.tax_code_sealed';
 export const INSURANCE_PLACE = 'crove_hr.payroll_employee.insurance_number_sealed';
 export const WORK_PERMIT_PLACE = 'crove_hr.payroll_employee.work_permit_number_sealed';
+export const DEPENDENT_IDENTITY_PLACE = 'ludy_hr.payroll_dependent.national_id_sealed';
+export const DEPENDENT_TAX_CODE_PLACE = 'ludy_hr.payroll_dependent.tax_code_sealed';
 // The subject every sealed value of one person is under: one key to shred.
 export const subjectOf = (employeeId: string): string => `employee:${employeeId}`;
 
@@ -738,8 +740,8 @@ export const dependentAdd = defineCommand({
     const employee = await loadEmployee(ctx, input.employeeId);
     requireActive(employee);
     const subject = subjectOf(input.employeeId);
-    const nationalIdSealed = input.identityNumber !== undefined ? await ctx.seal(subject, IDENTITY_PLACE, input.identityNumber) : null;
-    const taxCodeSealed = input.taxCode !== undefined ? await ctx.seal(subject, TAX_CODE_PLACE, input.taxCode) : null;
+    const nationalIdSealed = input.identityNumber !== undefined ? await ctx.seal(subject, DEPENDENT_IDENTITY_PLACE, input.identityNumber) : null;
+    const taxCodeSealed = input.taxCode !== undefined ? await ctx.seal(subject, DEPENDENT_TAX_CODE_PLACE, input.taxCode) : null;
     const row = await ctx.trx
       .insertInto('ludy_hr.payroll_dependent')
       .values({

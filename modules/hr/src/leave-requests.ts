@@ -1009,13 +1009,17 @@ export const leaveRequestApproveFinal = defineCommand({
 
     const priorEntry = await ctx.trx
       .selectFrom('ludy_hr.payroll_leave_entry')
-      .select(['id', 'days'])
+      .select(['id', 'days', 'approved'])
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', employee.id)
       .where('month', '=', existing.month)
       .where('kind', '=', existing.kind)
       .forUpdate()
       .executeTakeFirst();
+
+    if (priorEntry && !priorEntry.approved && (existing.kind === 'sickness_bhxh' || existing.kind === 'maternity_bhxh')) {
+      throw invalidState('Tháng này đã có dòng nghỉ hưởng BHXH nhập tay đang chờ xác nhận; hãy duyệt hoặc xóa dòng đó trước khi duyệt đơn.');
+    }
 
     const combinedDays = priorEntry ? money(priorEntry.days).plus(money(existing.days)) : money(existing.days);
     const storedDays = validateMonthlyLeaveBounds({
