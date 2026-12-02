@@ -1223,7 +1223,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       pdK1IdentId,
     ]);
     const pdFound = await rt.execute<{
-      items: Array<{ identityId: string; threads: number; messages: number; eraseTarget: { conversationId: string; messageId: string | null } }>;
+      items: Array<{ identityId: string; threads: number; messages: number; eraseTarget: { conversationId: string; messageId?: string } }>;
       totalMessages: number;
     }>('kernel.conversation.personal_data_find', { value: 'linh-pd@test.invalid' }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(pdFound.items).toHaveLength(1);

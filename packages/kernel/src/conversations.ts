@@ -660,29 +660,72 @@ async function ingestEvents(
       FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
     for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
     await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values()]);
-    // Pre-lock existing batch conversations in deterministic id order (matching conversationEraseContact) so chronological batch
-    // processing never deadlocks when two transactions touch the same threads in different timestamp order.
-    const threadKeys = new Set<string>();
-    const threadKinds: string[] = [];
-    const threadExternalIds: string[] = [];
+    // Pre-lock existing batch conversations in deterministic id order in a single batch query (avoiding N+1 lookups and matching
+    // conversationEraseContact) so chronological batch processing never deadlocks across transactions.
+    const directKeys = new Set<string>();
+    const directKinds: string[] = [];
+    const directThreads: string[] = [];
+    const replyLookupIds: string[] = [];
+    const sesLookupIds: string[] = [];
+    const addDirectPair = (kind: string, extId: string) => {
+      const k = `${kind}\0${extId}`;
+      if (directKeys.has(k)) return;
+      directKeys.add(k);
+      directKinds.push(kind);
+      directThreads.push(extId);
+    };
     for (const { event, eventNanos } of events) {
       if (isEventBlocked(event, eventNanos) || event.deliveryFailed || TOMBSTONE_KEY_RE.test(event.contact.id) || event.hiddenOnly) continue;
-      const resolvedThreadId =
-        event.kind === 'email' ? await emailThreadId(ctx, connectionId, event) : await nestedThreadId(ctx, connectionId, connection.provider, event);
-      const pairKey = `${event.kind}\0${resolvedThreadId}`;
-      if (threadKeys.has(pairKey)) continue;
-      threadKeys.add(pairKey);
-      threadKinds.push(event.kind);
-      threadExternalIds.push(resolvedThreadId);
+      if (event.kind === 'email') {
+        addDirectPair('email', event.messageId);
+        if (event.verified === true && event.refs && event.refs.length > 0) {
+          for (const ref of event.refs) replyLookupIds.push(ref);
+          for (const sesId of sesProviderIdsFromRefs(event.refs)) sesLookupIds.push(sesId);
+        }
+      } else {
+        addDirectPair(event.kind, event.threadId);
+        if (connection.provider === 'threads' && event.kind === 'comment_thread' && event.threadId !== event.messageId) {
+          replyLookupIds.push(event.threadId);
+        }
+      }
     }
-    if (threadExternalIds.length > 0) {
+    const uniqueReplyIds = [...new Set(replyLookupIds)];
+    const uniqueSesIds = [...new Set(sesLookupIds)];
+    if (directThreads.length > 0 || uniqueReplyIds.length > 0 || uniqueSesIds.length > 0) {
       await sql`
+        WITH target_convs AS (
+          SELECT c.id
+          FROM ludy_kernel.conversation c
+          JOIN ROWS FROM (pg_catalog.unnest(${directKinds}::text[]), pg_catalog.unnest(${directThreads}::text[])) AS t(kind, external_thread_id)
+            ON c.kind = t.kind AND c.external_thread_id = t.external_thread_id
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.channel_connection_id = ${connectionId}::uuid
+            AND ${directThreads.length > 0}
+          UNION
+          SELECT m.conversation_id AS id
+          FROM ludy_kernel.conversation_message m
+          WHERE m.org_id = ${ctx.orgId}::uuid
+            AND m.channel_connection_id = ${connectionId}::uuid
+            AND ${uniqueReplyIds.length > 0}
+            AND m.external_message_id IS NOT NULL
+            AND m.external_message_id = ANY(${uniqueReplyIds}::text[])
+          UNION
+          SELECT m.conversation_id AS id
+          FROM ludy_kernel.mail_message mm
+          JOIN ludy_kernel.conversation_message m
+            ON m.org_id = mm.org_id AND m.id = mm.source_id
+          WHERE mm.org_id = ${ctx.orgId}::uuid
+            AND mm.provider = 'ses'
+            AND mm.source = 'kernel.conversation.reply'
+            AND ${uniqueSesIds.length > 0}
+            AND mm.provider_message_id IS NOT NULL
+            AND mm.provider_message_id = ANY(${uniqueSesIds}::text[])
+            AND m.channel_connection_id = ${connectionId}::uuid
+        )
         SELECT c.id
         FROM ludy_kernel.conversation c
-        JOIN pg_catalog.unnest(${threadKinds}::text[], ${threadExternalIds}::text[]) AS t(kind, external_thread_id)
-          ON c.kind = t.kind AND c.external_thread_id = t.external_thread_id
         WHERE c.org_id = ${ctx.orgId}::uuid
-          AND c.channel_connection_id = ${connectionId}::uuid
+          AND c.id IN (SELECT id FROM target_convs)
         ORDER BY c.id
         FOR UPDATE OF c`.execute(ctx.trx);
     }
@@ -1057,8 +1100,8 @@ async function ingestEvent(
       }
       if (missingHashTargets.length > 0) {
         const hashes = await sql<{ h: string }>`
-          SELECT 'erased:' || ludy_kernel.conversation_identity_hash(${provider}, u) AS h
-          FROM pg_catalog.unnest(${missingHashTargets}::text[]) AS u`.execute(ctx.trx);
+          SELECT 'erased:' || ludy_kernel.conversation_identity_hash(${provider}, t.u) AS h
+          FROM pg_catalog.unnest(${missingHashTargets}::text[]) AS t(u)`.execute(ctx.trx);
         for (const r of hashes.rows) checkKeys.push(r.h);
       }
       if (authorExtId) checkKeys.push(authorExtId);
@@ -3705,6 +3748,7 @@ export const conversationPersonalDataFind = defineCommand({
         FROM ludy_kernel.conversation_identity i
         WHERE i.org_id = ${ctx.orgId}::uuid
           AND i.erased_at IS NULL
+          AND i.external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}
           AND ${directCondition}
           AND (
             EXISTS (SELECT 1 FROM ludy_kernel.conversation conv WHERE conv.org_id = i.org_id AND conv.identity_id = i.id)
@@ -3723,6 +3767,7 @@ export const conversationPersonalDataFind = defineCommand({
         JOIN matching_parties mp ON mp.id = i.party_id
         WHERE i.org_id = ${ctx.orgId}::uuid
           AND i.erased_at IS NULL
+          AND i.external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}
           AND (
             EXISTS (SELECT 1 FROM ludy_kernel.conversation conv WHERE conv.org_id = i.org_id AND conv.identity_id = i.id)
             OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message msg WHERE msg.org_id = i.org_id AND msg.author_identity_id = i.id)
@@ -3735,6 +3780,7 @@ export const conversationPersonalDataFind = defineCommand({
         WHERE c.org_id = ${ctx.orgId}::uuid
           AND c.identity_id IS NOT NULL
           AND i.erased_at IS NULL
+          AND i.external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}
       ),
       candidate_flags AS (
         SELECT id, true AS is_direct FROM direct_hits
@@ -3946,7 +3992,7 @@ export const conversationPersonalDataFind = defineCommand({
         inComments: Boolean(s.in_comments),
         eraseTarget: {
           conversationId: s.target_conversation_id,
-          ...(s.threads === 0 && s.target_message_id ? { messageId: s.target_message_id } : {}),
+          ...(s.target_message_id ? { messageId: s.target_message_id } : {}),
         },
       });
     }
