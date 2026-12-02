@@ -16,7 +16,7 @@
 // change) or failed (it is as it was), or leaves it unclear when the read cannot be made. No call is made and no ledger row is begun: it never changes what the platform runs.
 // The secret lives in one function's scope and is never logged, never put in an error, never sent to a command.
 import { AdPlatformError, type AdManager, type ManagedRead } from '@ludy/ad-platform';
-import { sameAmount, sameInstant, type ManageBegin, type ManageRecorded, type ManageResult } from '@ludy/mod-ads';
+import { sameAmount, sameInstant, type ConnectionNote, type ManageBegin, type ManageRecorded, type ManageResult } from '@ludy/mod-ads';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { recordAfterCall } from './record-after-call.ts';
 
@@ -129,8 +129,11 @@ async function runChange(deps: AdsManageDeps, job: AdsManageJob, manager: AdMana
   const now = deps.now ?? (() => performance.now());
   const stale = () => now() - beganAt > BEGIN_TO_CALL_MS;
   const options = { actor: SYSTEM, orgId: job.orgId };
+  let connectionNote: ConnectionNote | undefined;
   const record = (phase: 'call' | 'reconcile' | 'settle', result: ManageResult) =>
-    recordAfterCall('ads.manage.record', () => deps.runtime.execute<ManageRecorded>('ads.manage.record', { changeId: work.changeId, callKey: work.callKey, phase, result }, options));
+    recordAfterCall('ads.manage.record', () =>
+      deps.runtime.execute<ManageRecorded>('ads.manage.record', { changeId: work.changeId, callKey: work.callKey, phase, result, ...(connectionNote ? { connection: connectionNote } : {}) }, options),
+    );
   const ended = (recorded: ManageRecorded, why: string) => (recorded.recorded ? (recorded.state === 'applied' ? 'applied' : why) : (recorded.reason ?? 'stale'));
 
   // The token: opened here, for this one call, from the write connection's own sealed copy. A connection that is no longer active, or whose connector may no longer use it,
@@ -144,6 +147,7 @@ async function runChange(deps: AdsManageDeps, job: AdsManageJob, manager: AdMana
     // A begin that waited too long (a stalled worker) records nothing here either: the connection may have closed just after another worker took the row and made the call, and a
     // `blocked` from this one would then fail a change whose call landed. The row stays as begin left it, so a later begin reads the object before anything is sent.
     if (work.action === 'call' && stale()) return 'stale_begin';
+    if (error instanceof DomainError && error.code === 'CHANNEL_OWNER_LEFT') connectionNote = { action: 'close_orphan' };
     // A read that could not ask leaves the row unclear (the change may have landed); a call that was not made ends the change.
     const result: ManageResult = work.action === 'call' ? { kind: 'blocked', code } : { kind: 'unknowable', code };
     return ended(await record(work.action, result), code);
@@ -159,6 +163,7 @@ async function runChange(deps: AdsManageDeps, job: AdsManageJob, manager: AdMana
       const answer = work.action === 'settle' ? settled(work, read) : landed(work, read) ? 'found' : 'missing';
       result = answer === 'found' ? { kind: 'found' } : answer === 'missing' ? { kind: 'missing' } : { kind: 'unknowable', code: 'READ_UNEXPECTED' };
     } catch (error) {
+      if (error instanceof AdPlatformError && error.kind === 'token_expired') connectionNote = { action: 'mark_expired', reason: 'token_expired', ifVersion: work.connectionUpdatedAt };
       result = { kind: 'unknowable', code: codeOf(error) };
     }
     // The sweep's read of an unclear change (#3898): found settles it as applied, missing as failed, a read that could not be made leaves it unclear. Never a call, and the clock of
@@ -166,6 +171,7 @@ async function runChange(deps: AdsManageDeps, job: AdsManageJob, manager: AdMana
     if (work.action === 'settle') return ended(await record('settle', result), result.kind === 'missing' ? 'not_applied' : result.kind);
     const recorded = await record('reconcile', result);
     if (!(result.kind === 'missing' && recorded.recorded && recorded.next === 'call')) return ended(recorded, result.kind);
+    connectionNote = undefined;
     // The read took too long since begin: no call now (the change stays queued, and a later begin reads it again before anything is sent).
     if (stale()) return 'stale_begin';
   }
@@ -181,6 +187,7 @@ async function runChange(deps: AdsManageDeps, job: AdsManageJob, manager: AdMana
   } catch (error) {
     result = failure(error);
   }
+  if (result.kind === 'token') connectionNote = { action: 'mark_expired', reason: 'token_expired', ifVersion: work.connectionUpdatedAt };
   return ended(await record('call', result), result.kind);
 }
 

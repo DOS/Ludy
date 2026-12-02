@@ -19,7 +19,7 @@
 // reconciles by the tag and finds. The secret lives in one function's scope and is never logged, never put in an error, never sent to a command: the commands see
 // ids, codes the platform answered and the objects' own ids.
 import { AdPlatformError, type AdTargeting, type AdTargetingResolution, type LaunchWriter } from '@ludy/ad-platform';
-import { LAUNCH_STEP_PAUSED, type LaunchBegin, type LaunchRecorded, type LaunchResult, type LaunchWriterCaps } from '@ludy/mod-ads';
+import { LAUNCH_STEP_PAUSED, type ConnectionNote, type LaunchBegin, type LaunchRecorded, type LaunchResult, type LaunchWriterCaps } from '@ludy/mod-ads';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { recordAfterCall } from './record-after-call.ts';
 
@@ -95,11 +95,12 @@ function failure(error: unknown): LaunchResult {
   return { kind: 'unknown', error: 'unknown', code: codeOf(error) };
 }
 
-// What a failed check before the call means: no call was made, so a refusal ends the run (blocked) and an answer that cannot be told is left to the reconcile.
+// What a failed check before the call means: no call was made, so a request refusal (`bad_request`, e.g. currency checks) ends as blocked with its specific code, while a platform `permission` refusal ends as rejected (`platform_refused`).
 function beforeCall(error: unknown): LaunchResult {
   if (error instanceof AdPlatformError) {
     if (error.kind === 'token_expired') return { kind: 'token', code: safeCode(error.code) };
-    if (error.kind === 'bad_request' || error.kind === 'permission') return { kind: 'blocked', code: safeCode(error.code) ?? error.kind };
+    if (error.kind === 'permission') return { kind: 'rejected', error: 'permission', code: safeCode(error.code) };
+    if (error.kind === 'bad_request') return { kind: 'blocked', code: safeCode(error.code) ?? error.kind };
     return { kind: 'unknown', error: error.kind, code: safeCode(error.code) };
   }
   return { kind: 'unknown', error: 'unknown', code: codeOf(error) };
@@ -111,8 +112,11 @@ const capsOf = (writers: Readonly<Record<string, LaunchWriter>>): LaunchWriterCa
 // One step of a launch from the work begin handed out. Returns whether the run goes on to the next step.
 async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWriter, work: Extract<LaunchBegin, { action: 'call' | 'reconcile' }>): Promise<{ next: boolean; ended: string }> {
   const options = { actor: SYSTEM, orgId: job.orgId };
+  let connectionNote: ConnectionNote | undefined;
   const record = (phase: 'call' | 'reconcile', result: LaunchResult) =>
-    recordAfterCall('ads.launch.record', () => deps.runtime.execute<LaunchRecorded>('ads.launch.record', { launchId: work.launchId, callKey: work.callKey, phase, result }, options));
+    recordAfterCall('ads.launch.record', () =>
+      deps.runtime.execute<LaunchRecorded>('ads.launch.record', { launchId: work.launchId, callKey: work.callKey, phase, result, ...(connectionNote ? { connection: connectionNote } : {}) }, options),
+    );
   // The last create recorded ends the run as `paused` (objects created, paused), whatever the result of that step was called.
   const ended = (recorded: LaunchRecorded, why: string) => ({
     next: recorded.recorded && recorded.next === 'continue',
@@ -127,6 +131,7 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
     secret = deps.broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId: job.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
   } catch (error) {
     const code = error instanceof DomainError ? error.code.replace(/[^A-Za-z0-9_.]/g, '_').slice(0, 64) : 'CREDENTIAL_UNREADABLE';
+    if (error instanceof DomainError && error.code === 'CHANNEL_OWNER_LEFT') connectionNote = { action: 'close_orphan' };
     // A reconcile that could not ask leaves the row unclear (the object may exist); a call that was not made ends the run.
     const result: LaunchResult = work.action === 'reconcile' ? { kind: 'unknowable', code } : { kind: 'blocked', code };
     return ended(await record(work.action, result), code);
@@ -150,8 +155,18 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
     }
     try {
       const verified = await timed(() => writer.verify(secret, work.account));
-      if (!verified.canRunAds) return ended(await record(work.action, { kind: 'blocked', code: 'cannot_run_ads' }), 'cannot_run_ads');
+      if (!verified.canRunAds) {
+        connectionNote = { action: 'mark_expired', reason: 'cannot_run_ads', ifVersion: work.connectionUpdatedAt };
+        return ended(await record(work.action, { kind: 'blocked', code: 'cannot_run_ads' }), 'cannot_run_ads');
+      }
     } catch (error) {
+      if (error instanceof AdPlatformError && (error.kind === 'token_expired' || error.kind === 'permission')) {
+        connectionNote = {
+          action: 'mark_expired',
+          reason: error.kind === 'token_expired' ? 'token_expired' : (safeCode(error.code) ?? 'permission'),
+          ifVersion: work.connectionUpdatedAt,
+        };
+      }
       const result = beforeCall(error);
       return ended(await record(work.action, result), result.kind);
     }
@@ -177,11 +192,13 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
       else if (mine.length === 0 && strange.length === 0) result = { kind: 'missing' };
       else result = { kind: 'unknowable', code: mine.length > 1 ? 'AMBIGUOUS_MATCH' : 'NAME_MISMATCH' };
     } catch (error) {
+      if (error instanceof AdPlatformError && error.kind === 'token_expired') connectionNote = { action: 'mark_expired', reason: 'token_expired', ifVersion: work.connectionUpdatedAt };
       result = { kind: 'unknowable', code: codeOf(error) };
     }
     const recorded = await record('reconcile', result);
     // Found: recorded, and the run goes on. Missing: the row is armed for one more call, made below. Anything else ends the run.
     if (!(result.kind === 'missing' && recorded.recorded && recorded.next === 'call')) return ended(recorded, result.kind);
+    connectionNote = undefined;
     if (recorded.sendBefore !== undefined) sendBeforeMs = Date.parse(recorded.sendBefore);
   }
 
@@ -200,6 +217,7 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
         resolved = await timed(() => writer.resolveTargeting(secret, { regions: names.regions, interests: names.interests }));
       } catch (error) {
         const result = beforeCall(error);
+        if (result.kind === 'token') connectionNote = { action: 'mark_expired', reason: 'token_expired', ifVersion: work.connectionUpdatedAt };
         return ended(await record('call', result), result.kind);
       }
       if (resolved.unknown.length > 0) {
@@ -245,6 +263,7 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
   } catch (error) {
     result = failure(error);
   }
+  if (result.kind === 'token') connectionNote = { action: 'mark_expired', reason: 'token_expired', ifVersion: work.connectionUpdatedAt };
   return ended(await record('call', result), result.kind);
 }
 

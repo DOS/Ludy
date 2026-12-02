@@ -32,7 +32,14 @@ const notFound = () => new DomainError('ADS_ACCOUNT_NOT_FOUND', 404, 'Không tì
 // account, by the provider of its twin and its platform account. Switching writing off leaves no spend-capable token behind that no
 // account refers to. `except` spares the connection that was just attached.
 export async function closeWriteConnections(ctx: CommandContext, scope: { adAccountId?: string; except?: string; otherGrantor?: boolean }): Promise<number> {
-  let query = ctx.trx.selectFrom('ludy_kernel.channel_connection as c').select('c.id').where('c.org_id', '=', ctx.orgId).where('c.status', '<>', 'revoked').orderBy('c.id');
+  let query = ctx.trx
+    .selectFrom('ludy_kernel.channel_connection as c')
+    .select('c.id')
+    .where('c.org_id', '=', ctx.orgId)
+    .where('c.status', '<>', 'revoked')
+    .orderBy('c.provider')
+    .orderBy('c.external_account_id')
+    .orderBy('c.id');
   if (scope.adAccountId) {
     const account = await ctx.trx
       .selectFrom('ludy_ads.ad_account')
@@ -119,12 +126,13 @@ export const adsAccountLinkWrite = defineCommand({
     if (!setting?.write_enabled) throw new DomainError('ADS_WRITE_OFF', 409, 'Chủ sở hữu chưa bật việc chạy quảng cáo cho tổ chức này');
     const connection = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'provider', 'external_account_id', 'status'])
+      .select(['id', 'provider', 'external_account_id', 'status', sql<boolean>`ludy_kernel.channel_connector_is_owner(id)`.as('connectorIsOwner')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .executeTakeFirst();
     if (!connection || !isAdWriteProviderId(connection.provider)) throw new DomainError('ADS_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối tài khoản quảng cáo');
     if (connection.status !== 'active') throw new DomainError('ADS_CONNECTION_INACTIVE', 422, 'Kết nối tài khoản quảng cáo không còn hoạt động; hãy kết nối lại');
+    if (!connection.connectorIsOwner) throw new DomainError('ADS_WRITE_CONNECTION_INVALID', 422, 'Chỉ kết nối do chủ sở hữu tổ chức thực hiện mới có thể gắn để chạy quảng cáo');
     const account = await ctx.trx
       .selectFrom('ludy_ads.ad_account as a')
       .innerJoin('ludy_kernel.channel_connection as rc', (j) => j.onRef('rc.org_id', '=', 'a.org_id').onRef('rc.id', '=', 'a.channel_connection_id'))
