@@ -65,10 +65,11 @@ export function formatCaptureAlreadyRunning(details: CaptureHeld | null, languag
     if (!Number.isNaN(at.getTime())) {
       const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const kind = CAPTURE_KIND_LABELS[language][details.kind];
+      // A desktop holder may be the person's own capture that stopped without a goodbye (a crash, a restart, a closed lid): the server ends it after 90 seconds without a heartbeat, so starting again then works.
       if (language === 'en') {
-        return `${kind} has been recording this meeting since ${time}. Ask them to share the running meeting instead of recording twice.`;
+        return `${kind} has been recording this meeting since ${time}. Ask them to share the running meeting instead of recording twice.${details.kind === 'desktop' ? ' If it is your own recording that stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.' : ''}`;
       }
-      return `${kind} đang ghi cuộc họp này từ ${time}. Hãy dùng hoặc xin chia sẻ cuộc họp đang ghi đó thay vì ghi thêm bản thứ hai.`;
+      return `${kind} đang ghi cuộc họp này từ ${time}. Hãy dùng hoặc xin chia sẻ cuộc họp đang ghi đó thay vì ghi thêm bản thứ hai.${details.kind === 'desktop' ? ' Nếu đó là bản ghi của chính bạn vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.' : ''}`;
     }
   }
   return language === 'en'

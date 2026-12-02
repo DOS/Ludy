@@ -19823,6 +19823,7 @@ export const vi = {
       REDACTION_TOO_LONG: 'Khi chèn dấu che, một đoạn sẽ dài hơn mức cho phép. Hãy rút ngắn đoạn đó trước rồi che lại. Chưa có gì bị thay đổi.',
       MEDIA_RETENTION_PASSED: 'Thời hạn lưu của cuộc họp này đã hết nên không nhận thêm âm thanh hay video.',
       CAPTURE_ALREADY_RUNNING: 'Cuộc họp này đang được ghi ở một nơi khác. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
+      CAPTURE_EVENT_NOT_NEAR: 'Sự kiện lịch này không còn gần giờ họp. Hãy chọn lại, hoặc bỏ chọn sự kiện.',
       CONSENT_METHOD_NOT_ALLOWED: 'Tổ chức này chỉ nhận thông báo bằng văn bản: hãy chọn dán thông báo vào khung chat, ghi trong lời mời hoặc thông báo bằng văn bản.',
       LIVE_ASSEMBLE_TIMEOUT: 'Ghép các đoạn mất quá lâu nên đã dừng, chưa có gì bị đổi. Hãy thử lại.',
       LIVE_NO_PIECES: 'Cuộc họp này không có đoạn trực tiếp nào để ghép.',
@@ -22817,6 +22818,8 @@ export const vi = {
       },
       capture: {
         heartbeat: 'Báo cuộc ghi âm cuộc họp vẫn đang chạy, hoặc đã kết thúc',
+        detach_event: 'Gỡ sự kiện lịch khỏi bản ghi cuộc họp đang chạy (bản ghi vẫn tiếp tục)',
+        suggest: 'Xem các sự kiện lịch mà bản ghi cuộc họp trên máy tính có thể thuộc về',
       },
       chat: {
         channel_remove: 'Xóa một kênh nhận biên bản (Slack hoặc Teams)',
