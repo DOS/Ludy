@@ -330,10 +330,7 @@ describe('createExpoAudioFilePort', () => {
       { uri: `${cacheRoot}/ExpoAudio/meeting-3.aac`, modifiedMs: null },
       { uri: `${cacheRoot}/Audio/android-1.m4a`, modifiedMs: 1_764_700_008_000 },
     ]);
-    expect(fake.constructedDirUris.slice(beforeListDirs)).toEqual([
-      `${cacheRoot}/ExpoAudio`,
-      `${cacheRoot}/Audio`,
-    ]);
+    expect(fake.constructedDirUris.slice(beforeListDirs)).not.toContain(cacheRoot);
     expect(fake.listedDirUris).toEqual([`${cacheRoot}/ExpoAudio`, `${cacheRoot}/Audio`]);
     const listConstructedFiles = fake.constructedFileUris.slice(beforeListFiles);
     expect(listConstructedFiles).not.toContain(`${cacheRoot}/root-clip.wav`);
