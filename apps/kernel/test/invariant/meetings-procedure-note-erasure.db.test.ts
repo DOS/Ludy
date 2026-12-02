@@ -30,6 +30,7 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
   const pools: pg.Pool[] = [];
   let orgId = '';
   let runtime: Runtime;
+  let worker: Runtime;
   const USER_KEYS = ['owner', 'recorder', 'attendee'] as const;
   type UserKey = (typeof USER_KEYS)[number];
   const users: Record<UserKey, string> = { owner: '', recorder: '', attendee: '' };
@@ -49,7 +50,7 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
   }
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
-  async function seedMeeting(recorder: UserKey, readers: readonly UserKey[]): Promise<string> {
+  async function seedMeeting(recorder: UserKey, readers: readonly UserKey[], opts: { title?: string; textRetentionDaysOffset?: number } = {}): Promise<string> {
     const meetingId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting (
@@ -58,11 +59,11 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
          consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date
        )
        VALUES (
-         $1, $2, 'Họp quy trình', 'vi', now(), now() + interval '30 minutes', 1800,
+         $1, $2, $4, 'vi', now(), now() + interval '30 minutes', 1800,
          $3, 'attendees', 'ready', 'told_at_start', $3,
-         now(), '1.0', current_date + 30, current_date + 365
+         now(), '1.0', current_date + 30, current_date + $5::int
        )`,
-      [orgId, meetingId, users[recorder]],
+      [orgId, meetingId, users[recorder], opts.title ?? 'Họp quy trình', opts.textRetentionDaysOffset ?? 365],
     );
     for (const reader of readers) {
       await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), meetingId, users[reader]]);
@@ -91,7 +92,7 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
@@ -99,8 +100,17 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
     const db = createDb(pool);
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 2 }, dbIds);
+    pools.push(workerPool);
 
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...notesQueries],
+    });
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...meetingsCommands, ...notesCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...notesQueries],
     });
@@ -172,6 +182,49 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     await exec('recorder', 'meetings.meeting.delete', { meetingId });
     expect(await noteRows(saved.noteId)).toEqual([]);
     expect(await versions()).toBe(0);
+  });
+
+  it('removes the note when the text retention of the meeting runs (the worker\'s meetings.retention.shred, kind text)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee'], { textRetentionDaysOffset: -1 });
+    const keptId = await seedMeeting('recorder', ['attendee']);
+    const { noteId } = await saveProcedure(meetingId);
+    const kept = await saveProcedure(keptId);
+
+    const outcome = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId, kind: 'text' }, { actor: { type: 'system', component: 'procedure-note-inv' }, orgId });
+    expect(outcome.applied).toBe(true);
+    expect(await noteRows(noteId)).toEqual([]);
+    // A meeting that is not due keeps its text, and its note.
+    expect(await noteRows(kept.noteId)).toHaveLength(1);
+  });
+
+  it('removes the note when the unpublished draft lines it was written from expire (meetings.retention.shred, kind draft) while the meeting stays', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    await exec('recorder', 'meetings.transcript.draft_store', { meetingId, segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: 'Mở sổ cuối tháng.' }] });
+    const { noteId } = await saveProcedure(meetingId);
+    // Before the 30 days are over nothing is purged and the note stays.
+    const early = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId, kind: 'draft' }, { actor: { type: 'system', component: 'procedure-note-inv' }, orgId });
+    expect(early.applied).toBe(false);
+    expect(await noteRows(noteId)).toHaveLength(1);
+
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId]);
+    const late = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId, kind: 'draft' }, { actor: { type: 'system', component: 'procedure-note-inv' }, orgId });
+    expect(late.applied).toBe(true);
+    expect(await noteRows(noteId)).toEqual([]);
+    const meeting = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]);
+    expect(meeting.rows[0]?.n).toBe('1');
+  });
+
+  it('removes the note of a meeting that the owner\'s personal-data erasure processes, and leaves the note of a meeting it does not touch', async () => {
+    const email = 'khach.xoa@example.com';
+    const named = await seedMeeting('recorder', ['attendee'], { title: `Họp với ${email}` });
+    const other = await seedMeeting('recorder', ['attendee']);
+    const { noteId } = await saveProcedure(named);
+    const otherNote = await saveProcedure(other);
+
+    const asOwnerMfa = { type: 'user' as const, userId: users.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await runtime.execute('kernel.personal_data.erase', { value: email }, { actor: asOwnerMfa, orgId, idempotencyKey: randomUUID() });
+    expect(await noteRows(noteId)).toEqual([]);
+    expect(await noteRows(otherNote.noteId)).toHaveLength(1);
   });
 
   it('removes the note on every other path that deletes the meeting row (text retention purge, archive shred replay, owner delete)', async () => {
