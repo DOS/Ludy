@@ -1059,4 +1059,27 @@ describe('queue filtering, localized Today notices, directional accounts and det
       ).approveStage,
     ).toBe('approve_l1');
   });
+
+  it('words the Meetings items of Home in both languages from their own templates, not the generic fallback (#5978)', () => {
+    const notice = (titleKey: string, titleParams: Record<string, string | number>, kind: 'proposal' | 'flag' | 'deadline') => ({
+      key: 'k',
+      kind,
+      app: 'meetings' as const,
+      id: titleKey,
+      titleKey,
+      titleParams,
+      amount: null,
+      currency: null,
+      count: null,
+      dueAt: null,
+      severity: null,
+      webPath: '/meetings',
+      aiCoworkerLabel: 'Vy',
+    });
+    expect(formatTodayNoticeTitle(notice('meetings.draftsWaiting', { count: 2 }, 'proposal'), 'vi')).toBe('2 biên bản nháp đang chờ bạn công bố');
+    expect(formatTodayNoticeTitle(notice('meetings.unrecordedEvents', { count: 3 }, 'flag'), 'en')).toBe('3 meeting(s) in your calendar today have nothing recorded');
+    expect(formatTodayNoticeTitle(notice('meetings.nextToday', { time: '15:00', count: 2 }, 'deadline'), 'vi')).toBe('Cuộc họp tiếp theo của bạn hôm nay lúc 15:00, hôm nay còn 2 cuộc');
+    // The app has a name of its own for a title key this app does not know yet.
+    expect(formatTodayNoticeTitle(notice('meetings.somethingNew', { count: 1 }, 'flag'), 'en')).toContain('Meetings');
+  });
 });

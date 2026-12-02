@@ -401,6 +401,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một khách hàng ({provider}) đang chờ bạn trả lời',
     en: 'A customer ({provider}) is waiting for your reply',
   },
+  'meetings.draftsWaiting': {
+    vi: '{count} biên bản nháp đang chờ bạn công bố',
+    en: '{count} set(s) of draft minutes waiting for you to publish',
+  },
+  'meetings.unrecordedEvents': {
+    vi: '{count} cuộc họp trong lịch hôm nay chưa có bản ghi',
+    en: '{count} meeting(s) in your calendar today have nothing recorded',
+  },
+  'meetings.nextToday': {
+    vi: 'Cuộc họp tiếp theo của bạn hôm nay lúc {time}, hôm nay còn {count} cuộc',
+    en: 'Your next meeting is today at {time}, {count} left today',
+  },
 };
 
 const CHANNEL_LABELS: Record<string, { vi: string; en: string }> = {
