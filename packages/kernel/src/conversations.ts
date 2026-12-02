@@ -4047,7 +4047,7 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
   // Lock only the affected YouTube connections FIRST with FOR NO KEY UPDATE (before touching mail_message / conversation /
   // conversation_message) so our lock order matches conversationHideRecord and ingestEvents (channel_connection -> conversation_message)
   // while remaining compatible with ingestEvents' FOR KEY SHARE and serializing hide_uncertain_pages scrubbing.
-  await sql`
+  const { rows: ytRows } = await sql<{ id: string }>`
     SELECT cc.id
     FROM ludy_kernel.channel_connection cc
     WHERE cc.org_id = ${ctx.orgId}::uuid
@@ -4072,7 +4072,8 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
            (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
   const threads = Number(rows[0]?.threads ?? 0);
   const messages = Number(rows[0]?.messages ?? 0);
-  if (threads > 0) {
+  if (threads > 0 && ytRows.length > 0) {
+    const lockedIds = ytRows.map((r) => r.id);
     await sql`
       UPDATE ludy_kernel.channel_connection cc
       SET hide_uncertain_pages = pg_catalog.jsonb_strip_nulls(
@@ -4109,7 +4110,7 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
         )
       )
       WHERE cc.org_id = ${ctx.orgId}::uuid
-        AND cc.provider = 'youtube'
+        AND cc.id = ANY (${lockedIds}::uuid[])
         AND (
           pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object'
           OR pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array'

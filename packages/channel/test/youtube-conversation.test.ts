@@ -748,6 +748,29 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(ids).not.toContain(goodDeferred);
     expect(ids).toHaveLength(20);
     expect(ids).toEqual(expect.arrayContaining(sixNew.slice(0, 5).map((t) => t.id)));
+
+    // Transient 5xx / rate-limit rotates the failing head deferredThread behind peers instead of starving them.
+    const d1 = 'UgxDEFTRANSIENT1111111111111';
+    const d2 = 'UgxDEFTRANSIENT2222222222222';
+    const gTransient = google({
+      [LIST]: [{ body: { items: [] } }],
+      'GET /youtube/v3/comments': [refusal(503, 'backendError')],
+    });
+    const transientRes = await adapter(gTransient.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainPages: {
+        deferredThreads: [
+          { id: d1, videoId: VIDEO, since: SINCE.toISOString() },
+          { id: d2, videoId: VIDEO, since: SINCE.toISOString() },
+        ],
+      },
+    });
+    expect(transientRes.kind).toBe('ok');
+    if (transientRes.kind !== 'ok') return;
+    expect((transientRes.uncertainPages?.deferredThreads ?? []).map((d) => d.id)).toEqual([d2, d1]);
   });
 });
 
