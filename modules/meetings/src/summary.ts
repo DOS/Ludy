@@ -447,24 +447,27 @@ export const notesMinutesApply = defineCommand({
         .values({ org_id: ctx.orgId, meeting_id: input.meetingId, summary, decisions: sql`${JSON.stringify(given.decisions)}::jsonb`, feature: 'meetings.summary', stage: 'draft', tainted: true, source_run_id: input.runId })
         .execute();
     }
-    for (const item of items) {
+    // One insert for the lines (at most 20), not one round trip each.
+    if (items.length > 0) {
       await ctx.trx
         .insertInto('ludy_meetings.action_item')
-        .values({
-          org_id: ctx.orgId,
-          meeting_id: input.meetingId,
-          title: item.title,
-          who_drafted: item.who,
-          who_parsed: null,
-          when_drafted: item.when,
-          when_parsed: null,
-          transcript_seconds: null,
-          flags: sql`${JSON.stringify(itemFlags(item.title))}::jsonb`,
-          stage: 'draft',
-          status: 'suggested',
-          tainted: true,
-          source_run_id: input.runId,
-        })
+        .values(
+          items.map((item) => ({
+            org_id: ctx.orgId,
+            meeting_id: input.meetingId,
+            title: item.title,
+            who_drafted: item.who,
+            who_parsed: null,
+            when_drafted: item.when,
+            when_parsed: null,
+            transcript_seconds: null,
+            flags: sql`${JSON.stringify(itemFlags(item.title))}::jsonb`,
+            stage: 'draft' as const,
+            status: 'suggested' as const,
+            tainted: true,
+            source_run_id: input.runId,
+          })),
+        )
         .execute();
     }
     const replaced = ownResult || ownItems;
