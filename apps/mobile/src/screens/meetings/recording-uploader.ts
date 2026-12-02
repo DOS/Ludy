@@ -882,7 +882,8 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         if (applyRes.result === 'uploaded') {
           uploadedCount += 1;
           deps.store.deleteMemoryBytes(scope, itemId);
-          if (uploadingItem.uri && deps.deleteLocalFile && !fileStillNamed(uploadingItem.uri, applyRes.items)) {
+          // The entry that was just uploaded still names its file (it stays in the list until it is cleared): only the other entries count.
+          if (uploadingItem.uri && deps.deleteLocalFile && !fileStillNamed(uploadingItem.uri, applyRes.items.filter((i) => i.id !== itemId))) {
             await deps.deleteLocalFile(uploadingItem.uri).catch(() => undefined);
           }
         } else if (applyRes.result === 'permanent') {

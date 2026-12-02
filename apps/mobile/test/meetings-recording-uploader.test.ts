@@ -768,6 +768,34 @@ describe('clearing the uploaded entries', () => {
     expect(deletedUris).toEqual(['file:///other/place/meeting-1.m4a']);
   });
 
+  it('deletes the audio file after an upload, but not while another entry still names the same file', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID }), jsonResponse(200, { fileId: FILE_ID })],
+    });
+    // Entry 1 is uploaded first and names a file that entry 2 (queued, another recording of the same name) names too.
+    await store.save(SCOPE, [{ ...storedItem(1, 'queued'), serverMeetingId: MEETING_ID }, { ...storedItem(2, 'failed'), uri: 'file:///other/place/meeting-1.m4a' }]);
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async (uri) => {
+        deletedUris.push(uri);
+      },
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+    const res = await controller.drain(SCOPE);
+    expect(res.uploadedCount).toBe(1);
+    // The other entry still names the same file name: the uploaded entry's file is kept.
+    expect(deletedUris).toEqual([]);
+  });
+
   it('reports a busy upload pass only while one runs', async () => {
     const store = createMeetingRecordingQueueStore(memoryStore());
     await store.save(SCOPE, [storedItem(1, 'queued')]);
