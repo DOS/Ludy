@@ -378,7 +378,11 @@ suite('Notes meeting links & summary-to-note security invariants (#1679, #3519)'
 
     // Accepts both behaviors of a note saved from an attendees-only meeting (#6108): shared with the org today, private to its author after the change. If the org member can read it, the meeting must not show
     // through its link (available: false); if the note is private, the org member cannot read it at all. The invariant-only PR after the change drops the first branch.
-    const asOther = await query<Note>('other', 'notes.note.get', { noteId: fromDraft.noteId }).catch(() => null);
+    // Only the answer for a note the caller cannot read (NOTE_NOT_FOUND, as if it did not exist) is the private branch; any other error is a failure and is rethrown.
+    const asOther = await query<Note>('other', 'notes.note.get', { noteId: fromDraft.noteId }).catch((error: unknown) => {
+      if ((error as { code?: string }).code === 'NOTE_NOT_FOUND') return null;
+      throw error;
+    });
     if (asOther) {
       expect(asOther.tainted).toBe(true);
       expect(asOther.links).toEqual([
