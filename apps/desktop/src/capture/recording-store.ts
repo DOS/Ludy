@@ -4,10 +4,10 @@
 // store (the same `SecretBox` that holds the session token: Electron safeStorage, DPAPI on Windows, the login keychain on macOS). When the OS cannot
 // encrypt (no key store, or Linux's plain-text fallback) nothing is written: the pieces stay in memory and end with the process, as the token does.
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { SecretBox } from '../token-store.ts';
-import type { LocalRecordingStore } from './live-sender.ts';
+import type { LocalRecordingStore, RecordingMeta, StoredRecording } from './live-sender.ts';
 
 // The most a recording may hold in memory when there is no key store: about 6 hours of the 64 kbps audio the worker records. Past it the write
 // fails like a full disk, and the controller stops the recording with its storage-full reason.
@@ -18,6 +18,9 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEY_BYTES = 32;
 const KEY_FILE = 'key.wrap';
+// What the sweep needs to know about the recording (meeting, account, length), sealed with the recording's key like the count: a file edited by someone else does not open.
+const META_FILE = 'meta.seal';
+const META_SEQ = -2;
 // The sealed number of pieces written so far, rewritten after each piece: a piece deleted from the end (or the middle) is then caught, not assembled around.
 const COUNT_FILE = 'count.seal';
 const COUNT_SEQ = -1;
@@ -58,6 +61,27 @@ export function openPiece(key: Uint8Array, recordingId: string, seq: number, sea
 }
 
 const safeName = (recordingId: string): string => recordingId.replace(/[^A-Za-z0-9_-]/g, '_');
+
+function isMeta(value: unknown): value is RecordingMeta {
+  if (value === null || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  const text = (x: unknown): x is string => typeof x === 'string' && x.length > 0;
+  const orNull = (x: unknown): boolean => x === null || text(x);
+  return (
+    v.v === 1 &&
+    text(v.meetingId) &&
+    text(v.ludyUrl) &&
+    orNull(v.orgId) &&
+    orNull(v.userId) &&
+    typeof v.startedAtMs === 'number' &&
+    Number.isFinite(v.startedAtMs) &&
+    text(v.mimeType) &&
+    (v.uploads === 'presigned' || v.uploads === 'direct') &&
+    (v.state === 'recording' || v.state === 'pending') &&
+    (v.lengthSeconds === null || (typeof v.lengthSeconds === 'number' && Number.isFinite(v.lengthSeconds))) &&
+    orNull(v.stopReason)
+  );
+}
 
 const pieceName = (seq: number): string => `${String(seq).padStart(6, '0')}.bin`;
 
@@ -125,6 +149,32 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
     }
     await rename(temp, path);
     await syncDir(dirname(path));
+  }
+
+  const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
+
+  // The meta of a folder: 'absent' only when the file is not there (ENOENT); 'unavailable' when it cannot be read now (a lock, too many open files, no permission) or the OS key store cannot
+  // open the key now: the folder is kept and asked again later; 'invalid' when it does not open (changed, of another recording, another key) or is not a meta: the recording is not vouched for.
+  async function readMetaOf(recordingId: string, dir: string): Promise<{ status: StoredRecording['metaStatus']; meta: RecordingMeta | null }> {
+    let blob: Buffer;
+    try {
+      blob = await readFile(join(dir, META_FILE));
+    } catch (error) {
+      return { status: codeOf(error) === 'ENOENT' ? 'absent' : 'unavailable', meta: null };
+    }
+    let key: Buffer;
+    try {
+      key = await keyOf(recordingId);
+    } catch (error) {
+      const unavailable = (error instanceof Error && error.message === 'RECORDING_KEY_UNAVAILABLE') || (codeOf(error) !== undefined && codeOf(error) !== 'ENOENT');
+      return { status: unavailable ? 'unavailable' : 'invalid', meta: null };
+    }
+    try {
+      const parsed: unknown = JSON.parse(Buffer.from(openPiece(key, recordingId, META_SEQ, blob)).toString('utf8'));
+      return isMeta(parsed) ? { status: 'ok', meta: parsed } : { status: 'invalid', meta: null };
+    } catch {
+      return { status: 'invalid', meta: null };
+    }
   }
 
   return {
@@ -195,7 +245,45 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
       return Buffer.concat(parts);
     },
 
+    keepsOnDisk(recordingId) {
+      return !memory.has(recordingId);
+    },
+
+    async writeMeta(recordingId, meta) {
+      // A recording held in memory has no folder; one whose folder is gone is not brought back.
+      if (memory.has(recordingId)) return;
+      const key = await keyOf(recordingId);
+      await writeFileAtomic(join(dirFor(recordingId), META_FILE), sealPiece(key, recordingId, META_SEQ, Buffer.from(JSON.stringify(meta), 'utf8'), random));
+    },
+
+    async list() {
+      const root = join(baseDir, 'recordings');
+      // No folder yet is no recordings; a listing that failed is an error, not "none".
+      const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+        if (codeOf(error) === 'ENOENT') return [];
+        throw error;
+      });
+      const out: StoredRecording[] = [];
+      for (const entry of entries) {
+        // A folder whose name is not one this store writes (hand-made) is not listed: remove and assemble would address another folder by its cleaned name.
+        if (!entry.isDirectory() || safeName(entry.name) !== entry.name) continue;
+        const dir = join(root, entry.name);
+        const info = await stat(dir).catch(() => null);
+        if (info === null) continue;
+        const { status: metaStatus, meta } = await readMetaOf(entry.name, dir);
+        let lastPieceMs: number | null = null;
+        for (const name of (await readdir(dir).catch(() => [])).filter((f) => PIECE_FILE.test(f))) {
+          const piece = await stat(join(dir, name)).catch(() => null);
+          if (piece !== null && (lastPieceMs === null || piece.mtimeMs > lastPieceMs)) lastPieceMs = piece.mtimeMs;
+        }
+        out.push({ recordingId: entry.name, meta, metaStatus, modifiedMs: info.mtimeMs, lastPieceMs });
+      }
+      return out;
+    },
+
     async remove(recordingId) {
+      // A recording held in memory is wiped before it is let go.
+      for (const piece of memory.get(recordingId)?.pieces.values() ?? []) piece.fill(0);
       memory.delete(recordingId);
       counts.delete(recordingId);
       keys.get(recordingId)?.fill(0);

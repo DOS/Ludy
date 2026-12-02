@@ -151,11 +151,43 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
   };
 }
 
+// What the sweep of the kept recordings needs to know about one (#5860). Written beside the pieces once the server meeting exists, and again when the upload failed.
+export interface RecordingMeta {
+  v: 1;
+  meetingId: string;
+  ludyUrl: string;
+  orgId: string | null;
+  userId: string | null;
+  startedAtMs: number;
+  mimeType: string;
+  uploads: 'presigned' | 'direct';
+  // 'recording': made, never stopped cleanly (a crash or a kill); 'pending': stopped, and the upload failed.
+  state: 'recording' | 'pending';
+  lengthSeconds: number | null;
+  stopReason: string | null;
+}
+
+export interface StoredRecording {
+  recordingId: string;
+  // The meta, when it opened: 'ok'. 'absent': there is none (the file is not there: the recording never reached the server, or an older build made it). 'invalid': it does not open with the
+  // recording's key, or is not a meta (not vouched for). 'unavailable': it cannot be read or opened now (a lock, no permission, the OS key store): keep the folder and ask again later.
+  metaStatus: 'ok' | 'absent' | 'invalid' | 'unavailable';
+  meta: RecordingMeta | null;
+  modifiedMs: number;
+  lastPieceMs: number | null;
+}
+
 export interface LocalRecordingStore {
   prepareDir(recordingId: string): Promise<void>;
   appendChunk(recordingId: string, seq: number, bytes: Uint8Array): Promise<void>;
   assemble(recordingId: string): Promise<Uint8Array>;
   remove(recordingId: string): Promise<void>;
+  // Whether the recording is on the disk (sealed) and not held in memory only (no OS key store): only the first can be sent again later.
+  keepsOnDisk(recordingId: string): boolean;
+  // Best effort: a recording held in memory only has no folder to write it to.
+  writeMeta(recordingId: string, meta: RecordingMeta): Promise<void>;
+  // The recordings left on the disk, by an earlier run or by a failed upload.
+  list(): Promise<StoredRecording[]>;
 }
 
 // The local copy of a recording: the pieces are sealed with a per-recording key that only the OS key store opens, or kept in memory when there is none (recording-store.ts, #5861).

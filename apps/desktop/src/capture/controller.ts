@@ -32,7 +32,7 @@ import {
   type CapturePiece,
   type CaptureSource,
 } from './interface.ts';
-import { createDesktopLiveSender, type LocalRecordingStore } from './live-sender.ts';
+import { createDesktopLiveSender, type LocalRecordingStore, type RecordingMeta } from './live-sender.ts';
 import { sanitizePastedJoinUrl, type OfferedWindow } from './windows.ts';
 
 export const DESKTOP_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -53,6 +53,9 @@ export interface CaptureDraft {
 export interface CaptureSessionInfo {
   ludyUrl: string;
   token: string;
+  // Who recorded: written beside the pieces so a kept recording is only ever sent back to the same org and user (#5860).
+  orgId?: string | null;
+  userId?: string | null;
   uploads: 'presigned' | 'direct';
   meetingsEnabled: boolean;
   agendaEnabled: boolean;
@@ -102,6 +105,10 @@ const SILENT_WARNING_TEXT: Record<'silent-loopback' | 'silent-mic', string> = {
   'silent-loopback': 'Không nghe thấy âm thanh từ ứng dụng họp (kiểm tra loa/ứng dụng hoặc quyền ghi âm hệ thống).',
   'silent-mic': 'Micro đang im lặng hoặc chưa bật; bản ghi chỉ có âm thanh cuộc họp.',
 };
+
+const META_WRITE_TRIES = 3;
+const META_WRITE_RETRY_MS = 100;
+const RECOVERY_WARNING_TEXT = 'Không lưu được thông tin khôi phục: nếu ứng dụng bị ngắt, bản ghi này có thể không tải lên lại được.';
 
 const BLOCKER_MESSAGES: Record<'title' | 'consentMethod' | 'consentAgreed', string> = {
   title: 'Vui lòng nhập tên cuộc họp trước khi ghi.',
@@ -183,6 +190,52 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const view = currentView();
     deps.ui.updateConsentState(view);
     return view;
+  }
+
+  function recordingMeta(input: {
+    meetingId: string;
+    session: CaptureSessionInfo;
+    startedAtMs: number;
+    mimeType: string;
+    pending?: { lengthSeconds: number; stopReason: string | null };
+  }): RecordingMeta {
+    return {
+      v: 1,
+      meetingId: input.meetingId,
+      ludyUrl: input.session.ludyUrl,
+      // An empty id is not an id: it is written as unknown, and the recording is kept (never sent to anyone) rather than judged invalid.
+      orgId: input.session.orgId || null,
+      userId: input.session.userId || null,
+      startedAtMs: input.startedAtMs,
+      mimeType: input.mimeType,
+      uploads: input.session.uploads,
+      state: input.pending ? 'pending' : 'recording',
+      lengthSeconds: input.pending?.lengthSeconds ?? null,
+      stopReason: input.pending?.stopReason ?? null,
+    };
+  }
+
+  // The meta is written again a few times when the disk refuses it, and a failure that remains is said, never swallowed: without it the sweep cannot send the recording again.
+  async function saveMeta(recordingId: string, meta: RecordingMeta): Promise<boolean> {
+    for (let attempt = 0; attempt < META_WRITE_TRIES; attempt += 1) {
+      try {
+        await deps.recordingStore.writeMeta(recordingId, meta);
+        return true;
+      } catch {
+        if (attempt < META_WRITE_TRIES - 1) await new Promise<void>((resolve) => setTimeout(resolve, META_WRITE_RETRY_MS * 2 ** attempt));
+      }
+    }
+    log('recording meta could not be saved');
+    return false;
+  }
+
+  // The recording stays on the disk for the sweep to send again or delete: the meta now says it was stopped, how long it ran and why.
+  async function keepPending(run: NonNullable<typeof active>, lengthSeconds: number): Promise<void> {
+    const stopReason = run.stopReason !== 'user' ? run.stopReason : null;
+    await saveMeta(run.recordingId, recordingMeta({ meetingId: run.meetingId, session: run.session, startedAtMs: run.startedAt, mimeType: run.mimeType, pending: { lengthSeconds, stopReason } }));
+    // The tray says how many recordings wait on this computer.
+    const waiting = await deps.recordingStore.list().catch(() => []);
+    deps.onTrayState({ pendingRecordings: waiting.length });
   }
 
   async function startCapture(draft: CaptureDraft): Promise<CaptureStartOutcome> {
@@ -316,6 +369,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         deps.ui.updatePill({ meetingId: active.meetingId, title: active.title, elapsedMs, warning: active.warning });
       }, 1000);
 
+      // Beside the pieces: what a later sweep needs to send them to the same meeting as the same account, or to delete them (#5860).
+      const metaSaved = await saveMeta(recordingId, recordingMeta({ meetingId: created.meetingId, session, startedAtMs: startedAt, mimeType: 'audio/webm' }));
+      // Not saved: the recording goes on, and the member is told it could not be recovered if the app is cut short (the warning of the pill and the tray).
+      if (!metaSaved && deps.recordingStore.keepsOnDisk(recordingId)) initialWarning ??= RECOVERY_WARNING_TEXT;
+
       active = {
         recordingId,
         meetingId: created.meetingId,
@@ -434,6 +492,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
       if (unreadable) {
         log('local recording could not be read, kept');
+        await keepPending(run, elapsedSeconds);
         await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
           meetingId: run.meetingId,
           ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),
@@ -458,7 +517,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           });
           await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
         } catch (error) {
-          log(`upload failed, local recording kept for retry: ${error instanceof Error ? error.message : 'unknown'}`);
+          if (deps.recordingStore.keepsOnDisk(run.recordingId)) {
+            log(`upload failed, local recording kept for retry: ${error instanceof Error ? error.message : 'unknown'}`);
+            await keepPending(run, elapsedSeconds);
+          } else {
+            // Held in memory only (no OS key store): nothing could send it again later, and it must not sit in memory until the app quits. It is wiped and released.
+            log(`upload failed, recording held in memory only was released: ${error instanceof Error ? error.message : 'unknown'}`);
+            await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
+          }
           await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
             meetingId: run.meetingId,
             ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),
@@ -467,6 +533,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         }
       }
 
+      // The decrypted copy made to upload is wiped, where the runtime lets it be (a Buffer; the upload keeps its own copy for the request).
+      assembled.fill(0);
       active = null;
       phase = 'idle';
       deps.onTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });

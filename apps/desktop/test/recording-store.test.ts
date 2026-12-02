@@ -2,7 +2,7 @@
 // The sealed local recording store (#5861): pieces are never on the disk in clear, the key lives only wrapped by the OS key store, a piece does not open
 // elsewhere, and with no key store nothing is written.
 import { randomBytes } from 'node:crypto';
-import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -152,6 +152,63 @@ describe('sealed recording store', () => {
     expect(() => openPiece(key, 'other', 0, first)).toThrow();
     expect(() => openPiece(key, 'rec', 0, first.subarray(0, 10))).toThrow('RECORDING_PIECE_INVALID');
   });
+  it('lists the recordings on the disk with their meta and the time of the last piece, and none held in memory (#5860)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      const meta = {
+        v: 1 as const,
+        meetingId: 'mtg-1',
+        ludyUrl: 'https://ludy.example.vn',
+        orgId: 'org-1',
+        userId: null,
+        startedAtMs: 1_800_000_000_000,
+        mimeType: 'audio/webm',
+        uploads: 'direct' as const,
+        state: 'pending' as const,
+        lengthSeconds: 90,
+        stopReason: 'mic_lost',
+      };
+      await store.prepareDir('rec-meta');
+      await store.appendChunk('rec-meta', 0, PLAIN);
+      await store.writeMeta('rec-meta', meta);
+      await store.prepareDir('rec-nometa');
+      await store.appendChunk('rec-nometa', 0, PLAIN);
+      // A plain meta.json (nothing of this store writes one) is not a meta.
+      await writeFile(join(root, 'recordings', 'rec-nometa', 'meta.json'), '{"v":1,"meetingId":7}');
+      const listed = (await store.list()).sort((a, b) => a.recordingId.localeCompare(b.recordingId));
+      expect(listed.map((r) => r.recordingId)).toEqual(['rec-meta', 'rec-nometa']);
+      expect(listed[0]?.metaStatus).toBe('ok');
+      expect(listed[0]?.meta).toEqual(meta);
+      expect(listed[0]?.lastPieceMs).toBeGreaterThan(0);
+      // No sealed meta: the recording never reached the server.
+      expect(listed[1]).toMatchObject({ metaStatus: 'absent', meta: null });
+      // The meta is sealed: its file holds none of its words.
+      const sealed = await readFile(join(root, 'recordings', 'rec-meta', 'meta.seal'));
+      expect(sealed.includes(Buffer.from('mtg-1'))).toBe(false);
+      expect(sealed.includes(Buffer.from('org-1'))).toBe(false);
+
+      const memory = createDiskRecordingStore(root, testBox(false));
+      await memory.prepareDir('rec-mem');
+      await memory.appendChunk('rec-mem', 0, PLAIN);
+      await memory.writeMeta('rec-mem', meta);
+      expect((await memory.list()).map((r) => r.recordingId).sort()).toEqual(['rec-meta', 'rec-nometa']);
+      expect(await readdir(join(root, 'recordings'))).not.toContain('rec-mem');
+    });
+  });
+
+  it('a piece that does not open fails with one fixed error, never the library text (#5860)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-x');
+      await store.appendChunk('rec-x', 0, PLAIN);
+      const file = join(root, 'recordings', 'rec-x', '000000.bin');
+      const bytes = await readFile(file);
+      bytes[bytes.length - 3] = (bytes[bytes.length - 3] ?? 0) ^ 0x55;
+      await writeFile(file, bytes);
+      await expect(store.assemble('rec-x')).rejects.toThrow('RECORDING_PIECE_INVALID');
+    });
+  });
+
   it('takes a piece only under the exact name of its place: a copy under another name never joins or reorders the recording (#5862)', async () => {
     await withRoot(async (root) => {
       const store = createDiskRecordingStore(root, testBox());
@@ -228,6 +285,94 @@ describe('sealed recording store', () => {
       await expect(store.assemble('rec-b')).rejects.toThrow('RECORDING_PIECE_INVALID');
     });
   });
+  it('does not list a folder whose name is not one this store writes, and says whether a recording is on the disk (#5860)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-ok');
+      await mkdir(join(root, 'recordings', 'foo.bar'), { recursive: true });
+      expect((await store.list()).map((r) => r.recordingId)).toEqual(['rec-ok']);
+      expect(store.keepsOnDisk('rec-ok')).toBe(true);
+      const memory = createDiskRecordingStore(root, testBox(false));
+      await memory.prepareDir('rec-mem');
+      expect(memory.keepsOnDisk('rec-mem')).toBe(false);
+      await memory.appendChunk('rec-mem', 0, PLAIN);
+      await memory.remove('rec-mem');
+      expect((await memory.assemble('rec-mem')).byteLength).toBe(0);
+    });
+  });
+  const metaOf = () => ({
+    v: 1 as const,
+    meetingId: 'mtg-1',
+    ludyUrl: 'https://ludy.example.vn',
+    orgId: 'org-1',
+    userId: 'user-1',
+    startedAtMs: 1_800_000_000_000,
+    mimeType: 'audio/webm',
+    uploads: 'direct' as const,
+    state: 'pending' as const,
+    lengthSeconds: 90,
+    stopReason: null,
+  });
+
+  it('a meta that was changed, or taken from another recording, does not open: the recording is not vouched for (#5863)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      for (const id of ['rec-a', 'rec-b', 'rec-c']) {
+        await store.prepareDir(id);
+        await store.appendChunk(id, 0, PLAIN);
+        await store.writeMeta(id, metaOf());
+      }
+      const fileOf = (id: string) => join(root, 'recordings', id, 'meta.seal');
+      // One byte of the sealed meta changed (someone edited the account or the meeting).
+      const flipped = await readFile(fileOf('rec-a'));
+      flipped[flipped.length - 20] = (flipped[flipped.length - 20] ?? 0) ^ 0xff;
+      await writeFile(fileOf('rec-a'), flipped);
+      // The sealed meta of another recording put in its place (bound to the recording id and its key).
+      await copyFile(fileOf('rec-c'), fileOf('rec-b'));
+      const byId = new Map((await store.list()).map((r) => [r.recordingId, r]));
+      expect(byId.get('rec-a')).toMatchObject({ metaStatus: 'invalid', meta: null });
+      // rec-b now holds rec-c's file, sealed for rec-c's id and key: it does not open there.
+      expect(byId.get('rec-b')).toMatchObject({ metaStatus: 'invalid', meta: null });
+      expect(byId.get('rec-c')).toMatchObject({ metaStatus: 'ok' });
+    });
+  });
+
+  it('only a missing meta is absent: a read that fails, or a key store that cannot open the key now, is unavailable (#5863)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-locked');
+      await store.appendChunk('rec-locked', 0, PLAIN);
+      await store.writeMeta('rec-locked', metaOf());
+      await store.prepareDir('rec-key');
+      await store.appendChunk('rec-key', 0, PLAIN);
+      await store.writeMeta('rec-key', metaOf());
+      await store.prepareDir('rec-gone');
+      // A lock or a permission error is a read that fails with a code other than ENOENT: here a directory stands where the file is (EISDIR).
+      await rm(join(root, 'recordings', 'rec-locked', 'meta.seal'));
+      await mkdir(join(root, 'recordings', 'rec-locked', 'meta.seal'));
+      const listed = new Map((await store.list()).map((r) => [r.recordingId, r]));
+      expect(listed.get('rec-locked')).toMatchObject({ metaStatus: 'unavailable', meta: null });
+      expect(listed.get('rec-gone')).toMatchObject({ metaStatus: 'absent', meta: null });
+      // The OS key store cannot open the key now (a new process, no key store): the meta cannot be read, so it is kept, not dropped.
+      const later = createDiskRecordingStore(root, testBox(false));
+      const withoutKeys = new Map((await later.list()).map((r) => [r.recordingId, r]));
+      expect(withoutKeys.get('rec-key')).toMatchObject({ metaStatus: 'unavailable', meta: null });
+    });
+  });
+
+  it('does not list a symlink in the recordings folder, so nothing outside it is read or removed (#5863)', async () => {
+    await withRoot(async (root) => {
+      const outside = join(root, 'outside');
+      await mkdir(outside, { recursive: true });
+      await writeFile(join(outside, 'precious.txt'), 'not a recording');
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-real');
+      await symlink(outside, join(root, 'recordings', 'rec-link'), process.platform === 'win32' ? 'junction' : 'dir');
+      expect((await store.list()).map((r) => r.recordingId)).toEqual(['rec-real']);
+      expect(await readFile(join(outside, 'precious.txt'), 'utf8')).toBe('not a recording');
+    });
+  });
+
   it('a key store that throws when it unwraps the key is "not now": the recording is not read and not called bad (#5863)', async () => {
     await withRoot(async (root) => {
       const first = createDiskRecordingStore(root, testBox());
