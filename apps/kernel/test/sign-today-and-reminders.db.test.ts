@@ -30,6 +30,7 @@ import { createSessionStatusSource } from '../src/sessions.ts';
 import { signMailTemplates } from '../src/sign-mail.ts';
 import { SIGN_ACTOR, sweepSignPreExpiryReminders } from '../src/sign-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -560,7 +561,7 @@ suite('eSign Slice 3c: Vy Today & 24h pre-expiry reminder on PostgreSQL 17 (#381
     const guardClient = await pool.connect();
     try {
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerA, orgA]);
+      await enterUser(guardClient, ownerA, orgA);
       const expectGuardFailure = async (sqlText: string, params: unknown[], pattern: RegExp) => {
         await guardClient.query('SAVEPOINT sign_3c_guard');
         await expect(guardClient.query(sqlText, params)).rejects.toThrow(pattern);

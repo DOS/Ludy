@@ -30,6 +30,7 @@ import { RateLimiter } from '../src/rate-limit.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { SIGN_ACTOR, runSignPdfSealJob } from '../src/sign-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -1032,10 +1033,7 @@ suite('eSign Slice 4b: choice fields & verified signer supporting attachments on
     await tenantClient.connect();
     try {
       await tenantClient.query('BEGIN');
-      await tenantClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [
-        owner.userId,
-        org.orgId,
-      ]);
+      await enterUser(tenantClient, owner.userId, org.orgId);
       await expect(
         tenantClient.query('UPDATE ludy_sign.field SET attachment_sha256 = $1 WHERE org_id = $2 AND id = $3', [
           'f'.repeat(64),
