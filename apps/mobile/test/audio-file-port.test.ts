@@ -40,6 +40,8 @@ function createFakeExpoFileSystem(initial: {
   );
   const files = new Map<string, MockStoredFile>(Object.entries(initial.files ?? {}));
   const constructedFileUris: string[] = [];
+  const constructedDirUris: string[] = [];
+  const listedDirUris: string[] = [];
   const deletedUris: string[] = [];
 
   function joinUri(parts: unknown[]): string {
@@ -101,12 +103,14 @@ function createFakeExpoFileSystem(initial: {
     readonly uri: string;
     constructor(...uris: unknown[]) {
       this.uri = joinUri(uris);
+      constructedDirUris.push(this.uri);
     }
     get exists(): boolean {
       return existingDirs.has(this.uri.replace(/\/+$/, ''));
     }
     list(): (ExpoDirectoryLike | ExpoFileLike)[] {
       const dirKey = this.uri.replace(/\/+$/, '');
+      listedDirUris.push(dirKey);
       if (!existingDirs.has(dirKey)) {
         throw new Error('Directory does not exist');
       }
@@ -143,7 +147,7 @@ function createFakeExpoFileSystem(initial: {
     },
   };
 
-  return { mod, files, constructedFileUris, deletedUris, cacheRoot };
+  return { mod, files, constructedFileUris, constructedDirUris, listedDirUris, deletedUris, cacheRoot };
 }
 
 describe('production audio file port wiring', () => {
@@ -284,24 +288,28 @@ describe('createExpoAudioFilePort', () => {
     expect(legacyDeletes).toEqual([{ uri: 'file:///var/mobile/legacy-del.m4a', idempotent: true }]);
   });
 
-  it('lists only safe audio recording files in cache and recording subdirs, skipping subdirs and non-audio files', async () => {
+  it('lists only safe audio recording files in configured recording subdirs, never scanning the cache root', async () => {
     const cacheRoot = 'file:///var/mobile/Library/Caches';
     const fake = createFakeExpoFileSystem({
       cacheRoot,
       existingDirs: [
         cacheRoot,
         `${cacheRoot}/ExpoAudio`,
+        `${cacheRoot}/Audio`,
         `${cacheRoot}/ExpoAudio/nested-subdir`,
       ],
       files: {
         [`${cacheRoot}/root-clip.wav`]: { size: 100, lastModified: 1_764_700_001_000 },
-        [`${cacheRoot}/photo.jpg`]: { size: 200, lastModified: 1_764_700_002_000 },
+        [`${cacheRoot}/stray.m4a`]: { size: 150, lastModified: null, modificationTime: null },
+        [`${cacheRoot}/thumb.jpg`]: { size: 200, lastModified: 1_764_700_002_000 },
+        [`${cacheRoot}/clip.mp4`]: { size: 250, lastModified: 1_764_700_002_500 },
         [`${cacheRoot}/ExpoAudio/meeting-1.m4a`]: { size: 300, lastModified: 1_764_700_003_000 },
         [`${cacheRoot}/ExpoAudio/meeting-2.caf`]: { size: 400, modificationTime: 1_764_700_004_000 },
         [`${cacheRoot}/ExpoAudio/meeting-3.aac`]: { size: 500, lastModified: null, modificationTime: null },
         [`${cacheRoot}/ExpoAudio/notes.txt`]: { size: 600, lastModified: 1_764_700_005_000 },
         [`${cacheRoot}/ExpoAudio/recording.tmp`]: { size: 700, lastModified: 1_764_700_006_000 },
         [`${cacheRoot}/ExpoAudio/nested-subdir/deep.m4a`]: { size: 800, lastModified: 1_764_700_007_000 },
+        [`${cacheRoot}/Audio/android-1.m4a`]: { size: 900, lastModified: 1_764_700_008_000 },
       },
       extraEntriesByDir: {
         [`${cacheRoot}/ExpoAudio`]: [
@@ -311,15 +319,27 @@ describe('createExpoAudioFilePort', () => {
       },
     });
 
+    const beforeListDirs = fake.constructedDirUris.length;
+    const beforeListFiles = fake.constructedFileUris.length;
     const port: LocalAudioFilePort = createExpoAudioFilePort({ loadModule: async () => fake.mod });
     const entries: LocalAudioFileEntry[] | undefined = await port.listFiles?.();
 
     expect(entries).toEqual([
-      { uri: `${cacheRoot}/root-clip.wav`, modifiedMs: 1_764_700_001_000 },
       { uri: `${cacheRoot}/ExpoAudio/meeting-1.m4a`, modifiedMs: 1_764_700_003_000 },
       { uri: `${cacheRoot}/ExpoAudio/meeting-2.caf`, modifiedMs: 1_764_700_004_000 },
       { uri: `${cacheRoot}/ExpoAudio/meeting-3.aac`, modifiedMs: null },
+      { uri: `${cacheRoot}/Audio/android-1.m4a`, modifiedMs: 1_764_700_008_000 },
     ]);
+    expect(fake.constructedDirUris.slice(beforeListDirs)).toEqual([
+      `${cacheRoot}/ExpoAudio`,
+      `${cacheRoot}/Audio`,
+    ]);
+    expect(fake.listedDirUris).toEqual([`${cacheRoot}/ExpoAudio`, `${cacheRoot}/Audio`]);
+    const listConstructedFiles = fake.constructedFileUris.slice(beforeListFiles);
+    expect(listConstructedFiles).not.toContain(`${cacheRoot}/root-clip.wav`);
+    expect(listConstructedFiles).not.toContain(`${cacheRoot}/stray.m4a`);
+    expect(listConstructedFiles).not.toContain(`${cacheRoot}/thumb.jpg`);
+    expect(listConstructedFiles).not.toContain(`${cacheRoot}/clip.mp4`);
 
     const unavailablePort = createExpoAudioFilePort({ loadModule: async () => null });
     expect(await unavailablePort.listFiles?.()).toEqual([]);
