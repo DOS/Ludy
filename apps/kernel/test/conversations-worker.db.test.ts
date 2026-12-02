@@ -533,7 +533,15 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       { state: 'failed', finished: true },
     ]);
 
-    // A person can request hide again and succeed once swept.
+    // A person can reverse an uncertain hide (unhide even when hidden_at stayed null after UNKNOWN/WORKER_LOST), and an older hideAttempt job does nothing.
+    await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'unhide', hideErrorCode: null });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })).toBe('none');
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'unhide' });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('done');
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: null });
+
+    // A person can also request hide again and succeed once swept.
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide' })).toBe('done');
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: null });

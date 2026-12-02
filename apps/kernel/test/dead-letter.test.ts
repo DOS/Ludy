@@ -153,5 +153,15 @@ describe('takeDeadLetter for conversation hide (#2331 item 6)', () => {
     const fakeRuntime = { execute } as unknown as Runtime;
     await expect(takeDeadLetter(fakeRuntime, hideLetter(2))).resolves.toBe('raised');
     expect(execute).toHaveBeenCalledTimes(2);
+
+    // Legacy hide jobs without hideAttempt do not call hide_stale with force: true.
+    const legacyExec = vi.fn(async () => ({ raised: false, failures: 2 }));
+    await expect(
+      takeDeadLetter(
+        { execute: legacyExec } as unknown as Runtime,
+        letter({ sourceName: QUEUES.conversationsReply, data: { orgId: orgA, messageId, connectionId, action: 'hide' } }),
+      ),
+    ).resolves.toBe('counted');
+    expect(legacyExec).toHaveBeenCalledTimes(1);
   });
 });

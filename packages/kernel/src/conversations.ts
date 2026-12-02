@@ -2463,7 +2463,8 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
         throw new DomainError('YOUTUBE_SCOPE_MISSING', 409, 'Kênh YouTube này chưa cấp quyền bình luận, hãy kết nối lại kênh để ẩn bình luận');
       }
       const already = input.hidden ? message.hidden_at !== null : message.hidden_at === null;
-      if (already && message.hide_request === null) return { messageId: message.id };
+      const uncertainOutcome = message.hide_error_code === 'UNKNOWN' || message.hide_error_code === 'WORKER_LOST';
+      if (already && message.hide_request === null && !uncertainOutcome) return { messageId: message.id };
       // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent or the org's daily cap is reached.
       if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
       const nextAttempt = message.hide_attempt + 1;
@@ -2499,7 +2500,7 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
   const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
   return defineCommand({
     name: 'kernel.conversation.hide_begin',
-    input: z.strictObject({ messageId: zId }),
+    input: z.strictObject({ messageId: zId, hideAttempt: z.number().int().positive().optional() }),
     risk: 'R2',
     sideEffect: 'external',
     access: 'system',
@@ -2508,6 +2509,7 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       requireSystem(ctx);
       const message = await lockMessage(ctx, input.messageId);
       if (!message.hide_request || !message.external_message_id) return { action: 'none' };
+      if (input.hideAttempt !== undefined && input.hideAttempt !== message.hide_attempt) return { action: 'none' };
       const connection = await connectionOf(ctx, message.channel_connection_id);
       if (!connection || connection.status !== 'active') {
         await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_request: null, hide_error_code: 'CHANNEL_NOT_ACTIVE', hidden_by: message.hidden_at ? message.hidden_by : null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
@@ -2641,6 +2643,7 @@ export const conversationHideStale = defineCommand({
       .where('key', '=', callKey)
       .executeTakeFirst();
     if (input.force) {
+      if (input.hideAttempt === undefined || input.hideAttempt !== message.hide_attempt) return { settled: false };
       if (call && call.state !== 'started' && call.state !== 'ambiguous') return { settled: false };
     } else {
       if (!call || (call.state !== 'started' && call.state !== 'ambiguous')) return { settled: false };

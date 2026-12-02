@@ -353,13 +353,13 @@ export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; no
   const now = (deps.now ?? Date.now)();
   if (!deps.force && now - lastStaleHideSweep < STALE_SWEEP_MS) return 0;
   lastStaleHideSweep = now;
-  const { rows } = await sql<{ org_id: string; message_id: string; dead_lettered: boolean }>`
-    SELECT org_id, message_id, dead_lettered FROM ludy_kernel.conversation_stale_hides(50::int)`.execute(deps.workerDb);
+  const { rows } = await sql<{ org_id: string; message_id: string; hide_attempt: number; dead_lettered: boolean }>`
+    SELECT org_id, message_id, hide_attempt, dead_lettered FROM ludy_kernel.conversation_stale_hides(50::int)`.execute(deps.workerDb);
   let settled = 0;
   for (const row of rows) {
     const res = await deps.runtime.execute<{ settled: boolean }>(
       'kernel.conversation.hide_stale',
-      { messageId: row.message_id, ...(row.dead_lettered ? { force: true } : {}) },
+      { messageId: row.message_id, hideAttempt: row.hide_attempt, ...(row.dead_lettered ? { force: true } : {}) },
       { actor: SYSTEM, orgId: row.org_id },
     );
     if (res.settled) settled++;
@@ -374,7 +374,11 @@ export async function failUnsendable(runtime: Runtime, job: ConversationJob): Pr
   const options = { actor: SYSTEM, orgId: job.orgId };
   const result = { kind: 'rejected', error: 'bad_request', code: 'CHANNEL_NOT_CONFIGURED' };
   if (job.action === 'hide') {
-    const work = await runtime.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: job.messageId }, options);
+    const work = await runtime.execute<{ action: string; callKey?: string }>(
+      'kernel.conversation.hide_begin',
+      { messageId: job.messageId, ...(job.hideAttempt !== undefined ? { hideAttempt: job.hideAttempt } : {}) },
+      options,
+    );
     if (work.action === 'call' && work.callKey) await runtime.execute('kernel.conversation.hide_record', { messageId: job.messageId, callKey: work.callKey, result }, options);
     return;
   }
@@ -1265,7 +1269,11 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
 
 async function runHide(deps: SendDeps, job: ConversationJob): Promise<string> {
   const options = { actor: SYSTEM, orgId: job.orgId };
-  const work = await deps.runtime.execute<HideWork>('kernel.conversation.hide_begin', { messageId: job.messageId }, options);
+  const work = await deps.runtime.execute<HideWork>(
+    'kernel.conversation.hide_begin',
+    { messageId: job.messageId, ...(job.hideAttempt !== undefined ? { hideAttempt: job.hideAttempt } : {}) },
+    options,
+  );
   if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionId || !work.connectionVersion || !work.externalMessageId || work.hidden === undefined) return 'none';
   const target = { orgId: job.orgId, connectionId: work.connectionId };
   const record = (result: unknown) => deps.runtime.execute('kernel.conversation.hide_record', { messageId: job.messageId, callKey: work.callKey, result }, options);

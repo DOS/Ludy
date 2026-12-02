@@ -159,13 +159,13 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
                 label: 'Sign Template Document Inspect',
                 idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
               }
-            : queue === 'kernel-conversation-reply' && deadJobData?.action === 'hide' && deadMessageId
+            : queue === 'kernel-conversation-reply' && deadJobData?.action === 'hide' && deadMessageId && deadHideAttempt !== undefined
               ? {
                   command: 'kernel.conversation.hide_stale',
                   input: {
                     messageId: deadMessageId,
                     force: true,
-                    ...(deadHideAttempt !== undefined ? { hideAttempt: deadHideAttempt } : {}),
+                    hideAttempt: deadHideAttempt,
                   },
                   component: 'conversations',
                   label: 'Conversation Hide',
