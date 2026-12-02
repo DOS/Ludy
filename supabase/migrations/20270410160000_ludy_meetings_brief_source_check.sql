@@ -306,6 +306,10 @@ DECLARE
   v_unreadable boolean := false;
   v_expired boolean := false;
   v_today date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+  v_curr_series_id uuid := NULL;
+  v_curr_at timestamptz := NULL;
+  v_prev_series_id uuid := NULL;
+  v_prev_at timestamptz := NULL;
   v_item_ids uuid[] := COALESCE(p_item_ids, ARRAY[]::uuid[]);
   v_crm_on boolean := false;
   v_decisions jsonb := '[]'::jsonb;
@@ -379,7 +383,8 @@ BEGIN
   END IF;
 
   FOR v_mt IN
-    SELECT mt.id, mt.visibility, mt.recorder_user_id, mt.text_retention_date
+    SELECT mt.id, mt.visibility, mt.recorder_user_id, mt.text_retention_date, mt.series_id,
+           COALESCE(mt.started_at, mt.created_at) AS mt_at
     FROM ludy_meetings.meeting mt
     WHERE mt.org_id = p_org_id
       AND (mt.id = p_meeting_id OR (p_source_meeting_id IS NOT NULL AND mt.id = p_source_meeting_id))
@@ -387,6 +392,14 @@ BEGIN
     FOR SHARE
   LOOP
     v_found := v_found + 1;
+    IF v_mt.id = p_meeting_id THEN
+      v_curr_series_id := v_mt.series_id;
+      v_curr_at := v_mt.mt_at;
+    END IF;
+    IF p_source_meeting_id IS NOT NULL AND v_mt.id = p_source_meeting_id THEN
+      v_prev_series_id := v_mt.series_id;
+      v_prev_at := v_mt.mt_at;
+    END IF;
     IF v_mt.recorder_user_id IS DISTINCT FROM p_user_id
        AND NOT EXISTS (
          SELECT 1 FROM ludy_meetings.meeting_reader r
@@ -405,6 +418,38 @@ BEGIN
   END IF;
   IF v_found <> v_expected OR v_expired THEN
     RAISE EXCEPTION 'BRIEF_LINES_MEETING_MISSING' USING ERRCODE = '22023';
+  END IF;
+
+  -- Verify p_source_meeting_id is the immediately preceding readable non-expired meeting of p_meeting_id's series
+  -- (matches previousMeetingOf; when p_source_meeting_id = p_meeting_id the target was an unrecorded agenda event).
+  IF p_source_meeting_id IS NOT NULL AND p_source_meeting_id IS DISTINCT FROM p_meeting_id THEN
+    IF v_curr_series_id IS NULL
+       OR v_prev_series_id IS DISTINCT FROM v_curr_series_id
+       OR v_prev_at >= v_curr_at
+       OR EXISTS (
+         SELECT 1
+         FROM ludy_meetings.meeting m2
+         WHERE m2.org_id = p_org_id
+           AND m2.series_id = v_curr_series_id
+           AND m2.id <> p_meeting_id
+           AND m2.id <> p_source_meeting_id
+           AND COALESCE(m2.started_at, m2.created_at) < v_curr_at
+           AND (
+             COALESCE(m2.started_at, m2.created_at) > v_prev_at
+             OR (COALESCE(m2.started_at, m2.created_at) = v_prev_at AND m2.id > p_source_meeting_id)
+           )
+           AND (m2.text_retention_date IS NULL OR m2.text_retention_date > v_today)
+           AND (
+             m2.recorder_user_id = p_user_id
+             OR (m2.visibility = 'org' AND v_whole)
+             OR EXISTS (
+               SELECT 1 FROM ludy_meetings.meeting_reader r2
+               WHERE r2.org_id = p_org_id AND r2.meeting_id = m2.id AND r2.user_id = p_user_id
+             )
+           )
+       ) THEN
+      RETURN false;
+    END IF;
   END IF;
 
   IF p_source_meeting_id IS NOT NULL THEN
@@ -430,7 +475,7 @@ BEGIN
               LIMIT 1
             )
             AND pg_catalog.jsonb_typeof(e.v) = 'string'
-            AND pg_catalog.btrim(e.v #>> '{}', E' \t\r\n\f\v\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF') <> ''
+            AND pg_catalog.btrim(e.v #>> '{}', E' \t\r\n\f\u000B\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF') <> ''
           ORDER BY e.ord
           LIMIT 8
         ) f

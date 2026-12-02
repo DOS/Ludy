@@ -321,10 +321,34 @@ suite('morning briefing definers (#5882)', () => {
     expect(expiredStore.error?.message).toMatch(/BRIEF_LINES_MEETING_MISSING/);
     expect(await storedLines('reader', expired)).toEqual([]);
 
-    // morning_brief_lines_store enforces the same readability on both the target meeting and source meeting (#5924).
+    // expired is excluded by text_retention_date <= today, so previousMeetingOf picks readableSource when both share one series.
+    const readableSeriesId = randomUUID();
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET series_id = $3 WHERE org_id = $1 AND id = $2`,
+      [orgId, readable, readableSeriesId],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting
+       SET series_id = $3, started_at = now() - interval '2 days', ended_at = now() - interval '2 days' + interval '30 minutes'
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, readableSource, readableSeriesId],
+    );
+    const wrongSeriesSource = await createMeeting('rec', 'Họp khác chuỗi', ['reader']);
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting
+       SET series_id = $3, started_at = now() - interval '2 days', ended_at = now() - interval '2 days' + interval '30 minutes'
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, wrongSeriesSource, randomUUID()],
+    );
+
+    // morning_brief_lines_store enforces readability and series precedence on both the target meeting and source meeting (#5924).
     const readableStore = await storeAsWorker('reader', readable, readableSource, null, [], null, ['Dòng từ store']);
     expect(readableStore).toEqual({ error: null, stored: true });
     expect((await storedLines('reader', readable))[0]).toMatchObject({ lines: ['Dòng từ store'], source_meeting_id: readableSource, party_id: null });
+
+    const wrongSeriesStore = await storeAsWorker('reader', readable, wrongSeriesSource, null, [], null, ['Sai chuỗi']);
+    expect(wrongSeriesStore).toEqual({ error: null, stored: false });
+    expect((await storedLines('reader', readable))[0]?.lines).toEqual(['Dòng từ store']);
 
     const hiddenTargetStore = await storeAsWorker('outsider', hidden, null, null, [], null);
     expect(hiddenTargetStore.error?.code).toBe('42501');
@@ -374,19 +398,20 @@ suite('morning briefing definers (#5882)', () => {
         [orgId],
       )
     ).rows[0]!.id;
-    const stageOpenId = randomUUID();
-    await sqlAdmin(
-      `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
-       VALUES ($1, $2, 'Mới mở', 'open', 1)
-       ON CONFLICT DO NOTHING`,
-      [orgId, stageOpenId],
-    );
-    const actualStageId = (
+    let actualStageId = (
       await sqlAdmin<{ id: string }>(
         `SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 AND kind = 'open' ORDER BY position LIMIT 1`,
         [orgId],
       )
-    ).rows[0]!.id;
+    ).rows[0]?.id;
+    if (!actualStageId) {
+      actualStageId = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
+         VALUES ($1, $2, 'Mới mở', 'open', 1)`,
+        [orgId, actualStageId],
+      );
+    }
     const dealAId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, amount, stage_id, sort_key, created_by)

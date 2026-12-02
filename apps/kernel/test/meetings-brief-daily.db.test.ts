@@ -1517,6 +1517,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       { actor: SYSTEM, orgId },
     );
     let preEraseKeyA = '';
+    let checkCrmA = false;
     try {
       const vyA = memberVyRuntime(worker, orgId, startedA);
       const factsA = await vyA.query<DailyBriefFacts>('meetings.brief.daily_facts', {
@@ -1526,6 +1527,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       });
       expect(factsA.items).toHaveLength(1);
       preEraseKeyA = factsA.items[0]!.sourceKey;
+      checkCrmA = factsA.items[0]!.crmChecked;
     } finally {
       await worker.execute(
         'kernel.member_vy.run.finish',
@@ -1556,7 +1558,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
             sourceMeetingId: mPrevA,
             customerPartyId: null,
             sourceItemIds: [],
-            checkCrm: false,
+            checkCrm: checkCrmA,
             sourceKey: preEraseKeyA,
             lines: [`Dong chuan bi ${piiA}`],
             expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
@@ -1739,10 +1741,10 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       });
     });
 
-    let seenTaskStatus: unknown;
+    let seenFacts: readonly { kind: 'decision' | 'item' | 'deal'; text: string }[] = [];
     const writer: MeetingsBriefWriter = {
-      writeDailyBrief: async (req) => {
-        seenTaskStatus = req.brief.previous?.items[0]?.taskStatus;
+      writeDailyBrief: async (_member, facts) => {
+        seenFacts = facts;
         return { sentences: ['Chot ke hoach giao viec du an.'], dropped: 0 };
       },
     };
@@ -1755,7 +1757,9 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       day: daytimeDay,
     });
     expect(sweep).toEqual({ found: 1, prepared: 1, skipped: 0, failures: 0 });
-    expect(seenTaskStatus).toBeNull();
+    const itemFact = seenFacts.find((f) => f.kind === 'item');
+    expect(itemFact?.text).toContain('Viec trong du an bi mat (accepted as a task');
+    expect(itemFact?.text).not.toContain('; status:');
 
     await admin(async (c) => {
       const stored = await c.query<{ lines: string[] }>(
@@ -1799,6 +1803,11 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       { partyId: crmPartyId, title: 'Goi tu van CRM 5924', amount: '25000000', expectedClose: '2026-12-31', ownerUserId: users.crmDealStale },
       { actor: asUser(users.owner), orgId },
     );
+    await app.execute<Deal>(
+      'crm.deal.create',
+      { partyId: docPartyId, title: 'Co hoi khach co chung tu', amount: '12000000', expectedClose: '2026-12-31', ownerUserId: users.docPartyStale },
+      { actor: asUser(users.owner), orgId },
+    );
 
     const dayWindow = (
       await admin((c) =>
@@ -1815,14 +1824,26 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     await admin(async (c) => {
       await c.query(`UPDATE ludy_meetings.morning_notice SET enabled = false WHERE org_id = $1`, [orgId]);
 
-      // Documented party: referenced by cash_voucher so erase keeps party.name and increments party.version.
-      await c.query(
-        `INSERT INTO ludy_finance.cash_voucher (
-           org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
-         )
-         VALUES ($1, $2, 'cash_receipt', 95924, current_date, '1111', $3, 'Thu tien chung tu 5924', 1000000.00, $4)`,
-        [orgId, randomUUID(), docPartyId, users.owner],
-      );
+      // Documented party: referenced by balanced journal lines so erase keeps party.name and increments party.version.
+      await c.query('BEGIN');
+      try {
+        const docEntryId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id)
+             VALUES ($1, current_date, 'PT chung tu 5924', 'test.pdpl', $2) RETURNING id`,
+            [orgId, randomUUID()],
+          )
+        ).rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, party_id, debit, credit)
+           VALUES ($1, $2, 1, '1111', $3, 100000, 0), ($1, $2, 2, '131', $3, 0, 100000)`,
+          [orgId, docEntryId, docPartyId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
       await seedNoticePref(c, users.docPartyStale, { sendMinute: daytimeMinute + 5 });
       await c.query(
         `INSERT INTO ludy_meetings.meeting (
@@ -1903,6 +1924,14 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
         { value: docPii },
         { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
       );
+
+      await admin(async (c) => {
+        const partyAfter = await c.query<{ name: string; version: number }>(
+          `SELECT name, version FROM ludy_kernel.party WHERE org_id = $1 AND id = $2`,
+          [orgId, docPartyId],
+        );
+        expect(partyAfter.rows[0]).toEqual({ name: docPartyName, version: 2 });
+      });
 
       let docStaleErr: unknown;
       try {
