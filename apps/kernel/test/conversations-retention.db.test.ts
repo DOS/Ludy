@@ -834,6 +834,49 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       }
     });
 
+    it('indexes conversation_deletion_request.sibling_codes with a valid partial GIN index and resolves multi-hop families (#5905)', async () => {
+      const idx = await rows<{ indisvalid: boolean; indexdef: string }>(
+        `SELECT i.indisvalid, pg_catalog.pg_get_indexdef(i.indexrelid) AS indexdef
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'ludy_kernel' AND c.relname = 'conversation_deletion_sibling_codes_gin_idx'`,
+      );
+      expect(idx).toHaveLength(1);
+      expect(idx[0]?.indisvalid).toBe(true);
+      expect(idx[0]?.indexdef).toContain('USING gin (sibling_codes)');
+      expect(idx[0]?.indexdef).toContain('cardinality(sibling_codes) > 0');
+      const pgIdx = await rows<{ indexname: string }>(
+        `SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname = 'ludy_kernel' AND tablename = 'conversation_deletion_request' AND indexname = 'conversation_deletion_sibling_codes_gin_idx'`,
+      );
+      expect(pgIdx).toHaveLength(1);
+
+      const convA = randomBytes(16).toString('hex');
+      const convB = randomBytes(16).toString('hex');
+      const convC = randomBytes(16).toString('hex');
+      await pool.query('SELECT ludy_kernel.conversation_deletion_enqueue($1, $2)', [convA, platformUserHash(SECRET, '59051')]);
+      await pool.query('SELECT ludy_kernel.conversation_deletion_enqueue($1, $2)', [convB, platformUserHash(SECRET, '59052')]);
+      await pool.query('SELECT ludy_kernel.conversation_deletion_enqueue($1, $2)', [convC, platformUserHash(SECRET, '59053')]);
+      await pool.query('SELECT ludy_kernel.conversation_deletion_link_pair($1, $2)', [convA, convB]);
+      await pool.query('SELECT ludy_kernel.conversation_deletion_link_pair($1, $2)', [convB, convC]);
+
+      const familyB = await pool.query<{ code: string }>('SELECT code FROM ludy_kernel.conversation_deletion_family($1) ORDER BY code', [convB]);
+      expect(familyB.rows.map((r) => r.code).sort()).toEqual([convA, convB].sort());
+      const familyC = await pool.query<{ code: string }>('SELECT code FROM ludy_kernel.conversation_deletion_family($1) ORDER BY code', [convC]);
+      expect(familyC.rows.map((r) => r.code).sort()).toEqual([convB, convC].sort());
+      expect((await pool.query('SELECT code FROM ludy_kernel.conversation_deletion_family($1)', ['not-hex'])).rows).toEqual([]);
+      expect((await pool.query('SELECT code FROM ludy_kernel.conversation_deletion_family($1)', [null])).rows).toEqual([]);
+
+      await workerPool.query('SELECT ludy_kernel.conversation_deletion_complete($1, 1)', [convA]);
+      await workerPool.query('SELECT ludy_kernel.conversation_deletion_complete($1, 2)', [convB]);
+      expect(await metaDeletionStatus(rt, convC)).toMatchObject({ completedAt: null, connections: 3 });
+
+      await workerPool.query('SELECT ludy_kernel.conversation_deletion_complete($1, 4)', [convC]);
+      const done = await metaDeletionStatus(rt, convC);
+      expect(done).toMatchObject({ connections: 7 });
+      expect(done?.completedAt).not.toBeNull();
+    });
+
     it('keeps the deletion tables out of every tenant role’s reach, and the worker’s definers off the API login', async () => {
       await expect(pool.query('SELECT * FROM ludy_kernel.conversation_deletion_request')).rejects.toMatchObject({ code: '42501' });
       await expect(pool.query('SELECT * FROM ludy_kernel.conversation_deletion_claim(10)')).rejects.toMatchObject({ code: '42501' });
