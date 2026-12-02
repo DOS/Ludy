@@ -144,6 +144,16 @@ BEGIN
             JOIN ludy_kernel.channel_connection c ON c.org_id = a.org_id AND c.id = a.write_connection_id AND c.status = 'active'
             WHERE a.org_id = l.org_id AND a.id = l.ad_account_id
           )
+          AND EXISTS (
+            SELECT 1 FROM ludy_ads.ad_account a
+            JOIN ludy_kernel.channel_connection c
+              ON c.org_id = a.org_id
+             AND (
+               c.id = a.write_connection_id
+               OR (c.external_account_id = a.external_account_id AND c.provider = CASE a.provider WHEN 'meta_ads' THEN 'metawrite_ads' WHEN 'sandbox_ads' THEN 'sandboxwrite_ads' END)
+             )
+            WHERE a.org_id = l.org_id AND a.id = l.ad_account_id AND c.status <> 'active'
+          )
         )
       )
     ORDER BY l.updated_at
@@ -200,6 +210,16 @@ BEGIN
             SELECT 1 FROM ludy_ads.ad_account a
             JOIN ludy_kernel.channel_connection c ON c.org_id = a.org_id AND c.id = a.write_connection_id AND c.status = 'active'
             WHERE a.org_id = l.org_id AND a.id = l.ad_account_id
+          )
+          AND EXISTS (
+            SELECT 1 FROM ludy_ads.ad_account a
+            JOIN ludy_kernel.channel_connection c
+              ON c.org_id = a.org_id
+             AND (
+               c.id = a.write_connection_id
+               OR (c.external_account_id = a.external_account_id AND c.provider = CASE a.provider WHEN 'meta_ads' THEN 'metawrite_ads' WHEN 'sandbox_ads' THEN 'sandboxwrite_ads' END)
+             )
+            WHERE a.org_id = l.org_id AND a.id = l.ad_account_id AND c.status <> 'active'
           )
         )
       )

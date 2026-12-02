@@ -16,7 +16,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { zId, type AdsLaunchLiveView } from '@ludy/kernel-contract';
+import { AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, zId, type AdsLaunchLiveView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { draftPlanOf } from './campaign-draft.ts';
 import { lockedLaunch, STARTED_STATES, stopStartedLaunches } from './launch-ledger.ts';
@@ -451,11 +451,26 @@ export const adsPausePending = defineQuery({
     if (own) {
       // A launch that has started and is still going counts too while the account's write connection is closed (W2-4b): it was closed by a path that is not a stop command,
       // and `ads.pause.begin` stops the launch first. With the connection open the launch is not this obligation's (the connection that closed is another one).
-      const holder = await ctx.trx.selectFrom('ludy_ads.ad_account').select('write_connection_id').where('org_id', '=', ctx.orgId).where('id', '=', own).executeTakeFirst();
+      const holder = await ctx.trx.selectFrom('ludy_ads.ad_account').select(['provider', 'external_account_id', 'write_connection_id']).where('org_id', '=', ctx.orgId).where('id', '=', own).executeTakeFirst();
       const current = holder?.write_connection_id
         ? await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('status').where('org_id', '=', ctx.orgId).where('id', '=', holder.write_connection_id).executeTakeFirst()
         : undefined;
-      const connectionClosed = current?.status !== 'active';
+      let connectionClosed = current !== undefined && current.status !== 'active';
+      if (!connectionClosed && holder && !holder.write_connection_id) {
+        const twin = AD_WRITE_PROVIDERS.find((write) => READ_PROVIDER_OF_WRITE[write] === holder.provider);
+        if (twin) {
+          const closedTwin = await ctx.trx
+            .selectFrom('ludy_kernel.channel_connection')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('provider', '=', twin)
+            .where('external_account_id', '=', holder.external_account_id)
+            .where('status', '<>', 'active')
+            .limit(1)
+            .executeTakeFirst();
+          connectionClosed = Boolean(closedTwin);
+        }
+      }
       const rows = await ctx.trx
         .selectFrom('ludy_ads.ad_launch')
         .select('id')
@@ -492,6 +507,15 @@ export const adsPausePending = defineQuery({
                 SELECT 1 FROM ludy_ads.ad_account a
                 JOIN ludy_kernel.channel_connection c ON c.org_id = a.org_id AND c.id = a.write_connection_id
                 WHERE a.org_id = l.org_id AND a.id = l.ad_account_id AND c.status = 'active')
+              AND EXISTS (
+                SELECT 1 FROM ludy_ads.ad_account a
+                JOIN ludy_kernel.channel_connection c
+                  ON c.org_id = a.org_id
+                 AND (
+                   c.id = a.write_connection_id
+                   OR (c.external_account_id = a.external_account_id AND c.provider = CASE a.provider WHEN 'meta_ads' THEN 'metawrite_ads' WHEN 'sandbox_ads' THEN 'sandboxwrite_ads' END)
+                 )
+                WHERE a.org_id = l.org_id AND a.id = l.ad_account_id AND c.status <> 'active')
             )
           )
           AND (

@@ -67,7 +67,7 @@ function setup(s: Setup & { failingPending?: boolean; failRecordOnce?: boolean; 
   });
   const revoker = { pauseLaunch, revokeToken: vi.fn() } as unknown as AdRevoker;
   const deps = { runtime, now: () => clock } as unknown as AdsRevokeDeps;
-  return { run: () => pausedFirst(deps, OBLIGATION, 'secret', revoker, s.knownLastChance), begins, records: records.map((r) => r.launchId), rawRecords: records, pauseLaunch, revoker };
+  return { run: () => pausedFirst(deps, OBLIGATION, 'secret', revoker, s.knownLastChance), begins, get records() { return records.map((r) => r.launchId); }, rawRecords: records, pauseLaunch, revoker };
 }
 
 afterEach(() => vi.restoreAllMocks());

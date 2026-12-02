@@ -2858,7 +2858,7 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
               // Once the commitment window passes, account removal succeeds.
               await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, launch.id, inDays(-5), inDays(-1)]);
-              await row(`UPDATE ludy_ads.ad_launch SET wound_down_at = now() - interval '2 days' WHERE org_id = $1 AND id = $2`, [orgId, launch.id]);
+              await edit(`UPDATE ludy_ads.ad_launch SET wound_down_at = now() - interval '2 days' WHERE org_id = $1 AND id = $2`, [orgId, launch.id]);
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
 
               // A given-up launch whose commitment window passed can be deleted, and its audit row lists the platform ids left behind (L1).
@@ -2914,7 +2914,7 @@ suite('ads on PostgreSQL (#2217)', () => {
               const exp = await startedNow('Token hết hạn', w2);
               const writeConn = (await row<{ write_connection_id: string }>(`SELECT write_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, exp.account]))[0]?.write_connection_id as string;
               await worker.execute('kernel.channel.mark_expired', { connectionId: writeConn, reason: 'token_expired' }, { actor: SYSTEM, orgId });
-              await row(`UPDATE ludy_ads.ad_launch SET updated_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2`, [orgId, exp.launch.id]);
+              await edit(`UPDATE ludy_ads.ad_launch SET updated_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2`, [orgId, exp.launch.id]);
               const { rows: requeuedRows } = await sql<{ n: number }>`SELECT ludy_ads.wind_down_requeue(100) AS n`.execute(workerDb);
               expect(requeuedRows[0]?.n ?? 0).toBeGreaterThanOrEqual(1);
               expect(await row(`SELECT 1 FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.pause.queued' AND payload ->> 'launchId' = $2`, [orgId, exp.launch.id])).toHaveLength(1);
@@ -2954,9 +2954,19 @@ suite('ads on PostgreSQL (#2217)', () => {
               const otherRevoke = randomUUID();
               await admin(async (c) => {
                 await c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, status, connected_by) VALUES ($1, $2, 'sandbox_ads', 'sbx-cross-1', 'Cross', '{}', 'active', $3)`, [otherOrgId, otherConn, outsider.userId]);
-                await c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, write_granted_by_hash) VALUES ($1, $2, $3, 'sandbox_ads', 'sbx-cross-1', 'Cross', '2025-10-01', 'VND', $4)`, [otherOrgId, otherAcc, otherConn, hash]);
+                await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
+                try {
+                  await c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, write_granted_by_hash) VALUES ($1, $2, $3, 'sandbox_ads', 'sbx-cross-1', 'Cross', '2025-10-01', 'VND', $4)`, [otherOrgId, otherAcc, otherConn, hash]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+                }
                 await c.query(`INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Cross', 'traffic', $4)`, [otherOrgId, otherDraft, otherAcc, outsider.userId]);
-                await c.query(`INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, started_at, finished_at) VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7, $8, '300000', $7, $9, 'stopped', now() - interval '1 hour', now())`, [otherOrgId, otherLaunch, otherAcc, otherDraft, randomUUID(), `sha256:${'b'.repeat(64)}`, inDays(0), inDays(2), outsider.userId]);
+                await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+                try {
+                  await c.query(`INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, started_at, finished_at) VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7, $8, '300000', $7, $9, 'stopped', now() - interval '1 hour', now())`, [otherOrgId, otherLaunch, otherAcc, otherDraft, randomUUID(), `sha256:${'b'.repeat(64)}`, inDays(0), inDays(2), outsider.userId]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+                }
                 // Set grantor_hash on org A's pending write obligation and add a read_spend obligation with NULL grantor_hash in org A.
                 await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
                 try {
@@ -2985,11 +2995,18 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect(await worker.query('ads.pause.pending', { revokeId: orgARevoke }, { actor: SYSTEM, orgId })).toMatchObject({ blocked: false });
               // Clean up the synthetic cross-org rows and settle org A's revoke so later tests start clean.
               await runAdsRevoke({ runtime: worker, workerDb, broker: vault, revokers: { sandboxwrite_ads: revokerOf(wCross) } });
-              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND id = $2`, [orgId, otherRevoke]));
-              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [otherOrgId, otherLaunch]));
-              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND id = $2`, [otherOrgId, otherDraft]));
-              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [otherOrgId, otherAcc]));
-              await admin((c) => c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [otherOrgId, otherConn]));
+              await admin(async (c) => {
+                await c.query(`DELETE FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND id = $2`, [orgId, otherRevoke]);
+                await c.query(`DELETE FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [otherOrgId, otherLaunch]);
+                await c.query(`DELETE FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND id = $2`, [otherOrgId, otherDraft]);
+                await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_delete_guard');
+                try {
+                  await c.query(`DELETE FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [otherOrgId, otherAcc]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_delete_guard');
+                }
+                await c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [otherOrgId, otherConn]);
+              });
             });
 
             it('revokes on the 10th try even when ads.pause.pending throws, instead of wiping the copy unrevoked (#2622 item 6)', async () => {
@@ -2997,7 +3014,14 @@ suite('ads on PostgreSQL (#2217)', () => {
               const { account } = await startedNow('Lần mười lỗi pending', w);
               await callAs(owner, 'ads/writeDisable', { idempotencyKey: key() });
               const revokeId = (await row<{ id: string }>(`SELECT id FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND ad_account_id = $2 AND kind = 'write' ORDER BY created_at DESC LIMIT 1`, [orgId, account]))[0]?.id as string;
-              await admin((c) => c.query(`UPDATE ludy_ads.ad_token_revoke SET attempts = 9, next_attempt_at = now() WHERE org_id = $1 AND id = $2`, [orgId, revokeId]));
+              await admin(async (c) => {
+                await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
+                try {
+                  await c.query(`UPDATE ludy_ads.ad_token_revoke SET attempts = 9, next_attempt_at = now() WHERE org_id = $1 AND id = $2`, [orgId, revokeId]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
+                }
+              });
               const failingQuery = new Proxy(worker, {
                 get: (target, prop) => {
                   if (prop === 'query') {
