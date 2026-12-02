@@ -234,8 +234,10 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
 
   it('still shows the menu of the app a screen belongs to, and marks that app', () => {
     const html = shell('/o/acme/my-work');
-    expect(html).toContain('Việc của tôi');
-    expect(html).toContain('Việc nhóm');
+    // Việc (lean nav F4, #4794) is the one item for the tasks; Của tôi and Cả nhóm are tabs over the screens, not menu items.
+    expect(html).toContain('>Việc</span>');
+    expect(html).not.toContain('Việc của tôi');
+    expect(html).not.toContain('Việc nhóm');
     expect(html).toMatch(/aria-current="true"[^>]*class="[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span>Cộng tác<\/span>/s);
   });
 

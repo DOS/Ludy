@@ -184,13 +184,10 @@ const CRM_SCREENS = {
 } as const satisfies ModuleScreens;
 
 // Members' notes (#1671, notes plan §3.10): the notes screen (?note= opens one), in Cộng tác beside the team's tasks (#3225).
-// My work (#1673): the member's own to-dos, after it.
+// My work (#1673): the member's own to-dos, the first tab of Việc beside the team's tasks (lean nav F4, #4794): not a menu item, and found with Ctrl K as "Việc của tôi".
 const NOTES_SCREENS = {
-  routes: [{ path: 'notes' }, { path: 'my-work' }],
-  nav: [
-    { app: 'teamwork', group: 'work', path: 'notes', label: 'notes' },
-    { app: 'teamwork', group: 'work', path: 'my-work', label: 'myWork' },
-  ],
+  routes: [{ path: 'notes' }, { path: 'my-work', app: 'teamwork', find: 'myWork' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'notes', label: 'notes' }],
 } as const satisfies ModuleScreens;
 
 // Ads (#2217, ads plan docs/plan/ads.md section 2 "Where Ads sits in the app"): an item of the Marketing group of the Social app on the rail,
