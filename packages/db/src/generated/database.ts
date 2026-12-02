@@ -3313,10 +3313,12 @@ export interface KernelConversationMessageTable {
   hide_uncertain: Generated<boolean>;
   hide_uncertain_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_observed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_event_id: string | null;
   hide_active_calls: Generated<string[]>;
   hide_overlap_attempt: number | null;
+  hide_rejected: Generated<boolean>;
 }
 
 /** ludy_kernel.conversation_note */

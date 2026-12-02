@@ -229,15 +229,17 @@ interface MessageRow {
   hide_uncertain: boolean;
   hide_uncertain_at: Date | null;
   hide_observed_at: Date | null;
+  hide_settled_at: Date | null;
   hide_requested_at: Date | null;
   hide_event_id: string | null;
   hide_active_calls: string[];
   hide_overlap_attempt: number | null;
+  hide_rejected: boolean;
   platform_removed_at: Date | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'platform_removed_at',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'platform_removed_at',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -903,6 +905,8 @@ interface ObservedHideRow {
   hide_uncertain_at_iso: string | null;
   hide_observed_at: Date | null;
   hide_observed_at_iso: string | null;
+  hide_settled_at: Date | null;
+  hide_settled_at_iso: string | null;
   hide_requested_at: Date | null;
   hide_requested_at_iso: string | null;
   hide_active_calls: string[];
@@ -917,12 +921,13 @@ const OBSERVED_HIDE_COLUMNS = [
   'hide_uncertain',
   'hide_uncertain_at',
   'hide_observed_at',
+  'hide_settled_at',
   'hide_requested_at',
   'hide_active_calls',
   'hide_overlap_attempt',
 ] as const;
 
-function utcIsoExpr(col: 'hide_observed_at' | 'hide_uncertain_at' | 'hide_requested_at') {
+function utcIsoExpr(col: 'hide_observed_at' | 'hide_settled_at' | 'hide_uncertain_at' | 'hide_requested_at') {
   return sql<string | null>`CASE WHEN ${sql.ref(col)} IS NOT NULL THEN pg_catalog.to_char(${sql.ref(col)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`;
 }
 
@@ -939,6 +944,7 @@ async function dbClockNowTs(trx: CommandContext['trx']): Promise<TimestampValue>
 const OBSERVED_HIDE_SELECT = [
   ...OBSERVED_HIDE_COLUMNS,
   utcIsoExpr('hide_observed_at').as('hide_observed_at_iso'),
+  utcIsoExpr('hide_settled_at').as('hide_settled_at_iso'),
   utcIsoExpr('hide_uncertain_at').as('hide_uncertain_at_iso'),
   utcIsoExpr('hide_requested_at').as('hide_requested_at_iso'),
 ] as const;
@@ -1026,10 +1032,15 @@ async function syncObservedHideState(
   const trySyncOnce = async (row: ObservedHideRow, isLocked: boolean): Promise<'done' | 'retry'> => {
     const hiddenChanged = observedHidden ? row.hidden_at === null : row.hidden_at !== null;
     const storedObservedNanos = rowTsNanos(row.hide_observed_at_iso, row.hide_observed_at);
-    const isNewerObservation =
+    // Keep hide_settled_at (local DB commit time of hide_record('done')) separate from hide_observed_at (platform
+    // observation timestamp) so stale history syncs started before settle are still rejected without blocking newer
+    // platform webhook notices whose events arrived before hide_record committed.
+    const settledNanos = observedTs !== null ? rowTsNanos(row.hide_settled_at_iso, row.hide_settled_at) : null;
+    const afterObserved =
       storedObservedNanos === null ||
       incomingTs.nanos > storedObservedNanos ||
       (observedInBatch.has(row.id) && incomingTs.nanos >= storedObservedNanos);
+    const isNewerObservation = afterObserved && (settledNanos === null || incomingTs.nanos > settledNanos);
 
     const attemptUpdate = async (
       setHidden: boolean,
@@ -1058,6 +1069,11 @@ async function syncObservedHideState(
           row.hide_observed_at_iso === null
             ? eb('hide_observed_at', 'is', null)
             : eb('hide_observed_at', '=', sql<Date>`${row.hide_observed_at_iso}::timestamptz`),
+        )
+        .where((eb) =>
+          row.hide_settled_at_iso === null
+            ? eb('hide_settled_at', 'is', null)
+            : eb('hide_settled_at', '=', sql<Date>`${row.hide_settled_at_iso}::timestamptz`),
         )
         .where((eb) =>
           row.hide_uncertain_at_iso === null
@@ -1772,28 +1788,12 @@ export const conversationGet = defineQuery({
     if (!row) throw notFound();
     const messages = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'platform_removed_at'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('seq', 'desc')
       .limit(CONVERSATION_MESSAGES_MAX)
       .execute();
-    const uncertainFailed = messages.filter((m) => m.hide_uncertain && m.hide_request === null && m.hide_error_code !== null && m.hide_attempt > 0);
-    const rejectedUncertainHides = new Set<string>();
-    if (uncertainFailed.length > 0) {
-      const keyToMessage = new Map(uncertainFailed.map((m) => [hideCallKey(m.id, m.hide_attempt), m.id]));
-      const latestCalls = await ctx.trx
-        .selectFrom('ludy_kernel.external_call')
-        .select(['key', 'error_kind'])
-        .where('org_id', '=', ctx.orgId)
-        .where('key', 'in', [...keyToMessage.keys()])
-        .execute();
-      const callByKey = new Map(latestCalls.map((c) => [c.key, c]));
-      for (const [k, msgId] of keyToMessage) {
-        const c = callByKey.get(k);
-        if (!c || c.error_kind !== 'unknown') rejectedUncertainHides.add(msgId);
-      }
-    }
     const privateReplies = new Map<string, string>();
     if (row.kind === 'comment_thread' && messages.length > 0) {
       const children = await ctx.trx
@@ -1938,7 +1938,7 @@ export const conversationGet = defineQuery({
           hideRequest: m.hide_request as ConversationDetail['messages'][number]['hideRequest'],
           hideErrorCode: m.hide_error_code,
           ...(m.hide_uncertain ? { hideUncertain: true } : {}),
-          ...(rejectedUncertainHides.has(m.id) ? { hideRejected: true } : {}),
+          ...(m.hide_uncertain && m.hide_request === null && m.hide_error_code !== null && m.hide_rejected ? { hideRejected: true } : {}),
           removed: m.platform_removed_at !== null,
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
@@ -2815,6 +2815,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           hide_requested_at: dbClockNow(),
           hide_event_id: hideEventId,
           hide_error_code: null,
+          hide_rejected: false,
           hide_active_calls: nextActiveCalls,
           hidden_by: input.hidden ? me : message.hidden_by,
           ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
@@ -2847,8 +2848,15 @@ async function refuseHideBegin(
   errorKind: z.infer<typeof zErrorKind>,
   errorCode: string,
 ): Promise<HideWork> {
-  const priorCallUncertain = call !== undefined && (call.state === 'started' || call.state === 'ambiguous');
-  const nextActive = message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
+  const callStarted = call?.state === 'started';
+  const callAmbiguous = call?.state === 'ambiguous';
+  const priorCallUncertain = callStarted || callAmbiguous;
+  const callKeyBase = hideCallKey(message.id, message.hide_attempt);
+  // If an earlier invocation of this attempt already started ('started'), leave its external_call in 'started'
+  // and keep it in hide_active_calls so a late platform completion cannot be missed after retry refusal.
+  const nextActive = callStarted
+    ? (message.hide_active_calls.includes(callKeyBase) ? message.hide_active_calls : [...message.hide_active_calls, callKeyBase])
+    : message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
   await ctx.trx
     .updateTable('ludy_kernel.conversation_message')
     .set({
@@ -2856,6 +2864,7 @@ async function refuseHideBegin(
       hide_requested_at: null,
       hide_event_id: null,
       hide_error_code: errorCode,
+      hide_rejected: true,
       hide_active_calls: nextActive,
       hidden_by: message.hidden_at ? message.hidden_by : null,
       ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
@@ -2863,13 +2872,13 @@ async function refuseHideBegin(
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', message.id)
     .execute();
-  if (call && priorCallUncertain) {
+  if (call && callAmbiguous) {
     await ctx.trx
       .updateTable('ludy_kernel.external_call')
       .set({ state: 'failed', error_kind: errorKind, error_code: errorCode, finished_at: ctx.now, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', call.id)
-      .where('state', 'in', ['started', 'ambiguous'])
+      .where('state', '=', 'ambiguous')
       .execute();
   }
   return { action: 'none' };
@@ -2984,22 +2993,23 @@ export const conversationHideRecord = defineCommand({
     const message = await lockMessage(ctx, input.messageId);
     const { result } = input;
     const keyAttempt = callKeyAttempt(message.id, input.callKey);
-    if (!message.hide_request || keyAttempt !== message.hide_attempt) {
-      // If an earlier or revoked (external_ref = 'worker_lost') call finishes out of order after being superseded
-      // or swept, settle any still-open external_call row, prune it from hide_active_calls, and raise
-      // hide_uncertain (plus hide_overlap_attempt when another request is active) if the call may have mutated the platform.
-      const staleCall = keyAttempt !== null
-        ? await ctx.trx
-            .selectFrom('ludy_kernel.external_call')
-            .select(['id', 'state', 'external_ref'])
-            .where('org_id', '=', ctx.orgId)
-            .where('key', '=', input.callKey)
-            .executeTakeFirst()
-        : undefined;
-      const wasActive = staleCall !== undefined && (staleCall.state === 'started' || staleCall.state === 'ambiguous');
-      const wasRevokedStarted = staleCall !== undefined && staleCall.state === 'failed' && staleCall.external_ref === 'worker_lost';
-      if (wasActive) {
-        await ctx.trx
+    const callRow = keyAttempt !== null
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.external_call')
+          .select(['id', 'state', 'external_ref'])
+          .where('org_id', '=', ctx.orgId)
+          .where('key', '=', input.callKey)
+          .executeTakeFirst()
+      : undefined;
+    const callIsOpen = callRow !== undefined && (callRow.state === 'started' || callRow.state === 'ambiguous');
+    if (!message.hide_request || keyAttempt !== message.hide_attempt || !callIsOpen) {
+      // If an earlier, revoked (external_ref = 'worker_lost'), or superseded invocation finishes out of order,
+      // settle any still-open external_call row, meter YouTube quota on first transition to 'succeeded', prune
+      // it from hide_active_calls, and raise hide_uncertain if it may have mutated the platform.
+      const wasActive = callIsOpen;
+      const wasRevokedStarted = callRow !== undefined && callRow.state === 'failed' && callRow.external_ref === 'worker_lost';
+      if (wasActive && callRow) {
+        const updatedCall = await ctx.trx
           .updateTable('ludy_kernel.external_call')
           .set(
             result.kind === 'done'
@@ -3009,8 +3019,13 @@ export const conversationHideRecord = defineCommand({
                 : { state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown'), updated_at: ctx.now },
           )
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', staleCall.id)
-          .execute();
+          .where('id', '=', callRow.id)
+          .where('state', 'in', ['started', 'ambiguous'])
+          .returning('state')
+          .executeTakeFirst();
+        if (updatedCall && result.kind === 'done') {
+          await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
+        }
       }
       const nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
       const activeChanged = nextActive.length !== message.hide_active_calls.length;
@@ -3056,11 +3071,12 @@ export const conversationHideRecord = defineCommand({
           hide_requested_at: null,
           hide_event_id: null,
           hide_error_code: null,
+          hide_rejected: false,
           hide_active_calls: remainingActive,
           ...(keepUncertain
             ? { hide_overlap_attempt: message.hide_attempt, hide_uncertain: true, hide_uncertain_at: dbClockNow() }
             : { hide_overlap_attempt: null, hide_uncertain: false, hide_uncertain_at: null }),
-          hide_observed_at: dbClockNow(),
+          hide_settled_at: dbClockNow(),
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
@@ -3075,7 +3091,7 @@ export const conversationHideRecord = defineCommand({
       // Left requested: the job asks again (the same call, which is safe); after its last try a person asks again.
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_uncertain: true, hide_uncertain_at: dbClockNow(), hide_active_calls: nextActive })
+        .set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_rejected: false, hide_uncertain: true, hide_uncertain_at: dbClockNow(), hide_active_calls: nextActive })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -3085,7 +3101,7 @@ export const conversationHideRecord = defineCommand({
     const failure = code(result.code, result.error.toUpperCase());
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
-      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_active_calls: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null })
+      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_rejected: true, hide_active_calls: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
@@ -3117,22 +3133,33 @@ export const conversationHideStale = defineCommand({
     if (!message.hide_request) return { settled: false };
     if (input.hideAttempt !== undefined && input.hideAttempt !== message.hide_attempt) return { settled: false };
     const callKey = hideCallKey(message.id, message.hide_attempt);
-    const call = await ctx.trx
+    const baseCall = await ctx.trx
       .selectFrom('ludy_kernel.external_call')
-      .select(['id', 'state', 'updated_at', 'error_code'])
+      .select(['id', 'state', 'calls', 'updated_at', 'error_code'])
       .where('org_id', '=', ctx.orgId)
       .where('key', '=', callKey)
       .executeTakeFirst();
+    const seqKeys = Array.from({ length: baseCall?.calls ?? 1 }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
+    const attemptKeys = [...new Set([...seqKeys, ...message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) === message.hide_attempt)])];
+    const attemptCalls = await ctx.trx
+      .selectFrom('ludy_kernel.external_call')
+      .select(['id', 'state', 'updated_at', 'error_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('key', 'in', attemptKeys)
+      .execute();
+    const openCalls = attemptCalls.filter((c) => c.state === 'started' || c.state === 'ambiguous');
     if (input.force) {
       if (input.hideAttempt === undefined || input.hideAttempt !== message.hide_attempt) return { settled: false };
-      if (call && call.state !== 'started' && call.state !== 'ambiguous') return { settled: false };
+      if (attemptCalls.some((c) => c.state === 'succeeded')) return { settled: false };
+      if (attemptCalls.length > 0 && openCalls.length === 0) return { settled: false };
     } else {
-      if (!call || (call.state !== 'started' && call.state !== 'ambiguous')) return { settled: false };
-      if (ctx.now.getTime() - call.updated_at.getTime() <= CONVERSATION_CALL_STALE_MS) return { settled: false };
+      if (openCalls.length === 0) return { settled: false };
+      const latestOpenMs = Math.max(...openCalls.map((c) => c.updated_at.getTime()));
+      if (ctx.now.getTime() - latestOpenMs <= CONVERSATION_CALL_STALE_MS) return { settled: false };
     }
-    const errorCode = message.hide_error_code ?? (call?.state === 'started' ? 'WORKER_LOST' : call?.state === 'ambiguous' ? 'UNKNOWN' : 'HIDE_FAILED');
-    const callStartedOrAmbiguous = call !== undefined && (call.state === 'started' || call.state === 'ambiguous');
-    const attemptKeys = [...new Set([callKey, ...message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) === message.hide_attempt)])];
+    const hasStarted = openCalls.some((c) => c.state === 'started');
+    const errorCode = message.hide_error_code ?? (hasStarted ? 'WORKER_LOST' : openCalls.length > 0 ? 'UNKNOWN' : 'HIDE_FAILED');
+    const callStartedOrAmbiguous = openCalls.length > 0;
     const nextActive = message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
@@ -3141,6 +3168,7 @@ export const conversationHideStale = defineCommand({
         hide_requested_at: null,
         hide_event_id: null,
         hide_error_code: errorCode,
+        hide_rejected: false,
         hide_active_calls: nextActive,
         hidden_by: message.hidden_at ? message.hidden_by : null,
         ...(callStartedOrAmbiguous ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
@@ -3148,14 +3176,7 @@ export const conversationHideStale = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
-    const attemptCalls = await ctx.trx
-      .selectFrom('ludy_kernel.external_call')
-      .select(['id', 'state', 'error_code'])
-      .where('org_id', '=', ctx.orgId)
-      .where('key', 'in', attemptKeys)
-      .where('state', 'in', ['started', 'ambiguous'])
-      .execute();
-    for (const attemptCall of attemptCalls) {
+    for (const attemptCall of openCalls) {
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
         .set({
