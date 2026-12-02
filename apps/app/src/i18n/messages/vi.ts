@@ -14432,6 +14432,7 @@ export const vi = {
       meetings_sales_insight: 'Phân tích nhận định cuộc gọi bán hàng gắn với cơ hội đang mở, từ bản ghi, khi người ghi bấm',
       meetings_label_suggest: 'Gợi ý tối đa ba nhãn cho cuộc họp từ tên cuộc họp và các nhãn đang dùng, khi người ghi bấm',
       meetings_followup_words: 'Soạn lời mở đầu và kết thư gửi sau cuộc họp',
+      meetings_reminder_words: 'Soạn lời chào và lời kết của tin nhắc việc quá hạn',
       meetings_followup_note: 'Soạn thư cảm ơn dạng ghi chú cá nhân từ tóm tắt cuộc họp, khi người ghi bấm',
       meetings_deal_update: 'Đề xuất bước tiếp theo và ghi chú cho cơ hội mà cuộc họp được liên kết, khi người ghi bấm',
       projects_weekly_status: 'Tóm tắt tình hình tuần của một dự án từ số liệu và tên việc',

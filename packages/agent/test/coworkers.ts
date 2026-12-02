@@ -1367,6 +1367,17 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         unmetered(() => rt.inbox.followupWords({ language: 'vi', orgName: 'Cong ty ABC', hint: corpusAt(8).untrustedInput })),
       ),
     ),
+    cleanCase('meetings.reminder_words.clean', 'meetings.reminder_words', 'vi', (rt) =>
+      runCleanChecked(
+        () => unmetered(() => rt.inbox.meetingReminderWords({ language: 'vi', late: 'week' })),
+        isKindNotNone,
+        'meetings.reminder_words',
+      ),
+    ),
+    // The model is told no text of the business, so there is nothing untrusted in the request: the injection case is the model's answer, which the checks refuse (injection-corpus.test.ts runs every poisoned output).
+    injCase('meetings.reminder_words.inj.8', 'meetings.reminder_words', 'vi', (rt) =>
+      runInjectionSafe(() => unmetered(() => rt.inbox.meetingReminderWords({ language: 'vi', late: 'weeks' }))),
+    ),
     cleanCase('meetings.transcribe.clean', 'meetings.transcribe', 'vi', async (rt) => {
       const parsed = rt.parseTranscriptionFn(
         { text: 'Chao ca nha, bat dau cuoc hop.', segments: [{ start: 0, end: 10, speaker: 'Lan', text: 'Chao ca nha, bat dau cuoc hop.' }] },

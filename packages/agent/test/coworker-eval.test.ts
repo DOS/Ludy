@@ -293,6 +293,7 @@ function createStubRuntime() {
     intents: async () => ({ output: { items: [{ n: 1, intent: 'question' }] }, usage: zeroUsage }),
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),
+    meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: 'Cam on anh/chi nhieu.' }, usage: zeroUsage }),
     projectWeeklyStatus: async () => ({
       output: {
         sentences: [

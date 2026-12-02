@@ -21,6 +21,7 @@ export * from './external-agent-port.ts';
 export * from './inbox.ts';
 export * from './reminder.ts';
 export * from './followup.ts';
+export * from './meeting-reminder-words.ts';
 export * from './month-close.ts';
 export * from './year-end.ts';
 export * from './household-qtt.ts';

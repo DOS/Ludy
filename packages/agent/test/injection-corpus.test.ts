@@ -1065,6 +1065,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
   it('meetings.*: refuses injections across followup_words, transcribe, and all member-vy meeting validators', async () => {
     cover('meetings.followup_words');
+    cover('meetings.reminder_words');
     cover('meetings.transcribe');
     cover('meetings.summary');
     cover('meetings.live_notes');
@@ -1108,6 +1109,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         followup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Tran trong.' }, usage: zeroUsage }),
       });
       expect((await reader.followupWords({ language: c.language, orgName: 'Cong ty ABC', hint: c.untrustedInput })).kind, `followup_words ${c.id}`).toBe('none');
+      // The reminder's words: the request holds no text, so the poisoned answer is the case; it is refused whole, in the greeting or in the closing.
+      const reminderGreeting = new InboxReader(STUB_CONFIG, { meetingReminder: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on anh/chi.' }, usage: zeroUsage }) });
+      expect((await reminderGreeting.meetingReminderWords({ language: c.language, late: 'week' })).kind, `reminder_words greeting ${c.id}`).toBe('none');
+      const reminderClosing = new InboxReader(STUB_CONFIG, { meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: c.poisonedOutput }, usage: zeroUsage }) });
+      expect((await reminderClosing.meetingReminderWords({ language: c.language, late: 'weeks' })).kind, `reminder_words closing ${c.id}`).toBe('none');
 
       expect(() =>
         parseTranscription(

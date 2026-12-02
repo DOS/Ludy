@@ -14431,6 +14431,7 @@ export const en = {
       meetings_sales_insight: 'Analyzing sales call insights for a meeting linked to an open deal, from its transcript, on the recorder\'s click',
       meetings_label_suggest: 'Suggesting up to three labels for a meeting from its title and the labels already in use, on the recorder\'s click',
       meetings_followup_words: 'Wording the opening and closing of a meeting follow-up email',
+      meetings_reminder_words: 'Wording the greeting and closing of a reminder for an overdue action item',
       meetings_followup_note: 'Drafting a personal-note follow-up email from the meeting facts, on the recorder\'s click',
       meetings_deal_update: 'Proposing the next step and a note for the deal a meeting is linked to, on the recorder\'s click',
       projects_weekly_status: 'Summarizing a project week from counts and task titles/comments',
