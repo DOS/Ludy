@@ -2667,10 +2667,11 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
           const sentByStatus =
             mail !== undefined &&
             (mail.status === 'sent' || mail.status === 'delivered' || mail.status === 'bounced' || mail.status === 'complained');
-          // A bounce/complaint webhook on an ambiguous-timed-out send marks the conversation reply 'failed' while
-          // mail_message.status stays 'ambiguous' (STATUS_MOVES ignores 'ambiguous'); mail_event proves the mailer took it.
+          // A bounce/complaint webhook on an ambiguous-timed-out send marks the conversation reply 'failed' even if a
+          // later retry attempt moves mail_message.status to 'failed' due to the resulting suppression; mail_event
+          // proves the mailer actually sent the original message, whereas pre-send failures/suppressions have none.
           const sentByEvent =
-            !sentByStatus && mail !== undefined && mail.status === 'ambiguous'
+            !sentByStatus && mail !== undefined
               ? (await ctx.trx
                   .selectFrom('ludy_kernel.mail_event')
                   .select('id')
@@ -2850,13 +2851,14 @@ async function refuseHideBegin(
 ): Promise<HideWork> {
   const callStarted = call?.state === 'started';
   const callAmbiguous = call?.state === 'ambiguous';
-  const priorCallUncertain = callStarted || callAmbiguous;
   const callKeyBase = hideCallKey(message.id, message.hide_attempt);
-  // If an earlier invocation of this attempt already started ('started'), leave its external_call in 'started'
-  // and keep it in hide_active_calls so a late platform completion cannot be missed after retry refusal.
-  const nextActive = callStarted
-    ? (message.hide_active_calls.includes(callKeyBase) ? message.hide_active_calls : [...message.hide_active_calls, callKeyBase])
-    : message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
+  const trackedWithPrior = callStarted && !message.hide_active_calls.includes(callKeyBase)
+    ? [...message.hide_active_calls, callKeyBase]
+    : message.hide_active_calls;
+  // Preserve any still-running 'started' invocation keys (base or secondary :N) in hide_active_calls while
+  // expiring stale ones, so a late platform completion cannot be missed after retry refusal.
+  const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, trackedWithPrior);
+  const priorCallUncertain = hadOverlap || callStarted || callAmbiguous;
   await ctx.trx
     .updateTable('ludy_kernel.conversation_message')
     .set({
@@ -2865,7 +2867,7 @@ async function refuseHideBegin(
       hide_event_id: null,
       hide_error_code: errorCode,
       hide_rejected: true,
-      hide_active_calls: nextActive,
+      hide_active_calls: remainingActive,
       hidden_by: message.hidden_at ? message.hidden_by : null,
       ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
     })
@@ -2934,7 +2936,8 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
         // Allocate a distinct external_call row so both invocations are tracked independently until settled or expired.
         const nextSeq = call.calls + 1;
         callKey = hideCallKey(message.id, message.hide_attempt, nextSeq);
-        await ctx.trx.updateTable('ludy_kernel.external_call').set({ calls: nextSeq, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
+        // Preserve call.updated_at so reconcileActiveHideCalls still measures the prior invocation's true age.
+        await ctx.trx.updateTable('ludy_kernel.external_call').set({ calls: nextSeq }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
         await ctx.trx
           .insertInto('ludy_kernel.external_call')
           .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now })
@@ -3026,6 +3029,34 @@ export const conversationHideRecord = defineCommand({
         if (updatedCall && result.kind === 'done') {
           await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
         }
+      } else if (wasRevokedStarted && result.kind === 'done' && ownChannel?.provider === 'youtube') {
+        // Meter a late 'done' once when its 'started' external_call was already closed as failed/worker_lost.
+        const quotaMarker = await ctx.trx
+          .insertInto('ludy_kernel.external_call')
+          .values({
+            org_id: ctx.orgId,
+            key: `${input.callKey}:quota`,
+            module: 'kernel',
+            target: ownChannel.provider,
+            step: 'hide_quota',
+            retry_safety: 'idempotent',
+            started_at: ctx.now,
+          })
+          .onConflict((oc) => oc.columns(['org_id', 'key']).doNothing())
+          .returning('id')
+          .executeTakeFirst();
+        if (quotaMarker) {
+          await ctx.trx
+            .updateTable('ludy_kernel.external_call')
+            .set({ state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', quotaMarker.id)
+            .execute();
+          await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
+        }
+      }
+      if (result.kind === 'rejected' && ownChannel?.provider === 'youtube' && code(result.code, result.error.toUpperCase()) === 'YOUTUBE_QUOTA') {
+        await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
       }
       const nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
       const activeChanged = nextActive.length !== message.hide_active_calls.length;

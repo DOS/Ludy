@@ -898,5 +898,23 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await admin(async (c) => {
       await c.query("UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = $2", [o.orgId, o.connectionId]);
     });
+
+    // When a 'started' call is already older than CONVERSATION_CALL_STALE_MS and hide_begin runs again on the same
+    // attempt, it does not refresh the dead call's updated_at, so reconcileActiveHideCalls expires it to worker_lost
+    // and clears hideUncertain on 'done'.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const expiredRetryAttempt = refAttempt + 1;
+    const exp1 = await worker.execute<{ callKey: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: expiredRetryAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await admin(async (c) => {
+      await c.query('UPDATE ludy_kernel.external_call SET updated_at = $3 WHERE org_id = $1 AND key = $2', [
+        o.orgId,
+        exp1.callKey,
+        new Date(Date.now() - CONVERSATION_CALL_STALE_MS - 60_000),
+      ]);
+    });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: expiredRetryAttempt })).toBe('done');
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: true, hideRequest: null });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+    expect(await rows<{ state: string; external_ref: string | null }>('SELECT state, external_ref FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, exp1.callKey])).toEqual([{ state: 'failed', external_ref: 'worker_lost' }]);
   });
 });

@@ -533,6 +533,19 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
     await sys(o, 'kernel.mail.event.record', { messageId: mBounced?.id, provider: 'smtp', providerEventId: `dsn:${randomUUID()}`, kind: 'bounce_hard', occurredAt: new Date().toISOString(), detail: {} });
     expect((await messagesOf(thread2?.id as string)).slice(-1)[0]).toMatchObject({ send_state: 'failed' });
     await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: rBounced.messageId, action: 'mark_sent' })).resolves.toMatchObject({ state: 'sent' });
+
+    // An ambiguous send that receives bounce_hard and is then retried by queue.begin (moving mail_message.status to
+    // 'failed' via suppression) still has its mail_event proof, so mark_sent succeeds.
+    await deliver(o.address, raw({ to: o.address, messageId: '<s3@mau.test>', from: 'other2@mau.test' }));
+    const thread3 = (await threads(o)).find((t) => t.id !== thread?.id && t.id !== thread2?.id);
+    const rAmbig = await exec<{ messageId: string }>(o, o.owner, 'kernel.conversation.reply', { conversationId: thread3?.id, lastSeenSeq: 1, body: 'Ambig bounce retry' });
+    const [mAmbig] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2', [o.orgId, rAmbig.messageId]);
+    const bAmbig = await sys<{ attempt: number }>(o, 'kernel.mail.queue.begin', { messageId: mAmbig?.id, provider: 'smtp', safety: 'idempotent' });
+    await sys(o, 'kernel.mail.queue.record', { messageId: mAmbig?.id, attempt: bAmbig.attempt, outcome: 'ambiguous', errorCode: 'SEND_TIMEOUT' });
+    await sys(o, 'kernel.mail.event.record', { messageId: mAmbig?.id, provider: 'smtp', providerEventId: `dsn:${randomUUID()}`, kind: 'bounce_hard', occurredAt: new Date().toISOString(), detail: {} });
+    await sys(o, 'kernel.mail.queue.begin', { messageId: mAmbig?.id, provider: 'smtp', safety: 'idempotent' });
+    expect(await rows<{ status: string }>('SELECT status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2', [o.orgId, mAmbig?.id])).toEqual([{ status: 'failed' }]);
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: rAmbig.messageId, action: 'mark_sent' })).resolves.toMatchObject({ state: 'sent' });
   });
 
   it('is deleted like any conversation: when the customer is erased (the reply mail loses its address), by the retention purge, and with the org', async () => {
