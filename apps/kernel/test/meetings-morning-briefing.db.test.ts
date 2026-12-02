@@ -775,7 +775,9 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
     expect(stored.rows.map((r) => r.meeting_id).sort()).toEqual([shared, own, orgWide].sort());
 
     // #5790: the window answers two days ago, yesterday, today and tomorrow in the member's zone, and refuses any other day (a mail lives 36 hours, so a late-queued one is rendered up to two days after its day).
-    await worker.execute('meetings.morning.notice', { userId: users.other, day: now.day }, { actor: SYSTEM, orgId });
+    // The notice is due only on the member's local day, so that day is read right before the call (and the window cases below take theirs inside the call): a change of the date while the test
+    // runs can no longer move "today" between the two. The few milliseconds between the read and the call remain.
+    await worker.execute('meetings.morning.notice', { userId: users.other, day: (await localNow(ZONE)).day }, { actor: SYSTEM, orgId });
     const mail = (await mailRowsFor('other'))[0]!;
     const client = new pg.Client({ connectionString: workerConnUrl });
     await client.connect();

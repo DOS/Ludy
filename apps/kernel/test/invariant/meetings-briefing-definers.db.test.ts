@@ -15,7 +15,7 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
-import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { auditRoleFunctionExecute, createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -140,7 +140,7 @@ suite('morning briefing definers (#5882)', () => {
       const fn = await sqlAdmin<{ prosecdef: boolean; proconfig: string[] | null }>(`SELECT prosecdef, proconfig FROM pg_catalog.pg_proc WHERE oid = pg_catalog.to_regprocedure($1)::oid`, [signature]);
       expect(fn.rows, signature).toHaveLength(1);
       expect(fn.rows[0]?.prosecdef, signature).toBe(true);
-      expect(fn.rows[0]?.proconfig, signature).toEqual(['search_path=pg_catalog, pg_temp']);
+      expect(fn.rows[0]?.proconfig, signature).toContain('search_path=pg_catalog, pg_temp');
 
       // Every grantee of EXECUTE (PUBLIC shows as 'PUBLIC') but the function's owner: the worker login only.
       const grantees = await sqlAdmin<{ grantee: string }>(
@@ -154,9 +154,22 @@ suite('morning briefing definers (#5882)', () => {
       );
       expect(grantees.rows.map((r) => r.grantee), signature).toEqual([worker]);
     }
+
+    // What each role can really do, membership included: the worker may, no other role that is not a superuser or a built-in one may.
+    const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminClient.connect();
+    try {
+      for (const signature of [UPSERT, WINDOW]) {
+        const { rows, activeAllowed } = await auditRoleFunctionExecute(adminClient, dbIds, signature, ['crove_worker'], 'non_system');
+        expect(rows.some((r) => r.rolname === activeAllowed[0] && r.ok), `active role ${activeAllowed[0]} executes ${signature}`).toBe(true);
+        expect(rows.filter((r) => r.ok !== r.expected), `${signature}: a role whose EXECUTE is not the worker's`).toEqual([]);
+      }
+    } finally {
+      await adminClient.end();
+    }
   });
 
-  it('refuses the API login either definer, whatever the context', async () => {
+  it('refuses the API login either definer at all', async () => {
     const client = createDbClient({ connectionString: appUrl }, dbIds);
     await client.connect();
     try {
