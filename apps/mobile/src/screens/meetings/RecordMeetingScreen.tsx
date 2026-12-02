@@ -106,6 +106,7 @@ function queueErrorText(item: QueuedMeetingRecording): string | null {
     return t('meetings.record.error.localMissing');
   }
   if (item.lastErrorCode === 'EMPTY_FILE') return t('meetings.record.error.emptyAudio');
+  if (item.lastErrorCode === 'MEETING_NOT_FOUND') return t('meetings.record.error.meetingGone');
   if (item.lastErrorCode === 'MFA_REQUIRED' || item.lastErrorCode === 'STEP_UP_REQUIRED') {
     return t('stepUp.kernel');
   }

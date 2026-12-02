@@ -44,6 +44,9 @@ export type RecordingQueueItemStatus = 'queued' | 'uploading' | 'uploaded' | 'fa
 export interface QueuedMeetingRecording {
   id: string;
   idempotencyKey: string;
+  // The key of the create call (meetings.create): a repeat of the call with the same key returns the same meeting. Its own key, never the media key above (one key for two commands is
+  // refused). Absent on an entry saved before it existed: that one is created without a key, as before.
+  createKey?: string | null;
   title: string;
   language: MeetingLanguage;
   visibility: MeetingVisibility;
@@ -320,6 +323,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
   return {
     id: obj.id.trim().slice(0, 80),
     idempotencyKey: obj.idempotencyKey.trim().slice(0, 80),
+    createKey: typeof obj.createKey === 'string' && UUID_SHAPE_RE.test(obj.createKey) ? obj.createKey.toLowerCase() : null,
     title: obj.title.trim().slice(0, MEETING_TITLE_MAX),
     language: obj.language === 'en' ? 'en' : 'vi',
     visibility: obj.visibility === 'org' ? 'org' : 'attendees',
