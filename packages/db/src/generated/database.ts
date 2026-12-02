@@ -3208,6 +3208,7 @@ export interface KernelChannelConnectionTable {
   refresh_failures: Generated<number>;
   refresh_last_error: string | null;
   refresh_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hide_uncertain_cursor: string | null;
 }
 
 /** ludy_kernel.conversation_attachment */

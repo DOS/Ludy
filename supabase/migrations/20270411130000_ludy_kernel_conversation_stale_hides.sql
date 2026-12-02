@@ -21,6 +21,10 @@ ALTER TABLE ludy_kernel.conversation_message
 GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_settled_at, hide_requested_at, hide_event_id, hide_active_calls, hide_overlap_attempt, hide_rejected, hide_call_seq, hide_contradicted, hide_call_started_at, hide_settled_call_started_at)
   ON ludy_kernel.conversation_message TO ludy_tenant;
 
+ALTER TABLE ludy_kernel.channel_connection
+  ADD COLUMN IF NOT EXISTS hide_uncertain_cursor uuid;
+GRANT UPDATE (hide_uncertain_cursor) ON ludy_kernel.channel_connection TO ludy_tenant;
+
 DO $$
 BEGIN
   IF NOT EXISTS (

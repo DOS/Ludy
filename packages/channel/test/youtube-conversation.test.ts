@@ -203,13 +203,34 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(byId.get(tOmitted)).toBeUndefined();
   });
 
-  it('checks uncertain comments by id via comments.list within poll budget and ignores absent items (#2331)', async () => {
+  it('checks heldForReview threads and latest reply moderationStatus within poll budget without false gaps (#2331)', async () => {
     const tHeld = 'UgxHELDDDDDDDDDDDDDDDDDDDDDD';
     const tMissing = 'UgxMISSSSSSSSSSSSSSSSSSSSSSS';
+    const tReply = `${THREAD}.9aBcDeFgHiJ`;
+    const tUncertainReplyThread = 'UgxUREPLYYYYYYYYYYYYYYYYYYYY';
+    const tUncertainReply = `${tUncertainReplyThread}.1234567890A`;
     const { fetchImpl, calls } = google({
-      [LIST]: [{ body: { items: [thread(THREAD, comment(THREAD, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }))] } }],
+      [LIST]: [
+        {
+          body: {
+            items: [
+              thread(
+                THREAD,
+                comment(THREAD, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }),
+                [comment(tReply, { moderationStatus: 'published', parentId: THREAD, at: '2026-11-13T09:06:00Z' })],
+                5,
+              ),
+            ],
+          },
+        },
+        // Second call to commentThreads uses moderationStatus=heldForReview and returns tHeld.
+        { body: { items: [thread(tHeld, comment(tHeld, { at: '2026-11-13T09:02:00Z' }))] } },
+      ],
       'GET /youtube/v3/comments': [
-        { body: { items: [comment(tHeld, { moderationStatus: 'heldForReview', at: '2026-11-13T09:02:00Z' })] } },
+        // Refresh of THREAD confirms tReply transitioned to heldForReview (newer read wins over initial published).
+        { body: { items: [comment(tReply, { moderationStatus: 'heldForReview', parentId: THREAD, at: '2026-11-13T09:06:00Z' })] } },
+        // Extra uncertain-only reply thread deleted (404) must NOT mark main channel history incomplete.
+        refusal(404, 'commentNotFound'),
       ],
     });
     const answer = await adapter(fetchImpl).history({
@@ -220,15 +241,38 @@ describe('YouTubeConversations.history (#3134)', () => {
       uncertainComments: [
         { messageId: tHeld, threadId: tHeld, postId: VIDEO },
         { messageId: tMissing, threadId: tMissing, postId: VIDEO },
+        { messageId: tUncertainReply, threadId: tUncertainReplyThread, postId: VIDEO },
       ],
     });
     expect(answer.kind).toBe('ok');
     if (answer.kind !== 'ok') return;
-    expect(answer.units).toBe(2);
-    const idCall = calls.find((c) => c.route === 'GET /youtube/v3/comments');
-    expect(idCall?.url.searchParams.get('id')).toBe(`${tHeld},${tMissing}`);
+    expect(answer.complete).toBe(true);
+    expect(answer.units).toBe(4);
+    const heldCall = calls.find((c) => c.route === LIST && c.url.searchParams.get('moderationStatus') === 'heldForReview');
+    expect(heldCall).toBeDefined();
     expect(answer.events.find((e) => e.messageId === tHeld)).toMatchObject({ messageId: tHeld, hidden: true, hiddenOnly: true });
+    expect(answer.events.find((e) => e.messageId === tReply)).toMatchObject({ messageId: tReply, hidden: true });
     expect(answer.events.find((e) => e.messageId === tMissing)).toBeUndefined();
+  });
+
+  it('keeps complete: true when heldForReview check errors with non-quota failure (#2331)', async () => {
+    const { fetchImpl } = google({
+      [LIST]: [
+        { body: { items: [thread(THREAD, comment(THREAD, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }))] } },
+        refusal(503, 'backendError'),
+      ],
+    });
+    const answer = await adapter(fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: THREAD, threadId: THREAD, postId: VIDEO }],
+    });
+    expect(answer.kind).toBe('ok');
+    if (answer.kind !== 'ok') return;
+    expect(answer.complete).toBe(true);
+    expect(answer.units).toBe(2);
   });
 });
 

@@ -4586,7 +4586,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       requireSystem(ctx);
       const row = await ctx.trx
         .selectFrom('ludy_kernel.channel_connection')
-        .select(['provider', 'status', 'scopes', 'history_synced_at', 'connected_at'])
+        .select(['provider', 'status', 'scopes', 'history_synced_at', 'connected_at', 'hide_uncertain_cursor'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .executeTakeFirst();
@@ -4647,26 +4647,45 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       // next `since`, and would otherwise be dropped for good. The ingest is idempotent on the comment id, so the overlap costs no extra request.
       const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
       const observedAt = (await dbClockNowTs(ctx.trx)).iso;
-      const uncertainRows =
-        row.provider === 'youtube'
-          ? await ctx.trx
-              .selectFrom('ludy_kernel.conversation_message as m')
-              .innerJoin('ludy_kernel.conversation as c', (join) =>
-                join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'),
-              )
-              .select(['m.external_message_id as messageId', 'c.external_thread_id as threadId', 'c.external_post_id as postId'])
-              .where('m.org_id', '=', ctx.orgId)
-              .where('m.channel_connection_id', '=', input.connectionId)
-              .where('m.kind', '=', 'comment_thread')
-              .where('m.direction', '=', 'in')
-              .where('m.hide_uncertain', '=', true)
-              .where('m.external_message_id', 'is not', null)
-              .limit(25)
-              .execute()
-          : [];
-      const uncertainComments = uncertainRows.filter(
-        (u): u is { messageId: string; threadId: string; postId: string | null } => u.messageId !== null,
-      );
+      let uncertainComments: Array<{ messageId: string; threadId: string; postId: string | null }> = [];
+      if (row.provider === 'youtube') {
+        const UNC_LIMIT = 25;
+        const selectUncertain = (afterId: string | null, uptoId: string | null, limit: number) => {
+          let q = ctx.trx
+            .selectFrom('ludy_kernel.conversation_message as m')
+            .innerJoin('ludy_kernel.conversation as c', (join) =>
+              join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'),
+            )
+            .select(['m.id as rowId', 'm.external_message_id as messageId', 'c.external_thread_id as threadId', 'c.external_post_id as postId'])
+            .where('m.org_id', '=', ctx.orgId)
+            .where('m.channel_connection_id', '=', input.connectionId)
+            .where('m.kind', '=', 'comment_thread')
+            .where('m.direction', '=', 'in')
+            .where('m.hide_uncertain', '=', true)
+            .where('m.external_message_id', 'is not', null);
+          if (afterId !== null) q = q.where('m.id', '>', afterId);
+          if (uptoId !== null) q = q.where('m.id', '<=', uptoId);
+          return q.orderBy('m.org_id', 'asc').orderBy('m.channel_connection_id', 'asc').orderBy('m.id', 'asc').limit(limit).execute();
+        };
+        const firstBatch = await selectUncertain(row.hide_uncertain_cursor, null, UNC_LIMIT);
+        const wrapped =
+          firstBatch.length < UNC_LIMIT && row.hide_uncertain_cursor !== null
+            ? await selectUncertain(null, row.hide_uncertain_cursor, UNC_LIMIT - firstBatch.length)
+            : [];
+        const batch = [...firstBatch, ...wrapped];
+        const nextCursor = batch.length < UNC_LIMIT ? null : (batch.at(-1)?.rowId ?? null);
+        if (nextCursor !== row.hide_uncertain_cursor) {
+          await ctx.trx
+            .updateTable('ludy_kernel.channel_connection')
+            .set({ hide_uncertain_cursor: nextCursor })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.connectionId)
+            .execute();
+        }
+        uncertainComments = batch
+          .filter((u): u is { rowId: string; messageId: string; threadId: string; postId: string | null } => u.messageId !== null)
+          .map(({ messageId, threadId, postId }) => ({ messageId, threadId, postId }));
+      }
       return {
         action: 'call',
         provider: row.provider,

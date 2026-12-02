@@ -664,4 +664,45 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       resetAt: '2026-11-15T08:01:00.000Z',
     });
   });
+
+  it('rotates hide_uncertain_cursor across more than 25 uncertain YouTube comments in history_begin (#2331)', async () => {
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-rot.test`, name: null });
+    const { orgId } = await createOrg(rt, asUser(owner), `YouTube rot ${randomUUID().slice(0, 6)}`);
+    const asOwner = { actor: asUser(owner), orgId };
+    const sealed = broker.seal(JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' }), { orgId, provider: 'youtube', externalAccountId: CHANNEL });
+    const { connectionId } = await rt.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      { provider: 'youtube', externalAccountId: CHANNEL, displayName: 'Kênh Xoay', scopes: SCOPES, expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+      asOwner,
+    );
+    await rt.execute('kernel.conversation.youtube_comments_set', { connectionId, enabled: true }, asOwner);
+    const total = 28;
+    const events = Array.from({ length: total }, (_, i) => {
+      const id = `UgxROT${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`;
+      return {
+        kind: 'comment_thread' as const,
+        threadId: id,
+        postId: VIDEO,
+        messageId: id,
+        direction: 'in' as const,
+        contact: { id: `${CUSTOMER}-${i}` },
+        text: `Bình luận ${i}`,
+        at: new Date(Date.now() - (total - i) * 1000).toISOString(),
+      };
+    });
+    await worker.execute('kernel.conversation.ingest', { connectionId, events }, { actor: SYSTEM, orgId });
+    await admin((c) => c.query('UPDATE ludy_kernel.conversation_message SET hide_uncertain = true WHERE org_id = $1 AND channel_connection_id = $2', [orgId, connectionId]));
+
+    const pass1 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    const pass2 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    expect(pass1.action).toBe('call');
+    expect(pass2.action).toBe('call');
+    expect(pass1.uncertainComments).toHaveLength(25);
+    expect(pass2.uncertainComments).toHaveLength(25);
+    const seen = new Set([
+      ...(pass1.uncertainComments ?? []).map((u) => u.messageId),
+      ...(pass2.uncertainComments ?? []).map((u) => u.messageId),
+    ]);
+    expect(seen.size).toBe(total);
+  });
 });
