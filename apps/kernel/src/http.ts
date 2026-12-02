@@ -1711,7 +1711,7 @@ export function createHttpApp(deps: HttpDeps) {
   const misaAmisCallback = deps.misaAmisCallback;
   if (misaAmisCallback && runtime.installed('finance')) {
     const callbackLimit = deps.misaAmisCallbackLimit ?? new RateLimiter({ perMinute: BANK_FEED_WEBHOOKS_PER_MINUTE });
-    const unsignedLimit = deps.misaAmisCallbackUnsignedLimit ?? unsignedMisaAmisLimiterFor(runtime);
+    const getUnsignedLimit = () => deps.misaAmisCallbackUnsignedLimit ?? unsignedMisaAmisLimiterFor(runtime);
     const MISA_AMIS_SHED_LOG_COOLDOWN_MS = 60_000;
     let lastUnsignedShedLogAt = -Infinity;
     // Both limiters sit in one middleware ahead of bodyLimit: a chunked body (no Content-Length) is read up to the cap before bodyLimit passes, so a per-IP flood or global unsigned overload is shed before any body read.
@@ -1724,7 +1724,7 @@ export function createHttpApp(deps: HttpDeps) {
           c.header('retry-after', String(decision.retryAfterSeconds));
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
-        if (!unsignedLimit.take('global').allowed) {
+        if (!getUnsignedLimit().take('global').allowed) {
           const now = Date.now();
           if (now - lastUnsignedShedLogAt >= MISA_AMIS_SHED_LOG_COOLDOWN_MS) {
             lastUnsignedShedLogAt = now;
@@ -1741,7 +1741,7 @@ export function createHttpApp(deps: HttpDeps) {
             runtime,
             'keys' in misaAmisCallback ? misaAmisCallback.keys : [{ product: 'amis' as const, clientId: misaAmisCallback.clientId }],
             await c.req.text(),
-            { unsignedLimit, unsignedTaken: true },
+            { unsignedLimit: getUnsignedLimit(), unsignedTaken: true },
           );
           if (outcome.status === 401 || outcome.status === 400) return c.json({ code: outcome.code }, outcome.status);
           return c.json({ ok: true }, 200);

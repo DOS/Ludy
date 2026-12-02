@@ -25,7 +25,7 @@ const unsignedLimiters = new WeakMap<object, RateLimiter>();
 export function unsignedMisaAmisLimiterFor(runtime: Runtime): RateLimiter {
   let limiter = unsignedLimiters.get(runtime);
   if (!limiter) {
-    limiter = new RateLimiter({ perMinute: MISA_AMIS_CALLBACK_UNSIGNED_PER_MINUTE });
+    limiter = new RateLimiter({ perMinute: MISA_AMIS_CALLBACK_UNSIGNED_PER_MINUTE, now: () => Date.now() });
     unsignedLimiters.set(runtime, limiter);
   }
   return limiter;
