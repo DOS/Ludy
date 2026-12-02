@@ -1276,12 +1276,17 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
   // The two definers behind the accepted-item redaction (#6071), called directly under a user context (the sealed context the Runtime enters), so each guard is pinned on its own and not only behind the
   // command's checks: recorder only, accepted draft items only, a stale stamp, a span the detector does not report, and the fixed marks.
   type DefinerOutcome = { ok: true; value: unknown } | { ok: false; code: string; message: string };
+  // The sealed context lasts one transaction: enter it, make the call and commit in the same one (the commit lets the checks read the rows on another connection); a refusal rolls back.
   const asDefiner = async (who: string, text: string, params: unknown[]): Promise<DefinerOutcome> =>
     admin(async (c) => {
-      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users[who] as string, orgId)]);
       try {
-        return { ok: true as const, value: (await c.query(text, params)).rows };
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users[who] as string, orgId)]);
+        const rows = (await c.query(text, params)).rows;
+        await c.query('COMMIT');
+        return { ok: true as const, value: rows };
       } catch (error) {
+        await c.query('ROLLBACK').catch(() => {});
         const e = error as { code?: string; message?: string };
         return { ok: false as const, code: e.code ?? '', message: e.message ?? '' };
       }
@@ -1347,6 +1352,7 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     await mismatch('an empty list', { [accepted]: { title: [] } });
     await mismatch('a start that is not a number', { [accepted]: { title: [{ start: '1', kind: phone.kind }] } });
     await mismatch('no spans for the id', {});
+    await mismatch('an item with no field', { [accepted]: {} });
     await mismatch('spans of an id not given', { ...good, [suggested]: { title: [{ start: 1, kind: 'phone' }] } });
     await mismatch('the same id twice', good, [accepted, accepted], [stamp, stamp]);
     await mismatch('stamps of another length', good, [accepted], [stamp, stamp]);

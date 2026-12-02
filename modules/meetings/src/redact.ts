@@ -904,6 +904,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         const message = error instanceof Error ? error.message : '';
         if (message.includes('REDACTION_STALE')) throw staleError();
         if (message.includes('REDACTION_SPAN_MISMATCH')) throw mismatchError();
+        if (message.includes('MEETINGS_FORBIDDEN')) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can redact its draft');
         throw error;
       }
     }

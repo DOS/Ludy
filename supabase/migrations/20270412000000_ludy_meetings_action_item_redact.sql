@@ -11,7 +11,8 @@
 --                                                                      (REDACTION_STALE) and any span the detector does not report at that start and kind (REDACTION_SPAN_MISMATCH), and replaces each span
 --                                                                      with the fixed mark of its kind (the five marks of REDACTION_MARK_BY_KIND, pinned equal by a database test). It writes title, who_drafted, when_drafted and updated_at
 --                                                                      of accepted draft items of the meeting, and nothing else: flags, status, task_id and the stage stay as they are.
--- Both: the recorder of the meeting only (user actor, the meeting's recorder from the sealed context), tenant role only; the invariant suite names them (org-app-public-definers, pending entries of #6071).
+-- Both: the recorder of the meeting only (user actor, the meeting's recorder from the sealed context), checked before the lock and AGAIN under the row lock, granted to the tenant role and the app login (as erase_drop_private_results
+-- is); the invariant suite names them (org-app-public-definers, promoted from the pending entries of #6071).
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_meetings.action_item_redact_lock(p_meeting_id uuid, p_item_ids uuid[])
@@ -19,16 +20,28 @@ RETURNS TABLE(item_id uuid, item_updated_at timestamp with time zone)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
+  v_row record;
+  v_ids uuid[] := ARRAY[]::uuid[];
+  v_stamps timestamp with time zone[] := ARRAY[]::timestamp with time zone[];
 BEGIN
   IF v_org IS NULL OR p_meeting_id IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR NOT ludy_meetings.is_meeting_recorder(v_org, p_meeting_id) THEN
     RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
-  RETURN QUERY
-  SELECT i.id, i.updated_at
-    FROM ludy_meetings.action_item i
-   WHERE i.org_id = v_org AND i.meeting_id = p_meeting_id AND i.id = ANY (p_item_ids) AND i.stage = 'draft' AND i.status = 'accepted'
-   ORDER BY i.id
-     FOR NO KEY UPDATE;
+  FOR v_row IN
+    SELECT i.id, i.updated_at
+      FROM ludy_meetings.action_item i
+     WHERE i.org_id = v_org AND i.meeting_id = p_meeting_id AND i.id = ANY (p_item_ids) AND i.stage = 'draft' AND i.status = 'accepted'
+     ORDER BY i.id
+       FOR NO KEY UPDATE
+  LOOP
+    v_ids := v_ids || v_row.id;
+    v_stamps := v_stamps || v_row.updated_at;
+  END LOOP;
+  -- The recorder again, now that the rows are locked: whoever records the meeting at this point is who may redact it.
+  IF NOT ludy_meetings.is_meeting_recorder(v_org, p_meeting_id) THEN
+    RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY SELECT x.id, x.ts FROM pg_catalog.unnest(v_ids, v_stamps) AS x(id, ts) ORDER BY x.id;
 END $$;
 REVOKE ALL ON FUNCTION ludy_meetings.action_item_redact_lock(uuid, uuid[]) FROM PUBLIC;
 DO $$
@@ -39,7 +52,7 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.action_item_redact_lock(uuid, uuid[]) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_meetings.action_item_redact_lock(uuid, uuid[]) TO ludy_tenant;
+GRANT EXECUTE ON FUNCTION ludy_meetings.action_item_redact_lock(uuid, uuid[]) TO ludy_tenant, ludy_app;
 
 CREATE OR REPLACE FUNCTION ludy_meetings.action_item_redact_write(p_meeting_id uuid, p_item_ids uuid[], p_stamps timestamp with time zone[], p_spans jsonb)
 RETURNS integer
@@ -71,7 +84,14 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_catalog.jsonb_object_keys(p_spans) AS k(key) WHERE k.key NOT IN (SELECT pg_catalog.unnest(p_item_ids)::text)) THEN
     RAISE EXCEPTION 'REDACTION_SPAN_MISMATCH' USING ERRCODE = '22023';
   END IF;
-  -- The rows, locked in id order (the order of the lock function): accepted draft items of this meeting only.
+  -- The rows, locked in id order (the order of the lock function): accepted draft items of this meeting only; then the recorder again, under those locks.
+  PERFORM 1 FROM ludy_meetings.action_item i
+   WHERE i.org_id = v_org AND i.meeting_id = p_meeting_id AND i.id = ANY (p_item_ids) AND i.stage = 'draft' AND i.status = 'accepted'
+   ORDER BY i.id
+     FOR NO KEY UPDATE;
+  IF NOT ludy_meetings.is_meeting_recorder(v_org, p_meeting_id) THEN
+    RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
   FOR v_row IN
     SELECT i.id, i.title, i.who_drafted, i.when_drafted, i.updated_at
       FROM ludy_meetings.action_item i
@@ -85,7 +105,7 @@ BEGIN
       RAISE EXCEPTION 'REDACTION_STALE';
     END IF;
     v_sel := p_spans -> v_row.id::text;
-    IF v_sel IS NULL OR pg_catalog.jsonb_typeof(v_sel) IS DISTINCT FROM 'object'
+    IF v_sel IS NULL OR pg_catalog.jsonb_typeof(v_sel) IS DISTINCT FROM 'object' OR v_sel = '{}'::jsonb
        OR EXISTS (SELECT 1 FROM pg_catalog.jsonb_object_keys(v_sel) AS k(key) WHERE k.key <> ALL (v_fields)) THEN
       RAISE EXCEPTION 'REDACTION_SPAN_MISMATCH' USING ERRCODE = '22023';
     END IF;
@@ -149,4 +169,4 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.action_item_redact_write(uuid, uuid[], timestamp with time zone[], jsonb) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_meetings.action_item_redact_write(uuid, uuid[], timestamp with time zone[], jsonb) TO ludy_tenant;
+GRANT EXECUTE ON FUNCTION ludy_meetings.action_item_redact_write(uuid, uuid[], timestamp with time zone[], jsonb) TO ludy_tenant, ludy_app;
