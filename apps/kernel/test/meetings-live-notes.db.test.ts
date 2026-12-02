@@ -417,7 +417,7 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
     it('makes tainted draft notes from the new lines, creates no task, reads only what is new next time and spends nothing when nothing is', async () => {
       prompts = [];
       const meetingId = await seedMeeting('recorder', { pieces: 0 });
-      await seedLines(meetingId, [[0, 0, OLD], [1, 10, NEW]]);
+      await seedLines(meetingId, [[0, 0, OLD_LINE], [1, 10, NEW_LINE]]);
       const done = (await route('recorder', meetingId)) as LiveNotesDone;
       expect(done).toMatchObject({ state: 'ready', decisions: 1, items: 1, errorCode: null });
       expect(prompts).toHaveLength(1);
