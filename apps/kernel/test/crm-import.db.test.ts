@@ -308,13 +308,13 @@ suite('contact import on PostgreSQL (CRM K5, #2229)', () => {
     expect(open.rowCount).toBe(1);
   });
 
-  it('lets the tenant role update an import batch only in its status, choice, counts and decision time, and a staged row never', async () => {
+  it('lets the tenant role update an import batch only in its status, filename, choice, counts and decision time, and a staged row never', async () => {
     const o = await org();
     const grants = await admin((c) =>
       c.query<{ table_name: string; column_name: string }>("SELECT table_name, column_name FROM information_schema.column_privileges WHERE grantee = 'ludy_tenant' AND privilege_type = 'UPDATE' AND table_schema = 'ludy_crm' AND table_name IN ('import_batch', 'import_row') ORDER BY 1, 2"),
     );
     expect(grants.rows.filter((g) => g.table_name === 'import_row')).toEqual([]);
-    expect(grants.rows.map((g) => g.column_name)).toEqual(['conflict_rows', 'created_companies', 'created_rows', 'decided_at', 'duplicate_rows', 'invalid_rows', 'linked_rows', 'new_companies', 'new_rows', 'on_duplicate', 'status', 'total_rows', 'updated_rows']);
+    expect(grants.rows.map((g) => g.column_name)).toEqual(['conflict_rows', 'created_companies', 'created_rows', 'decided_at', 'duplicate_rows', 'filename', 'invalid_rows', 'linked_rows', 'new_companies', 'new_rows', 'on_duplicate', 'status', 'total_rows', 'updated_rows']);
     expect(o.orgId).toBeTruthy();
   });
 
@@ -610,6 +610,73 @@ suite('contact import on PostgreSQL (CRM K5, #2229)', () => {
       await erase('hai3@khach.test');
       expect(await left()).toBe(0);
     });
+  });
+
+  it('clears import_batch.filename on commit, cancel, replacement, expiry and personal-data erasure (#2256)', async () => {
+    const o = await org();
+    const dbFilename = (batchId: string) =>
+      admin((c) =>
+        c
+          .query<{ filename: string | null }>('SELECT filename FROM ludy_crm.import_batch WHERE org_id = $1 AND id = $2', [o.orgId, batchId])
+          .then((r) => r.rows[0]?.filename),
+      );
+
+    // 1. Commit clears filename in the response and in the database.
+    const toCommit = await o.stage(o.lan, [row({ name: 'Khách Cam Kết', email: 'commit-fn@khach.test' })], 'khach-Nguyen-Van-A.csv');
+    expect(toCommit.batch.filename).toBe('khach-Nguyen-Van-A.csv');
+    const committed = await o.commit(o.lan, toCommit.batch.id);
+    expect(committed.batch.filename).toBeNull();
+    expect(await dbFilename(toCommit.batch.id)).toBeNull();
+    // Database CHECK refuses keeping a non-null filename on a decided batch.
+    await expect(
+      admin((c) => c.query("UPDATE ludy_crm.import_batch SET filename = 'leak.csv' WHERE org_id = $1 AND id = $2", [o.orgId, toCommit.batch.id])),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // 2. Explicit cancel clears filename.
+    const toCancel = await o.stage(o.lan, [row({ name: 'Khách Hủy' })], 'khach-Tran-Thi-B.csv');
+    const cancelled = await o.exec<ImportBatch>(o.lan, 'crm.import.cancel', { batchId: toCancel.batch.id });
+    expect(cancelled.filename).toBeNull();
+    expect(await dbFilename(toCancel.batch.id)).toBeNull();
+
+    // 3. Re-staging cancels the previous open batch and clears its filename.
+    const replaced = await o.stage(o.lan, [row({ name: 'Lô Trước' })], 'khach-Le-Van-C.csv');
+    const next = await o.stage(o.lan, [row({ name: 'Lô Sau' })], 'khach-moi.csv');
+    expect(await dbFilename(replaced.batch.id)).toBeNull();
+    expect(await dbFilename(next.batch.id)).toBe('khach-moi.csv');
+    await o.exec<ImportBatch>(o.lan, 'crm.import.cancel', { batchId: next.batch.id });
+
+    // 4. Stale preview hides filename and inline expiry clears it in the database.
+    const toExpire = await o.stage(o.lan, [row({ name: 'Khách Quá Hạn' })], 'khach-Pham-Van-D.csv');
+    await admin((c) => c.query("UPDATE ludy_crm.import_batch SET created_at = now() - interval '8 days' WHERE org_id = $1 AND id = $2", [o.orgId, toExpire.batch.id]));
+    const stalePreview = await o.query<ImportPreview>(o.lan, 'crm.import.preview', { batchId: toExpire.batch.id });
+    expect(stalePreview.batch).toMatchObject({ status: 'expired', filename: null });
+    const expiredCommit = await o.commit(o.lan, toExpire.batch.id);
+    expect(expiredCommit.batch).toMatchObject({ status: 'expired', filename: null });
+    expect(await dbFilename(toExpire.batch.id)).toBeNull();
+
+    // 5. Personal-data find and erase cover staged batch filenames mentioning a probe, and clearing the last row of a staged batch also clears its filename.
+    const byFilename = await o.stage(o.lan, [row({ name: 'Khách Khác', email: 'other@khach.test' })], 'khach (probe-fn@khach.test).csv');
+    const byLastRow = await o.stage(o.huy, [row({ name: 'Khách Duy Nhất', email: 'probe-fn@khach.test' })], 'khach-Nguyen-Van-E.csv');
+    const unrelated = await o.stage(o.owner, [row({ name: 'Không Liên Quan', email: 'safe@khach.test' })], 'khach-an-toan.csv');
+    const mfa = { type: 'user' as const, userId: o.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const found = await rt.execute<{ matches: { column: string; handling: string; rowId: string | null }[] }>(
+      'kernel.personal_data.find',
+      { value: 'probe-fn@khach.test' },
+      { actor: mfa, orgId: o.orgId },
+    );
+    expect(found.matches).toContainEqual(expect.objectContaining({ column: 'ludy_crm.import_batch.filename', handling: 'erase', rowId: byFilename.batch.id }));
+
+    const erased = await rt.execute<{ erased: { column: string; rows: number }[]; kept: { column: string }[] }>(
+      'kernel.personal_data.erase',
+      { value: 'probe-fn@khach.test' },
+      { actor: mfa, orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erased.erased.find((e) => e.column === 'ludy_crm.import_batch.filename')).toMatchObject({ rows: 2 });
+    expect(erased.kept.find((k) => k.column === 'ludy_crm.import_batch.filename')).toBeUndefined();
+    expect(await dbFilename(byFilename.batch.id)).toBeNull();
+    expect(await dbFilename(byLastRow.batch.id)).toBeNull();
+    expect(await dbFilename(unrelated.batch.id)).toBe('khach-an-toan.csv');
+    expect((await o.query<ImportPreview>(o.lan, 'crm.import.preview', { batchId: byFilename.batch.id })).batch.filename).toBeNull();
   });
 
   it('keeps one org out of another', async () => {
