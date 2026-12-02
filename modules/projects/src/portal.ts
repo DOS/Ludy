@@ -2,11 +2,10 @@
 // Projects Client Portals Slice 1 commands and queries (Refs #5893, parent #2603, ADR-0062).
 // Every state change runs through Runtime.execute() in ludy_tenant context so #285 agent_write_guard,
 // #2604 project_visibility, and task le_scope hold on every read and write.
-import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import {
   PROJECT_PORTAL_LINKS_MAX,
-  PROJECT_PORTAL_PAGE_PREFIX,
   PROJECT_PORTAL_TASKS_MAX,
   auditValue,
   tableWrite,
@@ -19,7 +18,6 @@ import {
   zProjectPortalTaskRemoveInput,
   zProjectPortalTaskReorderInput,
   zProjectPortalTaskUpdateInput,
-  type ProjectPortalLinkCreateResult,
   type ProjectPortalLinkItem,
   type ProjectPortalLinkListResult,
   type ProjectPortalLinkMutateResult,
@@ -29,7 +27,7 @@ import {
   type ProjectPortalTaskRemoveResult,
   type ProjectPortalTaskReorderResult,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, sha256Hex } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
 
 type PortalTaskStatus = NonNullable<ProjectPortalTaskItem['taskStatus']>;
@@ -72,10 +70,13 @@ function normalizeAllowedEmails(emails: readonly string[] | null | undefined): s
   return deduped.length > 0 ? deduped : null;
 }
 
-function generateCapabilityToken(): { token: string; tokenHash: string } {
-  const token = randomBytes(32).toString('base64url');
-  return { token, tokenHash: sha256Hex(token) };
-}
+const zPortalTokenHash = z.string().regex(/^[0-9a-f]{64}$/);
+const zPortalLinkCreateCommandInput = zProjectPortalLinkCreateInput.extend({
+  tokenHash: zPortalTokenHash,
+});
+const zPortalLinkRotateCommandInput = zProjectPortalLinkRotateInput.extend({
+  tokenHash: zPortalTokenHash,
+});
 
 interface PortalLinkRow {
   id: string;
@@ -243,9 +244,10 @@ export const projectPortalLinkList = defineQuery({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
+      .orderBy(sql`revoked_at IS NULL`, 'desc')
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
-      .limit(PROJECT_PORTAL_LINKS_MAX)
+      .limit(100)
       .execute();
 
     const creatorIds = rows.map((r) => r.created_by);
@@ -283,7 +285,7 @@ export const projectPortalLinkList = defineQuery({
 
 export const projectPortalLinkCreate = defineCommand({
   name: 'projects.portal.link.create',
-  input: zProjectPortalLinkCreateInput,
+  input: zPortalLinkCreateCommandInput,
   risk: 'R2',
   sideEffect: 'external',
   access: WRITERS,
@@ -304,9 +306,9 @@ export const projectPortalLinkCreate = defineCommand({
     ]),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
-  handler: async (ctx, input): Promise<ProjectPortalLinkCreateResult> => {
+  handler: async (ctx, input): Promise<ProjectPortalLinkMutateResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
 
     const existingCountRow = await ctx.trx
@@ -314,6 +316,7 @@ export const projectPortalLinkCreate = defineCommand({
       .select(sql<string>`pg_catalog.count(*)::text`.as('count'))
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
+      .where('revoked_at', 'is', null)
       .executeTakeFirst();
     if (Number(existingCountRow?.count ?? 0) >= PROJECT_PORTAL_LINKS_MAX) {
       throw new DomainError(
@@ -323,7 +326,6 @@ export const projectPortalLinkCreate = defineCommand({
       );
     }
 
-    const { token, tokenHash } = generateCapabilityToken();
     const allowedEmails = normalizeAllowedEmails(input.allowedEmails);
     const expiresAt = new Date(ctx.now.getTime() + input.expiresInDays * 86_400_000);
     const label = input.label.trim();
@@ -334,7 +336,7 @@ export const projectPortalLinkCreate = defineCommand({
         org_id: ctx.orgId,
         project_id: project.id,
         label,
-        token_hash: tokenHash,
+        token_hash: input.tokenHash,
         allowed_emails: allowedEmails,
         allow_client_feedback: input.allowClientFeedback,
         show_due_date: input.showDueDate,
@@ -375,8 +377,6 @@ export const projectPortalLinkCreate = defineCommand({
 
     return {
       link: mapPortalLink(inserted, [], createdByName, true, ctx.now),
-      token,
-      portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}`,
     };
   },
 });
@@ -477,7 +477,7 @@ export const projectPortalLinkUpdate = defineCommand({
 
 export const projectPortalLinkRotate = defineCommand({
   name: 'projects.portal.link.rotate',
-  input: zProjectPortalLinkRotateInput,
+  input: zPortalLinkRotateCommandInput,
   risk: 'R2',
   sideEffect: 'external',
   access: WRITERS,
@@ -485,7 +485,7 @@ export const projectPortalLinkRotate = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'portal_link', ['token_hash', 'expires_at', 'updated_at']),
   ],
   target: (input) => ({ type: 'projects.portal_link', id: input.portalLinkId }),
-  handler: async (ctx, input): Promise<ProjectPortalLinkCreateResult> => {
+  handler: async (ctx, input): Promise<ProjectPortalLinkMutateResult> => {
     const userId = userOf(ctx.actor);
     const existing = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
@@ -501,13 +501,12 @@ export const projectPortalLinkRotate = defineCommand({
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
 
-    const { token, tokenHash } = generateCapabilityToken();
     const expiresAt = new Date(ctx.now.getTime() + input.expiresInDays * 86_400_000);
 
     const updated = await ctx.trx
       .updateTable('ludy_projects.portal_link')
       .set({
-        token_hash: tokenHash,
+        token_hash: input.tokenHash,
         expires_at: expiresAt,
         updated_at: ctx.now,
       })
@@ -545,8 +544,6 @@ export const projectPortalLinkRotate = defineCommand({
 
     return {
       link: mapPortalLink(updated, tasksByLink.get(updated.id) ?? [], createdByName, true, ctx.now),
-      token,
-      portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}`,
     };
   },
 });
@@ -914,16 +911,15 @@ export const projectPortalTaskReorder = defineCommand({
       throw new DomainError('PORTAL_TASK_REORDER_INVALID', 422, 'Danh sách công việc phải khớp toàn bộ danh sách hiện tại');
     }
 
-    for (let idx = 0; idx < input.portalTaskIds.length; idx++) {
-      const portalTaskId = input.portalTaskIds[idx]!;
-      await ctx.trx
-        .updateTable('ludy_projects.portal_task')
-        .set({ sort_order: idx, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('portal_link_id', '=', link.id)
-        .where('id', '=', portalTaskId)
-        .execute();
-    }
+    await sql`
+      UPDATE ludy_projects.portal_task pt
+         SET sort_order = (v.ord_1 - 1)::integer,
+             updated_at = ${ctx.now}
+        FROM pg_catalog.unnest(${input.portalTaskIds}::uuid[]) WITH ORDINALITY AS v(id, ord_1)
+       WHERE pt.org_id = ${ctx.orgId}::uuid
+         AND pt.portal_link_id = ${link.id}::uuid
+         AND pt.id = v.id
+    `.execute(ctx.trx);
 
     const tasksByLink = await loadPortalTasksForLinks(ctx.trx, ctx.orgId, [link.id]);
     ctx.audit({

@@ -2158,25 +2158,33 @@ export const personalDataErase = defineCommand({
          WHERE t.org_id = ${ctx.orgId}::uuid AND ${match('email_list', 't.recipients') ?? never}`.execute(ctx.trx);
       add('ludy_social.report_schedule.recipients', Number(schedules.numAffectedRows ?? 0) + Number(dropped.numAffectedRows ?? 0));
 
-      // Client portal allowed_emails (#5893, ADR-0062): if erasing this address leaves zero emails, revoke the link too
-      // so an OTP-protected portal never silently opens without email verification.
-      const portalRevoked = await sql`
+      // Client portal allowed_emails (#5893, ADR-0062): compute remaining emails and revoke in one atomic UPDATE
+      // so concurrent erasures never strip the last email without setting revoked_at.
+      const portalErased = await sql`
         UPDATE ludy_projects.portal_link t
-           SET allowed_emails = NULL,
-               revoked_at = COALESCE(t.revoked_at, ${ctx.now}),
-               updated_at = ${ctx.now}
-         WHERE t.org_id = ${ctx.orgId}::uuid
-           AND t.allowed_emails IS NOT NULL
-           AND ${match('email_list', 't.allowed_emails') ?? never}
-           AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})`.execute(ctx.trx);
-      const portalFiltered = await sql`
-        UPDATE ludy_projects.portal_link t
-           SET allowed_emails = ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email}),
+           SET allowed_emails = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN NULL
+                 ELSE ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+               END,
+               revoked_at = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN COALESCE(t.revoked_at, ${ctx.now})
+                 ELSE t.revoked_at
+               END,
                updated_at = ${ctx.now}
          WHERE t.org_id = ${ctx.orgId}::uuid
            AND t.allowed_emails IS NOT NULL
            AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
-      add('ludy_projects.portal_link.allowed_emails', Number(portalRevoked.numAffectedRows ?? 0) + Number(portalFiltered.numAffectedRows ?? 0));
+      add('ludy_projects.portal_link.allowed_emails', Number(portalErased.numAffectedRows ?? 0));
     }
 
     // Unsealed eSign recipients (#3323, #3427): erase unsealed signers (locking envelope -> signer -> signing_token ->

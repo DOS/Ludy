@@ -243,6 +243,7 @@ DECLARE
   v_project_visibility text;
   v_project_owner uuid;
   v_creator_role text;
+  v_creator_whole_org boolean;
   v_tasks jsonb;
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
@@ -283,6 +284,23 @@ BEGIN
   IF NOT FOUND THEN
     RETURN;
   END IF;
+
+  v_creator_whole_org := (
+    v_creator_role IN ('owner', 'admin')
+    OR NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.role_assignment ra
+      WHERE ra.org_id = v_link.org_id
+        AND ra.user_id = v_link.created_by
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM ludy_kernel.role_assignment ra
+      WHERE ra.org_id = v_link.org_id
+        AND ra.user_id = v_link.created_by
+        AND ra.legal_entity_id IS NULL
+    )
+  );
 
   IF v_project_visibility <> 'org'
      AND v_creator_role NOT IN ('owner', 'admin')
@@ -345,6 +363,17 @@ BEGIN
     WHERE pt.org_id = v_link.org_id
       AND pt.portal_link_id = v_link.id
       AND pt.project_id = v_link.project_id
+      AND (
+        t.legal_entity_id IS NULL
+        OR v_creator_whole_org
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.role_assignment ra
+          WHERE ra.org_id = v_link.org_id
+            AND ra.user_id = v_link.created_by
+            AND ra.legal_entity_id = t.legal_entity_id
+        )
+      )
     ORDER BY pt.sort_order ASC, pt.created_at ASC, pt.id ASC
     LIMIT 200
   ) r;

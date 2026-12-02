@@ -760,13 +760,13 @@ export const projectsContract = {
   portal: {
     linkList: oc.input(zProjectPortalLinkListInput).output(zProjectPortalLinkListResult),
     linkCreate: oc
-      .input(zProjectPortalLinkCreateInput.extend({ idempotencyKey: zId }))
+      .input(zProjectPortalLinkCreateInput)
       .output(zProjectPortalLinkCreateResult),
     linkUpdate: oc
       .input(zProjectPortalLinkUpdateInput.extend({ idempotencyKey: zId }))
       .output(zProjectPortalLinkMutateResult),
     linkRotate: oc
-      .input(zProjectPortalLinkRotateInput.extend({ idempotencyKey: zId }))
+      .input(zProjectPortalLinkRotateInput)
       .output(zProjectPortalLinkCreateResult),
     linkRevoke: oc
       .input(zProjectPortalLinkRevokeInput.extend({ idempotencyKey: zId }))

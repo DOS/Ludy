@@ -2,26 +2,47 @@
 // PostgreSQL 17 & HTTP edge tests for Projects Client Portals Slice 1 (Refs #5893, parent #2603, ADR-0062).
 // Verifies capability token hashing/rotation/expiry/revocation, uniform 404, org_app_on + billing entitlement gating,
 // strict per-task allowlist, zero internal leakage (comments/notes/rates/capacity/seats), LE isolation, PDPL, and org_purge.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  ProjectPortalLinkCreateResult,
-  ProjectPortalLinkListResult,
-  ProjectPortalPublicView,
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
+import {
+  PROJECT_PORTAL_PAGE_PREFIX,
+  type ProjectPortalLinkCreateResult,
+  type ProjectPortalLinkListResult,
+  type ProjectPortalLinkMutateResult,
+  type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
-import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import { contentGeneration, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
+import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { portalView } from '../src/projects-portal.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+function makeMemoryBlobStore(): BlobStore {
+  const map = new Map<string, Uint8Array>();
+  return {
+    put: async (key, bytes) => {
+      map.set(key, bytes);
+      return contentGeneration(sha256Hex(bytes));
+    },
+    get: async (key) => {
+      const got = map.get(key);
+      if (!got) throw new Error(`missing blob ${key}`);
+      return got;
+    },
+    delete: async (key) => {
+      map.delete(key);
+    },
+  };
+}
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -72,7 +93,41 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     }
   }
 
+  const store = makeMemoryBlobStore();
   const tokenSha256 = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
+
+  const createLink = async (
+    who: string,
+    input: {
+      projectId: string;
+      label: string;
+      expiresInDays?: number;
+      showDueDate?: boolean;
+      allowClientFeedback?: boolean;
+      allowedEmails?: string[];
+    },
+  ): Promise<ProjectPortalLinkCreateResult> => {
+    const token = randomBytes(32).toString('base64url');
+    const res = await runtime.execute<ProjectPortalLinkMutateResult>(
+      'projects.portal.link.create',
+      { ...input, tokenHash: tokenSha256(token) },
+      { actor: asUser(who), orgId },
+    );
+    return { link: res.link, token, portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` };
+  };
+
+  const rotateLink = async (
+    who: string,
+    input: { portalLinkId: string; expiresInDays?: number },
+  ): Promise<ProjectPortalLinkCreateResult> => {
+    const token = randomBytes(32).toString('base64url');
+    const res = await runtime.execute<ProjectPortalLinkMutateResult>(
+      'projects.portal.link.rotate',
+      { ...input, tokenHash: tokenSha256(token) },
+      { actor: asUser(who), orgId },
+    );
+    return { link: res.link, token, portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` };
+  };
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -104,9 +159,11 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       queries: [...kernelQueries({ inboundDomain: null }), ...notesQueries, ...projectsQueries],
     };
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
-    workerRuntime = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
+    workerRuntime = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS })
+      .register(registry)
+      .register({ commands: [orgPurgeCommand({ store })] });
 
-    for (const key of ['owner', 'admin', 'member', 'otherMember', 'viewer', 'leRestricted', 'goneMember']) {
+    for (const key of ['owner', 'admin', 'member', 'otherMember', 'viewer', 'leRestricted', 'leBOnly', 'goneMember']) {
       users[key] = await upsertIdentity(db, {
         issuer: 'proj-portal',
         subject: key,
@@ -123,7 +180,8 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
          ($1, $4, 'member'),
          ($1, $5, 'viewer'),
          ($1, $6, 'member'),
-         ($1, $7, 'member')`,
+         ($1, $7, 'member'),
+         ($1, $8, 'member')`,
       [
         orgId,
         users.admin,
@@ -131,6 +189,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
         users.otherMember,
         users.viewer,
         users.leRestricted,
+        users.leBOnly,
         users.goneMember,
       ],
     );
@@ -142,15 +201,20 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     leAId = leRows.rows[0]!.id;
     const createdLeB = await runtime.execute<{ id: string }>(
       'kernel.legal_entity.create',
-      { name: 'Chi nhánh B', taxCode: '0301234567' },
+      { name: 'Chi nhánh B', kind: 'company', taxCode: '0301234567', parentId: null },
       { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() },
     );
     leBId = createdLeB.id;
 
-    // Restrict `leRestricted` exclusively to leA.
+    // Restrict `leRestricted` to leA, and `leBOnly` to leB so taskB lands cleanly in leB.
     await runtime.execute(
       'kernel.member.role.assign',
-      { userId: users.leRestricted, roleKey: 'teamwork.member', legalEntityId: leAId },
+      { userId: users.leRestricted, roleKey: 'external_accountant', legalEntityId: leAId },
+      { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() },
+    );
+    await runtime.execute(
+      'kernel.member.role.assign',
+      { userId: users.leBOnly, roleKey: 'external_accountant', legalEntityId: leBId },
       { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -164,16 +228,16 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       projectId,
       title: 'Thiết kế trang đích',
       description: 'Mô tả nội bộ chứa mức giá 5000000 VND',
+      assigneePositionId: null,
       due: '2026-12-20T00:00:00.000Z',
-      legalEntityId: leAId,
     });
     taskAId = tA.taskId;
 
-    const tB = await exec<{ taskId: string }>('owner', 'projects.task.create', {
+    const tB = await exec<{ taskId: string }>('leBOnly', 'projects.task.create', {
       projectId,
       title: 'Bàn giao pháp lý chi nhánh B',
+      assigneePositionId: null,
       due: '2026-12-25T00:00:00.000Z',
-      legalEntityId: leBId,
     });
     taskBId = tB.taskId;
 
@@ -181,6 +245,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       projectId,
       title: 'VIỆC NỘI BỘ BÍ MẬT KHÔNG CHIA SẺ',
       description: 'Ghi chú nội bộ nhạy cảm',
+      assigneePositionId: null,
     });
     hiddenTaskId = tHidden.taskId;
 
@@ -221,7 +286,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
   });
 
   it('creates hashed capability links, curates allowlisted tasks, prevents internal leaks, rotates, and revokes', async () => {
-    const created = await exec<ProjectPortalLinkCreateResult>('member', 'projects.portal.link.create', {
+    const created = await createLink('member', {
       projectId,
       label: 'Cổng Acme Q4',
       expiresInDays: 30,
@@ -233,7 +298,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(created.link.label).toBe('Cổng Acme Q4');
     expect(created.link.state).toBe('live');
 
-    // Only SHA-256 token_hash is stored; plaintext token is absent from DB and audit_event.
+    // Only SHA-256 token_hash is stored; plaintext token is absent from DB, audit_event, and idempotency_key.
     const dbLink = await sqlAdmin<{ token_hash: string }>(
       `SELECT token_hash FROM ludy_projects.portal_link WHERE org_id = $1 AND id = $2`,
       [orgId, created.link.id],
@@ -246,6 +311,11 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const auditSerialized = JSON.stringify(auditRows.rows);
     expect(auditSerialized).not.toContain(created.token);
     expect(auditSerialized).not.toContain('Cổng Acme Q4');
+    const idemRows = await sqlAdmin<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND response::text LIKE '%' || $2 || '%'`,
+      [orgId, created.token],
+    );
+    expect(idemRows.rows[0]?.cnt).toBe(0);
 
     // Before adding any task, public view returns zero tasks.
     const emptyPublic = await portalView(runtime, { token: created.token });
@@ -321,7 +391,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(noDue.tasks.every((t) => t.due === null)).toBe(true);
 
     // Rotate token -> old token immediately returns null, new token preserves curated tasks.
-    const rotated = await exec<ProjectPortalLinkCreateResult>('member', 'projects.portal.link.rotate', {
+    const rotated = await rotateLink('member', {
       portalLinkId: created.link.id,
       expiresInDays: 15,
     });
@@ -373,7 +443,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
   });
 
   it('enforces RBAC, LE scope, creator removal fail-closed, and app/entitlement gates over HTTP', async () => {
-    const linkByGone = await exec<ProjectPortalLinkCreateResult>('goneMember', 'projects.portal.link.create', {
+    const linkByGone = await createLink('goneMember', {
       projectId,
       label: 'Link của nhân viên sắp nghỉ',
     });
@@ -386,7 +456,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const viewerList = await ask<ProjectPortalLinkListResult>('viewer', 'projects.portal.link.list', { projectId });
     expect(viewerList.canWrite).toBe(false);
     await expect(
-      exec('viewer', 'projects.portal.link.create', { projectId, label: 'Viewer forbidden' }),
+      createLink('viewer', { projectId, label: 'Viewer forbidden' }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Other member cannot update/rotate/revoke a link created by goneMember, while admin/owner/project owner can.
@@ -429,7 +499,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       createHttpApp({
         config,
         runtime: new Runtime(db, { manifests: TEST_MANIFESTS, entitlements: async () => entitled }).register(registry),
-        store: {} as BlobStore,
+        store,
         authenticate: createAuthenticator(config, db),
         pool: appPool,
         aiEnabled: false,
@@ -493,6 +563,20 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       [orgId, linkByGone.link.id],
     );
 
+    // Creator LE restriction immediately excludes out-of-scope tasks from portal_link_view (#5893).
+    await runtime.execute(
+      'kernel.member.role.assign',
+      { userId: users.goneMember, roleKey: 'external_accountant', legalEntityId: leBId },
+      { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() },
+    );
+    const restrictedPublic = await post(entitledApp, { token: linkByGone.token });
+    expect(restrictedPublic.status).toBe(200);
+    expect(restrictedPublic.body).toMatchObject({
+      requiresEmailOtp: false,
+      tasks: [expect.objectContaining({ title: 'Bàn giao pháp lý chi nhánh B' })],
+    });
+    expect(JSON.stringify(restrictedPublic.body)).not.toContain('Thiết kế trang đích');
+
     // Creator removed from tenant_member -> fails closed (404).
     await sqlAdmin(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [
       orgId,
@@ -520,7 +604,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       expect(appPriv.rows[0]?.ok, `ludy_app executes ${fn}`).toBe(true);
     }
 
-    const linkForPdpl = await exec<ProjectPortalLinkCreateResult>('owner', 'projects.portal.link.create', {
+    const linkForPdpl = await createLink('owner', {
       projectId,
       label: 'Cổng cho alice@client.test',
       allowedEmails: ['alice@client.test'],
@@ -539,7 +623,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       { table: 'projects.portal_link' },
       { actor: { type: 'system', component: 'test.export' }, orgId },
       async (batch) => {
-        exportedLines.push(...batch.lines);
+        exportedLines.push(...(batch as ExportBatch).lines);
       },
     );
     const exportedJson = exportedLines.join('\n');
@@ -549,7 +633,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     // PDPL erasure redacts label/clientTitle/clientSummary and revokes link when erasing sole allowed email.
     await runtime.execute(
       'kernel.personal_data.erase',
-      { query: 'alice@client.test', confirm: true },
+      { value: 'alice@client.test' },
       { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -568,15 +652,38 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(afterEraseTask.rows[0]?.client_title).not.toContain('alice@client.test');
     expect(afterEraseTask.rows[0]?.client_summary).not.toContain('alice@client.test');
 
-    // Backdate org and run org_purge cleanly.
-    await sqlAdmin(`UPDATE ludy_kernel.tenant SET created_at = now() - interval '60 days' WHERE org_id = $1`, [orgId]);
-    const purgeRes = await workerRuntime.execute<{ outcome: string; counts: { deleted: Record<string, number> } }>(
-      'kernel.org.purge',
-      { minDays: 30 },
-      { actor: { type: 'system', component: 'test.purge' }, orgId },
-    );
-    expect(purgeRes.outcome).toBe('ok');
-    expect(purgeRes.counts.deleted['ludy_projects.portal_link']).toBeGreaterThanOrEqual(1);
-    expect(purgeRes.counts.deleted['ludy_projects.portal_task']).toBeGreaterThanOrEqual(1);
+    // Offboarding + org_purge cleans up portal_task and portal_link cleanly.
+    const dayMs = 24 * 60 * 60 * 1000;
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgId]);
+      await c.query('COMMIT');
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}')`,
+        [
+          orgId,
+          new Date(Date.now() - 40 * dayMs),
+          users.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+    } finally {
+      await c.end();
+    }
+
+    const purged = await purgeOrg(workerRuntime, 30, { ref: orgId, reason: 'Client portal purge check' });
+    expect(purged.kind).toBe('purged');
+    for (const tbl of ['ludy_projects.portal_task', 'ludy_projects.portal_link']) {
+      const cnt = await sqlAdmin<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM ${tbl} WHERE org_id = $1`, [orgId]);
+      expect(cnt.rows[0]?.cnt).toBe(0);
+    }
   });
 });

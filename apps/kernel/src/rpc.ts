@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
@@ -15,7 +15,7 @@ import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -6941,9 +6941,32 @@ export function createRpcHandler(
       },
       portal: {
         linkList: os.projects.portal.linkList.handler(projectsQuery('projects.portal.link.list')),
-        linkCreate: os.projects.portal.linkCreate.handler(projectsCommand('projects.portal.link.create')),
+        linkCreate: os.projects.portal.linkCreate.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            // Generate capability token & hash at the RPC edge so plaintext tokens are never stored in idempotency_key.
+            const token = randomBytes(32).toString('base64url');
+            const tokenHash = sha256Hex(token);
+            const { link } = await runtime.execute<ProjectPortalLinkMutateResult>(
+              'projects.portal.link.create',
+              { ...input, tokenHash },
+              { actor, orgId },
+            );
+            return { link, token, portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` };
+          }),
+        ),
         linkUpdate: os.projects.portal.linkUpdate.handler(projectsCommand('projects.portal.link.update')),
-        linkRotate: os.projects.portal.linkRotate.handler(projectsCommand('projects.portal.link.rotate')),
+        linkRotate: os.projects.portal.linkRotate.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const token = randomBytes(32).toString('base64url');
+            const tokenHash = sha256Hex(token);
+            const { link } = await runtime.execute<ProjectPortalLinkMutateResult>(
+              'projects.portal.link.rotate',
+              { ...input, tokenHash },
+              { actor, orgId },
+            );
+            return { link, token, portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` };
+          }),
+        ),
         linkRevoke: os.projects.portal.linkRevoke.handler(projectsCommand('projects.portal.link.revoke')),
         taskAdd: os.projects.portal.taskAdd.handler(projectsCommand('projects.portal.task.add')),
         taskUpdate: os.projects.portal.taskUpdate.handler(projectsCommand('projects.portal.task.update')),

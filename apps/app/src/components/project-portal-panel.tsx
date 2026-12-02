@@ -214,7 +214,6 @@ export function ProjectPortalPanelView({
       expiresInDays,
       showDueDate: newShowDueDate,
       allowClientFeedback: false,
-      idempotencyKey: crypto.randomUUID(),
     });
   };
 
@@ -315,7 +314,12 @@ export function ProjectPortalPanelView({
                     key={link.id}
                     type="button"
                     data-testid={`portal-link-item-${link.id}`}
-                    onClick={() => setSelectedLinkId(link.id)}
+                    onClick={() => {
+                      setSelectedLinkId(link.id);
+                      setAddTaskId('');
+                      setAddClientTitle('');
+                      setAddClientSummary('');
+                    }}
                     className={`flex min-h-11 w-full flex-col gap-1.5 rounded-lg border p-3 text-left transition-colors ${
                       selected
                         ? 'border-primary bg-accent/40'
@@ -355,19 +359,21 @@ export function ProjectPortalPanelView({
                         })}
                       </CardDescription>
                     </div>
-                    {canWrite && activeLink.canManage && activeLink.state !== 'revoked' && (
+                    {activeLink.canManage && activeLink.state !== 'revoked' && (
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="min-h-11"
-                          data-testid="portal-rotate-btn"
-                          disabled={rotateLink.isPending}
-                          onClick={() => setRotateTarget(activeLink)}
-                        >
-                          <ProjectIcon name="repeat" className="mr-1.5 size-4" />
-                          {t('rotateBtn')}
-                        </Button>
+                        {canWrite && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="min-h-11"
+                            data-testid="portal-rotate-btn"
+                            disabled={rotateLink.isPending}
+                            onClick={() => setRotateTarget(activeLink)}
+                          >
+                            <ProjectIcon name="repeat" className="mr-1.5 size-4" />
+                            {t('rotateBtn')}
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="destructive"
@@ -736,7 +742,6 @@ export function ProjectPortalPanelView({
           rotateLink.mutate({
             portalLinkId: rotateTarget.id,
             expiresInDays: PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT,
-            idempotencyKey: crypto.randomUUID(),
           });
         }}
       />
