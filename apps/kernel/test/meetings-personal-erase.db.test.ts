@@ -134,7 +134,8 @@ suite('the erasure in meeting text (#2594, L5 part 2)', () => {
       [orgId, quiet, users.attendee, 'a'.repeat(64)],
     );
     await sqlAdmin(`INSERT INTO ludy_meetings.live_line (org_id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, 0, 0, 15, $3)`, [orgId, hidden, `Bản nháp ${EMAIL}`]);
-    await runtime.execute('kernel.member_vy.run.start', { feature: 'meetings.summary', subjectType: 'meeting', subjectId: shared }, { actor: asUser('recorder'), orgId });
+    // On a meeting the value never touches: the private results of a meeting the erasure rewrote are dropped with it (#5950), these of the others stay and are counted.
+    await runtime.execute('kernel.member_vy.run.start', { feature: 'meetings.summary', subjectType: 'meeting', subjectId: quiet }, { actor: asUser('recorder'), orgId });
     const before = await untouchedCounts();
     expect(before.vy).toBeGreaterThan(0);
 

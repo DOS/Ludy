@@ -138,11 +138,15 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
     const value = 'xoa.5950.c@erase.test';
     const meetingId = await seedMeeting('owner', []);
     const other = await seedMeeting('recorder', []);
+    // Another meeting of the same recorder: the erasure learns only whose notes it rewrote, not which meeting they were of, so every meeting of that recorder loses its private results (they are asked again).
+    const sibling = await seedMeeting('owner', []);
     await exec('owner', 'meetings.notes.save', { meetingId, body: `Hẹn ${value}` });
+    await finishedRun('owner', sibling, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
     await finishedRun('owner', meetingId, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
     await finishedRun('recorder', other, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
     await eraseValue(value);
     expect(await stored(meetingId)).toEqual([]);
+    expect(await stored(sibling)).toEqual([]);
     // Another recorder's meeting, whose notes the erasure did not touch, keeps its result.
     expect(await stored(other)).toHaveLength(1);
   });
