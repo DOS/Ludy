@@ -987,6 +987,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       since: new Date(work.since),
       maxChats: HISTORY_CHATS,
       ...(work.scopes ? { scopes: work.scopes } : {}),
+      ...(work.uncertainComments ? { uncertainComments: work.uncertainComments } : {}),
     });
   } catch {
     answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };

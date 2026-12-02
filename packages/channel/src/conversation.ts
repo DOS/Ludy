@@ -136,6 +136,9 @@ export interface ConversationHistoryInput {
   maxChats: number;
   // Granted OAuth scopes of the connection, when the adapter uses them to scope webhook re-subscription or skip comment reads on DM-only grants.
   scopes?: readonly string[] | undefined;
+  // Comment ids on this connection currently in hide_uncertain so adapters that default list endpoints to
+  // published comments (YouTube) can check confirmed moderationStatus by id within the poll budget.
+  uncertainComments?: readonly { messageId: string; threadId: string; postId: string | null }[] | undefined;
 }
 export type ConversationHistoryResult =
   // `complete`: every chat read reached back to `since` (or its beginning), so no gap is left; `oldest` is the date of the oldest

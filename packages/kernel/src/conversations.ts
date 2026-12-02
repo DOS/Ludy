@@ -1066,12 +1066,7 @@ async function syncObservedHideState(
     // notices processed after hide_record('done') cannot revert a just-completed hide/unhide even if later requests fail.
     const settledAtNanos = rowTsNanos(row.hide_settled_at_iso, row.hide_settled_at);
     const settledCallStartedNanos = rowTsNanos(row.hide_settled_call_started_at_iso, row.hide_settled_call_started_at);
-    const settledNanos =
-      observedTs !== null
-        ? settledAtNanos
-        : row.hide_request === null
-          ? settledCallStartedNanos
-          : null;
+    const settledNanos = observedTs !== null ? settledAtNanos : settledCallStartedNanos;
     const afterObserved =
       storedObservedNanos === null ||
       incomingTs.nanos > storedObservedNanos ||
@@ -2873,20 +2868,26 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       // a pre-upgrade worker whose external_call is 'started' while hide_active_calls is still empty), carry
       // hide_uncertain forward and ensure any live 'started' call key stays tracked in hide_active_calls.
       let carryUncertain = false;
+      let oppositeAmbiguous = false;
       let nextActiveCalls = message.hide_active_calls;
       if (message.hide_request !== null && message.hide_attempt > 0) {
-        const priorKey = hideCallKey(message.id, message.hide_attempt);
-        const priorCall = await ctx.trx
+        const wantReq = input.hidden ? 'hide' : 'unhide';
+        const maxPriorSeq = Math.max(message.hide_call_seq, 1);
+        const priorKeys = Array.from({ length: maxPriorSeq }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
+        const priorCalls = await ctx.trx
           .selectFrom('ludy_kernel.external_call')
-          .select(['state'])
+          .select(['key', 'state'])
           .where('org_id', '=', ctx.orgId)
-          .where('key', '=', priorKey)
-          .executeTakeFirst();
-        if (priorCall?.state === 'started') {
-          carryUncertain = true;
-          if (!nextActiveCalls.includes(priorKey)) nextActiveCalls = [...nextActiveCalls, priorKey];
-        } else if (priorCall?.state === 'ambiguous' && !message.hide_uncertain) {
-          carryUncertain = true;
+          .where('key', 'in', priorKeys)
+          .execute();
+        for (const priorCall of priorCalls) {
+          if (priorCall.state === 'started') {
+            carryUncertain = true;
+            if (!nextActiveCalls.includes(priorCall.key)) nextActiveCalls = [...nextActiveCalls, priorCall.key];
+          } else if (priorCall.state === 'ambiguous') {
+            if (!message.hide_uncertain) carryUncertain = true;
+            if (wantReq !== message.hide_request) oppositeAmbiguous = true;
+          }
         }
       }
       const nextAttempt = message.hide_attempt + 1;
@@ -2903,6 +2904,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           hide_call_seq: 0,
           hide_contradicted: false,
           hide_call_started_at: null,
+          hide_overlap_attempt: oppositeAmbiguous ? nextAttempt : null,
           hide_active_calls: nextActiveCalls,
           hidden_by: input.hidden ? me : message.hidden_by,
           ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
@@ -3240,6 +3242,7 @@ export const conversationHideRecord = defineCommand({
       const currentAttemptActive =
         message.hide_request !== null &&
         message.hide_active_calls.some((k) => k !== input.callKey && callKeyAttempt(message.id, k) === message.hide_attempt);
+      const keepOverlapForSupersededUnknown = message.hide_request !== null && result.kind === 'unknown';
       if (activeChanged || raiseUncertain) {
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
@@ -3249,7 +3252,7 @@ export const conversationHideRecord = defineCommand({
               ? {
                   hide_uncertain: true,
                   hide_uncertain_at: dbClockNow(),
-                  ...(currentAttemptActive ? { hide_overlap_attempt: message.hide_attempt } : {}),
+                  ...(currentAttemptActive || keepOverlapForSupersededUnknown ? { hide_overlap_attempt: message.hide_attempt } : {}),
                 }
               : {}),
           })
@@ -4567,6 +4570,7 @@ export interface HistoryWork {
   since?: string;
   observedAt?: string;
   scopes?: string[];
+  uncertainComments?: Array<{ messageId: string; threadId: string; postId: string | null }>;
 }
 
 export function conversationHistoryBeginCommand(options: ConversationQuotaOptions = {}) {
@@ -4643,7 +4647,34 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       // next `since`, and would otherwise be dropped for good. The ingest is idempotent on the comment id, so the overlap costs no extra request.
       const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
       const observedAt = (await dbClockNowTs(ctx.trx)).iso;
-      return { action: 'call', provider: row.provider, since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString(), observedAt, scopes: [...row.scopes] };
+      const uncertainRows =
+        row.provider === 'youtube'
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.conversation_message as m')
+              .innerJoin('ludy_kernel.conversation as c', (join) =>
+                join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'),
+              )
+              .select(['m.external_message_id as messageId', 'c.external_thread_id as threadId', 'c.external_post_id as postId'])
+              .where('m.org_id', '=', ctx.orgId)
+              .where('m.channel_connection_id', '=', input.connectionId)
+              .where('m.kind', '=', 'comment_thread')
+              .where('m.direction', '=', 'in')
+              .where('m.hide_uncertain', '=', true)
+              .where('m.external_message_id', 'is not', null)
+              .limit(25)
+              .execute()
+          : [];
+      const uncertainComments = uncertainRows.filter(
+        (u): u is { messageId: string; threadId: string; postId: string | null } => u.messageId !== null,
+      );
+      return {
+        action: 'call',
+        provider: row.provider,
+        since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString(),
+        observedAt,
+        scopes: [...row.scopes],
+        ...(uncertainComments.length > 0 ? { uncertainComments } : {}),
+      };
     },
   });
 }

@@ -248,7 +248,9 @@ export class YouTubeConversations implements ConversationAdapter {
       }
     }
     // A thread with more replies than the list holds: its replies are read once each, newest activity first, within the poll's refresh cap.
-    for (const thread of incomplete.slice(0, YOUTUBE_REPLY_REFRESH_MAX)) {
+    const uncertain = (input.uncertainComments ?? []).filter((u) => COMMENT_ID.test(u.messageId)).slice(0, 50);
+    const refreshCap = Math.max(0, YOUTUBE_REPLY_REFRESH_MAX - (uncertain.length > 0 ? 1 : 0));
+    for (const thread of incomplete.slice(0, refreshCap)) {
       const threadId = thread.id as string;
       const videoId = thread.snippet?.videoId as string;
       try {
@@ -273,10 +275,55 @@ export class YouTubeConversations implements ConversationAdapter {
         break;
       }
     }
-    if (incomplete.length > YOUTUBE_REPLY_REFRESH_MAX) complete = false;
-    // The same reply can be in both the thread's replies and the refresh: the ingest is idempotent on the message id, but a batch is deduplicated here.
-    const seen = new Set<string>();
-    const unique = events.filter((event) => (seen.has(event.messageId) ? false : (seen.add(event.messageId), true)));
+    if (incomplete.length > refreshCap) complete = false;
+    // Check uncertain comments by id so heldForReview/rejected threads omitted from default commentThreads reads still
+    // resolve via confirmed snippet.moderationStatus without inferring state from absence.
+    if (uncertain.length > 0) {
+      const targetById = new Map(uncertain.map((u) => [u.messageId, u]));
+      try {
+        const answer = await this.api.call<ListAnswer<CommentResource>>(
+          'GET',
+          `${API}/comments?part=snippet&id=${encodeURIComponent(uncertain.map((u) => u.messageId).join(','))}&maxResults=50&textFormat=plainText`,
+          token,
+        );
+        units += 1;
+        if (answer.body === null) {
+          complete = false;
+        } else {
+          for (const item of Array.isArray(answer.body.items) ? answer.body.items : []) {
+            const id = typeof item?.id === 'string' ? item.id : '';
+            const target = targetById.get(id);
+            if (!target) continue;
+            const event = eventOf(input.externalAccountId, target.threadId, target.postId ?? '', item, nowMs);
+            if (event && event.hidden !== undefined) {
+              const { postId: _unusedPost, ...rest } = event;
+              events.push({
+                ...rest,
+                ...(target.postId ? { postId: target.postId } : {}),
+                hiddenOnly: true,
+              });
+            }
+          }
+        }
+      } catch (error) {
+        const c = classify(this.api, error);
+        units += 1;
+        complete = false;
+        if (c.quota) return { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: c.result.kind === 'rejected' && c.result.retryAt ? c.result.retryAt : this.api.quotaResetAt() };
+      }
+    }
+    // The same reply can be in both the thread's replies and the refresh (or uncertain lookup): keep a single batch
+    // entry per messageId, preferring any confirmed hidden flag from the direct id lookup.
+    const byId = new Map<string, InboundConversationEvent>();
+    for (const event of events) {
+      const prev = byId.get(event.messageId);
+      if (!prev) {
+        byId.set(event.messageId, event);
+      } else if (prev.hidden === undefined && event.hidden !== undefined) {
+        byId.set(event.messageId, { ...prev, hidden: event.hidden });
+      }
+    }
+    const unique = [...byId.values()];
     return { kind: 'ok', events: sortEvents(unique), complete, oldest: oldestMs !== null ? new Date(oldestMs).toISOString() : null, units };
   }
 }

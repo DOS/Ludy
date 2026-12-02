@@ -202,6 +202,34 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(byId.get(tRejected)).toBe(true);
     expect(byId.get(tOmitted)).toBeUndefined();
   });
+
+  it('checks uncertain comments by id via comments.list within poll budget and ignores absent items (#2331)', async () => {
+    const tHeld = 'UgxHELDDDDDDDDDDDDDDDDDDDDDD';
+    const tMissing = 'UgxMISSSSSSSSSSSSSSSSSSSSSSS';
+    const { fetchImpl, calls } = google({
+      [LIST]: [{ body: { items: [thread(THREAD, comment(THREAD, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }))] } }],
+      'GET /youtube/v3/comments': [
+        { body: { items: [comment(tHeld, { moderationStatus: 'heldForReview', at: '2026-11-13T09:02:00Z' })] } },
+      ],
+    });
+    const answer = await adapter(fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [
+        { messageId: tHeld, threadId: tHeld, postId: VIDEO },
+        { messageId: tMissing, threadId: tMissing, postId: VIDEO },
+      ],
+    });
+    expect(answer.kind).toBe('ok');
+    if (answer.kind !== 'ok') return;
+    expect(answer.units).toBe(2);
+    const idCall = calls.find((c) => c.route === 'GET /youtube/v3/comments');
+    expect(idCall?.url.searchParams.get('id')).toBe(`${tHeld},${tMissing}`);
+    expect(answer.events.find((e) => e.messageId === tHeld)).toMatchObject({ messageId: tHeld, hidden: true, hiddenOnly: true });
+    expect(answer.events.find((e) => e.messageId === tMissing)).toBeUndefined();
+  });
 });
 
 describe('YouTubeConversations.reply (#3134)', () => {
