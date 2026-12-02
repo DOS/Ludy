@@ -2,6 +2,7 @@
 // The budget check is asked what a call is projected to cost, also when the caller passed no `expected` (#5823): a text call is projected at a default,
 // so the check can refuse it; a call on its own rule (the external agent gateway) is still projected at zero.
 import { AiBudgetExhaustedError, type AiCall } from '@ludy/agent';
+import { Decimal } from '@ludy/l10n-vn';
 import type { MemberVyRuntime, Runtime, SystemActor } from '@ludy/kernel-runtime';
 import { describe, expect, it } from 'vitest';
 import { memberVyRunMeter, systemMeter } from '../src/ai-meter.ts';
@@ -14,8 +15,8 @@ function runtimeWithLeft(left: string) {
   const runtime = {
     execute: async (command: string, input: Record<string, unknown>) => {
       asked.push({ command, input });
-      const projected = Number(input.projectedCost ?? '0');
-      return Number(left) > projected ? { allowed: true, reservationId: 'res-1' } : { allowed: false, scope: 'org', retryAt: null };
+      const projected = new Decimal(String(input.projectedCost ?? '0'));
+      return new Decimal(left).greaterThan(projected) ? { allowed: true, reservationId: 'res-1' } : { allowed: false, scope: 'org', retryAt: null };
     },
   } as unknown as Runtime;
   return { runtime, asked };
