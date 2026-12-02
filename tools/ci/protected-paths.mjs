@@ -82,11 +82,16 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/meeting-platform-credential\.ts$/, 'meeting platform OAuth credential lifecycle'],
   [/^apps\/kernel\/src\/export-seal\.ts$/, 'export sealing'],
   [/^apps\/kernel\/src\/media-seal\.ts$/, 'media sealing'],
-  // Sandboxes, media wrapper, browser extension permission policy, and desktop trust boundary.
+  // Sandboxes, media wrapper, browser extension trust boundary, and desktop trust boundary.
   [/^apps\/extract\/src\/sandbox\.ts$/, 'extraction parser sandbox'],
   [/^apps\/extract\/src\/seal\.ts$/, 'PDF inspection and sealing'],
   [/^apps\/media\/src\/ffmpeg\.ts$/, 'media processing wrapper'],
   [/^apps\/extension\/src\/manifest-policy\.ts$/, 'extension manifest permission policy'],
+  [/^apps\/extension\/manifest\.json$/, 'extension shipped manifest'],
+  [/^apps\/extension\/scripts\/(check-manifest|build)\.mjs$/, 'extension build origin stamping and manifest policy check'],
+  [/^apps\/extension\/src\/(ludy-address|state|signin|connected)\.ts$/, 'extension origin validation, token origin lock, and PKCE sign-in trust boundary'],
+  [/^apps\/extension\/test\/manifest-policy\.test\.ts$/, 'extension manifest permission policy tests'],
+  [/^apps\/app\/src\/lib\/extension-connect\.ts$/, 'extension and desktop connect redirect allow-list'],
   [/^apps\/desktop\/src\/(main|token-store|updater|update-feed|authenticode|codesign|loopback|exchange|config|shell|server-api|smoke|pkce|prefs)\.ts$/, 'desktop credential, config, and update trust boundary'],
   [/^apps\/desktop\/src\/capture\/(preload\.cjs|ui-bundle\.ts|session-handlers\.ts)$/, 'desktop capture preload, session permission, and local UI trust boundary'],
   [/^apps\/desktop\/entitlements\/darwin[^/]*\.plist$/, 'desktop macOS Hardened Runtime entitlements'],
