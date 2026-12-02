@@ -65,7 +65,7 @@ const toEvent = (r: AgendaRow): AgendaEvent => ({
 
 // The member's cached events of connections that read them now (active, switch on): a row of a connection that is on its way out, or whose switch went off, is not shown even before it is
 // deleted. Row security shows the member their own rows only.
-function agendaOf(trx: Trx, orgId: string, userId: string) {
+export function agendaOf(trx: Trx, orgId: string, userId: string) {
   return trx
     .selectFrom('ludy_meetings.calendar_agenda as a')
     .innerJoin('ludy_kernel.calendar_connection as c', (join) => join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.connection_id'))
@@ -76,7 +76,7 @@ function agendaOf(trx: Trx, orgId: string, userId: string) {
     .where('c.read_events', '=', true);
 }
 
-async function hasReadableCalendar(trx: Trx, orgId: string, userId: string): Promise<boolean> {
+export async function hasReadableCalendar(trx: Trx, orgId: string, userId: string): Promise<boolean> {
   const enabled = await trx
     .selectFrom('ludy_kernel.calendar_connection')
     .select('id')
