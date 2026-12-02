@@ -738,6 +738,8 @@ export const zTranscriptRedacted = z.strictObject({
   droppedTranslations: z.number().int().min(0),
   // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
   droppedQueuedMails: z.number().int().min(0),
+  // Redacted action items that already have a task: the task was made from the title as it was and keeps it, whatever is redacted here (#6071). The screen says so.
+  tasksKeepTitle: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 
