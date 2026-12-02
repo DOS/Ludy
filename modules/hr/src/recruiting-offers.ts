@@ -145,6 +145,8 @@ const scorecardNotFound = () =>
   new DomainError('HR_SCORECARD_NOT_FOUND', 404, 'Không tìm thấy phiếu đánh giá phỏng vấn này');
 const offerNotFound = () =>
   new DomainError('HR_OFFER_NOT_FOUND', 404, 'Không tìm thấy thư mời nhận việc này');
+const candidateAlreadyHired = () =>
+  new DomainError('HR_CANDIDATE_ALREADY_HIRED', 409, 'Ứng viên này đã được nhận việc rồi');
 
 function parseCriteriaArray(raw: unknown): HrScorecardCriterion[] {
   if (!Array.isArray(raw)) return [];
@@ -780,6 +782,7 @@ export const offerCreate = defineCommand({
     const actorUserId = userOf(ctx.actor);
     const candidate = await lockCandidate(ctx, input.candidateId);
     if (candidate.erased_at !== null) throw candidateErased();
+    if (candidate.stage === 'hired' || candidate.hired_employee_id !== null) throw candidateAlreadyHired();
     if (candidate.stage === 'rejected') {
       throw new DomainError(
         'HR_OFFER_CANDIDATE_REJECTED',
@@ -885,6 +888,7 @@ export const offerUpdate = defineCommand({
 
     const candidate = await lockCandidate(ctx, existing.candidate_id);
     if (candidate.erased_at !== null) throw candidateErased();
+    if (candidate.stage === 'hired' || candidate.hired_employee_id !== null) throw candidateAlreadyHired();
     if (candidate.stage === 'rejected') {
       throw new DomainError(
         'HR_OFFER_CANDIDATE_REJECTED',
@@ -1026,6 +1030,7 @@ export const offerApprove = defineCommand({
 
     const candidate = await lockCandidate(ctx, existing.candidate_id);
     if (candidate.erased_at !== null) throw candidateErased();
+    if (candidate.stage === 'hired' || candidate.hired_employee_id !== null) throw candidateAlreadyHired();
     if (candidate.stage === 'rejected') {
       throw new DomainError(
         'HR_OFFER_CANDIDATE_REJECTED',

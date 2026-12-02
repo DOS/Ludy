@@ -880,5 +880,40 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     });
     expect(voidedPdf.status).toBe(409);
     expect((voidedPdf.body as { code?: string }).code).toBe('HR_OFFER_ALREADY_VOIDED');
+
+    // Once a candidate is hired, stale draft offers cannot be edited/approved and new offers cannot be created (409 HR_CANDIDATE_ALREADY_HIRED).
+    const staleDraftOffer = await rpcWithAi<HrJobOfferWritten>('hr/recruiting/offers/create', o.admin, {
+      candidateId,
+      jobTitle: 'Chuyen vien Nhan su Tong hop',
+      contractType: 'fixed_term',
+      offeredBaseWage: '25000000',
+      startOn: '2027-06-01',
+    });
+    expect(staleDraftOffer.status).toBe(200);
+    await rpcWithAi('hr/recruiting/offers/markStatus', o.admin, {
+      offerId: offerCreated.body.offerId,
+      status: 'voided',
+    });
+    const hiredRes = await rpcWithAi('hr/recruiting/candidates/hire', o.admin, {
+      candidateId,
+      termMonths: 12,
+    });
+    expect(hiredRes.status).toBe(200);
+
+    const hiredApproveRefused = await rpcWithAi('hr/recruiting/offers/approve', o.owner, {
+      offerId: staleDraftOffer.body.offerId,
+    });
+    expect(hiredApproveRefused.status).toBe(409);
+    expect((hiredApproveRefused.body as { code?: string }).code).toBe('HR_CANDIDATE_ALREADY_HIRED');
+
+    const hiredCreateRefused = await rpcWithAi('hr/recruiting/offers/create', o.admin, {
+      candidateId,
+      jobTitle: 'Chuyen vien Nhan su Tong hop',
+      contractType: 'fixed_term',
+      offeredBaseWage: '26000000',
+      startOn: '2027-06-15',
+    });
+    expect(hiredCreateRefused.status).toBe(409);
+    expect((hiredCreateRefused.body as { code?: string }).code).toBe('HR_CANDIDATE_ALREADY_HIRED');
   });
 });
