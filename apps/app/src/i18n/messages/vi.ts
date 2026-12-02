@@ -7860,6 +7860,7 @@ export const vi = {
       doneVy: 'Đã xóa {count, plural, other {# kết quả riêng của Vy}}.',
       doneVyCancelled: 'Đã dừng {count, plural, other {# lượt Vy đang chạy}}.',
       doneTranslations: 'Đã xóa {count, plural, other {# bản dịch nháp}} của bạn.',
+      doneMails: '{count, plural, other {# thư theo dõi}} chưa gửi đi và sẽ không được gửi nữa.',
       dialogTitle: 'Rà soát thông tin cần ẩn trong bản nháp',
       dialogDesc: 'Chọn từng mục muốn thay bằng nhãn cố định trước khi chia sẻ cho người dự họp. Không có gì thay đổi khi bạn chưa bấm xác nhận.',
       rescan: 'Kiểm tra lại',

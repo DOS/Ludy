@@ -7861,6 +7861,7 @@ export const en = {
       doneVy: 'Removed {count, plural, one {# private Vy result} other {# private Vy results}}.',
       doneVyCancelled: 'Stopped {count, plural, one {# running Vy job} other {# running Vy jobs}}.',
       doneTranslations: 'Removed {count, plural, one {# draft translation} other {# draft translations}}.',
+      doneMails: '{count, plural, one {# follow-up mail was not sent yet: it will not go out} other {# follow-up mails were not sent yet: they will not go out}}.',
       dialogTitle: 'Review sensitive details in draft',
       dialogDesc: 'Choose each item you want to replace with a fixed mark before sharing with attendees. Nothing changes until you confirm.',
       rescan: 'Re-scan',

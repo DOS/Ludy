@@ -192,10 +192,14 @@ export const meetingRetentionShred = defineCommand({
     let mailPayloads = 0;
     if (input.kind === 'draft') {
       // Drafts the recorder never published, 30 days after they were made (one statement per table tests stage and age, so a row published meanwhile stays).
+      // The follow-up lock first, as the text purge below takes it (the order of a send, a redaction and a delete), so a send waiting on the draft cannot wait on this lock (#5923).
+      await lockFollowup(ctx, input.meetingId);
       const { rows } = await sql<{ n: number }>`
         SELECT ludy_meetings.meeting_draft_purge(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS n`.execute(ctx.trx);
       const rowCount = rows[0]?.n ?? 0;
-      ctx.audit({ meetingId: input.meetingId, kind: input.kind, applied: rowCount > 0, rows: rowCount });
+      // The follow-up mails hold a copy of the draft the purge just deleted: it goes with it, as with a redaction (#5945). Only when the purge deleted rows.
+      const draftMailPayloads = rowCount > 0 ? await dropFollowupPayloads(ctx, input.meetingId) : 0;
+      ctx.audit({ meetingId: input.meetingId, kind: input.kind, applied: rowCount > 0, rows: rowCount, mailPayloads: draftMailPayloads });
       return { applied: rowCount > 0, kind: input.kind };
     }
     if (input.kind === 'text') {
