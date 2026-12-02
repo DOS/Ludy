@@ -240,6 +240,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The member's own address in an outside calendar (their Google account); disconnecting removes it, and it is not exported with the org. Its row policy hides it from the admin who runs an erasure: the member disconnects it",
   },
+  'ludy_kernel.calendar_connection.url_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed HMAC-SHA256 hash of the CalDAV calendar URL (pre-upgrade SHA-256 rows are upgraded on reconnect, refresh, or credential reseal); used only to detect URL changes on reconnect, removed on disconnect, and not exported with the org',
+  },
   // A member's connected meeting platform (meetings integrations C1, #3173): the member's own account on Google Meet, Zoom or Microsoft Teams, kept only for them.
   'ludy_kernel.meeting_platform_connection.display_name': {
     kind: 'email',
@@ -1422,7 +1427,9 @@ async function findPersonalData(
         ? roadmapSignalRowExpr('t')
         : schema === 'ludy_kernel' && table === 'mail_message'
           ? sql`CASE WHEN t.source IN (${sql.join(MAIL_SOURCES_LEFT_OUT)}) THEN pg_catalog.jsonb_build_object('id', t.id, 'to_address', t.to_address, 'status', t.status, 'created_at', t.created_at) ELSE pg_catalog.to_jsonb(t) - 'search' END`
-          : sql`pg_catalog.to_jsonb(t) - 'search'`;
+          : schema === 'ludy_kernel' && table === 'calendar_connection'
+            ? sql`pg_catalog.to_jsonb(t) - 'search' - 'url_hash'`
+            : sql`pg_catalog.to_jsonb(t) - 'search'`;
     const isUnsealedExpr =
       schema === 'ludy_sign' && table === 'signer'
         ? sql<boolean>`EXISTS (

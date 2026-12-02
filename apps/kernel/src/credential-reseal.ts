@@ -26,6 +26,7 @@ import { DomainError, unwrapMediaKeyWithSubkey, wrapMediaKeyWithSubkey, type Cre
 import { SUBJECT_KEY_RESEAL_BATCH, type SealedCalendarCredential, type SealedChannelCredential } from '@ludy/kernel';
 import { MEETING_CHAT_PROVIDER, calendarBinding, type CalendarProvider, type ChatTarget } from '@ludy/kernel-contract';
 import { CHAT_ALERT_PROVIDER, type SealedChatAlert } from '@ludy/mod-social';
+import { caldavUrlHashFromSecret } from './caldav-url-hash.ts';
 import type { SubjectKeyResealDeps, SubjectKeyResealOutcome } from './subject-key-reseal.ts';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.channel.reseal' };
@@ -272,6 +273,7 @@ async function resealCalendarCredential(deps: ResealDeps, row: { org_id: string;
   const envelope = Buffer.from(sealed.envelope, 'base64');
   let secret: string | null = deps.broker.open({ keyId: sealed.keyId, envelope }, binding);
   const next = deps.broker.seal(secret, binding);
+  const urlHash = caldavUrlHashFromSecret(deps.broker, row.org_id, sealed.provider, secret);
   secret = null;
   const stored = await deps.runtime.execute<{ resealed: boolean }>(
     'kernel.calendar.reseal',
@@ -280,6 +282,7 @@ async function resealCalendarCredential(deps: ResealDeps, row: { org_id: string;
       fromKeyId: sealed.keyId,
       fromEnvelopeSha256: createHash('sha256').update(envelope).digest('hex'),
       credential: { keyId: next.keyId, envelope: next.envelope.toString('base64') },
+      ...(urlHash ? { urlHash } : {}),
     },
     options,
   );
