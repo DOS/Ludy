@@ -5196,6 +5196,7 @@ export const vi = {
     vatRate: 'Thuế suất',
     vatExempt: 'Không chịu thuế',
     vatUndeclared: 'Không kê khai',
+    vatOtherWithRate: 'Khác ({rate})',
     lineAmount: 'Thành tiền',
     removeLine: 'Xóa dòng {n}',
     remove: 'Xóa dòng',
