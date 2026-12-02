@@ -150,6 +150,9 @@ describe('disconnect & full local data wipe', () => {
       clearMeetingsCache: vi.fn(async () => {
         order.push('meetings');
       }),
+      clearMeetingRecordingQueue: vi.fn(async () => {
+        order.push('meetingRecordingQueue');
+      }),
       clearCaptureQueue: vi.fn(async () => {
         order.push('capture');
       }),
@@ -164,6 +167,7 @@ describe('disconnect & full local data wipe', () => {
     expect(deps.clearContactsCache).toHaveBeenCalledTimes(1);
     expect(deps.clearConversationsCache).toHaveBeenCalledTimes(1);
     expect(deps.clearMeetingsCache).toHaveBeenCalledTimes(1);
+    expect(deps.clearMeetingRecordingQueue).toHaveBeenCalledTimes(1);
     expect(deps.clearCaptureQueue).toHaveBeenCalledTimes(1);
     expect(order[0]).toBe('signOut');
   });

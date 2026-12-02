@@ -43,6 +43,7 @@ import { createSessionStatusSource } from '../src/sessions.ts';
 import { analyzeSignPacketConsistency, proposeEnvelopeAnalysis, signAi } from '../src/sign-ai.ts';
 import { runSignPdfInspectJob, runSignPdfSealJob } from '../src/sign-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 type SignEnvelopeDetail = z.infer<typeof zSignEnvelopeDetail> & {
   documents: NonNullable<z.infer<typeof zSignEnvelopeDetail>['documents']>;
@@ -996,7 +997,7 @@ suite('eSign Slice 6c multi-document signing packet on PostgreSQL 17 (#4722)', (
     const guardClient = await pool.connect();
     try {
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [member.userId, org.orgId]);
+      await enterUser(guardClient, member.userId, org.orgId);
       await guardClient.query('SAVEPOINT doc_guard_upd');
       await expect(
         guardClient.query(`UPDATE ludy_sign.envelope_document SET title = 'tampered' WHERE org_id = $1 AND id = $2`, [
@@ -1242,7 +1243,7 @@ suite('eSign Slice 6c multi-document signing packet on PostgreSQL 17 (#4722)', (
     const rlsClient = await pool.connect();
     try {
       await rlsClient.query('BEGIN');
-      await rlsClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [member.userId, org.orgId]);
+      await enterUser(rlsClient, member.userId, org.orgId);
 
       await rlsClient.query('SAVEPOINT sp_hr_file_id');
       await expect(
@@ -1316,7 +1317,7 @@ suite('eSign Slice 6c multi-document signing packet on PostgreSQL 17 (#4722)', (
     const adminRlsClient = await pool.connect();
     try {
       await adminRlsClient.query('BEGIN');
-      await adminRlsClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [adminUser.userId, org.orgId]);
+      await enterUser(adminRlsClient, adminUser.userId, org.orgId);
       await adminRlsClient.query('SAVEPOINT sp_admin_hr_leak');
       await expect(
         adminRlsClient.query(

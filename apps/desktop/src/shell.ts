@@ -134,7 +134,8 @@ export function createShell(deps: ShellDeps): Shell {
     sessionScopes = [];
     notesFeatureOn = false;
     serverNotesInstalled = false;
-    capture = { ...INITIAL_CAPTURE };
+    // The recordings kept on this computer stay counted when the member signs out (the tray still offers Delete, and a sign-in sends them).
+    capture = { ...INITIAL_CAPTURE, ...(capture.pendingRecordings ? { pendingRecordings: capture.pendingRecordings } : {}) };
     await store.clear();
     setAuth({ kind: 'signed-out' }, why);
   }

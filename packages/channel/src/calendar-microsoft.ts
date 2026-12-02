@@ -462,7 +462,8 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
     if (error.status === 401) return { refused: 'invalid_token' };
     if (error.status === 403) return { scope: true };
     const failed = error.reason ?? String(error.status);
-    return error.status >= 500 || error.status === 429 || error.status === 408 ? { failed, transient: true } : { failed };
+    if (error.status === 429) return { failed, transient: true, limited: true };
+    return error.status >= 500 || error.status === 408 ? { failed, transient: true } : { failed };
   }
 
   // Makes the event exist as given: found by the kernel's id and changed, or created. Microsoft picks the event's own id, so the kernel's travels as an extended property (to find it again) and as

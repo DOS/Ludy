@@ -23,6 +23,7 @@ const DECISION = 'Giữ giá cũ cho khách A';
 const ITEM = 'Gửi báo giá cho khách A';
 const EN_SUMMARY = 'Quote of 1,250,000 agreed for customer A this week.';
 const EN_DECISION = 'Keep the old price for customer A';
+const EN_ITEM = 'Send the quote for customer A';
 const PERSON = 'khach.hang.a@example.com';
 
 suite('the second-language version of the published minutes (#4777)', () => {
@@ -67,6 +68,8 @@ suite('the second-language version of the published minutes (#4777)', () => {
     const src = await source(meetingId);
     const summary = src.segments.find((s) => s.key === 'summary') as { key: string };
     const decision = src.segments.find((s) => s.key.startsWith('decision:')) as { key: string };
+    const item = src.segments.find((s) => s.key.startsWith('item:')) as { key: string };
+    // The whole minutes: a version holds every segment of the published original (#5784).
     return exec(over.who ?? 'recorder', 'meetings.minutes_version.publish', {
       meetingId,
       language: 'en',
@@ -74,6 +77,7 @@ suite('the second-language version of the published minutes (#4777)', () => {
       segments: over.segments ?? [
         { key: summary.key, text: EN_SUMMARY },
         { key: decision.key, text: EN_DECISION },
+        { key: item.key, text: EN_ITEM },
       ],
     });
   };
@@ -110,12 +114,12 @@ suite('the second-language version of the published minutes (#4777)', () => {
 
   it('the recorder publishes the reviewed text; a reader reads it beside the original and a member who is not a reader finds nothing', async () => {
     const meetingId = await seedPublished();
-    expect(await publish(meetingId)).toEqual({ meetingId, language: 'en', segments: 2 });
+    expect(await publish(meetingId)).toEqual({ meetingId, language: 'en', segments: 3 });
     expect(await stored(meetingId)).toEqual(['en']);
     const read = await query<MinutesVersions>('attendee', 'meetings.minutes_version.get', { meetingId });
     expect(read).toMatchObject({ meetingId, from: 'vi' });
     expect(read.versions).toHaveLength(1);
-    expect(read.versions[0]?.segments.map((s) => s.text)).toEqual([EN_SUMMARY, EN_DECISION]);
+    expect(read.versions[0]?.segments.map((s) => s.text)).toEqual([EN_SUMMARY, EN_DECISION, EN_ITEM]);
     expect((await query<MinutesVersions>('recorder', 'meetings.minutes_version.get', { meetingId })).versions).toHaveLength(1);
     expect(await refuses(query('outsider', 'meetings.minutes_version.get', { meetingId }))).not.toBeNull();
   });
@@ -147,6 +151,44 @@ suite('the second-language version of the published minutes (#4777)', () => {
     expect(await stored(meetingId)).toEqual([]);
   });
 
+  it('holds a version to the whole published minutes: one that leaves out the summary, a decision or an action item is refused, naming the part, and nothing is stored (#5784)', async () => {
+    const meetingId = await seedPublished();
+    const src = await source(meetingId);
+    const summary = (src.segments.find((s) => s.key === 'summary') as { key: string }).key;
+    const decision = (src.segments.find((s) => s.key.startsWith('decision:')) as { key: string }).key;
+    const item = (src.segments.find((s) => s.key.startsWith('item:')) as { key: string }).key;
+    const part = (key: string) => ({ key, text: key === summary ? EN_SUMMARY : key === decision ? EN_DECISION : EN_ITEM });
+    // Each strict subset of the three segments is refused, as one code the screen can say; an order or a foreign key is still the other refusal.
+    for (const keys of [[summary], [decision], [item], [summary, decision], [summary, item], [decision, item]]) {
+      expect(await refuses(publish(meetingId, { segments: keys.map(part) })), keys.join(' + ')).toBe('MINUTES_VERSION_INCOMPLETE');
+    }
+    const error = await publish(meetingId, { segments: [part(summary)] }).then(
+      () => null,
+      (e: unknown) => e as { code?: string; message?: string },
+    );
+    expect(error?.message).toContain('2 parts');
+    expect(error?.message).toContain(decision);
+    // The message names keys (a place or an id), never a word of either text.
+    for (const word of [SUMMARY, DECISION, ITEM, EN_SUMMARY, EN_DECISION, EN_ITEM]) expect(error?.message ?? '', word).not.toContain(word);
+    expect(await refuses(publish(meetingId, { segments: [part(decision), part(summary), part(item)] }))).toBe('MINUTES_VERSION_SEGMENTS_INVALID');
+    expect(await stored(meetingId)).toEqual([]);
+    // The whole text is accepted, and the audit row counts the segments without any text.
+    expect(await publish(meetingId, { segments: [part(summary), part(decision), part(item)] })).toEqual({ meetingId, language: 'en', segments: 3 });
+    expect(await stored(meetingId)).toEqual(['en']);
+  });
+
+  it('a meeting with a summary only (no decision, no action item) needs just the summary segment (#5784)', async () => {
+    const meetingId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, 'Chỉ có tóm tắt', 'vi', now(), now() + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
+      [orgId, meetingId, users.recorder],
+    );
+    await exec('recorder', 'meetings.summary.save', { meetingId, summary: SUMMARY, decisions: [] });
+    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+    expect(await publish(meetingId, { segments: [{ key: 'summary', text: EN_SUMMARY }] })).toEqual({ meetingId, language: 'en', segments: 1 });
+  });
+
   it('refuses a meeting whose minutes are not published, and a draft is never what a version sits beside', async () => {
     const meetingId = randomUUID();
     await sqlAdmin(
@@ -163,10 +205,12 @@ suite('the second-language version of the published minutes (#4777)', () => {
     await publish(meetingId);
     const src = await source(meetingId);
     const key = (src.segments.find((s) => s.key === 'summary') as { key: string }).key;
-    await publish(meetingId, { segments: [{ key, text: 'Quote of 1,250,000 confirmed for customer A.' }] });
+    const decision = (src.segments.find((s) => s.key.startsWith('decision:')) as { key: string }).key;
+    const item = (src.segments.find((s) => s.key.startsWith('item:')) as { key: string }).key;
+    await publish(meetingId, { segments: [{ key, text: 'Quote of 1,250,000 confirmed for customer A.' }, { key: decision, text: EN_DECISION }, { key: item, text: EN_ITEM }] });
     const read = await query<MinutesVersions>('attendee', 'meetings.minutes_version.get', { meetingId });
     expect(read.versions).toHaveLength(1);
-    expect(read.versions[0]?.segments.map((s) => s.text)).toEqual(['Quote of 1,250,000 confirmed for customer A.']);
+    expect(read.versions[0]?.segments.map((s) => s.text)).toEqual(['Quote of 1,250,000 confirmed for customer A.', EN_DECISION, EN_ITEM]);
   });
 
   it('never outlives the original: a new publish, an edit of the text, a changed item title and the meeting\'s delete drop it', async () => {
@@ -256,7 +300,7 @@ suite('the second-language version of the published minutes (#4777)', () => {
     expect(await stored(touched)).toEqual([]);
     // A meeting the value does not touch keeps its version, and the recorder can publish the touched one's again.
     expect(await stored(untouched)).toEqual(['en']);
-    expect(await publish(touched)).toEqual({ meetingId: touched, language: 'en', segments: 2 });
+    expect(await publish(touched)).toEqual({ meetingId: touched, language: 'en', segments: 3 });
     expect(await stored(touched)).toEqual(['en']);
   });
 

@@ -15,7 +15,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { REDACTION_MARK_BY_KIND } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { memberMeter } from '../src/ai-meter.ts';
@@ -142,7 +142,7 @@ suite('meeting catch-up for a member who missed a meeting (#5130)', () => {
         `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
          VALUES
            ($1, $2, $3, 'Gửi báo giá 15.000.000 đ cho khách A', 'Lan', $4, 'thứ năm', 'published', 'suggested', null, false, 10),
-           ($1, $5, $3, 'Rà soát tài liệu ra mắt', 'chị Hùng', null, 'thứ sáu', 'published', 'suggested', null, false, 20),
+           ($1, $5, $3, 'Rà soát tài liệu ra mắt', 'chị Văn Hùng', null, 'thứ sáu', 'published', 'suggested', null, false, 20),
            ($1, $6, $3, 'Việc riêng của người đọc khác', 'Văn Hùng', $7, 'tuần tới', 'published', 'suggested', null, false, 30)`,
         [orgId, itemById, meetingId, users.reader, itemByName, itemOtherParsed, users.otherReader],
       );
@@ -400,5 +400,57 @@ suite('meeting catch-up for a member who missed a meeting (#5130)', () => {
     expect(allLogs).not.toContain('15.000.000');
     expect(allLogs).not.toContain('chiến dịch');
     expect(allLogs).not.toContain(SECRET_TRANSCRIPT);
+  });
+
+  it('audits the reads of published minutes (before_read rows with no content) and leaves no run open when the facts read fails after the start (#5792, #5795)', async () => {
+    const { meetingId } = await seedMeeting();
+    const audited = async (query: string) =>
+      Number(
+        (
+          await sqlAdmin<{ n: string }>(
+            `SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND detail ->> 'read' = 'sensitive' AND detail ->> 'stage' = 'before_read'`,
+            [orgId, query],
+          )
+        ).rows[0]?.n ?? '0',
+      );
+    const statusBefore = await audited('meetings.catch_up.status');
+    const factsBefore = await audited('meetings.catch_up.facts');
+
+    // A status read and a run (status, then facts) each leave a row before they read; the row names the meeting, never a title, a decision or an item.
+    modelReply = JSON.stringify({ lines: [] });
+    await catchUpStatusOf(deps(), orgId, asUser('reader'), meetingId);
+    expect(await audited('meetings.catch_up.status')).toBe(statusBefore + 1);
+    await runMeetingCatchUp(deps(), orgId, asUser('reader'), meetingId);
+    expect(await audited('meetings.catch_up.status')).toBe(statusBefore + 2);
+    expect(await audited('meetings.catch_up.facts')).toBe(factsBefore + 1);
+    const rows = await sqlAdmin<{ detail: unknown; target_id: string | null }>(
+      `SELECT detail, target_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.catch_up.status', 'meetings.catch_up.facts')`,
+      [orgId],
+    );
+    const text = JSON.stringify(rows.rows);
+    expect(text).not.toContain('Giao ban sản phẩm');
+    expect(text).not.toContain('15.000.000');
+    expect(rows.rows.some((r) => r.target_id === meetingId)).toBe(true);
+
+    // The facts read refused after the run started (the minutes redacted, or the reader's access gone, in between): the caller still gets the refusal and the run is closed as failed.
+    // The runtime object is not extensible, so the run gets a stand-in whose `query` refuses the facts read and passes every other call to the real runtime.
+    const failing = new Proxy(runtime, {
+      get(target, prop) {
+        if (prop === 'query') {
+          return (name: string, ...rest: unknown[]) => {
+            if (name === 'meetings.catch_up.facts') throw new DomainError('CATCH_UP_REDACTED', 422, 'Meeting minutes contain redacted content');
+            return (target.query as (...a: unknown[]) => unknown)(name, ...rest);
+          };
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    expect(await refuses(runMeetingCatchUp(deps({ runtime: failing }), orgId, asUser('reader'), meetingId))).toMatchObject({ code: 'CATCH_UP_REDACTED', status: 422 });
+    const latest = await sqlAdmin<{ status: string; error_code: string | null }>(
+      `SELECT status, error_code FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.catch_up' AND member_user_id = $2 ORDER BY created_at DESC LIMIT 1`,
+      [orgId, users.reader],
+    );
+    expect(latest.rows[0]).toEqual({ status: 'failed', error_code: 'CATCH_UP_REDACTED' });
   });
 });

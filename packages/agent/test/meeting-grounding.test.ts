@@ -52,6 +52,26 @@ describe('meeting grounding checks', () => {
     expect(dayWordsGrounded('Khong noi ngay nao.', 'bat ky')).toBe(true);
   });
 
+  it('reads a day word the way the number check reads a sentence: compatibility letters and invisible characters do not hide it (#5838)', () => {
+    expect(dayWordsIn('Send it by Ｆｒｉｄａｙ or ｔｏｍｏｒｒｏｗ.')).toEqual(['friday', 'tomorrow']);
+    expect(dayWordsIn('Chốt ｔｈứ Ｓáｕ, họp ｎｇàｙ ｍａｉ.')).toEqual(['thu sau', 'ngay mai']);
+    expect(dayWordsIn('Due Fri\u200bday and next\u200b week, thứ\u2060 Sáu.')).toEqual(['friday', 'next week', 'thu sau']);
+    // A form feed, a vertical tab or a next-line character between the words is white space, not a character to drop.
+    expect(dayWordsIn('Chot thứ\fSáu, next\u000bweek, thu\u0085sau.')).toEqual(['thu sau', 'next week', 'thu sau']);
+    expect(dayWordsGrounded('Send it by Ｆｒｉｄａｙ.', 'Viec nay han thu sau.')).toBe(false);
+    expect(dayWordsGrounded('Send it by ｔｏｍｏｒｒｏｗ.', 'The work is due tomorrow.')).toBe(true);
+    expect(dayWordsGrounded('Gui truoc thứ\u200b Sáu.', 'Han thu Hai.')).toBe(false);
+    expect(claimsGrounded('Han Ｆｒｉｄａｙ.', 'Khach noi giu lich.')).toBe(false);
+  });
+
+  it('holds a quotation in corner brackets, single guillemets or fullwidth quotes to the cited text (#5838)', () => {
+    expect(quotesGrounded('Khach noi 「toi se nghi viec」.', ['Khach noi giu lich giao hang'])).toBe(false);
+    expect(quotesGrounded('Khach noi 「giu lich」.', ['Khach noi giu lich giao hang'])).toBe(true);
+    expect(quotesGrounded('Khach noi ＂doi lich＂.', ['Khach noi giu lich'])).toBe(false);
+    expect(quotesGrounded('Khach noi ‹doi lich›.', ['Khach noi giu lich'])).toBe(false);
+    expect(quotesGrounded('Khach noi ｢doi lich｣.', ['Khach noi giu lich'])).toBe(false);
+  });
+
   it('claimsGrounded needs all three to hold', () => {
     const cited = 'Khach noi "giu lich" va hen hai ngày, han thu Sau.';
     expect(claimsGrounded('Khach noi "giu lich", han thu Sau, hai ngày.', cited)).toBe(true);

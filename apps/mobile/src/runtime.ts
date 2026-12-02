@@ -9,6 +9,7 @@ import { createVault } from './auth/vault.ts';
 import { serverAllowed, serverPolicy } from './config.ts';
 import { revokeCurrentSession } from './auth/revoke.ts';
 import { createTranslator, deviceLocale } from './i18n.ts';
+import { deviceAudioRecorder } from './platform/audio-recorder.ts';
 import { systemBrowser } from './platform/browser.ts';
 import { deviceCrypto } from './platform/crypto.ts';
 import { deviceLocalAuth } from './platform/local-auth.ts';
@@ -19,7 +20,21 @@ import { createCaptureQueueStore, type CaptureQueueStore } from './screens/captu
 import { createCaptureQueueController, type CaptureQueueController } from './screens/capture/uploader.ts';
 import { createContactsCache, type ContactsCache } from './screens/contacts/cache.ts';
 import { createConversationsCache, type ConversationsCache } from './screens/conversations/cache.ts';
+import {
+  createActiveRecordingStore,
+  createHeldRecordingStore,
+  type ActiveRecordingStore,
+  type HeldRecordingStore,
+} from './screens/meetings/active-recording.ts';
 import { createMeetingsCache, type MeetingsCache } from './screens/meetings/cache.ts';
+import {
+  createMeetingRecordingQueueStore,
+  type MeetingRecordingQueueStore,
+} from './screens/meetings/recording-queue.ts';
+import {
+  createMeetingRecordingController,
+  type MeetingRecordingController,
+} from './screens/meetings/recording-uploader.ts';
 
 export const locale = deviceLocale();
 export const t = createTranslator(locale);
@@ -27,7 +42,11 @@ export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValu
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
 export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
+export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
+export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
 export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
+export const meetingRecordingQueueStore: MeetingRecordingQueueStore =
+  createMeetingRecordingQueueStore(secureKeyValue);
 
 // Inlined by Expo at build time; public settings, never secrets (config.ts serverPolicy).
 export const SERVER_POLICY = serverPolicy(process.env['EXPO_PUBLIC_LUDY_URL'], process.env['EXPO_PUBLIC_LUDY_CUSTOM_SERVER']);
@@ -58,6 +77,33 @@ export const captureController: CaptureQueueController = createCaptureQueueContr
   store: captureQueueStore,
   crypto: deviceCrypto,
   blobPort: deviceReceiptBlobPort,
+  fetchFn: (input, init) => fetch(input, init),
+  getAccessToken: () => session.accessToken(),
+  now: () => Date.now(),
+  onKernelError: (error) => {
+    void session.reportKernelError(error);
+  },
+  isScopeActive: (scope) => {
+    const cur = session.state();
+    if (cur.status !== 'active' || cur.serverUrl !== scope.serverUrl || cur.orgSlug !== scope.orgSlug) {
+      return false;
+    }
+    const bound = session.boundUserId();
+    return bound === null || bound === scope.userId;
+  },
+});
+
+export const meetingRecordingController: MeetingRecordingController = createMeetingRecordingController({
+  store: meetingRecordingQueueStore,
+  crypto: deviceCrypto,
+  createClient: (serverUrl, orgSlug, accessToken) =>
+    createLudyClient({
+      origin: serverUrl,
+      headers: () => requestHeaders(accessToken, orgSlug),
+    }),
+  blobPort: deviceReceiptBlobPort,
+  deleteLocalFile: (uri) => deviceAudioRecorder.deleteLocalFile(uri),
+  streamLocalFileInFormData: true,
   fetchFn: (input, init) => fetch(input, init),
   getAccessToken: () => session.accessToken(),
   now: () => Date.now(),
