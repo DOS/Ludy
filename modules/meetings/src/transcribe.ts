@@ -81,6 +81,10 @@ export const transcriptCopyResult = defineCommand({
     }
     if (result.status !== 'ready' || result.body === null) throw new DomainError('TRANSCRIPT_RESULT_NOT_READY', 409, 'The transcription is not finished');
     const segments = decodeTranscriptResult(result.body);
+    // One copy of a run (#5922), as the summary's: the lines a copy made keep the run they came from, an erasure rewrites their words and leaves that mark, so a run already copied is never copied again
+    // (a private result lives 30 days, and a second copy would write back the words the erasure took out). The recorder asks Vy again.
+    const already = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('source_run_id', '=', input.runId).executeTakeFirst();
+    if (already) throw new DomainError('TRANSCRIPT_ALREADY_COPIED', 409, 'This transcription was already copied into the draft; ask Vy again');
     await replaceDraft(ctx, input.meetingId, segments, { tainted: true, sourceRunId: input.runId });
     ctx.audit({ meetingId: input.meetingId, runId: input.runId, stored: segments.length });
     return { meetingId: input.meetingId, stored: segments.length };
