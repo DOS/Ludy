@@ -41,6 +41,7 @@ import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
 import { runSignDocxConvertJob, runSignDocxMergeJob, type SignDocxMergeJob } from '../src/sign-docx-worker.ts';
 import { runSignPdfInspectJob } from '../src/sign-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -520,7 +521,7 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     const tenantConn = await pool.connect();
     try {
       await tenantConn.query('BEGIN');
-      await tenantConn.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [o.member, o.orgId]);
+      await enterUser(tenantConn, o.member, o.orgId);
       await expect(
         tenantConn.query(
           `UPDATE ludy_sign.template_document
@@ -532,7 +533,7 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
       await tenantConn.query('ROLLBACK');
 
       await tenantConn.query('BEGIN');
-      await tenantConn.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [o.member, o.orgId]);
+      await enterUser(tenantConn, o.member, o.orgId);
       await expect(
         tenantConn.query(
           `UPDATE ludy_sign.template_document
@@ -546,7 +547,7 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
       // Swapping doc_index = 1 file_id to a newly uploaded uninspected PDF while keeping inspect_status = 'passed' is also blocked.
       const uninspectedPdf = await ingestPdfBytes(o.member, o.orgId, buildValidMultiPagePdf([['Uninspected']]), 'uninspected.pdf');
       await tenantConn.query('BEGIN');
-      await tenantConn.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [o.member, o.orgId]);
+      await enterUser(tenantConn, o.member, o.orgId);
       await expect(
         tenantConn.query(
           `UPDATE ludy_sign.template_document
@@ -559,7 +560,7 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
 
       // Piggybacking merge_variables_json on doc_index = 1 without replacing file_id cannot reset inspect_status to pending.
       await tenantConn.query('BEGIN');
-      await tenantConn.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [o.member, o.orgId]);
+      await enterUser(tenantConn, o.member, o.orgId);
       await expect(
         tenantConn.query(
           `UPDATE ludy_sign.template_document

@@ -26,6 +26,7 @@ import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { LocalArchiveStore } from '../src/worm.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -222,7 +223,7 @@ suite('meeting retention and shredding on PostgreSQL (#2579)', () => {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        await client.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [userIds.get(name), orgId]);
+        await enterUser(client, userIds.get(name) as string, orgId);
         await fn((statement) => client.query(statement));
       } finally {
         await client.query('ROLLBACK').catch(() => undefined);

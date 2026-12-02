@@ -197,13 +197,21 @@ suite('Marketplace push hook (#4316)', () => {
       pool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
       workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
       const db = createDb(pool);
+      const preRuntime = new Runtime(db, { manifests: TEST_MANIFESTS, contextTokenKey: null, sessions: createSessionStatusSource('off'), stepUp: 'required' as const }).register({
+        commands: [...kernelCommands, ...financeCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+      });
       runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const }).register({
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
       });
       const config = loadConfig({ DATABASE_URL: login('ludy_app', 'test-app-pw'), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
       const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
-      app = createHttpApp({ config, runtime, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool, aiEnabled: false, channels: { broker: vault, sandbox: false, apiUrl: 'https://api.example.test', marketplaceProviders: { shopee: { id: 'shopee', hosts: [] }, tiktok_shop: { id: 'tiktok_shop', hosts: [] } } as never }, marketplacePush: { adapters: ['shopee', 'tiktok_shop'] } });
+      const store = new MemoryStore();
+      const authenticate = createAuthenticator(config, db);
+      const makeApp = (rt: Runtime) =>
+        createHttpApp({ config, runtime: rt, store, authenticate, pool, aiEnabled: false, channels: { broker: vault, sandbox: false, apiUrl: 'https://api.example.test', marketplaceProviders: { shopee: { id: 'shopee', hosts: [] }, tiktok_shop: { id: 'tiktok_shop', hosts: [] } } as never }, marketplacePush: { adapters: ['shopee', 'tiktok_shop'] } });
+      app = makeApp(preRuntime);
       for (const who of [owner, outsider, adminUser, member]) {
         const me = await rpc('me/get', await tokenFor(who), undefined, null);
         expect(me.status).toBe(200);
@@ -242,6 +250,7 @@ suite('Marketplace push hook (#4316)', () => {
       await asSealedApp(outsider, otherOrgId, 'SELECT ludy_finance.marketplace_hook_set($1::uuid, $2)', [preUpgradeConnId, sha(preUpgradeRotatedKey)]);
 
       await migrate({ adminUrl, dir: MIGRATIONS });
+      app = makeApp(runtime);
     } finally {
       rmSync(preRoot, { recursive: true, force: true });
     }
