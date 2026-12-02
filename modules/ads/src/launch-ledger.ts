@@ -172,6 +172,7 @@ export async function hasOpenLaunch(ctx: Db, adAccountId: string): Promise<boole
 
 // Whether an account has a launch that still holds a spend commitment on today or a future day (in the account's own zone):
 // removing the account row cascades to ad_launch and would otherwise drop that commitment from launch_commitments.
+// Delegates directly to ludy_ads.launch_commitments_of so schedule extensions, shortenings, archives, and wind-down day retention share one source of truth.
 export async function hasStandingCommitment(ctx: Db, adAccountId: string): Promise<boolean> {
   const { rows } = await sql<{ committed: boolean }>`
     SELECT EXISTS (
@@ -181,36 +182,9 @@ export async function hasStandingCommitment(ctx: Db, adAccountId: string): Promi
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.ad_account_id = ${adAccountId}::uuid
         AND l.commit_until IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM ludy_ads.ad_manage_change x
-          WHERE x.org_id = l.org_id AND x.launch_id = l.id AND x.kind = 'archive' AND x.state = 'applied' AND x.slot IN ('campaign', 'ad_set')
-            AND x.settled_on < ludy_ads.launch_today(a.time_zone)
+        AND EXISTS (
+          SELECT 1 FROM ludy_ads.launch_commitments_of(l.currency, ludy_ads.launch_today(a.time_zone), '9999-12-31'::date, l.id)
         )
-        AND (
-          CASE
-            WHEN l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NULL THEN GREATEST(
-              l.commit_until,
-              l.end_on,
-              COALESCE((SELECT pg_catalog.max(c.to_end_on) FROM ludy_ads.ad_manage_change c WHERE c.org_id = l.org_id AND c.launch_id = l.id AND c.kind = 'schedule_extend' AND c.state IN ('queued', 'applied', 'unclear')), l.end_on)
-            )
-            WHEN l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NOT NULL THEN GREATEST(
-              l.commit_until,
-              LEAST(
-                GREATEST(
-                  l.end_on,
-                  COALESCE((SELECT pg_catalog.max(c.to_end_on) FROM ludy_ads.ad_manage_change c WHERE c.org_id = l.org_id AND c.launch_id = l.id AND c.kind = 'schedule_extend' AND c.state IN ('queued', 'applied', 'unclear')), l.end_on)
-                ),
-                ludy_ads.launch_day_at(a.time_zone, l.wound_down_at)
-              )
-            )
-            WHEN l.state IN ('stopped', 'failed', 'cancelled') THEN l.commit_until
-            ELSE GREATEST(
-              l.commit_until,
-              l.end_on,
-              COALESCE((SELECT pg_catalog.max(c.to_end_on) FROM ludy_ads.ad_manage_change c WHERE c.org_id = l.org_id AND c.launch_id = l.id AND c.kind = 'schedule_extend' AND c.state IN ('queued', 'applied', 'unclear')), l.end_on)
-            )
-          END
-        ) >= ludy_ads.launch_today(a.time_zone)
     ) AS committed`.execute(ctx.trx);
   return rows[0]?.committed === true;
 }

@@ -150,10 +150,9 @@ export const adsPauseBegin = defineCommand({
       if (open?.status === 'active') return none('not_stopped');
       const stopped = await stopStartedLaunches(ctx, 'connection_closed', { launchId: launchId });
       for (const s of stopped) await ctx.emit('ads.pause.queued', { launchId: s.id, adAccountId: s.adAccountId });
-      ctx.audit({ launchId, adAccountId: launch.ad_account_id, via: input.via, outcome: 'stopped_connection_closed', stopped: stopped.length });
-      if (stopped.length !== 1) return none('not_stopped');
+      if (stopped.length > 0) ctx.audit({ launchId, adAccountId: launch.ad_account_id, via: input.via, outcome: 'stopped_connection_closed', stopped: stopped.length });
       const after = await ctx.trx.selectFrom('ludy_ads.ad_launch').select(['state', 'finished_at']).where('org_id', '=', ctx.orgId).where('id', '=', launchId).executeTakeFirst();
-      launch.state = (after?.state ?? 'stopped') as typeof launch.state;
+      launch.state = (after?.state ?? launch.state) as typeof launch.state;
       launch.finished_at = after?.finished_at ?? null;
     }
     if (launch.state !== 'stopped') return none('not_stopped');

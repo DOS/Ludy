@@ -99,8 +99,8 @@ describe('the pause before a revoke: one try has a time budget', () => {
 });
 
 describe('the pause before a revoke: a launch left alone', () => {
-  it('holds the revoke while another run or an activation call that may still land holds the launch, and not when there is nothing to pause', async () => {
-    for (const reason of ['in_flight', 'activation_in_flight']) {
+  it('holds the revoke while another run or an activation or manage call that may still land holds the launch, and not when there is nothing to pause', async () => {
+    for (const reason of ['in_flight', 'activation_in_flight', 'manage_in_flight']) {
       const held = setup({ launches: launchIds(1), leftAlone: reason });
       expect(await held.run(), reason).toBe(true);
     }

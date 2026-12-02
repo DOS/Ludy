@@ -3082,6 +3082,83 @@ suite('ads on PostgreSQL (#2217)', () => {
               await edit(`UPDATE ludy_ads.ad_launch SET wound_down_at = COALESCE(wound_down_at, now()), start_on = $3, end_on = $4, amount = daily_budget * 5, commit_until = $4 WHERE org_id = $1 AND ad_account_id = $2`, [orgId, account, inDays(-5), inDays(-1)]);
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
             });
+
+            it('holds revoke while a manage call is in flight and honors concurrent stops, schedule_extend/shorten, and two-slot archive commitments (#2622 sec-5774)', async () => {
+              const wManage = new SandboxAdWriter();
+              const m = await startedNow('Quản lý đang chạy', wManage);
+              const accMeta = (await row<{ legal_entity_id: string; channel_connection_id: string }>(`SELECT legal_entity_id, channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, m.account]))[0] as { legal_entity_id: string; channel_connection_id: string };
+              const adSetExt = (await row<{ external_id: string }>(`SELECT external_id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set'`, [orgId, m.launch.id]))[0]?.external_id as string;
+              await stopAs(owner, m.launch.id);
+              const changeId = randomUUID();
+              await admin(async (c) => {
+                await c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, proposal_id, requested_by) VALUES ($1, $2, $3, $4, $5, 'resume', 'ad_set', 'ad_set', $6, 'queued', $7, $8)`, [orgId, changeId, m.account, accMeta.legal_entity_id, m.launch.id, adSetExt, randomUUID(), owner.userId]);
+                await c.query(`INSERT INTO ludy_kernel.external_call (org_id, key, module, target, step, retry_safety, state, started_at, updated_at) VALUES ($1, $2, 'ads', 'launch', 'resume', 'idempotent', 'started', now(), now())`, [orgId, `ads.manage:${changeId}:apply`]);
+              });
+              await callAs(owner, 'ads/writeDisable', { idempotencyKey: key() });
+              const revokeId = (await row<{ id: string }>(`SELECT id FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND ad_account_id = $2 AND kind = 'write' ORDER BY created_at DESC LIMIT 1`, [orgId, m.account]))[0]?.id as string;
+              await runAdsRevoke({ runtime: worker, workerDb, broker: vault, revokers: { sandboxwrite_ads: revokerOf(wManage) } });
+              // While the manage call is in flight, ads.pause.begin returns manage_in_flight and the revoke sweep must wait instead of revoking prematurely.
+              expect((await row<{ state: string }>(`SELECT state FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND id = $2`, [orgId, revokeId]))[0]?.state).toBe('pending');
+              await admin(async (c) => {
+                await c.query(`UPDATE ludy_kernel.external_call SET state = 'failed', finished_at = now() WHERE org_id = $1 AND key = $2`, [orgId, `ads.manage:${changeId}:apply`]);
+                await c.query(`UPDATE ludy_ads.ad_manage_change SET state = 'failed', code = 'stopped', settled_at = now() WHERE org_id = $1 AND id = $2`, [orgId, changeId]);
+                await c.query(`UPDATE ludy_ads.ad_token_revoke SET next_attempt_at = now() WHERE org_id = $1 AND id = $2`, [orgId, revokeId]);
+              });
+              await runAdsRevoke({ runtime: worker, workerDb, broker: vault, revokers: { sandboxwrite_ads: revokerOf(wManage) } });
+              expect((await row<{ state: string }>(`SELECT state FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND id = $2`, [orgId, revokeId]))[0]?.state).toBe('done');
+              await callAs(owner, 'channels/disconnect', { connectionId: accMeta.channel_connection_id, idempotencyKey: key() });
+              await edit(`UPDATE ludy_ads.ad_launch SET wound_down_at = COALESCE(wound_down_at, now()), start_on = $3, end_on = $4, amount = daily_budget * 5, commit_until = $4 WHERE org_id = $1 AND ad_account_id = $2`, [orgId, m.account, inDays(-5), inDays(-1)]);
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: m.account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+
+              // schedule_extend in a negative-UTC timezone keeps commitment until (finished_at UTC)::date + 1, and a newer applied schedule_shorten releases it.
+              const wExt = new SandboxAdWriter();
+              const ext = await startedNow('Gia hạn và rút ngắn', wExt);
+              const extMeta = (await row<{ legal_entity_id: string; channel_connection_id: string }>(`SELECT legal_entity_id, channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, ext.account]))[0] as { legal_entity_id: string; channel_connection_id: string };
+              const extSet = (await row<{ external_id: string }>(`SELECT external_id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set'`, [orgId, ext.launch.id]))[0]?.external_id as string;
+              await row(`UPDATE ludy_ads.ad_account SET time_zone = 'America/Los_Angeles' WHERE org_id = $1 AND id = $2`, [orgId, ext.account]);
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '500000', commit_until = $4, state = 'stopped', stop_reason = 'stopped', finished_at = now(), wound_down_at = now() - interval '2 days' WHERE org_id = $1 AND id = $2`, [orgId, ext.launch.id, inDays(-5), inDays(-1)]);
+              await admin((c) =>
+                c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_end_on, to_end_on, proposal_id, settled_on, requested_by, settled_at) VALUES ($1, $2, $3, $4, 'schedule_extend', 'ad_set', 'ad_set', $5, 'applied', $6, $7, $8, $6, $9, now() - interval '1 day')`, [orgId, ext.account, extMeta.legal_entity_id, ext.launch.id, extSet, inDays(-1), inDays(2), randomUUID(), owner.userId]),
+              );
+              await callAs(owner, 'channels/disconnect', { connectionId: extMeta.channel_connection_id, idempotencyKey: key() });
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: ext.account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
+              await admin((c) =>
+                c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, from_end_on, to_end_on, settled_on, requested_by, settled_at) VALUES ($1, $2, $3, $4, 'schedule_shorten', 'ad_set', 'ad_set', $5, 'applied', $6, $7, $7, $8, now())`, [orgId, ext.account, extMeta.legal_entity_id, ext.launch.id, extSet, inDays(2), inDays(-1), owner.userId]),
+              );
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: ext.account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+
+              // Two-slot archive uses max(settled_on) across campaign and ad_set: campaign settled yesterday does not bypass an ad_set archived for tomorrow.
+              const wArch = new SandboxAdWriter();
+              const arch = await startedNow('Lưu trữ hai slot', wArch);
+              const archMeta = (await row<{ legal_entity_id: string; channel_connection_id: string }>(`SELECT legal_entity_id, channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, arch.account]))[0] as { legal_entity_id: string; channel_connection_id: string };
+              const archCamp = (await row<{ external_id: string }>(`SELECT external_id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'campaign'`, [orgId, arch.launch.id]))[0]?.external_id as string;
+              const archSet = (await row<{ external_id: string }>(`SELECT external_id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set'`, [orgId, arch.launch.id]))[0]?.external_id as string;
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, amount = '500000', commit_until = $4, state = 'stopped', stop_reason = 'stopped', finished_at = now() - interval '2 days', wound_down_at = now() - interval '2 days' WHERE org_id = $1 AND id = $2`, [orgId, arch.launch.id, inDays(-2), inDays(2)]);
+              await admin(async (c) => {
+                await c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, settled_on, requested_by, settled_at) VALUES ($1, $2, $3, $4, 'archive', 'campaign', 'campaign', $5, 'applied', $6, $7, now() - interval '1 day')`, [orgId, arch.account, archMeta.legal_entity_id, arch.launch.id, archCamp, inDays(-1), owner.userId]);
+                await c.query(`INSERT INTO ludy_ads.ad_manage_change (org_id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, settled_on, requested_by, settled_at) VALUES ($1, $2, $3, $4, 'archive', 'ad_set', 'ad_set', $5, 'applied', $6, $7, now())`, [orgId, arch.account, archMeta.legal_entity_id, arch.launch.id, archSet, inDays(1), owner.userId]);
+              });
+              await callAs(owner, 'channels/disconnect', { connectionId: archMeta.channel_connection_id, idempotencyKey: key() });
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: arch.account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
+              await admin((c) => c.query(`UPDATE ludy_ads.ad_manage_change SET settled_on = $3 WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set' AND kind = 'archive'`, [orgId, arch.launch.id, inDays(-1)]));
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: arch.account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+
+              // Concurrent stop racing with ads.pause.begin winds down cleanly instead of returning not_stopped.
+              const wConc = new SandboxAdWriter();
+              const conc = await startedNow('Dừng song song pause begin', wConc);
+              const concMeta = (await row<{ channel_connection_id: string; write_connection_id: string }>(`SELECT channel_connection_id, write_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, conc.account]))[0] as { channel_connection_id: string; write_connection_id: string };
+              expect((await callAs(owner, 'channels/disconnect', { connectionId: concMeta.write_connection_id, idempotencyKey: key() })).status).toBe(200);
+              const [stopRes, beginRes] = await Promise.all([
+                stopAs(owner, conc.launch.id),
+                worker.execute<{ action: string }>('ads.pause.begin', { launchId: conc.launch.id, via: 'copy' }, { actor: SYSTEM, orgId }),
+              ]);
+              expect([200, 409]).toContain(stopRes.status);
+              expect(beginRes).toMatchObject({ action: 'pause' });
+              await callAs(owner, 'channels/disconnect', { connectionId: concMeta.channel_connection_id, idempotencyKey: key() });
+              await edit(`UPDATE ludy_ads.ad_launch SET wound_down_at = COALESCE(wound_down_at, now()), start_on = $3, end_on = $4, amount = daily_budget * 5, commit_until = $4 WHERE org_id = $1 AND ad_account_id = $2`, [orgId, conc.account, inDays(-5), inDays(-1)]);
+              await runAdsRevoke({ runtime: worker, workerDb, broker: vault, revokers: { sandboxwrite_ads: revokerOf(wConc) } });
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: conc.account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+            });
           });
 
           // W2-4b (#2296): retry and activation. The activation is the last steps of the approved launch (no second approval): the database refuses the move to live unless the
