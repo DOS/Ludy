@@ -19,6 +19,9 @@ import {
   type HrRunSheet,
   type HrRunWritten,
   type HrSelfAdvanceSubmitResult,
+  type HrSelfTripSubmitResult,
+  type HrTripActionResult,
+  type HrTripExpenseActionResult,
   type HrWritten,
   type LegalEntity,
 } from '@ludy/kernel-contract';
@@ -839,9 +842,80 @@ suite('hr.payroll.preview_diff on PostgreSQL 17 (#4445)', () => {
       expect(rowB.otherDeductionDelta).toBe('200000');
       expect(rowB.netDelta).toBe('-200000');
 
-      expect(toMoney(money(afterApprove.deltas.grossDelta).minus(money(afterApprove.deltas.employeeDeductionDelta)))).toBe(
-        afterApprove.deltas.netDelta,
+      expect(
+        toMoney(
+          money(afterApprove.deltas.grossDelta)
+            .minus(money(afterApprove.deltas.employeeDeductionDelta))
+            .plus(money(afterApprove.deltas.expenseReimbursementDelta)),
+        ),
+      ).toBe(afterApprove.deltas.netDelta);
+
+      // Stage 8A (#5734): approve a post-trip expense reimbursement settled via payroll on empA alongside
+      // empA's 500,000 advance -> projected & draft_run preview both report separate non-taxable
+      // `expenseReimbursement` (`1200000`) without folding it into `otherDeductions` (`500000`).
+      const tripSubmitted = await org.exec<HrSelfTripSubmitResult>(
+        org.member,
+        'hr.self.business_trip.submit',
+        {
+          destination: 'Đà Nẵng',
+          startOn: '2026-10-05',
+          endOn: '2026-10-06',
+          estimatedAllowance: '2000000',
+          purpose: 'Gặp khách hàng miền Trung',
+        },
       );
+      await org.exec<HrTripActionResult>(org.owner, 'hr.business_trip.approve_final', {
+        requestId: tripSubmitted.requestId,
+      });
+      const expSubmitted = await org.exec<HrTripExpenseActionResult>(
+        org.member,
+        'hr.self.business_trip_expense.submit',
+        {
+          tripRequestId: tripSubmitted.requestId,
+          category: 'lodging',
+          expenseOn: '2026-10-06',
+          amount: '1200000',
+          vendorName: 'Khách sạn Sông Hàn',
+          invoiceNumber: 'SH-2026-10',
+        },
+      );
+      await org.exec<HrTripExpenseActionResult>(org.owner, 'hr.business_trip_expense.approve', {
+        expenseId: expSubmitted.expenseId,
+        settlementMode: 'payroll',
+        settlementMonth: '2026-10',
+      });
+
+      const projectedWithReimb = await org.query<HrPayrollPreviewDiff>(
+        org.owner,
+        'hr.payroll.preview_diff',
+        { month: '2026-10' },
+      );
+      const projRowA = projectedWithReimb.rows.find((r) => r.employeeId === empA.employeeId)!;
+      expect(projRowA.reasons).toEqual(['deduction_change', 'retro_pay', 'expense_reimbursement']);
+      expect(projRowA.current?.expenseReimbursement).toBe('1200000');
+      expect(projRowA.current?.otherDeductions).toBe('500000');
+      expect(projRowA.expenseReimbursementDelta).toBe('1200000');
+      expect(projRowA.otherDeductionDelta).toBe('500000');
+      expect(projectedWithReimb.totals.expenseReimbursement).toBe('1200000');
+      expect(projectedWithReimb.deltas.expenseReimbursementDelta).toBe('1200000');
+
+      const draftOct = await org.open('2026-10');
+      const draftWithReimb = await org.query<HrPayrollPreviewDiff>(
+        org.owner,
+        'hr.payroll.preview_diff',
+        { runId: draftOct.runId },
+      );
+      const draftRowA = draftWithReimb.rows.find((r) => r.employeeId === empA.employeeId)!;
+      expect(draftRowA.reasons).toEqual(['deduction_change', 'retro_pay', 'expense_reimbursement']);
+      expect(draftRowA.current?.expenseReimbursement).toBe('1200000');
+      expect(draftRowA.current?.otherDeductions).toBe('500000');
+      expect(
+        toMoney(
+          money(draftWithReimb.deltas.grossDelta)
+            .minus(money(draftWithReimb.deltas.employeeDeductionDelta))
+            .plus(money(draftWithReimb.deltas.expenseReimbursementDelta)),
+        ),
+      ).toBe(draftWithReimb.deltas.netDelta);
     } finally {
       setRuleStatus('commentary');
     }

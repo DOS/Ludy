@@ -853,6 +853,7 @@ const REASON_BADGE_VARIANT: Record<HrPayrollDiffReason, 'success' | 'destructive
   deduction_change: 'outline',
   retro_pay: 'brand',
   offset_deduction: 'warning',
+  expense_reimbursement: 'secondary',
 };
 
 export function formatSignedMoney(f: { money: Money }, value: string): string {
@@ -868,23 +869,39 @@ function formatHeadcountDelta(delta: number): string {
 
 export function localDiffSummary(diff: HrPayrollPreviewDiff, f: { money: Money }, locale: string): string {
   if (diff.prior === null) {
+    const baseReimb = !money(diff.totals.expenseReimbursement).isZero()
+      ? locale === 'en'
+        ? `, non-taxable trip reimbursement ${f.money(diff.totals.expenseReimbursement, 'VND')}`
+        : `, hoàn chi công tác không chịu thuế ${f.money(diff.totals.expenseReimbursement, 'VND')}`
+      : '';
     return locale === 'en'
-      ? `Baseline period (${diff.current.headcount} people): employer cost ${f.money(diff.totals.employerCost, 'VND')}, net pay ${f.money(diff.totals.net, 'VND')}.`
-      : `Kỳ đầu tiên (${diff.current.headcount} người): tổng chi phí công ty ${f.money(diff.totals.employerCost, 'VND')}, thực nhận ${f.money(diff.totals.net, 'VND')}.`;
+      ? `Baseline period (${diff.current.headcount} people): employer cost ${f.money(diff.totals.employerCost, 'VND')}, net pay ${f.money(diff.totals.net, 'VND')}${baseReimb}.`
+      : `Kỳ đầu tiên (${diff.current.headcount} người): tổng chi phí công ty ${f.money(diff.totals.employerCost, 'VND')}, thực nhận ${f.money(diff.totals.net, 'VND')}${baseReimb}.`;
   }
   const changed = diff.rows.filter((r) => r.changed);
-  if (changed.length === 0 && diff.deltas.headcountDelta === 0 && money(diff.deltas.employerCostDelta).isZero()) {
+  if (
+    changed.length === 0 &&
+    diff.deltas.headcountDelta === 0 &&
+    money(diff.deltas.employerCostDelta).isZero() &&
+    money(diff.deltas.expenseReimbursementDelta).isZero() &&
+    money(diff.deltas.netDelta).isZero()
+  ) {
     return locale === 'en'
       ? 'No payroll fluctuations compared with the prior finalized run.'
       : 'Không có biến động so với kỳ lương đã duyệt gần nhất.';
   }
+  const reimbDeltaNote = !money(diff.deltas.expenseReimbursementDelta).isZero()
+    ? locale === 'en'
+      ? `, non-taxable trip reimbursement ${formatSignedMoney(f, diff.deltas.expenseReimbursementDelta)}`
+      : `, hoàn chi công tác không chịu thuế ${formatSignedMoney(f, diff.deltas.expenseReimbursementDelta)}`
+    : '';
   const movers = changed
     .slice(0, 2)
     .map((r) => r.employeeName)
     .join(', ');
   return locale === 'en'
-    ? `Employer cost ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, net pay ${formatSignedMoney(f, diff.deltas.netDelta)}${movers ? `; top movers: ${movers}` : ''}.`
-    : `Tổng chi phí công ty ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, thực nhận ${formatSignedMoney(f, diff.deltas.netDelta)}${movers ? `; biến động chính: ${movers}` : ''}.`;
+    ? `Employer cost ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, net pay ${formatSignedMoney(f, diff.deltas.netDelta)}${reimbDeltaNote}${movers ? `; top movers: ${movers}` : ''}.`
+    : `Tổng chi phí công ty ${formatSignedMoney(f, diff.deltas.employerCostDelta)}, thực nhận ${formatSignedMoney(f, diff.deltas.netDelta)}${reimbDeltaNote}${movers ? `; biến động chính: ${movers}` : ''}.`;
 }
 
 export function PayrollDiffNarration({
@@ -1011,7 +1028,10 @@ export function PayrollDiffPanel({
           ...(month !== undefined ? { month } : {}),
           ...(legalEntityId !== undefined ? { legalEntityId } : {}),
         };
-  const explainKey = `${diff.mode}:${diff.legalEntityId}:${diff.month}:${diff.totals.gross}:${diff.totals.employerCost}:${diff.totals.net}:${diff.current.headcount}:${diff.rows.filter((r) => r.changed).length}`;
+  const explainKey = `${diff.mode}:${diff.legalEntityId}:${diff.month}:${diff.totals.gross}:${diff.totals.expenseReimbursement}:${diff.totals.employerCost}:${diff.totals.net}:${diff.current.headcount}:${diff.rows.filter((r) => r.changed).length}`;
+  const hasReimbursement =
+    !money(diff.totals.expenseReimbursement).isZero() ||
+    !money(diff.deltas.expenseReimbursementDelta).isZero();
 
   const kpis = [
     {
@@ -1032,6 +1052,16 @@ export function PayrollDiffPanel({
       value: f.money(diff.totals.employeeDeductions, 'VND'),
       delta: formatSignedMoney(f, diff.deltas.employeeDeductionDelta),
     },
+    ...(hasReimbursement
+      ? [
+          {
+            key: 'expenseReimbursement',
+            label: t('diff.kpi.expenseReimbursement'),
+            value: f.money(diff.totals.expenseReimbursement, 'VND'),
+            delta: formatSignedMoney(f, diff.deltas.expenseReimbursementDelta),
+          },
+        ]
+      : []),
     {
       key: 'net',
       label: t('diff.kpi.net'),
@@ -1044,7 +1074,7 @@ export function PayrollDiffPanel({
       value: f.money(diff.totals.employerCost, 'VND'),
       delta: formatSignedMoney(f, diff.deltas.employerCostDelta),
     },
-  ] as const;
+  ];
 
   const Heading = headingLevel;
   return (
@@ -1078,7 +1108,10 @@ export function PayrollDiffPanel({
 
       <PayrollDiffExplainArea key={explainKey} diff={diff} askInput={explainInput} />
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" data-testid="hr-diff-kpi">
+      <div
+        className={`mb-4 grid gap-3 sm:grid-cols-2 ${hasReimbursement ? 'lg:grid-cols-6' : 'lg:grid-cols-5'}`}
+        data-testid="hr-diff-kpi"
+      >
         {kpis.map((item) => (
           <div key={item.key} className="rounded-md border border-border bg-card p-3" data-testid={`hr-diff-kpi-${item.key}`}>
             <p className="text-xs text-muted-foreground">{item.label}</p>
