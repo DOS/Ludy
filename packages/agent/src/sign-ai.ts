@@ -4034,21 +4034,116 @@ function splitVaultAnswerClauses(answer: string): string[] {
     .filter((part) => part.length > 0);
 }
 
+function splitMetricSegments(clause: string): string[] {
+  return clause
+    .split(/[,;()]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function segmentMentionsCurrency(seg: string, currency: string): boolean {
+  const upper = seg.toUpperCase();
+  const curUpper = oneLine(currency, 16).toUpperCase();
+  if (upper.includes(curUpper)) return true;
+  if (curUpper === 'VND' && /(?:[₫]|\b(?:dong|đồng)\b)/iu.test(seg)) return true;
+  if (curUpper === 'USD' && /\$/.test(seg)) return true;
+  return false;
+}
+
+function buildScopedPortfolioLinesForSegment(
+  seg: string,
+  summary: SignVaultQaPortfolioSummary,
+): string[] {
+  const out: string[] = [];
+  const hasActiveCue = /\b(?:đang\s+k[ýy]|active|in[_\s-]progress)\b/iu.test(seg);
+  const hasCompletedCue = /\b(?:ho[aà]n\s+t[aấ]t|đ[ãa]\s+k[ýy]|completed)\b/iu.test(seg);
+  const hasDraftCue = /\b(?:nh[aá]p|draft)\b/iu.test(seg);
+  const hasClosedCue = /\b(?:đ[ãa]\s+đ[óo]ng|closed|declined|expired)\b/iu.test(seg);
+  const hasTotalCue = /\b(?:t[oổ]ng(?:\s+s[oố]|\s+gi[aá]\s+tr[iị]|\s+c[oộ]ng)?|total(?:\s+value)?)\b/iu.test(seg);
+  const hasOverdueCue = /\b(?:qu[aá]\s+h[aạ]n|overdue)\b/iu.test(seg);
+  const has30Cue = /\b30\b/.test(seg);
+  const has60Cue = /\b60\b/.test(seg);
+  const has90Cue = /\b90\b/.test(seg);
+  const hasPlaybookCue = /\b(?:playbook|c[aả]nh\s+b[aá]o|r[uủ]i\s+ro|fail|warn|l[oỗ]i)\b/iu.test(seg);
+  const hasKycCue = /\bkyc\b/iu.test(seg);
+  const hasCountCue = /\b(?:h[oợ]p\s+[đd][oồ]ng|h[oồ]\s+s[oơ]|contracts?|envelopes?|danh\s+m[uụ]c|portfolio)\b/iu.test(seg);
+
+  for (const cur of summary.currencyTotals.slice(0, 20)) {
+    const matchesCurrency = segmentMentionsCurrency(seg, cur.currency);
+    if (!matchesCurrency) continue;
+    if (hasActiveCue) {
+      out.push(...expandMoneyCorpusVariants(cur.activeValue, cur.currency), String(cur.activeCount));
+    }
+    if (hasCompletedCue) {
+      out.push(...expandMoneyCorpusVariants(cur.completedValue, cur.currency), String(cur.completedCount));
+    }
+    if (hasTotalCue || (!hasActiveCue && !hasCompletedCue && !has30Cue && !has60Cue && !has90Cue && !hasOverdueCue)) {
+      out.push(...expandMoneyCorpusVariants(cur.totalValue, cur.currency), String(cur.totalCount));
+    }
+  }
+
+  const expiryBuckets: Array<[boolean, number, SignVaultQaExpiryBucket]> = [
+    [hasOverdueCue, 0, summary.expiring.overdueExpired],
+    [has30Cue, 30, summary.expiring.within30Days],
+    [has60Cue, 60, summary.expiring.within60Days],
+    [has90Cue, 90, summary.expiring.within90Days],
+  ];
+  for (const [matched, windowDays, bucket] of expiryBuckets) {
+    if (!matched) continue;
+    if (windowDays > 0) out.push(String(windowDays));
+    out.push(String(bucket.count));
+    for (const entry of bucket.valuesByCurrency) {
+      if (segmentMentionsCurrency(seg, entry.currency)) {
+        out.push(...expandMoneyCorpusVariants(entry.amount, entry.currency), String(entry.contractCount));
+      }
+    }
+  }
+
+  if (hasCountCue) {
+    if (!hasActiveCue && !hasCompletedCue && !hasDraftCue && !hasClosedCue && !has30Cue && !has60Cue && !has90Cue && !hasOverdueCue && !hasPlaybookCue && !hasKycCue) {
+      out.push(String(summary.totalEnvelopes));
+    }
+    if (hasActiveCue) out.push(String(summary.statusCounts.activeCount));
+    if (hasCompletedCue) out.push(String(summary.statusCounts.completedCount));
+    if (hasDraftCue) out.push(String(summary.statusCounts.draftCount));
+    if (hasClosedCue) out.push(String(summary.statusCounts.closedCount));
+  }
+
+  if (hasPlaybookCue) {
+    out.push(
+      String(summary.risks.playbookOpenRiskEnvelopes),
+      String(summary.risks.playbookFailFindings),
+      String(summary.risks.playbookWarnFindings),
+    );
+  }
+  if (hasKycCue) {
+    out.push(
+      String(summary.risks.kycPendingCount),
+      String(summary.risks.kycMismatchCount),
+      String(summary.risks.kycNeedsReviewCount),
+    );
+  }
+  if (/\d{4}-\d{2}-\d{2}/.test(seg)) {
+    out.push(summary.asOfDate);
+  }
+
+  return out;
+}
+
 function hasInventedNumbersWithPortfolioRollup(params: {
   cleanedAnswer: string;
+  contractCombinedRaw: string;
   contractSourceNumbers: SourceNumberContext;
   portfolioSummary: SignVaultQaPortfolioSummary | null | undefined;
-  portfolioCombinedRaw: string | null;
   maxCitedPage: number;
   citedCandidates: readonly BoundedVaultCandidate[];
 }): boolean {
   if (!hasInventedNumbers(params.cleanedAnswer, params.contractSourceNumbers, params.maxCitedPage)) {
     return false;
   }
-  if (!params.portfolioSummary || !params.portfolioCombinedRaw) {
+  if (!params.portfolioSummary) {
     return true;
   }
-  const portfolioSourceNumbers = buildSourceNumberContext(params.portfolioCombinedRaw);
   const titleTokens = collectDistinctiveContractTitleTokens(params.citedCandidates);
   const clauses = splitVaultAnswerClauses(params.cleanedAnswer);
   if (clauses.length === 0) return true;
@@ -4057,15 +4152,25 @@ function hasInventedNumbersWithPortfolioRollup(params: {
     if (!hasInventedNumbers(clause, params.contractSourceNumbers, params.maxCitedPage)) {
       continue;
     }
-    if (hasInventedNumbers(clause, portfolioSourceNumbers, params.maxCitedPage)) {
-      return true;
-    }
     if (!PORTFOLIO_AGGREGATE_CUE_RE.test(clause) || SINGULAR_CONTRACT_REF_RE.test(clause)) {
       return true;
     }
     const clauseWords = new Set(foldVaultTitleWords(clause));
     if (titleTokens.some((tok) => clauseWords.has(tok))) {
       return true;
+    }
+    for (const seg of splitMetricSegments(clause)) {
+      if (!hasInventedNumbers(seg, params.contractSourceNumbers, params.maxCitedPage)) {
+        continue;
+      }
+      const scopedLines = buildScopedPortfolioLinesForSegment(seg, params.portfolioSummary);
+      if (scopedLines.length === 0) {
+        return true;
+      }
+      const scopedNumbers = buildSourceNumberContext([params.contractCombinedRaw, ...scopedLines].join('\n'));
+      if (hasInventedNumbers(seg, scopedNumbers, params.maxCitedPage)) {
+        return true;
+      }
     }
   }
   return false;
@@ -4247,9 +4352,9 @@ export function checkSignVaultAnswer(
     hasUnsourcedLinkOrEmail(cleanedAnswer, sourceAddresses) ||
     hasInventedNumbersWithPortfolioRollup({
       cleanedAnswer,
+      contractCombinedRaw: combinedCitedRaw,
       contractSourceNumbers,
       portfolioSummary: request.portfolioSummary,
-      portfolioCombinedRaw,
       maxCitedPage,
       citedCandidates,
     }) ||

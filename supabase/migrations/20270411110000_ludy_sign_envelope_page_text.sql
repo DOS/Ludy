@@ -35,6 +35,9 @@ CREATE INDEX IF NOT EXISTS envelope_page_text_doc_idx
   ON ludy_sign.envelope_page_text (org_id, envelope_id, document_id)
   WHERE document_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS envelope_page_text_org_sha_created_idx
+  ON ludy_sign.envelope_page_text (org_id, source_sha256, created_at DESC);
+
 CREATE INDEX IF NOT EXISTS envelope_page_text_search_gin_idx
   ON ludy_sign.envelope_page_text USING gin (search);
 
@@ -65,13 +68,6 @@ CREATE POLICY writer_insert ON ludy_sign.envelope_page_text
   AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1
-      FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = envelope_page_text.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
-    )
   );
 
 DROP POLICY IF EXISTS writer_update ON ludy_sign.envelope_page_text;
@@ -79,22 +75,40 @@ CREATE POLICY writer_update ON ludy_sign.envelope_page_text
   AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1
-      FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = envelope_page_text.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
+    OR (
+      EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = envelope_page_text.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_sign.envelope e
+        WHERE e.org_id = envelope_page_text.org_id
+          AND e.id = envelope_page_text.envelope_id
+          AND e.status = 'draft'
+      )
     )
   )
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1
-      FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = envelope_page_text.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
+    OR (
+      EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = envelope_page_text.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_sign.envelope e
+        WHERE e.org_id = envelope_page_text.org_id
+          AND e.id = envelope_page_text.envelope_id
+          AND e.status = 'draft'
+      )
     )
   );
 
@@ -103,14 +117,68 @@ CREATE POLICY writer_delete ON ludy_sign.envelope_page_text
   AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1
-      FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = envelope_page_text.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
+    OR (
+      EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = envelope_page_text.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_sign.envelope e
+        WHERE e.org_id = envelope_page_text.org_id
+          AND e.id = envelope_page_text.envelope_id
+          AND e.status = 'draft'
+      )
     )
   );
+
+-- Prevent non-system actors from tampering with extracted PDF text or source SHA-256;
+-- document add/remove/reorder in draft status may update doc_index/global_page_number/document_id only.
+CREATE OR REPLACE FUNCTION ludy_sign.envelope_page_text_guard() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+     OR pg_catalog.current_setting('ludy.org_purge', true) = OLD.org_id::text
+     OR pg_catalog.current_setting('ludy.sign_meeting_cleanup', true) = OLD.org_id::text THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id
+     OR NEW.envelope_id IS DISTINCT FROM OLD.envelope_id
+     OR NEW.page_number IS DISTINCT FROM OLD.page_number
+     OR NEW.source_sha256 IS DISTINCT FROM OLD.source_sha256
+     OR NEW.page_text IS DISTINCT FROM OLD.page_text
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_sign.envelope_page_text_guard() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname
+    FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%')
+      AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.envelope_page_text_guard() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS envelope_page_text_guard ON ludy_sign.envelope_page_text;
+CREATE TRIGGER envelope_page_text_guard
+  BEFORE UPDATE ON ludy_sign.envelope_page_text
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_sign.envelope_page_text_guard();
 
 DROP POLICY IF EXISTS hr_contract_envelope_access ON ludy_sign.envelope_page_text;
 CREATE POLICY hr_contract_envelope_access ON ludy_sign.envelope_page_text

@@ -84,19 +84,35 @@ export async function syncEnvelopeGlobalPageNumbers(
     return;
   }
 
+  const totalPacketPages = docs.reduce((sum, doc) => sum + (doc.page_count ?? 0), 0);
+  if (totalPacketPages > SIGN_MAX_PAGES) {
+    // Keep doc-local page_number until an over-limit draft packet is trimmed within SIGN_MAX_PAGES.
+    await trx
+      .updateTable('ludy_sign.envelope_page_text')
+      .set({
+        global_page_number: sql`page_number`,
+        updated_at: now,
+      })
+      .where('org_id', '=', orgId)
+      .where('envelope_id', '=', envelopeId)
+      .where(sql<boolean>`global_page_number <> page_number`)
+      .execute();
+    return;
+  }
+
   let offset = 0;
   for (const doc of docs) {
     const startOffset = offset;
     await trx
       .updateTable('ludy_sign.envelope_page_text')
       .set({
-        global_page_number: sql`LEAST(200, ${startOffset} + page_number)`,
+        global_page_number: sql`${startOffset} + page_number`,
         updated_at: now,
       })
       .where('org_id', '=', orgId)
       .where('envelope_id', '=', envelopeId)
       .where('doc_index', '=', doc.doc_index)
-      .where(sql<boolean>`global_page_number <> LEAST(200, ${startOffset} + page_number)`)
+      .where(sql<boolean>`global_page_number <> ${startOffset} + page_number`)
       .execute();
     offset += doc.page_count ?? 0;
   }
@@ -206,56 +222,6 @@ export async function upsertEnvelopeDocumentPageTexts(
   }
 
   await syncEnvelopeGlobalPageNumbers(trx, params.orgId, params.envelopeId, params.now);
-}
-
-/**
- * Copies cached extracted pages for a matching (org_id, source_sha256) when instantiating
- * a pre-inspected template without re-running crove-extract. Returns true if copied.
- */
-export async function copyPageTextsBySourceSha256(
-  trx: Transaction<Database>,
-  params: {
-    orgId: string;
-    envelopeId: string;
-    documentId: string | null;
-    docIndex: number;
-    sourceSha256: string;
-    expectedPageCount: number;
-    now: Date;
-  },
-): Promise<boolean> {
-  const sample = await trx
-    .selectFrom('ludy_sign.envelope_page_text')
-    .select(['envelope_id', 'doc_index'])
-    .where('org_id', '=', params.orgId)
-    .where('source_sha256', '=', params.sourceSha256)
-    .orderBy('created_at', 'desc')
-    .limit(1)
-    .executeTakeFirst();
-  if (!sample) return false;
-
-  const pages = await trx
-    .selectFrom('ludy_sign.envelope_page_text')
-    .select(['page_number', 'page_text'])
-    .where('org_id', '=', params.orgId)
-    .where('envelope_id', '=', sample.envelope_id)
-    .where('doc_index', '=', sample.doc_index)
-    .where('source_sha256', '=', params.sourceSha256)
-    .orderBy('page_number', 'asc')
-    .execute();
-
-  if (pages.length !== params.expectedPageCount) return false;
-
-  await upsertEnvelopeDocumentPageTexts(trx, {
-    orgId: params.orgId,
-    envelopeId: params.envelopeId,
-    documentId: params.documentId,
-    docIndex: params.docIndex,
-    sourceSha256: params.sourceSha256,
-    pages: pages.map((p) => ({ page: p.page_number, text: p.page_text })),
-    now: params.now,
-  });
-  return true;
 }
 
 const zVaultBackfillPageTextInput = z.strictObject({

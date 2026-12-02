@@ -236,6 +236,24 @@ describe('sign.vault_qa prompt fencing and control-character stripping (#4439)',
       summary: null,
       droppedCitationCount: 0,
     });
+
+    // Swapping completedValue (100M) for totalValue (150M) under a "total portfolio value" claim is rejected!
+    const swappedMetricRes = checkSignVaultAnswer(requestWithPortfolio, {
+      answer: 'Danh muc co tong gia tri la 100.000.000 VND.',
+      citations: [
+        {
+          envelopeId: ENV_A,
+          pageNumber: 5,
+          quoteExcerpt: 'gia tri don hang 50000000 VND',
+        },
+      ],
+    });
+    expect(swappedMetricRes).toEqual({
+      kind: 'none',
+      code: 'REFUSED',
+      summary: null,
+      droppedCitationCount: 0,
+    });
   });
 });
 

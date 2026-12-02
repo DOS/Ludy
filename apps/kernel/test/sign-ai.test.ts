@@ -946,6 +946,7 @@ describe('kernel sign-ai orchestration', () => {
 
     let aiStopped = false;
     let vaultItems = sampleItems;
+    let vaultTotalEnvelopes = sampleItems.length;
     let forbidAiSource = false;
 
     const vaultRuntime = {
@@ -960,17 +961,17 @@ describe('kernel sign-ai orchestration', () => {
         if (name === 'sign.vault.portfolio_summary') {
           return {
             asOfDate: '2026-12-01',
-            totalEnvelopes: vaultItems.length,
-            statusCounts: { activeCount: 0, completedCount: vaultItems.length, draftCount: 0, closedCount: 0 },
+            totalEnvelopes: vaultTotalEnvelopes,
+            statusCounts: { activeCount: 0, completedCount: vaultTotalEnvelopes, draftCount: 0, closedCount: 0 },
             currencyTotals: [
               {
                 currency: 'VND',
                 totalValue: '24000000.00',
                 activeValue: '0.00',
                 completedValue: '24000000.00',
-                totalCount: vaultItems.length,
+                totalCount: vaultTotalEnvelopes,
                 activeCount: 0,
-                completedCount: vaultItems.length,
+                completedCount: vaultTotalEnvelopes,
               },
             ],
             expiring: {
@@ -1040,6 +1041,21 @@ describe('kernel sign-ai orchestration', () => {
       meter: noopMeter,
     });
     expect(noMatchOut).toEqual({ ai: 'no_matches', items: [], summary: null });
+    expect(vaultCalls).toHaveLength(0);
+
+    // 2b. Portfolio rollup question ("Danh mục có bao nhiêu hợp đồng?") answers deterministically even with 0 page hits!
+    vaultTotalEnvelopes = 1;
+    const portfolioOnlyOut = await askSignVault({
+      ai: signAi(vaultReader, new DraftBudget()),
+      runtime: vaultRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: { question: 'Danh mục có bao nhiêu hợp đồng?', limit: 12 },
+      meter: noopMeter,
+    });
+    expect(portfolioOnlyOut.ai).toBe('used');
+    expect(portfolioOnlyOut.items).toEqual([]);
+    expect(portfolioOnlyOut.summary?.answer).toContain('24000000.00 VND');
     expect(vaultCalls).toHaveLength(0);
 
     // 3. AI on returns verified citations + proposedByAi: true.

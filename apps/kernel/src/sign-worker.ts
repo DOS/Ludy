@@ -180,7 +180,7 @@ async function inspectPdfTarget(
     throw new Error(`crove-extract pdf_inspect ${res.code}: ${res.message}`);
   }
 
-  let inspectPages: Array<{ page: number; text: string }> = res.pages.map((p) => ({
+  let inspectPages: Array<{ page: number; text: string }> | undefined = res.pages.map((p) => ({
     page: p.page,
     text: p.text,
   }));
@@ -198,6 +198,9 @@ async function inspectPdfTarget(
         fullTextRes.pages.length > 0
       ) {
         inspectPages = fullTextRes.pages;
+      } else {
+        // Leave vault indexing unset so background backfill retries full-text extraction instead of storing a truncated preview.
+        inspectPages = undefined;
       }
     }
   }
@@ -215,7 +218,7 @@ async function inspectPdfTarget(
         rotation: p.rotation,
       })),
       detectedTags: res.detectedTags ?? [],
-      ...(completeCommand === 'sign.envelope.inspect_complete'
+      ...(completeCommand === 'sign.envelope.inspect_complete' && inspectPages
         ? { pages: inspectPages }
         : {}),
     },

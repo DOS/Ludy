@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import {
@@ -19,7 +20,7 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import type { SignVaultPortfolioSummaryResult, SignVaultSearchResult } from '@ludy/kernel-contract';
-import { contentGeneration, fileKey, mintContextToken, Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { contentGeneration, defineQuery, fileKey, mintContextToken, Runtime, sha256Hex } from '@ludy/kernel-runtime';
 import {
   signAiCommands,
   signAiQueries,
@@ -109,12 +110,21 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
     const appDb = createDb(appPool);
     const workerDb = createDb(workerPool);
 
+    const meetingsInstalledStub = defineQuery({
+      name: 'meetings._vault_test_installed',
+      input: z.strictObject({}),
+      access: ['owner'],
+      handler: async () => ({ ok: true }),
+    });
+
     runtime = new Runtime(appDb, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: [], queries: [meetingsInstalledStub] })
       .register({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] });
 
     workerRuntime = new Runtime(workerDb, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: [], queries: [meetingsInstalledStub] })
       .register({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] });
 
     ownerA = await upsertIdentity(appDb, {
@@ -595,6 +605,38 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
     } finally {
       await workerClient.query('ROLLBACK').catch(() => {});
       workerClient.release();
+    }
+
+    // E2) Non-system user actors cannot tamper with envelope_page_text.page_text or insert verified pages directly!
+    const tamperClient = await appPool!.connect();
+    try {
+      await tamperClient.query('BEGIN');
+      const ownerTok = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
+        userId: ownerA,
+        orgId: orgA,
+        sessionId: null,
+        aal: 'aal1',
+        mfaAt: null,
+      });
+      await tamperClient.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgA, ownerTok]);
+      await tamperClient.query('SAVEPOINT sp_tamper');
+      await expect(
+        tamperClient.query(
+          `UPDATE ludy_sign.envelope_page_text SET page_text = 'Forged page text' WHERE org_id = $1::uuid AND envelope_id = $2::uuid`,
+          [orgA, targetEnv.envelopeId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await tamperClient.query('ROLLBACK TO SAVEPOINT sp_tamper');
+      await expect(
+        tamperClient.query(
+          `INSERT INTO ludy_sign.envelope_page_text (org_id, envelope_id, doc_index, page_number, page_text) VALUES ($1::uuid, $2::uuid, 1, 9, 'Forged insert')`,
+          [orgA, targetEnv.envelopeId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await tamperClient.query('ROLLBACK');
+    } finally {
+      await tamperClient.query('ROLLBACK').catch(() => {});
+      tamperClient.release();
     }
 
     // F) MODULE_OFF via kernel.org.set_app: search_vault_page_ids raises 42501 and Runtime portfolio_summary returns 404 MODULE_OFF.

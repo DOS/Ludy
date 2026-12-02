@@ -27,6 +27,7 @@ import { isValidCalendarDate, money, toMoney } from '@ludy/l10n-vn';
 import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { addDaysIso } from './obligations.ts';
+import { loadFreshPlaybookFindingsByEnvelope } from './playbook.ts';
 import { parseSharedSummary, resolvePrimaryEnvelopeDocMap } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -285,31 +286,58 @@ function extractPageMatchWindow(rawPageText: string, parsed: ParsedVaultQuery, m
   if (!cleaned) return '';
   if (cleaned.length <= max) return cleaned;
 
+  const searchTerms = [
+    ...(parsed.foldedPhrase.length >= 3 ? [parsed.foldedPhrase] : []),
+    ...parsed.entityFoldedTokens,
+    ...parsed.foldedTokens,
+  ].filter(Boolean);
+
+  // Scan in overlapping <= 4096-char slices so we only build a per-char index map
+  // on the first matching chunk rather than normalizing an entire 200k-char page.
+  const CHUNK_SIZE = 4096;
+  const CHUNK_STEP = 3500;
+  let chunkStart = 0;
+  let chunkEnd = Math.min(cleaned.length, CHUNK_SIZE);
+  let foundChunk = false;
+
+  if (searchTerms.length > 0) {
+    for (let pos = 0; pos < cleaned.length; pos += CHUNK_STEP) {
+      const endPos = Math.min(cleaned.length, pos + CHUNK_SIZE);
+      const foldedChunk = foldVaultSearchText(cleaned.slice(pos, endPos));
+      if (searchTerms.some((term) => foldedChunk.includes(term))) {
+        chunkStart = pos;
+        chunkEnd = endPos;
+        foundChunk = true;
+        break;
+      }
+      if (endPos >= cleaned.length) break;
+    }
+  }
+
+  if (!foundChunk) {
+    return cleanExcerpt(cleaned, max);
+  }
+
+  const targetSlice = cleaned.slice(chunkStart, chunkEnd);
   const foldedChars: string[] = [];
   const rawIndexMap: number[] = [];
-  for (let i = 0; i < cleaned.length; i += 1) {
-    const ch = cleaned[i]!;
+  for (let i = 0; i < targetSlice.length; i += 1) {
+    const ch = targetSlice[i]!;
     const folded = foldVaultSearchText(ch);
     if (folded) {
       for (const fc of folded) {
         foldedChars.push(fc);
-        rawIndexMap.push(i);
+        rawIndexMap.push(chunkStart + i);
       }
     } else if (foldedChars.length > 0 && foldedChars[foldedChars.length - 1] !== ' ') {
       foldedChars.push(' ');
-      rawIndexMap.push(i);
+      rawIndexMap.push(chunkStart + i);
     }
   }
   const foldedFlat = foldedChars.join('');
 
   let matchFoldIdx = -1;
-  const searchTerms = [
-    ...(parsed.foldedPhrase.length >= 3 ? [parsed.foldedPhrase] : []),
-    ...parsed.entityFoldedTokens,
-    ...parsed.foldedTokens,
-  ];
   for (const term of searchTerms) {
-    if (!term) continue;
     const idx = foldedFlat.indexOf(term);
     if (idx >= 0) {
       matchFoldIdx = idx;
@@ -864,29 +892,6 @@ function isEnvelopeRowAccessibleJs(
   return true;
 }
 
-function parsePlaybookFindingsForVault(raw: unknown): SignVaultPlaybookFindingInput[] {
-  const parsed = parseJsonSafe(raw);
-  if (!Array.isArray(parsed)) return [];
-  const out: SignVaultPlaybookFindingInput[] = [];
-  for (const item of parsed) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as Record<string, unknown>;
-    const verdict = typeof rec.verdict === 'string' ? rec.verdict : 'unknown';
-    const ruleTitle = typeof rec.ruleTitle === 'string' ? rec.ruleTitle : '';
-    const severity = typeof rec.severity === 'string' ? rec.severity : 'info';
-    const rationale = typeof rec.rationale === 'string' ? rec.rationale : '';
-    const quoteExcerpt = typeof rec.quoteExcerpt === 'string' ? rec.quoteExcerpt : null;
-    const manualNote = typeof rec.manualNote === 'string' ? rec.manualNote : null;
-    const pageNumber =
-      typeof rec.pageNumber === 'number' && Number.isInteger(rec.pageNumber) && rec.pageNumber >= 1
-        ? rec.pageNumber
-        : null;
-    if (!ruleTitle && !rationale && !quoteExcerpt) continue;
-    out.push({ ruleTitle, severity, verdict, rationale, pageNumber, quoteExcerpt, manualNote });
-  }
-  return out;
-}
-
 function parseKycFindingsForVault(status: string, raw: unknown): SignVaultKycFindingInput | null {
   const parsed = parseJsonSafe(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -1309,12 +1314,38 @@ export const vaultSearch = defineQuery({
       pagesByEnvelope.set(pt.envelope_id, list);
     }
 
+    const currentShaByEnvelope = new Map<string, string>();
+    for (const env of accessibleEnvRows) {
+      const primary = primaryDocByEnvelope.get(env.id);
+      currentShaByEnvelope.set(env.id, primary?.sourceSha256 ?? env.source_sha256);
+    }
+    const freshPlaybookFindings = await loadFreshPlaybookFindingsByEnvelope(
+      ctx.trx,
+      ctx.orgId,
+      playbookRows.map((pc) => ({
+        envelope_id: pc.envelope_id,
+        source_sha256: pc.source_sha256,
+        findings_json: pc.findings_json,
+        current_sha256: currentShaByEnvelope.get(pc.envelope_id) ?? '',
+      })),
+    );
     const playbookByKey = new Map<string, SignVaultPlaybookFindingInput[]>();
-    for (const pc of playbookRows) {
-      const key = `${pc.envelope_id}:${pc.source_sha256}`;
-      if (!playbookByKey.has(key)) {
-        playbookByKey.set(key, parsePlaybookFindingsForVault(pc.findings_json));
-      }
+    for (const [envId, findings] of freshPlaybookFindings) {
+      const sha = currentShaByEnvelope.get(envId) ?? '';
+      playbookByKey.set(
+        `${envId}:${sha}`,
+        findings
+          .filter((f) => f.verdict !== 'pass' || Boolean(f.quoteExcerpt) || Boolean(f.manualNote))
+          .map((f) => ({
+            ruleTitle: f.ruleTitle,
+            severity: f.severity,
+            verdict: f.verdict,
+            rationale: f.rationale,
+            pageNumber: f.pageNumber,
+            quoteExcerpt: f.quoteExcerpt,
+            manualNote: f.manualNote,
+          })),
+      );
     }
 
     const kycByEnvelope = new Map<string, SignVaultKycFindingInput[]>();
@@ -1644,21 +1675,14 @@ export const vaultPortfolioSummary = defineQuery({
           join.onRef('pc.org_id', '=', 'a.org_id').onRef('pc.envelope_id', '=', 'a.id'),
         )
         .select([
-          sql<string>`pg_catalog.count(DISTINCT pc.envelope_id) FILTER (WHERE elem->>'verdict' IN ('warn', 'fail'))::text`.as(
-            'open_risk_envelopes',
+          'pc.envelope_id',
+          'pc.source_sha256',
+          'pc.findings_json',
+          sql<string>`COALESCE((SELECT ed.source_sha256 FROM ludy_sign.envelope_document ed WHERE ed.org_id = a.org_id AND ed.envelope_id = a.id AND ed.doc_index = 1 LIMIT 1), a.source_sha256)`.as(
+            'current_sha256',
           ),
-          sql<string>`pg_catalog.count(*) FILTER (WHERE elem->>'verdict' = 'fail')::text`.as('fail_findings'),
-          sql<string>`pg_catalog.count(*) FILTER (WHERE elem->>'verdict' = 'warn')::text`.as('warn_findings'),
         ])
-        .crossJoin(
-          sql<Record<string, unknown>>`LATERAL pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(pc.findings_json) = 'array' THEN pc.findings_json ELSE '[]'::jsonb END)`.as(
-            'elem',
-          ),
-        )
-        .where(
-          sql<boolean>`pc.source_sha256 = COALESCE((SELECT ed.source_sha256 FROM ludy_sign.envelope_document ed WHERE ed.org_id = a.org_id AND ed.envelope_id = a.id AND ed.doc_index = 1 LIMIT 1), a.source_sha256)`,
-        )
-        .executeTakeFirst(),
+        .execute(),
       ctx.trx
         .with('accessible_env', baseAccessibleQuery)
         .selectFrom('accessible_env as a')
@@ -1677,6 +1701,30 @@ export const vaultPortfolioSummary = defineQuery({
         .execute(),
     ]);
 
+    const freshPlaybookChecks = await loadFreshPlaybookFindingsByEnvelope(
+      ctx.trx,
+      ctx.orgId,
+      playbookRes,
+    );
+    let openRiskEnvelopes = 0;
+    let failFindings = 0;
+    let warnFindings = 0;
+    for (const findings of freshPlaybookChecks.values()) {
+      let hasRisk = false;
+      for (const f of findings) {
+        if (f.verdict === 'fail') {
+          failFindings += 1;
+          hasRisk = true;
+        } else if (f.verdict === 'warn') {
+          warnFindings += 1;
+          hasRisk = true;
+        }
+      }
+      if (hasRisk) {
+        openRiskEnvelopes += 1;
+      }
+    }
+
     return buildVaultPortfolioSummary({
       asOfDate: todayVn,
       statusRows: statusRes,
@@ -1694,9 +1742,9 @@ export const vaultPortfolioSummary = defineQuery({
         valuedCount: r.valued_count,
       })),
       playbookRisks: {
-        openRiskEnvelopes: Number(playbookRes?.open_risk_envelopes ?? 0),
-        failFindings: Number(playbookRes?.fail_findings ?? 0),
-        warnFindings: Number(playbookRes?.warn_findings ?? 0),
+        openRiskEnvelopes,
+        failFindings,
+        warnFindings,
       },
       kycStatusRows: kycRes,
     });
