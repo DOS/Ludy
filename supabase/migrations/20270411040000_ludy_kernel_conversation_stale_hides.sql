@@ -199,7 +199,7 @@ BEGIN
                   < pg_catalog.now() - pg_catalog.make_interval(mins => 10)
             ) AS has_stale_call
           FROM ludy_kernel.external_call base_ec
-          JOIN pg_catalog.generate_series(1, pg_catalog.greatest(base_ec.calls, 1)) gs(seq) ON true
+          JOIN pg_catalog.generate_series(1, base_ec.calls) gs(seq) ON true
           JOIN ludy_kernel.external_call ec
             ON ec.org_id = c.org_id
            AND ec.key = 'conversation.hide:' || c.id::text || ':' || c.hide_attempt::text

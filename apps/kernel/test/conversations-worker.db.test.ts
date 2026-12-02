@@ -878,7 +878,7 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
         new Date(Date.now() - CONVERSATION_CALL_STALE_MS - 60_000),
       ]);
     });
-    expect(await sweepStaleHides({ workerDb, runtime: worker })).toBe(1);
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
     expect(await rows<{ state: string }>('SELECT state FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, sec2.callKey])).toEqual([{ state: 'failed' }]);
     // Next attempt: secBase ambiguous -> :2 rejected -> hideRejected must be true despite :1 having error_kind = 'unknown'.
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
@@ -889,6 +889,8 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     const rej2 = await worker.execute<{ callKey: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: rejAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: rej2.callKey, result: { kind: 'rejected', error: 'rate_limited', code: 'RATE_LIMITED' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'failed' });
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hideRequest: null, hideUncertain: true, hideRejected: true });
+    // Finish rej1 so no active call from rejAttempt stays tracked across the next independent checks on m2.
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: rej1.callKey, result: { kind: 'rejected', error: 'rate_limited', code: 'RATE_LIMITED' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
 
     // Refusing a retry via refuseHideBegin (channel inactive) while an earlier invocation is still 'started' preserves
     // that call in 'started' so a late 'done' still raises hideUncertain.
@@ -956,7 +958,14 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     });
     await worker.execute('kernel.conversation.ingest', {
       connectionId: o.connectionId,
-      observedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+      observedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBe(true);
+    // A second pre-expiry slow sync (2 minutes ago, still before preCall's expiry at now - 1m) must also preserve hideUncertain.
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
       events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBe(true);
@@ -965,6 +974,36 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       observedAt: new Date(Date.now() + 600_000).toISOString(),
       events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // Base call failed/worker_lost while secondary :2 is 'ambiguous': hide_begin resumes :2 rather than returning none.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const ambigAttempt = preExpireAttempt + 2;
+    const ambBase = await worker.execute<{ callKey: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: ambigAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await admin(async (c) => {
+      await c.query('UPDATE ludy_kernel.external_call SET updated_at = $3 WHERE org_id = $1 AND key = $2', [
+        o.orgId,
+        ambBase.callKey,
+        new Date(Date.now() - CONVERSATION_CALL_STALE_MS - 60_000),
+      ]);
+    });
+    const ambSec = await worker.execute<{ callKey: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: ambigAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(ambSec.callKey).toBe(`conversation.hide:${m2}:${ambigAttempt}:2`);
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: ambSec.callKey, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'unknown' });
+    const ambResumed = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: ambigAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(ambResumed).toMatchObject({ action: 'call', callKey: ambSec.callKey });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: ambSec.callKey, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'hidden' });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // Sequential supersede: A finishes 'done' AFTER B was queued yet BEFORE B started -> no false hide_overlap_attempt.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const seqBeginA = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: ambigAttempt + 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(seqBeginA).toMatchObject({ action: 'call' });
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: seqBeginA.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBe(true);
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: ambigAttempt + 2 })).toBe('done');
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: true, hideRequest: null });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
   });
 });
