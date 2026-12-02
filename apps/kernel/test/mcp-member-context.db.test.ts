@@ -12,6 +12,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -169,7 +170,7 @@ suite('the sealed context of a member-bound MCP grant (#2975, slice 3, step 3b-1
     });
     // A user's own context, and no context at all, answer nothing to the helper.
     await asLogin('ludy_app', async (c) => {
-      await c.query(`SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)`, [users.memberA, orgA]);
+      await enterUser(c, users.memberA, orgA);
       expect((await c.query(`SELECT ludy_kernel.ctx_mcp_member_id() AS m`)).rows[0].m).toBeNull();
     });
   });
@@ -186,7 +187,7 @@ suite('the sealed context of a member-bound MCP grant (#2975, slice 3, step 3b-1
       expect(await count(c, 'zz_canary_mcp')).toEqual([users.memberA]);
     });
     await asLogin('ludy_app', async (c) => {
-      await c.query(`SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)`, [users.memberA, orgA]);
+      await enterUser(c, users.memberA, orgA);
       expect(await count(c, 'zz_canary_user')).toEqual([users.memberA]);
       expect(await count(c, 'zz_canary_mcp')).toEqual([]);
     });

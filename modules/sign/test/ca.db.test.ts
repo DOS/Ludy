@@ -23,7 +23,7 @@ import type {
   SignCaSettingsResult,
   SignCaSigningRequestRecord,
 } from '@ludy/kernel-contract';
-import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, mintContextToken, sha256Hex } from '@ludy/kernel-runtime';
 import {
   generateCertificateCode,
   hashSigningToken,
@@ -513,7 +513,8 @@ suite('eSign Slice 2c Vietnam CA settings, #62 gate, and reconcile_only state ma
       const client = await appPool!.connect();
       try {
         await client.query('BEGIN');
-        await client.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerA, orgA]);
+        const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', { userId: ownerA, orgId: orgA, sessionId: null, aal: 'aal1', mfaAt: null });
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, token]);
         await expect(client.query(sqlText, params)).rejects.toThrow(pattern);
       } finally {
         await client.query('ROLLBACK').catch(() => {});

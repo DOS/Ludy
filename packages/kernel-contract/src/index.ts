@@ -178,6 +178,7 @@ export * from './hr-stage8c.ts';
 export * from './hr-bank-template.ts';
 export * from './hr-bulk.ts';
 export * from './hr-executive.ts';
+export * from './hr-stage8d.ts';
 export * from './notes.ts';
 export * from './notes-import.ts';
 export * from './extension.ts';

@@ -60,6 +60,7 @@ services:
     volumes: !override
       - files:/data/files
       - keys:/data/keys
+      - context-token:/data/context-token:ro
       - status:/data/status:ro
     networks: !override
       default:
@@ -86,6 +87,13 @@ services:
       OAUTH_JWKS: !reset null
       OAUTH_COOKIE_KEYS: !reset null
       MCP_ALLOWED_ORIGINS: !reset null
+      # Only the API enters user contexts and reads the context token key file (#1822).
+      LUDY_CONTEXT_TOKEN_KEY_FILE: !reset null
+    volumes: !override
+      - files:/data/files
+      - archive:/data/archive
+      - keys:/data/keys
+      - status:/data/status:ro
     ports: !reset []
     networks: !override
       default: {}

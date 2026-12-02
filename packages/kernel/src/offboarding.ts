@@ -629,6 +629,9 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
   'hr.recurring_allowance': { from: 'ludy_hr.recurring_allowance', omit: [] },
   'hr.kpi_commission_entry': { from: 'ludy_hr.kpi_commission_entry', omit: [] },
+  'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
+  'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
+  'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
   // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only.
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },

@@ -141,7 +141,7 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     // Already taken away from the API by #2133 and #2118.
     'WORKER_DATABASE_URL', 'EXTRACT_URL',
   ];
-  const API_ONLY = ['OAUTH_SERVER', 'OAUTH_JWKS', 'OAUTH_COOKIE_KEYS', 'MCP_ALLOWED_ORIGINS'];
+  const API_ONLY = ['OAUTH_SERVER', 'OAUTH_JWKS', 'OAUTH_COOKIE_KEYS', 'MCP_ALLOWED_ORIGINS', 'LUDY_CONTEXT_TOKEN_KEY_FILE'];
   // What the API and the worker both read, and the issue guessed were worker-only: they must stay on the API.
   const API_NEEDS = ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'STORAGE', 'CREDENTIAL_KEY', 'CHANNEL_META_APP_SECRET', 'CHANNEL_ZALO_APP_SECRET', 'CHANNEL_THREADS_APP_SECRET', 'EXPORT_ENCRYPTION_KEY', 'EVIDENCE_LOCK_DAYS', 'EXPORT_RETENTION_DAYS'];
 
@@ -157,9 +157,9 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     // Every name in the lists exists in ludy (a renamed variable would drop out of the list unnoticed).
     for (const name of [...WORKER_ONLY, ...API_ONLY]) expect(ludy, name).toContain(name);
     for (const name of API_NEEDS) expect(apiKeys, name).toContain(name);
-    // Volumes: the API has no archive, keeps files, keys and the read-only status; the worker keeps the archive.
+    // Volumes: the API has no archive, keeps files, keys, context-token and the read-only status; the worker keeps the archive.
     const targets = (name: string) => (pilot[name]?.volumes ?? []).map((v) => v.target).sort();
-    expect(targets('api')).toEqual(['/data/files', '/data/keys', '/data/status']);
+    expect(targets('api')).toEqual(['/data/context-token', '/data/files', '/data/keys', '/data/status']);
     expect(targets('worker')).toEqual(['/data/archive', '/data/files', '/data/keys', '/data/status']);
     expect(pilot['api']?.volumes?.find((v) => v.target === '/data/status')?.read_only).toBe(true);
   });

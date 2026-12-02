@@ -355,16 +355,22 @@ async function retryWhileBusy<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function uploadDesktopMedia(
-  fetchImpl: FetchLike,
-  ludyUrl: string,
-  token: string,
-  input: { meetingId: string; bytes: Uint8Array; mimeType: string; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason },
-): Promise<{ fileId: string }> {
+type DesktopMediaInput = { meetingId: string; bytes: Uint8Array; mimeType: string; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason };
+
+export async function uploadDesktopMedia(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMediaInput): Promise<{ fileId: string }> {
+  // The request body is a copy of the audio; it is wiped when the upload (all its tries) is over, where the runtime lets it be.
+  const bodyBytes = Uint8Array.from(input.bytes);
+  try {
+    return await uploadPreparedMedia(fetchImpl, ludyUrl, token, input, bodyBytes);
+  } finally {
+    bodyBytes.fill(0);
+  }
+}
+
+async function uploadPreparedMedia(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMediaInput, bodyBytes: Uint8Array<ArrayBuffer>): Promise<{ fileId: string }> {
   const base = input.mimeType.split(';')[0]?.trim() ?? '';
   const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'audio/webm';
   const ext = type.endsWith('/ogg') ? 'ogg' : 'webm';
-  const bodyBytes = Uint8Array.from(input.bytes);
 
   if (input.uploads === 'presigned') {
     const grantRes = await fetchImpl(`${ludyUrl}/api/files/uploads`, {

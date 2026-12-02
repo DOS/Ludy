@@ -233,23 +233,30 @@ suite('Bank feed webhook (#4203)', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
       };
+      const preRuntime = new Runtime(db, { manifests: TEST_MANIFESTS, contextTokenKey: null, sessions: createSessionStatusSource('off'), stepUp: 'required' as const }).register(registered);
       const runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const }).register(registered);
       runtimeApi = runtime;
       workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);
       const config = loadConfig({ DATABASE_URL: login('ludy_app', 'test-app-pw'), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
       vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
-      app = createHttpApp({
-        config,
-        runtime,
-        store: new MemoryStore(),
-        authenticate: createAuthenticator(config, db),
-        pool,
-        aiEnabled: false,
-        channels: { broker: vault, sandbox: false, bankFeedHosted: { bank_tingee: adapter } },
-        bankFeedHooks: { bank_tingee: adapter },
-        bankFeedHookLimit: new RateLimiter({ perMinute: 1000 }),
-        bankFeedHookBudget: new RateLimiter({ perMinute: 1000 }),
-      });
+      const store = new MemoryStore();
+      const authenticate = createAuthenticator(config, db);
+      const bankFeedHookLimit = new RateLimiter({ perMinute: 1000 });
+      const bankFeedHookBudget = new RateLimiter({ perMinute: 1000 });
+      const makeApp = (rt: Runtime) =>
+        createHttpApp({
+          config,
+          runtime: rt,
+          store,
+          authenticate,
+          pool,
+          aiEnabled: false,
+          channels: { broker: vault, sandbox: false, bankFeedHosted: { bank_tingee: adapter } },
+          bankFeedHooks: { bank_tingee: adapter },
+          bankFeedHookLimit,
+          bankFeedHookBudget,
+        });
+      app = makeApp(preRuntime);
       for (const who of [owner, adminUser, member, outsider]) {
         const me = await rpc('me/get', await tokenFor(who), undefined, null);
         expect(me.status).toBe(200);
@@ -355,6 +362,7 @@ suite('Bank feed webhook (#4203)', () => {
       }
 
       await migrate({ adminUrl, dir: MIGRATIONS });
+      app = makeApp(runtime);
       // Drain and snapshot upgrade state at the end of beforeAll so subsequent tests always start with an empty queue, even under -t filters.
       postUpgradeNotices = await notices();
       postUpgradeBacklogBefore = await rows<{ total: number }>('SELECT COALESCE(pg_catalog.sum(delta), 0)::int AS total FROM ludy_finance.bank_feed_webhook_backlog');
