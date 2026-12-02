@@ -7920,6 +7920,7 @@ export const en = {
       disclosureDropsCopies: 'Confirming also drops your own private Vy results and draft translations for this meeting so old numbers or emails cannot return via re-copy (other members and published translations are unaffected).',
       disclosureMedia: 'Audio and video recordings are not edited by text redaction; delete the recording itself if the spoken audio must be removed.',
       disclosureCodeOnly: 'Deterministic code checks (no AI) look for emails, phone numbers, national IDs, tax codes, and long account or card digit runs; spoken names, street addresses, salaries, and spelled-out numbers (such as "zero nine...") are not detected automatically.',
+      disclosureNotScanned: 'Not scanned: text that is already published (it cannot be changed), private brief drafts (yours and other members\'), and action items you already accepted. An accepted action item can still reach the draft follow-up mail and the draft translations, so check it by hand.',
       kinds: {
         email: 'Email',
         phone: 'Phone number',
@@ -7937,6 +7938,9 @@ export const en = {
         actionWho: 'Draft assignee',
         actionWhen: 'Draft timing',
         chapterTitle: 'Draft chapter',
+        meetingPlace: 'Meeting place',
+        roughNotes: 'My notes',
+        meetingLabel: 'Meeting label',
       },
     },
     detail: {
