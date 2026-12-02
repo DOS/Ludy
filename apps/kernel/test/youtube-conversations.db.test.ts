@@ -665,7 +665,7 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     });
   });
 
-  it('rotates hide_uncertain_cursor across more than 25 uncertain YouTube comments in history_begin (#2331)', async () => {
+  it('rotates hide_uncertain_cursor by actually-checked items across <=25 and >25 batches, resumes uncertain page tokens, and preserves events on mid-pass quota (#2331)', async () => {
     const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@yt-rot.test`, name: null });
     const { orgId } = await createOrg(rt, asUser(owner), `YouTube rot ${randomUUID().slice(0, 6)}`);
     const asOwner = { actor: asUser(owner), orgId };
@@ -676,48 +676,127 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       asOwner,
     );
     await rt.execute('kernel.conversation.youtube_comments_set', { connectionId, enabled: true }, asOwner);
-    const total = 28;
-    const events = Array.from({ length: total }, (_, i) => {
-      const id = `UgxROT${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`;
-      return {
-        kind: 'comment_thread' as const,
-        threadId: id,
-        postId: VIDEO,
-        messageId: id,
-        direction: 'in' as const,
-        contact: { id: `${CUSTOMER}-${i}` },
-        text: `Bình luận ${i}`,
-        at: new Date(Date.now() - (total - i) * 1000).toISOString(),
-      };
-    });
-    await worker.execute('kernel.conversation.ingest', { connectionId, events }, { actor: SYSTEM, orgId });
+
+    // 25 uncertain comments across 25 distinct videos (0..23 deleted/missing on platform, 24 live on page 1 of its video).
+    // Each poll spends 3 main pages + 1 heldForReview = 4 units, leaving only 4 targeted units (< 25 batch size).
+    const total25 = 25;
+    const videoOf = (i: number) => `vid${String(i).padStart(2, '0')}xxxxxx`.slice(0, 11);
+    const idOf = (i: number) => `UgxROT${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`;
+    const events25 = Array.from({ length: total25 }, (_, i) => ({
+      kind: 'comment_thread' as const,
+      threadId: idOf(i),
+      postId: videoOf(i),
+      messageId: idOf(i),
+      direction: 'in' as const,
+      contact: { id: `${CUSTOMER}-${i}` },
+      text: `Bình luận ${i}`,
+      at: new Date(Date.now() - (total25 - i) * 1000).toISOString(),
+    }));
+    await worker.execute('kernel.conversation.ingest', { connectionId, events: events25 }, { actor: SYSTEM, orgId });
     await admin((c) => c.query('UPDATE ludy_kernel.conversation_message SET hide_uncertain = true WHERE org_id = $1 AND channel_connection_id = $2', [orgId, connectionId]));
 
-    const pass1 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
-    const pass2 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
-    expect(pass1.action).toBe('call');
-    expect(pass2.action).toBe('call');
-    expect(pass1.uncertainComments).toHaveLength(25);
-    expect(pass2.uncertainComments).toHaveLength(25);
-    const seen = new Set([
-      ...(pass1.uncertainComments ?? []).map((u) => u.messageId),
-      ...(pass2.uncertainComments ?? []).map((u) => u.messageId),
-    ]);
-    expect(seen.size).toBe(total);
+    let pageCounter = 0;
+    const checkedOrder: string[] = [];
+    const fetch25: Fetch = async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/youtube/v3/commentThreads') {
+        const videoId = url.searchParams.get('videoId');
+        const mod = url.searchParams.get('moderationStatus');
+        if (videoId) {
+          checkedOrder.push(videoId);
+          if (videoId === videoOf(24)) {
+            return new Response(JSON.stringify({
+              items: [{ id: idOf(24), snippet: { videoId, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: { ...comment(idOf(24), 'Live 24', new Date().toISOString()), snippet: { ...comment(idOf(24), 'Live 24', new Date().toISOString()).snippet, moderationStatus: 'published' } } } }],
+            }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ error: { code: 404, errors: [{ reason: 'commentNotFound' }] } }), { status: 404 });
+        }
+        if (mod === 'heldForReview') {
+          return new Response(JSON.stringify({ items: [] }), { status: 200 });
+        }
+        pageCounter += 1;
+        const pageMod = pageCounter % 3;
+        return new Response(JSON.stringify({ items: [], ...(pageMod !== 0 ? { nextPageToken: `MP_${pageMod}` } : {}) }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const deps25 = { runtime: worker, broker, adapter: (p: string) => (p === 'youtube' ? new YouTubePublisher(APP, fetch25).conversations : undefined) };
+    // 7 polls * 4 targeted units = 28 slots, so item 24 (the 25th row) MUST be reached and resolved without getting starved by 0..23.
+    for (let pass = 0; pass < 7; pass++) {
+      expect(await runConversationSync(deps25, { action: 'history', orgId, connectionId })).toBe('complete');
+    }
+    expect(checkedOrder).toContain(videoOf(24));
+    const tailRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hidden_at: Date | null }>(
+        'SELECT hide_uncertain, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, idOf(24)],
+      ),
+    );
+    expect(tailRow.rows[0]).toMatchObject({ hide_uncertain: false, hidden_at: null });
 
-    // Also verifies small-batch rotation (6 rows > ROTATE_STEP 4) puts rows 5-6 first on pass 2 so they never starve.
+    // Multi-page videoId token persistence + mid-pass quota preservation across 2 polls on the remaining buried comment (0).
     await admin((c) =>
-      c.query(
-        "UPDATE ludy_kernel.conversation_message SET hide_uncertain = false WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id >= 'UgxROT06'",
+      c.query("UPDATE ludy_kernel.conversation_message SET hide_uncertain = false WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id <> $3", [orgId, connectionId, idOf(0)]),
+    );
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_cursor = NULL, hide_uncertain_pages = \'{}\'::jsonb, quota_poll_units = 0, quota_blocked_until = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
+
+    const tFresh = 'UgxFRESHEVENTTTTTTTTTTTTTTTT';
+    let quotaHit = false;
+    const vidTokensSeen: Array<string | null> = [];
+    const fetchPaged: Fetch = async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/youtube/v3/commentThreads') {
+        const videoId = url.searchParams.get('videoId');
+        const mod = url.searchParams.get('moderationStatus');
+        const pt = url.searchParams.get('pageToken');
+        if (mod === 'heldForReview') return new Response(JSON.stringify({ items: [] }), { status: 200 });
+        if (videoId === videoOf(0)) {
+          vidTokensSeen.push(pt);
+          if (!pt) {
+            return new Response(JSON.stringify({ items: [], nextPageToken: 'PAGE_2_TOKEN' }), { status: 200 });
+          }
+          if (!quotaHit) {
+            quotaHit = true;
+            return new Response(JSON.stringify({ error: { code: 403, errors: [{ reason: 'quotaExceeded' }] } }), { status: 403 });
+          }
+          return new Response(JSON.stringify({
+            items: [{ id: idOf(0), snippet: { videoId, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: { ...comment(idOf(0), 'Buried 0', new Date().toISOString()), snippet: { ...comment(idOf(0), 'Buried 0', new Date().toISOString()).snippet, moderationStatus: 'heldForReview' } } } }],
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          items: [{ id: tFresh, snippet: { videoId: VIDEO, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: comment(tFresh, 'Fresh on page 1', new Date().toISOString()) } }],
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const depsPaged = { runtime: worker, broker, adapter: (p: string) => (p === 'youtube' ? new YouTubePublisher(APP, fetchPaged).conversations : undefined) };
+    // Poll 1: ingests tFresh, fetches video0 page 1 -> saves PAGE_2_TOKEN, then video0 page 2 hits quotaExceeded.
+    // Must STILL persist tFresh, PAGE_2_TOKEN, and quota_blocked_until!
+    expect(await runConversationSync(depsPaged, { action: 'history', orgId, connectionId })).toBe('complete');
+    const freshRow = await admin((c) =>
+      c.query('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3', [orgId, connectionId, tFresh]),
+    );
+    expect(freshRow.rows).toHaveLength(1);
+    const connAfterQuota = await admin((c) =>
+      c.query<{ quota_blocked_until: Date | null; hide_uncertain_pages: { targets?: Record<string, string> } }>(
+        'SELECT quota_blocked_until, hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
         [orgId, connectionId],
       ),
     );
-    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_cursor = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
-    const small1 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
-    const small2 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
-    expect(small1.uncertainComments).toHaveLength(6);
-    expect(small2.uncertainComments).toHaveLength(6);
-    expect(small2.uncertainComments?.slice(0, 2)).toEqual(small1.uncertainComments?.slice(4, 6));
-    expect(small2.uncertainComments?.slice(2)).toEqual(small1.uncertainComments?.slice(0, 4));
+    expect(connAfterQuota.rows[0]?.quota_blocked_until).not.toBeNull();
+    expect(connAfterQuota.rows[0]?.hide_uncertain_pages?.targets?.[`video:${videoOf(0)}`]).toBe('PAGE_2_TOKEN');
+
+    // Clear quota hold for Poll 2: resumes directly from PAGE_2_TOKEN and confirms idOf(0) hidden_at != null!
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET quota_blocked_until = NULL, quota_poll_units = 0 WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
+    expect(await runConversationSync(depsPaged, { action: 'history', orgId, connectionId })).toBe('complete');
+    expect(vidTokensSeen).toEqual([null, 'PAGE_2_TOKEN', 'PAGE_2_TOKEN']);
+    const zeroRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hidden_at: Date | null }>(
+        'SELECT hide_uncertain, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, idOf(0)],
+      ),
+    );
+    expect(zeroRow.rows[0]?.hide_uncertain).toBe(false);
+    expect(zeroRow.rows[0]?.hidden_at).not.toBeNull();
   });
 });

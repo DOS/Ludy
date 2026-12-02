@@ -6,7 +6,7 @@
 // The platform facts of the poll and the reply are tagged in the plan: none was read from the official page (the build session's network denied
 // developers.google.com), so the field names and the cost of those requests are [M]/[O] until docs/runbooks/youtube-conversations-live-check.md settles
 // them. The facts of `hide` were read from the official page of comments.setModerationStatus (2026-11-19, #3808): see the comment on the method.
-import type { ConversationAdapter, ConversationCallResult, ConversationHideInput, ConversationHideResult, ConversationHistoryInput, ConversationHistoryResult, ConversationReplyInput, InboundConversationEvent } from './conversation.ts';
+import type { ConversationAdapter, ConversationCallResult, ConversationHideInput, ConversationHideResult, ConversationHistoryInput, ConversationHistoryResult, ConversationReplyInput, ConversationUncertainPageState, InboundConversationEvent } from './conversation.ts';
 
 // YouTube's own limit on a comment [U]; the core's reply is shorter (CONVERSATION_REPLY_MAX), so this is the adapter's own last check.
 export const YOUTUBE_COMMENT_TEXT_MAX = 10_000;
@@ -28,6 +28,10 @@ export const YOUTUBE_POLL_PAGES_MAX = 3;
 export const YOUTUBE_REPLY_REFRESH_MAX = 5;
 const API = 'https://www.googleapis.com/youtube/v3';
 const QUOTA_REASONS = ['quotaExceeded', 'dailyLimitExceeded'];
+const MAX_UNCERTAIN_PAGE_TARGETS = 50;
+const UNCERTAIN_TARGET_KEY = /^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/;
+const validPageToken = (value: unknown): string | null =>
+  typeof value === 'string' && value !== '' && value.length <= PAGE_TOKEN_MAX ? value : null;
 
 // What the adapter needs of the Google client, so this file does not import youtube.ts (which builds it).
 export interface YouTubeConversationApi {
@@ -206,11 +210,65 @@ export class YouTubeConversations implements ConversationAdapter {
     const uncertain = (input.uncertainComments ?? []).filter((u) => COMMENT_ID.test(u.messageId)).slice(0, 50);
     const uncertainIds = new Set(uncertain.map((u) => u.messageId));
     const confirmedUncertainIds = new Set<string>();
+    const hasUnconfirmed = (): boolean => uncertain.some((u) => !confirmedUncertainIds.has(u.messageId));
+    let nextHeldPageToken: string | undefined = validPageToken(input.uncertainPages?.heldPageToken) ?? undefined;
+    const nextTargets = new Map<string, string>();
+    for (const [k, v] of Object.entries(input.uncertainPages?.targets ?? {})) {
+      const tok = validPageToken(v);
+      if (UNCERTAIN_TARGET_KEY.test(k) && tok) nextTargets.set(k, tok);
+    }
+    let lastCheckedMessageId: string | null = null;
+    const targetOf = (u: { messageId: string; threadId: string; postId: string | null }): string | null => {
+      if (u.threadId !== u.messageId && COMMENT_ID.test(u.threadId)) return `thread:${u.threadId}`;
+      if (u.threadId === u.messageId && u.postId && VIDEO_ID.test(u.postId)) return `video:${u.postId}`;
+      return null;
+    };
     const pushConfirmed = (event: InboundConversationEvent | null, hiddenOnly: boolean) => {
       if (!event || event.hidden === undefined) return;
       confirmedUncertainIds.add(event.messageId);
       events.push(hiddenOnly ? { ...event, hiddenOnly: true } : event);
     };
+    const buildOk = (isComplete: boolean, quotaUntil?: Date): ConversationHistoryResult => {
+      const byId = new Map<string, InboundConversationEvent>();
+      for (const event of events) {
+        const prev = byId.get(event.messageId);
+        if (!prev) {
+          byId.set(event.messageId, event);
+        } else if (event.hidden !== undefined) {
+          byId.set(event.messageId, { ...prev, hidden: event.hidden });
+        }
+      }
+      const unique = [...byId.values()];
+      if (uncertain.length > 0) {
+        const unconfirmedTargets = new Set<string>();
+        const presentTargets = new Set<string>();
+        for (const u of uncertain) {
+          const key = targetOf(u);
+          if (!key) continue;
+          presentTargets.add(key);
+          if (!confirmedUncertainIds.has(u.messageId)) unconfirmedTargets.add(key);
+        }
+        for (const key of presentTargets) {
+          if (!unconfirmedTargets.has(key)) nextTargets.delete(key);
+        }
+      }
+      const pages: ConversationUncertainPageState = {
+        ...(nextHeldPageToken ? { heldPageToken: nextHeldPageToken } : {}),
+        ...(nextTargets.size > 0 ? { targets: Object.fromEntries([...nextTargets.entries()].slice(-MAX_UNCERTAIN_PAGE_TARGETS)) } : {}),
+      };
+      return {
+        kind: 'ok',
+        events: sortEvents(unique),
+        complete: isComplete,
+        oldest: oldestMs !== null ? new Date(oldestMs).toISOString() : null,
+        units,
+        ...(quotaUntil ? { quotaUntil } : {}),
+        ...(uncertain.length > 0 ? { uncertainCheckedUntil: lastCheckedMessageId, uncertainPages: pages } : {}),
+      };
+    };
+    const quotaUntilOf = (c: Classified): Date =>
+      c.result.kind === 'rejected' && c.result.retryAt ? c.result.retryAt : this.api.quotaResetAt();
+
     let oldestMs: number | null = null;
     let complete = false;
     let pageToken: string | null = null;
@@ -224,6 +282,11 @@ export class YouTubeConversations implements ConversationAdapter {
         // comments that were never seen.
         if (answer === null) return { kind: 'failed', retry: true, code: 'YOUTUBE_BAD_RESPONSE', units };
       } catch (error) {
+        const c = classify(this.api, error);
+        if (c.quota && events.length > 0) {
+          units += 1;
+          return buildOk(false, quotaUntilOf(c));
+        }
         return failed(error);
       }
       let reachedSince = false;
@@ -263,22 +326,20 @@ export class YouTubeConversations implements ConversationAdapter {
         const total = Number(thread.snippet?.totalReplyCount);
         if (Number.isFinite(total) && total > replies.length) incomplete.push(thread);
       }
-      const next: unknown = answer?.nextPageToken;
-      pageToken = typeof next === 'string' && next !== '' && next.length <= PAGE_TOKEN_MAX ? next : null;
+      pageToken = validPageToken(answer?.nextPageToken);
       if (reachedSince || !pageToken) {
         complete = true;
         break;
       }
     }
     // A thread with more replies than the list holds: its replies are read once each, newest activity first, using the
-    // remaining unit budget of this poll (up to YOUTUBE_REPLY_REFRESH_MAX), keeping 1 unit when uncertain comments need a heldForReview check.
+    // remaining unit budget of this poll (up to YOUTUBE_REPLY_REFRESH_MAX), reserving 1 unit only when unconfirmed uncertain comments still remain.
     const pollBudget = YOUTUBE_POLL_PAGES_MAX + YOUTUBE_REPLY_REFRESH_MAX;
-    const refreshCap = Math.min(YOUTUBE_REPLY_REFRESH_MAX, Math.max(0, pollBudget - units - (uncertain.length > 0 ? 1 : 0)));
-    const seenRefreshThreads = new Set<string>();
+    const refreshCap = Math.min(YOUTUBE_REPLY_REFRESH_MAX, Math.max(0, pollBudget - units - (hasUnconfirmed() ? 1 : 0)));
+    const exhaustedRefreshThreads = new Set<string>();
     for (const thread of incomplete.slice(0, refreshCap)) {
       const threadId = thread.id as string;
       const videoId = thread.snippet?.videoId as string;
-      seenRefreshThreads.add(threadId);
       try {
         const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(threadId)}&maxResults=100&textFormat=plainText`, token);
         units += 1;
@@ -287,7 +348,15 @@ export class YouTubeConversations implements ConversationAdapter {
           continue;
         }
         // More replies than one page holds: what follows is not read in this poll (the cap on a poll's units), and the read says so.
-        if (typeof answer.body.nextPageToken === 'string' && answer.body.nextPageToken !== '') complete = false;
+        const nextReplyPage = validPageToken(answer.body.nextPageToken);
+        if (nextReplyPage) {
+          complete = false;
+          if (!nextTargets.has(`thread:${threadId}`) && uncertain.some((u) => u.threadId === threadId && !confirmedUncertainIds.has(u.messageId))) {
+            nextTargets.set(`thread:${threadId}`, nextReplyPage);
+          }
+        } else {
+          exhaustedRefreshThreads.add(threadId);
+        }
         for (const reply of Array.isArray(answer.body?.items) ? answer.body.items : []) {
           const event = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
           if (!event) continue;
@@ -303,17 +372,18 @@ export class YouTubeConversations implements ConversationAdapter {
         const c = classify(this.api, error);
         units += 1;
         complete = false;
-        if (c.quota) return { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: c.result.kind === 'rejected' && c.result.retryAt ? c.result.retryAt : this.api.quotaResetAt() };
+        if (c.quota) {
+          const until = quotaUntilOf(c);
+          return events.length > 0 ? buildOk(false, until) : { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: until };
+        }
         break;
       }
     }
     if (incomplete.length > refreshCap) complete = false;
-    // Check heldForReview threads explicitly when hide_uncertain comments exist, then use any remaining units out of
-    // pollBudget to inspect targeted uncertain replies (comments?parentId=...) and older top-level threads (commentThreads?videoId=...&moderationStatus=published).
-    // Never mark main channel history incomplete on non-quota failures here, and never infer status when snippet.moderationStatus is absent.
-    if (uncertain.length > 0 && units < pollBudget) {
+
+    const runHeldPage = async (): Promise<{ quotaUntil?: Date }> => {
+      const heldQuery = `part=snippet,replies&allThreadsRelatedToChannelId=${input.externalAccountId}&moderationStatus=heldForReview&order=time&maxResults=100&textFormat=plainText${nextHeldPageToken ? `&pageToken=${encodeURIComponent(nextHeldPageToken)}` : ''}`;
       try {
-        const heldQuery = `part=snippet,replies&allThreadsRelatedToChannelId=${input.externalAccountId}&moderationStatus=heldForReview&order=time&maxResults=100&textFormat=plainText`;
         const answer = await this.api.call<ListAnswer<ThreadResource>>('GET', `${API}/commentThreads?${heldQuery}`, token);
         units += 1;
         for (const thread of Array.isArray(answer.body?.items) ? answer.body.items : []) {
@@ -326,65 +396,135 @@ export class YouTubeConversations implements ConversationAdapter {
             pushConfirmed(eventOf(input.externalAccountId, threadId, videoId, reply, nowMs), true);
           }
         }
+        nextHeldPageToken = validPageToken(answer.body?.nextPageToken) ?? undefined;
       } catch (error) {
         const c = classify(this.api, error);
         units += 1;
-        if (c.quota) return { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: c.result.kind === 'rejected' && c.result.retryAt ? c.result.retryAt : this.api.quotaResetAt() };
+        if (c.quota) return { quotaUntil: quotaUntilOf(c) };
+        nextHeldPageToken = undefined;
       }
+      return {};
+    };
 
-      const checkedVideos = new Set<string>();
-      for (const u of uncertain) {
-        if (units >= pollBudget) break;
-        if (confirmedUncertainIds.has(u.messageId)) continue;
-        if (u.threadId !== u.messageId && COMMENT_ID.test(u.threadId) && !seenRefreshThreads.has(u.threadId)) {
-          seenRefreshThreads.add(u.threadId);
-          const videoId = u.postId ?? '';
-          try {
-            const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(u.threadId)}&maxResults=100&textFormat=plainText`, token);
-            units += 1;
-            for (const reply of Array.isArray(answer.body?.items) ? answer.body.items : []) {
-              const event = eventOf(input.externalAccountId, u.threadId, videoId, reply, nowMs);
-              if (event && uncertainIds.has(event.messageId) && event.hidden !== undefined) {
-                const { postId: _unusedPost, ...rest } = event;
-                pushConfirmed({ ...rest, ...(videoId !== '' ? { postId: videoId } : {}) }, true);
-              }
+    const videoByThread = new Map<string, string>();
+    for (const u of uncertain) {
+      if (u.postId && VIDEO_ID.test(u.postId) && !videoByThread.has(u.threadId)) videoByThread.set(u.threadId, u.postId);
+    }
+    const fetchTargetPage = async (key: string): Promise<{ quotaUntil?: Date }> => {
+      const tok = nextTargets.get(key) ?? null;
+      const tokSuffix = tok ? `&pageToken=${encodeURIComponent(tok)}` : '';
+      try {
+        let nextTok: string | null = null;
+        if (key.startsWith('thread:')) {
+          const threadId = key.slice('thread:'.length);
+          const videoId = videoByThread.get(threadId) ?? '';
+          const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(threadId)}&maxResults=100&textFormat=plainText${tokSuffix}`, token);
+          units += 1;
+          nextTok = validPageToken(answer.body?.nextPageToken);
+          for (const reply of Array.isArray(answer.body?.items) ? answer.body.items : []) {
+            const event = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
+            if (event && uncertainIds.has(event.messageId) && event.hidden !== undefined) {
+              const { postId: _unusedPost, ...rest } = event;
+              pushConfirmed({ ...rest, ...(videoId !== '' ? { postId: videoId } : {}) }, true);
             }
-          } catch (error) {
-            const c = classify(this.api, error);
-            units += 1;
-            if (c.quota) return { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: c.result.kind === 'rejected' && c.result.retryAt ? c.result.retryAt : this.api.quotaResetAt() };
           }
-        } else if (u.threadId === u.messageId && u.postId && VIDEO_ID.test(u.postId) && !checkedVideos.has(u.postId)) {
-          checkedVideos.add(u.postId);
-          try {
-            const vidQuery = `part=snippet&videoId=${encodeURIComponent(u.postId)}&moderationStatus=published&order=time&maxResults=100&textFormat=plainText`;
-            const answer = await this.api.call<ListAnswer<ThreadResource>>('GET', `${API}/commentThreads?${vidQuery}`, token);
-            units += 1;
-            for (const thread of Array.isArray(answer.body?.items) ? answer.body.items : []) {
-              const threadId = typeof thread?.id === 'string' ? thread.id : '';
-              const videoId = typeof thread?.snippet?.videoId === 'string' ? thread.snippet.videoId : u.postId;
-              const top = eventOf(input.externalAccountId, threadId, videoId, thread?.snippet?.topLevelComment, nowMs);
-              if (top && uncertainIds.has(top.messageId)) pushConfirmed(top, true);
-            }
-          } catch (error) {
-            const c = classify(this.api, error);
-            units += 1;
-            if (c.quota) return { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: c.result.kind === 'rejected' && c.result.retryAt ? c.result.retryAt : this.api.quotaResetAt() };
+        } else if (key.startsWith('video:')) {
+          const postId = key.slice('video:'.length);
+          const vidQuery = `part=snippet&videoId=${encodeURIComponent(postId)}&moderationStatus=published&order=time&maxResults=100&textFormat=plainText${tokSuffix}`;
+          const answer = await this.api.call<ListAnswer<ThreadResource>>('GET', `${API}/commentThreads?${vidQuery}`, token);
+          units += 1;
+          nextTok = validPageToken(answer.body?.nextPageToken);
+          for (const thread of Array.isArray(answer.body?.items) ? answer.body.items : []) {
+            const threadId = typeof thread?.id === 'string' ? thread.id : '';
+            const videoId = typeof thread?.snippet?.videoId === 'string' ? thread.snippet.videoId : postId;
+            const top = eventOf(input.externalAccountId, threadId, videoId, thread?.snippet?.topLevelComment, nowMs);
+            if (top && uncertainIds.has(top.messageId)) pushConfirmed(top, true);
           }
         }
+        nextTargets.delete(key);
+        if (nextTok && uncertain.some((u) => targetOf(u) === key && !confirmedUncertainIds.has(u.messageId))) {
+          nextTargets.set(key, nextTok);
+        }
+      } catch (error) {
+        const c = classify(this.api, error);
+        units += 1;
+        if (c.quota) return { quotaUntil: quotaUntilOf(c) };
+        nextTargets.delete(key);
+      }
+      return {};
+    };
+
+    // Check heldForReview threads only if unconfirmed uncertain comments remain, then run 1 round-robin page per unique target
+    // in cursor order, followed by leftover-budget continuation across unfinished pages. Never drop already-read events on quota.
+    if (uncertain.length > 0) {
+      if (hasUnconfirmed() && units < pollBudget) {
+        const heldRes = await runHeldPage();
+        if (heldRes.quotaUntil) {
+          return events.length > 0 || complete
+            ? buildOk(complete, heldRes.quotaUntil)
+            : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
+        }
+      }
+
+      const checkedTargetsThisPass = new Set<string>();
+      for (const u of uncertain) {
+        if (confirmedUncertainIds.has(u.messageId)) {
+          lastCheckedMessageId = u.messageId;
+          continue;
+        }
+        const key = targetOf(u);
+        if (!key) {
+          lastCheckedMessageId = u.messageId;
+          continue;
+        }
+        if (key.startsWith('thread:') && exhaustedRefreshThreads.has(u.threadId)) {
+          lastCheckedMessageId = u.messageId;
+          continue;
+        }
+        if (checkedTargetsThisPass.has(key)) {
+          lastCheckedMessageId = u.messageId;
+          continue;
+        }
+        if (units >= pollBudget) break;
+        const res = await fetchTargetPage(key);
+        if (res.quotaUntil) {
+          return events.length > 0 || complete
+            ? buildOk(complete, res.quotaUntil)
+            : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: res.quotaUntil };
+        }
+        checkedTargetsThisPass.add(key);
+        lastCheckedMessageId = u.messageId;
+      }
+
+      // Spend any remaining poll budget continuing unfinished paginated lookups (video/thread targets and heldForReview).
+      while (hasUnconfirmed() && units < pollBudget) {
+        let progressed = false;
+        const activeTargetKeys = [...nextTargets.keys()].filter((key) =>
+          uncertain.some((u) => targetOf(u) === key && !confirmedUncertainIds.has(u.messageId)),
+        );
+        for (const key of activeTargetKeys) {
+          if (units >= pollBudget || !hasUnconfirmed()) break;
+          const res = await fetchTargetPage(key);
+          if (res.quotaUntil) {
+            return events.length > 0 || complete
+              ? buildOk(complete, res.quotaUntil)
+              : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: res.quotaUntil };
+          }
+          progressed = true;
+        }
+        if (nextHeldPageToken && hasUnconfirmed() && units < pollBudget) {
+          const heldRes = await runHeldPage();
+          if (heldRes.quotaUntil) {
+            return events.length > 0 || complete
+              ? buildOk(complete, heldRes.quotaUntil)
+              : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
+          }
+          progressed = true;
+        }
+        if (!progressed) break;
       }
     }
-    // Keep the first full event record per messageId, while preferring the latest confirmed hidden flag across subsequent reads.
-    const byId = new Map<string, InboundConversationEvent>();
-    for (const event of events) {
-      const prev = byId.get(event.messageId);
-      if (!prev) {
-        byId.set(event.messageId, event);
-      } else if (event.hidden !== undefined) {
-        byId.set(event.messageId, { ...prev, hidden: event.hidden });
-      }
-    }
-    const unique = [...byId.values()];
-    return { kind: 'ok', events: sortEvents(unique), complete, oldest: oldestMs !== null ? new Date(oldestMs).toISOString() : null, units };
+
+    return buildOk(complete);
   }
 }

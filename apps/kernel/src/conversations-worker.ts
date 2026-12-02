@@ -988,6 +988,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       maxChats: HISTORY_CHATS,
       ...(work.scopes ? { scopes: work.scopes } : {}),
       ...(work.uncertainComments ? { uncertainComments: work.uncertainComments } : {}),
+      ...(work.uncertainPages ? { uncertainPages: work.uncertainPages } : {}),
     });
   } catch {
     answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };
@@ -1025,11 +1026,31 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
     // job's retry (which would ask Google again, uncounted, while the store is failing).
     await deps.runtime.execute(
       'kernel.conversation.history_record',
-      { connectionId: job.connectionId, complete: false, gapFrom: null, gapTo: null, quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'retry', newMessages: 0, blockedUntil: null } },
+      {
+        connectionId: job.connectionId,
+        complete: false,
+        gapFrom: null,
+        gapTo: null,
+        quota: {
+          units: Math.min(answer.units ?? 0, 1000),
+          outcome: 'retry',
+          newMessages: 0,
+          blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null,
+        },
+      },
       options,
     );
     return 'failed';
   }
+  const uncertainRecord =
+    answer.uncertainCheckedUntil !== undefined || answer.uncertainPages !== undefined
+      ? {
+          uncertain: {
+            ...(answer.uncertainCheckedUntil !== undefined ? { lastMessageId: answer.uncertainCheckedUntil } : {}),
+            ...(answer.uncertainPages !== undefined ? { pages: answer.uncertainPages } : {}),
+          },
+        }
+      : {};
   await deps.runtime.execute(
     'kernel.conversation.history_record',
     {
@@ -1037,7 +1058,10 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       complete: answer.complete,
       gapFrom: answer.complete ? null : work.since,
       gapTo: answer.complete ? null : answer.oldest,
-      ...(work.provider === 'youtube' ? { quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'ok' as const, newMessages: stored, blockedUntil: null } } : {}),
+      ...(work.provider === 'youtube'
+        ? { quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'ok' as const, newMessages: stored, blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null } }
+        : {}),
+      ...uncertainRecord,
     },
     options,
   );

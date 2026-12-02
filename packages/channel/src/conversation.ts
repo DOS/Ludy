@@ -125,6 +125,12 @@ export type ConversationProfileResult =
   // `retry`: worth asking again later (a network failure, a rate limit); else a refusal that asking again will not change.
   | { kind: 'failed'; retry: boolean; code?: string };
 
+// Pagination cursor state carried across polls for adapters whose moderation status checks span multiple pages (YouTube, #2331).
+export interface ConversationUncertainPageState {
+  heldPageToken?: string;
+  targets?: Record<string, string>;
+}
+
 // The recent history of the account's chats, read to fill what the webhook did not bring (CV5b, #2329).
 export interface ConversationHistoryInput {
   externalAccountId: string;
@@ -139,12 +145,24 @@ export interface ConversationHistoryInput {
   // Comment ids on this connection currently in hide_uncertain so adapters that default list endpoints to
   // published comments (YouTube) can check confirmed moderationStatus by id within the poll budget.
   uncertainComments?: readonly { messageId: string; threadId: string; postId: string | null }[] | undefined;
+  // Saved pageTokens from prior polls when uncertain comments or heldForReview exceed one page (#2331).
+  uncertainPages?: ConversationUncertainPageState | undefined;
 }
 export type ConversationHistoryResult =
   // `complete`: every chat read reached back to `since` (or its beginning), so no gap is left; `oldest` is the date of the oldest
   // message that was read (null when none).
   // `units`: the platform's quota units the pass spent, for a provider that meters its API (YouTube, #3134); the kernel counts them against the day's budget.
-  | { kind: 'ok'; events: InboundConversationEvent[]; complete: boolean; oldest: string | null; units?: number }
+  // `quotaUntil`: when a partial pass hit YouTube's quota mid-way after reading events, keep the events and block further calls until reset.
+  | {
+      kind: 'ok';
+      events: InboundConversationEvent[];
+      complete: boolean;
+      oldest: string | null;
+      units?: number;
+      quotaUntil?: Date;
+      uncertainCheckedUntil?: string | null;
+      uncertainPages?: ConversationUncertainPageState;
+    }
   // `quotaUntil`: the platform refused for its quota, which resets at that time; nothing is asked before it.
   | { kind: 'failed'; retry: boolean; code?: string; units?: number; quotaUntil?: Date };
 

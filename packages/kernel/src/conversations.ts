@@ -4577,6 +4577,30 @@ export const conversationSyncRequest = defineCommand({
   },
 });
 
+export interface HistoryUncertainPages {
+  heldPageToken?: string;
+  targets?: Record<string, string>;
+}
+
+const UNCERTAIN_TARGET_KEY_RE = /^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/;
+function parseUncertainPages(raw: unknown): HistoryUncertainPages {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const obj = raw as { heldPageToken?: unknown; targets?: unknown };
+  const heldPageToken = typeof obj.heldPageToken === 'string' && obj.heldPageToken.length >= 1 && obj.heldPageToken.length <= 200 ? obj.heldPageToken : undefined;
+  const targets: Record<string, string> = {};
+  if (obj.targets && typeof obj.targets === 'object' && !Array.isArray(obj.targets)) {
+    for (const [k, v] of Object.entries(obj.targets as Record<string, unknown>).slice(-50)) {
+      if (UNCERTAIN_TARGET_KEY_RE.test(k) && typeof v === 'string' && v.length >= 1 && v.length <= 200) {
+        targets[k] = v;
+      }
+    }
+  }
+  return {
+    ...(heldPageToken ? { heldPageToken } : {}),
+    ...(Object.keys(targets).length > 0 ? { targets } : {}),
+  };
+}
+
 export interface HistoryWork {
   action: 'call' | 'none';
   provider?: string;
@@ -4584,6 +4608,7 @@ export interface HistoryWork {
   observedAt?: string;
   scopes?: string[];
   uncertainComments?: Array<{ messageId: string; threadId: string; postId: string | null }>;
+  uncertainPages?: HistoryUncertainPages;
 }
 
 export function conversationHistoryBeginCommand(options: ConversationQuotaOptions = {}) {
@@ -4599,7 +4624,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       requireSystem(ctx);
       const row = await ctx.trx
         .selectFrom('ludy_kernel.channel_connection')
-        .select(['provider', 'status', 'scopes', 'history_synced_at', 'connected_at', 'hide_uncertain_cursor'])
+        .select(['provider', 'status', 'scopes', 'history_synced_at', 'connected_at', 'hide_uncertain_cursor', 'hide_uncertain_pages'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .executeTakeFirst();
@@ -4661,7 +4686,9 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
       const observedAt = (await dbClockNowTs(ctx.trx)).iso;
       let uncertainComments: Array<{ messageId: string; threadId: string; postId: string | null }> = [];
+      let uncertainPages: HistoryUncertainPages = {};
       if (row.provider === 'youtube') {
+        uncertainPages = parseUncertainPages(row.hide_uncertain_pages);
         const UNC_LIMIT = 25;
         const selectUncertain = (afterId: string | null, uptoId: string | null, limit: number) => {
           let q = ctx.trx
@@ -4669,7 +4696,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
             .innerJoin('ludy_kernel.conversation as c', (join) =>
               join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'),
             )
-            .select(['m.id as rowId', 'm.external_message_id as messageId', 'c.external_thread_id as threadId', 'c.external_post_id as postId'])
+            .select(['m.external_message_id as messageId', 'c.external_thread_id as threadId', 'c.external_post_id as postId'])
             .where('m.org_id', '=', ctx.orgId)
             .where('m.channel_connection_id', '=', input.connectionId)
             .where('m.kind', '=', 'comment_thread')
@@ -4686,25 +4713,19 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
             ? await selectUncertain(null, row.hide_uncertain_cursor, UNC_LIMIT - firstBatch.length)
             : [];
         const batch = [...firstBatch, ...wrapped];
-        const ROTATE_STEP = 4;
-        const nextCursor =
-          batch.length >= UNC_LIMIT
-            ? (batch.at(-1)?.rowId ?? null)
-            : batch.length > ROTATE_STEP
-              ? (batch[ROTATE_STEP - 1]?.rowId ?? null)
-              : null;
-        if (nextCursor !== row.hide_uncertain_cursor) {
+        if (batch.length === 0 && (row.hide_uncertain_cursor !== null || uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0)) {
           await ctx.trx
             .updateTable('ludy_kernel.channel_connection')
-            .set({ hide_uncertain_cursor: nextCursor })
+            .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', input.connectionId)
             .execute();
+          uncertainPages = {};
         }
         uncertainComments = batch
-          .filter((u): u is { rowId: string; messageId: string; threadId: string; postId: string | null } => u.messageId !== null)
-          .map(({ messageId, threadId, postId }) => ({ messageId, threadId, postId }));
+          .filter((u): u is { messageId: string; threadId: string; postId: string | null } => u.messageId !== null);
       }
+      const hasPages = uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0;
       return {
         action: 'call',
         provider: row.provider,
@@ -4712,6 +4733,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
         observedAt,
         scopes: [...row.scopes],
         ...(uncertainComments.length > 0 ? { uncertainComments } : {}),
+        ...(uncertainComments.length > 0 && hasPages ? { uncertainPages } : {}),
       };
     },
   });
@@ -4770,19 +4792,42 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
       requireSystem(ctx);
       // A YouTube pass (#3134) also counts its units against the day's budget and sets when the next poll is due; a failed pass leaves the gap and the
       // last-read time alone.
+      const uncertainPatch: { hide_uncertain_cursor?: string; hide_uncertain_pages?: string } = {};
+      if (typeof input.uncertain?.lastMessageId === 'string') {
+        const anchor = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_message')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('channel_connection_id', '=', input.connectionId)
+          .where('external_message_id', '=', input.uncertain.lastMessageId)
+          .executeTakeFirst();
+        if (anchor) uncertainPatch.hide_uncertain_cursor = anchor.id;
+      }
+      if (input.uncertain?.pages !== undefined) {
+        uncertainPatch.hide_uncertain_pages = JSON.stringify(parseUncertainPages(input.uncertain.pages));
+      }
       const quota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota, orgBudget) : null;
       if (input.quota && quota?.counted && input.quota.outcome !== 'ok') {
+        if (Object.keys(uncertainPatch).length > 0) {
+          await ctx.trx
+            .updateTable('ludy_kernel.channel_connection')
+            .set(uncertainPatch)
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.connectionId)
+            .execute();
+        }
         ctx.audit({ connection_id: input.connectionId, complete: false, outcome: input.quota.outcome, units: input.quota.units });
         return { complete: false };
       }
       // A read that reached back everywhere leaves no gap (and clears an older one); else the period is kept for the threads to show.
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
-        .set(
-          input.complete
+        .set({
+          ...(input.complete
             ? { history_synced_at: ctx.now, gap_from: null, gap_to: null }
-            : { history_synced_at: ctx.now, gap_from: input.gapFrom ? new Date(input.gapFrom) : null, gap_to: input.gapTo ? new Date(input.gapTo) : ctx.now },
-        )
+            : { history_synced_at: ctx.now, gap_from: input.gapFrom ? new Date(input.gapFrom) : null, gap_to: input.gapTo ? new Date(input.gapTo) : ctx.now }),
+          ...uncertainPatch,
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .execute();

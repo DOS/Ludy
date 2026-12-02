@@ -558,6 +558,13 @@ export const zConversationSyncRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('profile'), connectionId: zId, identityId: zId }),
 ]);
 export const zConversationHistoryBegin = z.strictObject({ connectionId: zId });
+export const zConversationUncertainPageState = z.strictObject({
+  heldPageToken: z.string().min(1).max(200).optional(),
+  targets: z
+    .record(z.string().regex(/^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/), z.string().min(1).max(200))
+    .refine((r) => Object.keys(r).length <= 50, 'too many uncertain page targets')
+    .optional(),
+});
 export const zConversationHistoryRecord = z.strictObject({
   connectionId: zId,
   // Every chat reached back to `since`: no gap is left. Else the period that may be missing.
@@ -573,6 +580,13 @@ export const zConversationHistoryRecord = z.strictObject({
       outcome: z.enum(['ok', 'retry', 'final']),
       newMessages: z.number().int().min(0).max(100_000),
       blockedUntil: z.iso.datetime({ offset: true }).nullable(),
+    })
+    .optional(),
+  // Rotation cursor and pagination tokens persisted from the adapter's actually-checked uncertain slice (#2331).
+  uncertain: z
+    .strictObject({
+      lastMessageId: z.string().min(1).max(300).nullable().optional(),
+      pages: zConversationUncertainPageState.optional(),
     })
     .optional(),
 });
