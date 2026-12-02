@@ -127,4 +127,34 @@ describe.skipIf(!ADMIN)('conversation worker definers: security, search_path, an
       await workerClient.end().catch(() => undefined);
     }
   });
+
+  it('refuses conversation_stale_hides inside an org-scoped transaction (NOT_ORGLESS, 42501)', async () => {
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds.roleName('ludy_worker');
+    workerUrl.password = 'test-worker-pw';
+    const workerClient = new pg.Client({ connectionString: workerUrl.toString() });
+    await workerClient.connect();
+    try {
+      await expect(workerClient.query('SELECT * FROM ludy_kernel.conversation_stale_hides(10)')).resolves.toBeDefined();
+
+      for (const setupSql of [
+        "SELECT pg_catalog.set_config('ludy.org_id', '00000000-0000-0000-0000-000000000001', true)",
+        "SELECT pg_catalog.set_config('ludy.user_id', '00000000-0000-0000-0000-000000000001', true)",
+        'SELECT pg_catalog.pg_advisory_xact_lock(1280656473, pg_catalog.pg_backend_pid())',
+      ]) {
+        await workerClient.query('BEGIN');
+        try {
+          await workerClient.query(setupSql);
+          await expect(workerClient.query('SELECT * FROM ludy_kernel.conversation_stale_hides(10)')).rejects.toMatchObject({
+            code: '42501',
+            message: 'NOT_ORGLESS',
+          });
+        } finally {
+          await workerClient.query('ROLLBACK').catch(() => undefined);
+        }
+      }
+    } finally {
+      await workerClient.end().catch(() => undefined);
+    }
+  });
 });

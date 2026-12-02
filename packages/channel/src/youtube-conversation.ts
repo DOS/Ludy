@@ -452,7 +452,13 @@ export class YouTubeConversations implements ConversationAdapter {
           saveDeferred([...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]);
           return events.length > 0 ? buildOk(false) : { kind: 'failed', retry: false, code: c.result.code, units };
         }
-        // Transient/rate-limit: move the failing thread behind queued peers and stop refreshing replies for this pass.
+        // Account rate-limit: stop issuing further YouTube calls on this account for this pass, keeping queued peers ahead of new overflow.
+        if (c.result.error === 'rate_limited') {
+          nextDeferred.delete(threadId);
+          saveDeferred([...refreshQueue.slice(idx + 1, refreshCount), ...refreshQueue.slice(refreshCap), refreshQueue[idx]!, ...nullBodyDeferred]);
+          return events.length > 0 ? buildOk(false) : { kind: 'failed', retry: true, code: c.result.code, units };
+        }
+        // Transient/server error: move the failing thread behind queued peers and stop refreshing replies for this pass.
         nextDeferred.delete(threadId);
         refreshRotateBreak = true;
         refreshBreakIdx = idx;

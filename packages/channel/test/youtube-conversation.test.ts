@@ -992,6 +992,37 @@ describe('YouTubeConversations.history (#3134)', () => {
     if (siblingRes.kind !== 'ok') return;
     expect(siblingRes.events.find((e) => e.messageId === tBatch2Sibling)).toMatchObject({ hidden: false, hiddenOnly: true });
     expect(siblingRes.events.find((e) => e.messageId === tBatch2Reply)).toMatchObject({ hidden: true, hiddenOnly: true });
+
+    // 4) 429 rateLimitExceeded during reply refresh stops immediately without calling heldForReview/fetchTargetPage.
+    const tRateInc1 = 'UgxRATEINCTHREADONEAAAAAAAAA';
+    const tRateInc2 = 'UgxRATEINCTHREADTWOAAAAAAAAA';
+    const tRateUncertain = 'UgxRATEUNCERTAINNNNNNNNNNNNN';
+    const gRateRefresh = google({
+      [LIST]: [
+        {
+          body: {
+            items: [
+              thread(tRateInc1, comment(tRateInc1, { at: '2026-11-13T09:05:00Z' }), [], 2),
+              thread(tRateInc2, comment(tRateInc2, { at: '2026-11-13T09:04:00Z' }), [], 2),
+            ],
+          },
+        },
+      ],
+      'GET /youtube/v3/comments': [refusal(429, 'rateLimitExceeded')],
+    });
+    const rateRefreshRes = await adapter(gRateRefresh.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: tRateUncertain, threadId: tRateUncertain, postId: VIDEO }],
+    });
+    expect(rateRefreshRes.kind).toBe('ok');
+    if (rateRefreshRes.kind !== 'ok') return;
+    expect(rateRefreshRes.complete).toBe(false);
+    expect(rateRefreshRes.units).toBe(2);
+    expect(gRateRefresh.calls.filter((c) => c.route === LIST)).toHaveLength(1);
+    expect(rateRefreshRes.uncertainPages?.deferredThreads?.map((d) => d.id)).toEqual([tRateInc2, tRateInc1]);
   });
 });
 

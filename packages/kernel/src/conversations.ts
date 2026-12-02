@@ -622,27 +622,66 @@ async function ingestEvents(
     .map((event, i) => ({ event, i, eventNanos: isoToEpochNanos(event.at) }))
     .sort((a, b) => (a.eventNanos !== null && b.eventNanos !== null ? (a.eventNanos < b.eventNanos ? -1 : a.eventNanos > b.eventNanos ? 1 : a.i - b.i) : Date.parse(a.event.at) - Date.parse(b.event.at) || a.i - b.i));
   const fullInBatchIds = new Set<string>();
-  const hiddenOnlyIds = new Set<string>();
+  const hiddenOnlyCounts = new Map<string, number>();
   for (const { event } of events) {
-    if (event.hiddenOnly) hiddenOnlyIds.add(event.messageId);
+    if (event.hiddenOnly) hiddenOnlyCounts.set(event.messageId, (hiddenOnlyCounts.get(event.messageId) ?? 0) + 1);
     else fullInBatchIds.add(event.messageId);
   }
-  const hiddenOnlyRows = new Map<string, Array<{ direction: string; hidden_at: Date | null; hide_uncertain: boolean; hide_request: string | null; hide_contradicted: boolean }>>();
-  if (hiddenOnlyIds.size > 0) {
+  const hiddenOnlyRows = new Map<
+    string,
+    Array<{
+      id: string;
+      direction: string;
+      hidden_at: Date | null;
+      hide_uncertain: boolean;
+      hide_request: string | null;
+      hide_contradicted: boolean;
+      hide_observed_at: Date | null;
+      hide_observed_at_iso: string | null;
+      hide_settled_at: Date | null;
+      hide_settled_at_iso: string | null;
+    }>
+  >();
+  if (hiddenOnlyCounts.size > 0) {
     const existingRows = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['external_message_id', 'direction', 'hidden_at', 'hide_uncertain', 'hide_request', 'hide_contradicted'])
+      .select([
+        'id',
+        'external_message_id',
+        'direction',
+        'hidden_at',
+        'hide_uncertain',
+        'hide_request',
+        'hide_contradicted',
+        'hide_observed_at',
+        sql<string | null>`CASE WHEN hide_observed_at IS NOT NULL AND pg_catalog.isfinite(hide_observed_at) THEN pg_catalog.to_char(hide_observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`.as('hide_observed_at_iso'),
+        'hide_settled_at',
+        sql<string | null>`CASE WHEN hide_settled_at IS NOT NULL AND pg_catalog.isfinite(hide_settled_at) THEN pg_catalog.to_char(hide_settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`.as('hide_settled_at_iso'),
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
-      .where('external_message_id', 'in', [...hiddenOnlyIds])
+      .where('external_message_id', 'in', [...hiddenOnlyCounts.keys()])
       .execute();
     for (const r of existingRows) {
       if (!r.external_message_id) continue;
       const list = hiddenOnlyRows.get(r.external_message_id) ?? [];
-      list.push({ direction: r.direction, hidden_at: r.hidden_at, hide_uncertain: r.hide_uncertain, hide_request: r.hide_request, hide_contradicted: r.hide_contradicted });
+      list.push({
+        id: r.id,
+        direction: r.direction,
+        hidden_at: r.hidden_at,
+        hide_uncertain: r.hide_uncertain,
+        hide_request: r.hide_request,
+        hide_contradicted: r.hide_contradicted,
+        hide_observed_at: r.hide_observed_at,
+        hide_observed_at_iso: r.hide_observed_at_iso,
+        hide_settled_at: r.hide_settled_at,
+        hide_settled_at_iso: r.hide_settled_at_iso,
+      });
       hiddenOnlyRows.set(r.external_message_id, list);
     }
   }
+  const advanceObservedFalseIds: string[] = [];
+  const advanceObservedTrueIds: string[] = [];
   for (const { event, eventNanos } of events) {
     // A Telegram business thread (`b:<chat>:<business connection id>`) is stored only through the gate above, and only for the connection that gate
     // checked: a thread of that shape with no business connection, or of another one, is refused whatever the notice parser said.
@@ -667,7 +706,7 @@ async function ingestEvents(
       out.ignored++;
       continue;
     }
-    if (event.hiddenOnly && !fullInBatchIds.has(event.messageId)) {
+    if (event.hiddenOnly && !fullInBatchIds.has(event.messageId) && hiddenOnlyCounts.get(event.messageId) === 1) {
       const matched = hiddenOnlyRows.get(event.messageId);
       if (!matched || matched.length === 0) {
         out.ignored++;
@@ -682,6 +721,19 @@ async function ingestEvents(
             (!r.hide_uncertain && r.hide_request === null && !r.hide_contradicted && (r.hidden_at !== null) === event.hidden),
         )
       ) {
+        if (event.hidden !== undefined) {
+          for (const r of matched) {
+            if (r.direction !== 'in') continue;
+            const storedObservedNanos = rowTsNanos(r.hide_observed_at_iso, r.hide_observed_at);
+            const settledNanos = rowTsNanos(r.hide_settled_at_iso, r.hide_settled_at);
+            if (
+              (storedObservedNanos === null || observedTs.nanos > storedObservedNanos) &&
+              (settledNanos === null || observedTs.nanos > settledNanos)
+            ) {
+              (event.hidden ? advanceObservedTrueIds : advanceObservedFalseIds).push(r.id);
+            }
+          }
+        }
         out.duplicates++;
         continue;
       }
@@ -689,6 +741,25 @@ async function ingestEvents(
     const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedTs, receivedTs, observedInBatch);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
+  }
+  if (observedTs !== null) {
+    for (const [hiddenFlag, ids] of [
+      [false, advanceObservedFalseIds],
+      [true, advanceObservedTrueIds],
+    ] as const) {
+      if (ids.length === 0) continue;
+      await sql`
+        UPDATE ludy_kernel.conversation_message
+        SET hide_observed_at = ${observedTs.iso}::timestamptz
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND id = ANY (${ids}::uuid[])
+          AND NOT hide_uncertain
+          AND hide_request IS NULL
+          AND NOT hide_contradicted
+          AND ${hiddenFlag ? sql`hidden_at IS NOT NULL` : sql`hidden_at IS NULL`}
+          AND (hide_observed_at IS NULL OR hide_observed_at < ${observedTs.iso}::timestamptz)
+          AND (hide_settled_at IS NULL OR hide_settled_at < ${observedTs.iso}::timestamptz)`.execute(ctx.trx);
+    }
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
   ctx.audit({ connection_id: connectionId, ...out });
@@ -4601,35 +4672,47 @@ export const conversationPurgeExpired = defineCommand({
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: null });
       return { threads: 0, messages: 0, identities: left, more: false };
     }
-    // Snapshot expired candidate IDs first, lock only their YouTube connections, then lock/delete within that exact candidate set
-    // so SKIP LOCKED cannot pull in threads on a connection we did not lock first.
-    const candidates = await sql<{ id: string; channel_connection_id: string }>`
-      SELECT c.id, c.channel_connection_id
-      FROM ludy_kernel.conversation c
+    // Lock expired YouTube channel_connection rows upfront in ascending id order so SKIP LOCKED can scan past
+    // locked threads while still maintaining channel_connection -> conversation lock ordering with erase/hide.
+    const cutoffSql = sql`${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)`;
+    const anyDue = await sql<{ id: string }>`
+      SELECT c.id FROM ludy_kernel.conversation c
       WHERE c.org_id = ${ctx.orgId}::uuid
-        AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)
-      ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id LIMIT ${input.limit}`.execute(ctx.trx);
-    if (candidates.rows.length === 0) {
+        AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+      LIMIT 1`.execute(ctx.trx);
+    if (anyDue.rows.length === 0) {
       const left = await deleteOrphanIdentities(ctx);
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: retention.retentionMonths });
       return { threads: 0, messages: 0, identities: left, more: false };
     }
-    const candidateIds = candidates.rows.map((r) => r.id);
-    const candidateConnIds = [...new Set(candidates.rows.map((r) => r.channel_connection_id))];
-    await sql`
+    const lockedYt = await sql<{ id: string }>`
       SELECT cc.id
       FROM ludy_kernel.channel_connection cc
       WHERE cc.org_id = ${ctx.orgId}::uuid
         AND cc.provider = 'youtube'
-        AND cc.id = ANY (${candidateConnIds}::uuid[])
+        AND EXISTS (
+          SELECT 1 FROM ludy_kernel.conversation c
+          WHERE c.org_id = cc.org_id
+            AND c.channel_connection_id = cc.id
+            AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+        )
       ORDER BY cc.id
       FOR NO KEY UPDATE`.execute(ctx.trx);
+    const lockedYtConnIds = lockedYt.rows.map((r) => r.id);
     const { rows } = await sql<{ id: string }>`
       SELECT c.id FROM ludy_kernel.conversation c
       WHERE c.org_id = ${ctx.orgId}::uuid
-        AND c.id = ANY (${candidateIds}::uuid[])
-        AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)
+        AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+        AND (
+          ${lockedYtConnIds.length > 0 ? sql`c.channel_connection_id = ANY (${lockedYtConnIds}::uuid[]) OR ` : sql``}NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.channel_connection cc
+            WHERE cc.org_id = c.org_id
+              AND cc.id = c.channel_connection_id
+              AND cc.provider = 'youtube'
+          )
+        )
       ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
+      LIMIT ${input.limit}
       FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
     if (rows.length === 0) {
       const left = await deleteOrphanIdentities(ctx);
@@ -4639,7 +4722,7 @@ export const conversationPurgeExpired = defineCommand({
     const erased = await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`);
     const identities = await deleteOrphanIdentities(ctx);
     ctx.audit({ threads: erased.threads, messages: erased.messages, identities, retention_months: retention.retentionMonths });
-    return { ...erased, identities, more: candidates.rows.length >= input.limit };
+    return { ...erased, identities, more: rows.length >= input.limit };
   },
 });
 

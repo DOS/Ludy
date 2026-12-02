@@ -63,8 +63,28 @@ DECLARE
   v_scanned integer := 0;
   v_found integer := 0;
   v_pages integer := 0;
+  v_pid int := pg_catalog.pg_backend_pid();
   rec record;
 BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'CONVERSATION_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  -- Cross-org worker scan: refuse any sealed org/user context, legacy org/user GUC, or active context lock.
+  IF ludy_kernel.ctx_verified() IS NOT NULL
+     OR nullif(pg_catalog.current_setting('ludy.org_id', true), '') IS NOT NULL
+     OR nullif(pg_catalog.current_setting('ludy.user_id', true), '') IS NOT NULL
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.pg_locks l
+       WHERE l.locktype = 'advisory'
+         AND l.classid = 1280656473::oid
+         AND l.objid = v_pid::oid
+         AND l.objsubid = 2
+         AND l.pid = v_pid
+         AND l.granted
+     ) THEN
+    RAISE EXCEPTION 'NOT_ORGLESS' USING ERRCODE = '42501';
+  END IF;
+
   IF NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.hide_request IS NOT NULL) THEN
     RETURN;
   END IF;

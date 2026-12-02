@@ -990,11 +990,13 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     );
     expect(createdCocommenter.rows).toHaveLength(0);
 
+    const newerSameStateSyncAt = new Date(Date.now() + 60_000).toISOString();
+    const olderStaleSyncAt = new Date(Date.now() + 30_000).toISOString();
     const hiddenBatchRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
       'kernel.conversation.ingest',
       {
         connectionId,
-        observedAt: new Date(Date.now() + 60_000).toISOString(),
+        observedAt: newerSameStateSyncAt,
         events: [
           {
             kind: 'comment_thread',
@@ -1037,6 +1039,37 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       { actor: SYSTEM, orgId },
     );
     expect(hiddenBatchRes).toMatchObject({ stored: 0, duplicates: 2, ignored: 1 });
+    // Even though tLiveVideoThread was already visible and settled, newerSameStateSyncAt updated hide_observed_at,
+    // so an older delayed sync claiming hidden: true cannot revert it.
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        observedAt: olderStaleSyncAt,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+            hidden: true,
+            hiddenOnly: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    const liveTopRow = await admin((c) =>
+      c.query<{ hidden_at: Date | null }>(
+        'SELECT hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tLiveVideoThread],
+      ),
+    );
+    expect(liveTopRow.rows[0]?.hidden_at).toBeNull();
     const settledReplyRow = await admin((c) =>
       c.query<{ hide_uncertain: boolean; hidden_at: Date | null }>(
         'SELECT hide_uncertain, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
