@@ -871,7 +871,14 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: sec1.callKey, result: { kind: 'rejected', error: 'rate_limited', code: 'RATE_LIMITED' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
     expect((await detail(o, t2)).messages[0]?.hideRequest).toBe('hide');
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: sec2.callKey, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'unknown' });
-    await worker.execute('kernel.conversation.hide_stale', { messageId: m2, force: true, hideAttempt: secAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await admin(async (c) => {
+      await c.query('UPDATE ludy_kernel.external_call SET updated_at = $3 WHERE org_id = $1 AND key = ANY($2::text[])', [
+        o.orgId,
+        [`conversation.hide:${m2}:${secAttempt}:2`, sec2.callKey],
+        new Date(Date.now() - CONVERSATION_CALL_STALE_MS - 60_000),
+      ]);
+    });
+    expect(await sweepStaleHides({ workerDb, runtime: worker })).toBe(1);
     expect(await rows<{ state: string }>('SELECT state FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, sec2.callKey])).toEqual([{ state: 'failed' }]);
     // Next attempt: secBase ambiguous -> :2 rejected -> hideRejected must be true despite :1 having error_kind = 'unknown'.
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
@@ -916,5 +923,48 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: true, hideRequest: null });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
     expect(await rows<{ state: string; external_ref: string | null }>('SELECT state, external_ref FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, exp1.callKey])).toEqual([{ state: 'failed', external_ref: 'worker_lost' }]);
+
+    // If a history sync started BEFORE a stale call crossed CONVERSATION_CALL_STALE_MS (observedAt within 10m of
+    // call.updated_at) commits after the call ages past 10m, hideUncertain stays true until a newer sync runs; and
+    // hide_stale settling a new attempt with no external_call while hideUncertain is true marks hideRejected = true.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const refSyncAttempt = expiredRetryAttempt + 1;
+    const refCall = await worker.execute<{ callKey: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: refSyncAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: refCall.callKey, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const preExpireAttempt = refSyncAttempt + 1;
+    const preCall = await worker.execute<{ callKey: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: preExpireAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await admin(async (c) => {
+      await c.query('UPDATE ludy_kernel.external_call SET updated_at = $3 WHERE org_id = $1 AND key = $2', [
+        o.orgId,
+        preCall.callKey,
+        new Date(Date.now() - CONVERSATION_CALL_STALE_MS - 60_000),
+      ]);
+    });
+    // Settle current attempt cleanly so hide_request is null while preCall (now expired in hide_active_calls) stays tracked via duplicate/refusal or reverse.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    // Force stale on an attempt with NO external_call while hideUncertain is already true -> hideRejected: true!
+    await worker.execute('kernel.conversation.hide_stale', { messageId: m2, force: true, hideAttempt: preExpireAttempt + 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hideRequest: null, hideErrorCode: 'HIDE_FAILED', hideUncertain: true, hideRejected: true });
+    // Snapshot taken only 3 minutes ago (after hide_uncertain_at/hide_settled_at, yet within 10m of preCall.updated_at
+    // = 11m ago!) expires preCall while still keeping hideUncertain = true.
+    await admin(async (c) => {
+      await c.query(
+        "UPDATE ludy_kernel.conversation_message SET hide_uncertain_at = now() - interval '15 minutes', hide_settled_at = now() - interval '15 minutes', hide_observed_at = now() - interval '15 minutes' WHERE org_id = $1 AND id = $2",
+        [o.orgId, m2],
+      );
+    });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBe(true);
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 600_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
   });
 });

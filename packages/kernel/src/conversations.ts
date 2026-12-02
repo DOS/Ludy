@@ -408,8 +408,9 @@ async function blockYoutubeQuota(ctx: CommandContext, connectionId: string, retr
   if (row?.provider !== 'youtube') return;
   const q = youtubeQuotaNow({ resetAt: row.quota_reset_at, pollUnits: row.quota_poll_units, replyUnits: row.quota_reply_units, blockedUntil: row.quota_blocked_until }, ctx.now);
   const parsed = retryAt ? new Date(retryAt) : null;
+  if (parsed && Number.isFinite(parsed.getTime()) && parsed.getTime() <= ctx.now.getTime()) return;
   const maxBlockMs = ctx.now.getTime() + 48 * HOUR_MS;
-  const target = parsed && Number.isFinite(parsed.getTime()) && parsed.getTime() > ctx.now.getTime() && parsed.getTime() <= maxBlockMs ? parsed : q.resetAt;
+  const target = parsed && Number.isFinite(parsed.getTime()) && parsed.getTime() <= maxBlockMs ? parsed : q.resetAt;
   const blockedUntil = q.blockedUntil && q.blockedUntil.getTime() > target.getTime() ? q.blockedUntil : target;
   const nextPollAt = row.comments_enabled && (!row.history_next_at || row.history_next_at.getTime() < blockedUntil.getTime()) ? blockedUntil : row.history_next_at;
   await ctx.trx
@@ -969,6 +970,7 @@ async function reconcileActiveHideCalls(
   ctx: CommandContext,
   tracked: readonly string[],
   excludeKey?: string,
+  referenceMs?: number,
 ): Promise<{ remainingActive: string[]; hadOverlap: boolean }> {
   const candidates = [...new Set(tracked)].filter((k) => k !== excludeKey);
   if (candidates.length === 0) return { remainingActive: [], hadOverlap: false };
@@ -980,11 +982,14 @@ async function reconcileActiveHideCalls(
     .execute();
   const byKey = new Map(calls.map((c) => [c.key, c]));
   const staleCutoffMs = ctx.now.getTime() - CONVERSATION_CALL_STALE_MS;
+  const refCutoffMs = Math.min(ctx.now.getTime(), referenceMs ?? ctx.now.getTime()) - CONVERSATION_CALL_STALE_MS;
   const remainingActive: string[] = [];
   const expiredIds: Array<{ id: string; errorCode: string | null }> = [];
+  let activeAtReference = false;
   for (const key of candidates) {
     const call = byKey.get(key);
     if (!call || call.state !== 'started') continue;
+    if (call.updated_at.getTime() > refCutoffMs) activeAtReference = true;
     if (call.updated_at.getTime() > staleCutoffMs) {
       remainingActive.push(key);
     } else {
@@ -1007,7 +1012,7 @@ async function reconcileActiveHideCalls(
       .where('state', '=', 'started')
       .execute();
   }
-  return { remainingActive, hadOverlap: remainingActive.length > 0 };
+  return { remainingActive, hadOverlap: remainingActive.length > 0 || activeAtReference };
 }
 
 function rowTsNanos(iso: string | null, date: Date | null): bigint | null {
@@ -1114,7 +1119,12 @@ async function syncObservedHideState(
       if (uncertainSinceNanos !== null && observedTs.nanos > uncertainSinceNanos && isNewerObservation) {
         // Lock conversation_message before reconciling/expiring external_call rows to keep strict lock order.
         if (row.hide_active_calls.length > 0 && !isLocked) return 'retry';
-        const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, row.hide_active_calls);
+        const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(
+          ctx,
+          row.hide_active_calls,
+          undefined,
+          Number(observedTs.nanos / 1_000_000n),
+        );
         return attemptUpdate(
           true,
           hadOverlap
@@ -3029,6 +3039,9 @@ export const conversationHideRecord = defineCommand({
         if (updatedCall && result.kind === 'done') {
           await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
         }
+        if (updatedCall && result.kind === 'rejected' && ownChannel?.provider === 'youtube' && code(result.code, result.error.toUpperCase()) === 'YOUTUBE_QUOTA') {
+          await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
+        }
       } else if (wasRevokedStarted && result.kind === 'done' && ownChannel?.provider === 'youtube') {
         // Meter a late 'done' once when its 'started' external_call was already closed as failed/worker_lost.
         const quotaMarker = await ctx.trx
@@ -3054,9 +3067,6 @@ export const conversationHideRecord = defineCommand({
             .execute();
           await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
         }
-      }
-      if (result.kind === 'rejected' && ownChannel?.provider === 'youtube' && code(result.code, result.error.toUpperCase()) === 'YOUTUBE_QUOTA') {
-        await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
       }
       const nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
       const activeChanged = nextActive.length !== message.hide_active_calls.length;
@@ -3199,7 +3209,7 @@ export const conversationHideStale = defineCommand({
         hide_requested_at: null,
         hide_event_id: null,
         hide_error_code: errorCode,
-        hide_rejected: false,
+        hide_rejected: !callStartedOrAmbiguous,
         hide_active_calls: nextActive,
         hidden_by: message.hidden_at ? message.hidden_by : null,
         ...(callStartedOrAmbiguous ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),

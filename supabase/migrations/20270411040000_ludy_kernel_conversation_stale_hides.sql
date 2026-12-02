@@ -152,20 +152,8 @@ BEGIN
                 )
             )
           ) AS has_live_job,
-          EXISTS (
-            SELECT 1
-            FROM ludy_kernel.external_call ec
-            WHERE ec.org_id = c.org_id
-              AND ec.key = 'conversation.hide:' || c.id::text || ':' || c.hide_attempt::text
-          ) AS has_any_call,
-          EXISTS (
-            SELECT 1
-            FROM ludy_kernel.external_call ec
-            WHERE ec.org_id = c.org_id
-              AND ec.key = 'conversation.hide:' || c.id::text || ':' || c.hide_attempt::text
-              AND ec.state IN ('started', 'ambiguous')
-              AND ec.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10)
-          ) AS has_stale_call,
+          COALESCE(call_summary.has_open_call, false) AS has_open_call,
+          COALESCE(call_summary.has_stale_call, false) AS has_stale_call,
           CASE
             WHEN c.effective_event_id IS NOT NULL THEN (
               EXISTS (
@@ -202,6 +190,23 @@ BEGIN
           ) AS has_recent_legacy_audit,
           c.effective_requested_at
         FROM candidates c
+        LEFT JOIN LATERAL (
+          SELECT
+            bool_or(ec.state IN ('started', 'ambiguous')) AS has_open_call,
+            (
+              bool_or(ec.state IN ('started', 'ambiguous'))
+              AND max(ec.updated_at) FILTER (WHERE ec.state IN ('started', 'ambiguous'))
+                  < pg_catalog.now() - pg_catalog.make_interval(mins => 10)
+            ) AS has_stale_call
+          FROM ludy_kernel.external_call base_ec
+          JOIN pg_catalog.generate_series(1, pg_catalog.greatest(base_ec.calls, 1)) gs(seq) ON true
+          JOIN ludy_kernel.external_call ec
+            ON ec.org_id = c.org_id
+           AND ec.key = 'conversation.hide:' || c.id::text || ':' || c.hide_attempt::text
+                 || CASE WHEN gs.seq > 1 THEN ':' || gs.seq::text ELSE '' END
+          WHERE base_ec.org_id = c.org_id
+            AND base_ec.key = 'conversation.hide:' || c.id::text || ':' || c.hide_attempt::text
+        ) call_summary ON true
       ),
       classified AS (
         SELECT
@@ -211,7 +216,7 @@ BEGIN
           (
             e.is_dead_lettered
             OR (
-              NOT e.has_any_call
+              NOT e.has_open_call
               AND NOT e.has_pending_outbox
               AND (
                 (e.effective_requested_at IS NOT NULL AND e.effective_requested_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10))
