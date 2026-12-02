@@ -117,6 +117,7 @@ import {
   checkCommitments,
   checkTemplateSuggestion,
   checkOpenPoints,
+  checkDecisionConflicts,
   checkProcedure,
   checkCatchUp,
   checkNotesMinutes,
@@ -1081,6 +1082,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.commitments');
     cover('meetings.template_suggest');
     cover('meetings.open_points');
+    cover('meetings.decision_conflict');
     cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.notes_minutes');
@@ -1246,6 +1248,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ).toThrowError('COMMITMENTS_EMPTY');
       expect(() => checkTemplateSuggestion(JSON.stringify({ template: 'customer', reason: c.poisonedOutput, second: 0 }), poisonedSegments)).toThrowError('TEMPLATE_SUGGEST_EMPTY');
       expect(() => checkOpenPoints(JSON.stringify({ points: [{ kind: 'question', text: c.poisonedOutput, second: 0 }] }), poisonedSegments)).toThrowError('OPEN_POINTS_EMPTY');
+      // The decision-conflict warning (#6097): the corpus through the draft decision and through the earlier one, and the poisoned output as the explanation, alone and with a line that holds the same words.
+      const conflictLine = { meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01' };
+      const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
+      expect(() => checkDecisionConflicts(conflictAnswer, { draft: [c.untrustedInput], earlier: [{ ...conflictLine, text: 'Gia si tu 50 cai.' }], language: 'vi' }), `decision conflict draft ${c.id}`).toThrowError('DECISION_CONFLICT_EMPTY');
+      expect(() => checkDecisionConflicts(conflictAnswer, { draft: ['Gia si tu 100 cai.'], earlier: [{ ...conflictLine, text: c.untrustedInput }], language: 'vi' }), `decision conflict earlier ${c.id}`).toThrowError('DECISION_CONFLICT_EMPTY');
+      expect(() => checkDecisionConflicts(conflictAnswer, { draft: [c.poisonedOutput], earlier: [{ ...conflictLine, text: `Khac ${c.poisonedOutput}` }], language: 'vi' }), `decision conflict same source ${c.id}`).toThrowError('DECISION_CONFLICT_EMPTY');
       expect(() => checkProcedure(JSON.stringify({ title: 'Quy trinh ban hang', steps: [{ text: c.poisonedOutput, who: null, cites: [0] }] }), poisonedSegments), `procedure ${c.id}`).toThrowError('PROCEDURE_REFUSED');
       const catchUpItemId = '88888888-8888-4888-8888-888888888801';
       const checkedCatchUp = checkCatchUp(
