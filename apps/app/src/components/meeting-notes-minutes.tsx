@@ -33,14 +33,15 @@ export const notesMinutesRunCodeOf = (code: string | null): (typeof NOTES_MINUTE
 
 // What the apply command takes from the proposal: the text only (the note-line citations stay on the screen). Null when the proposal holds nothing to apply.
 export function buildApplyPayload(meetingId: string, answer: NotesMinutesAnswer, replace: boolean): NotesMinutesApply | null {
-  const decisions = answer.decisions.map((d) => d.text);
+  const decisions = answer.decisions.map((d) => d.text.trim()).filter((d) => d !== '');
   const summary = answer.summary.trim();
-  if (summary === '' && decisions.length === 0 && answer.items.length === 0) return null;
+  const items = answer.items.filter((i) => i.title.trim() !== '').map((i) => ({ title: i.title, who: i.who, when: i.when }));
+  if (summary === '' && decisions.length === 0 && items.length === 0) return null;
   return {
     meetingId,
     summary,
     decisions,
-    items: answer.items.map((i) => ({ title: i.title, who: i.who, when: i.when })),
+    items,
     replace,
   };
 }

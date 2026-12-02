@@ -238,7 +238,9 @@ export const notesMinutesApply = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .forNoKeyUpdate()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    // A meeting deleted since the check above is gone, not a server error.
+    if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     // On a template the text goes under the first heading, as the recorder's own save does it; the headings are code's.
     const copy = row.minutes_template_sections === null ? null : parseStoredSections(row.minutes_template_sections);
     const defs = templateSections(row.summary_template, copy);

@@ -463,9 +463,9 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
         [orgId, meetingId],
       )).rows,
       items: (await sqlAdmin<{ id: string; title: string; tainted: boolean; stage: string }>(
-        `SELECT id, title, tainted, stage FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2 ORDER BY title`,
+        `SELECT id, title, tainted, stage FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2`,
         [orgId, meetingId],
-      )).rows,
+      )).rows.sort((a, b) => a.title.localeCompare(b.title, 'vi')),
     });
 
     it('writes the proposal as tainted drafts, so the publish gate fires until the recorder reads them, and the audit row holds counts only', async () => {
