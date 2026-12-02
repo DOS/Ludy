@@ -208,6 +208,8 @@ const MENU_ENTRIES: readonly (NavItem | SettingsNavItem)[] = [
 const screenOfItem = (entry: NavItem | SettingsNavItem) => entry.to.slice('/o/$slug/'.length).toLowerCase();
 // Each tab's address with the menu item its group belongs to, so a screen under a tab that is no menu item (Khách hàng, Sổ sách, Tài sản) still marks its group's item.
 const TAB_OWNERS: ReadonlyArray<readonly [string, NavItem['to']]> = TAB_GROUPS.flatMap((group) => group.tabs.map((tab) => [tab.path.toLowerCase(), `/o/$slug/${group.menu}` as NavItem['to']] as const));
+// Every address that can hold a screen with the menu item it marks: the menu's entries and the tabs' owners. Static, so built once.
+const SCREEN_HOLDERS: ReadonlyArray<readonly [string, NavItem['to'] | SettingsNavItem['to']]> = [...MENU_ENTRIES.map((entry) => [screenOfItem(entry), entry.to] as const), ...TAB_OWNERS];
 
 export function currentMenuItem(pathname: string): NavItem['to'] | SettingsNavItem['to'] | null {
   const [, o, , ...rest] = pathname.split('/');
@@ -216,8 +218,7 @@ export function currentMenuItem(pathname: string): NavItem['to'] | SettingsNavIt
   if (tabMenu !== undefined) return `/o/$slug/${tabMenu}` as NavItem['to'];
   const screen = rest.join('/').replace(/\/$/, '').toLowerCase();
   let best: { own: string; to: NavItem['to'] | SettingsNavItem['to'] } | null = null;
-  const holders: ReadonlyArray<readonly [string, NavItem['to'] | SettingsNavItem['to']]> = [...MENU_ENTRIES.map((entry) => [screenOfItem(entry), entry.to] as const), ...TAB_OWNERS];
-  for (const [own, to] of holders) {
+  for (const [own, to] of SCREEN_HOLDERS) {
     if ((screen === own || screen.startsWith(`${own}/`)) && (best === null || own.length > best.own.length)) best = { own, to };
   }
   return best?.to ?? null;
