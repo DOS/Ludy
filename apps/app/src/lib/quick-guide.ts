@@ -43,7 +43,7 @@ const QUICK_GUIDE: GuideTexts<QuickGuideStep['id']> = {
       id: 'export',
       title: 'Bước 3. Xuất Excel cho kế toán',
       items: [
-        `Mở ${q(m.nav.journal)} trong menu.`,
+        `Mở ${q(m.nav.groups.more)} trong menu, chọn ${q(m.nav.ledger)}, rồi thẻ ${q(m.nav.journal)}.`,
         `Chọn ${q(m.journal.from)} và ${q(m.journal.to)} nếu chỉ cần một khoảng thời gian; để trống để xuất tất cả.`,
         `Bấm ${q(m.journal.export)}. Tệp {brandSlug}-but-toan-<mã tổ chức>.xlsx ghi từng dòng Nợ/Có, gửi thẳng cho kế toán.`,
       ],
@@ -81,7 +81,7 @@ const QUICK_GUIDE: GuideTexts<QuickGuideStep['id']> = {
       id: 'export',
       title: 'Step 3. Export to Excel for your accountant',
       items: [
-        `Open ${q(m.nav.journal)} in the menu.`,
+        `Open ${q(m.nav.groups.more)} in the menu, pick ${q(m.nav.ledger)}, then the ${q(m.nav.journal)} tab.`,
         `Pick ${q(m.journal.from)} and ${q(m.journal.to)} if you only need a period; leave them empty to export everything.`,
         `Click ${q(m.journal.export)}. The file {brandSlug}-but-toan-<organization code>.xlsx lists every debit and credit line; send it straight to your accountant.`,
       ],

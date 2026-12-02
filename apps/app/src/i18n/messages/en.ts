@@ -143,7 +143,9 @@ export const en = {
     tax: 'Tax',
     portalList: 'Tax portal check',
     ledger: 'Ledgers',
-    bank: 'Bank statements',
+    bank: 'Bank',
+    sellMenu: 'Sales',
+    buyMenu: 'Purchases',
     agents: 'AI team',
     bookings: 'Bookings',
     deals: 'Deals',
@@ -215,11 +217,8 @@ export const en = {
       ai: '{brand} AI',
     },
     appsLabel: 'Apps',
-    // The headings of a menu's groups: the accounting groups after its first, and the three areas of work of the Engage app (#2435).
+    // The headings of a menu's groups: the three areas of work of the Engage app (#2435) and the foot group. Tài chính has one group, its headings are retired (lean nav F2, #4792).
     groups: {
-      sell: 'Sales',
-      buy: 'Purchases',
-      ledger: 'Books & Tax',
       inbox: 'Inbox',
       crm: 'CRM',
       marketing: 'Marketing',

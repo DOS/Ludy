@@ -3,6 +3,7 @@
 // and fills nothing, and the form works exactly as before: a person types the lines, sees the amounts computed by the server and saves the draft. Nothing leaves the stack.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
+import { openMenu } from '../lib/finance-nav.ts';
 
 test('with AI off the coworker says so, fills nothing, and the draft form works as before', async ({ page }) => {
   test.setTimeout(120_000);
@@ -11,7 +12,7 @@ test('with AI off the coworker says so, fills nothing, and the draft form works 
   await createOrg(page, 'Công ty Soạn Hóa Đơn E2E');
   const nav = page.getByRole('navigation');
   await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-  await nav.getByRole('link', { name: 'Hóa đơn bán ra' }).click();
+  await openMenu(page, 'Bán hàng');
   await page.getByTestId('invoice-new').click();
   const form = page.getByTestId('invoice-form');
 

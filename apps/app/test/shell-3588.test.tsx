@@ -441,7 +441,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['documents', 'signSettings', 'signTemplates', 'signVerify', 'tax']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'journal', 'salesInvoices', 'signSettings', 'signTemplates', 'signVerify', 'tax', 'vendors']);
   });
 
   it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {
