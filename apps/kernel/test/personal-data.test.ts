@@ -179,9 +179,13 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(25);
+    expect(personal.length).toBe(29);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.portal_link.label',
+        'ludy_projects.portal_link.allowed_emails',
+        'ludy_projects.portal_task.client_title',
+        'ludy_projects.portal_task.client_summary',
         'ludy_projects.project.name',
         'ludy_projects.project.description',
         'ludy_projects.project.template_tasks',
@@ -212,6 +216,8 @@ describe('personal-data registry: projects (#2591)', () => {
     for (const key of personal) {
       if (key === 'ludy_projects.roadmap_otp.email' || key === 'ludy_projects.roadmap_subscriber.email_sealed') {
         expect(entries[key]).toMatchObject({ kind: 'email', handling: 'erase', machinery: true });
+      } else if (key === 'ludy_projects.portal_link.allowed_emails') {
+        expect(entries[key]).toMatchObject({ kind: 'email_list', handling: 'erase' });
       } else {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
       }

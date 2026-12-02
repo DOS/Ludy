@@ -318,6 +318,8 @@ export const EXPORT_TABLES = {
   // worker's system context). Never a body: the results and the memory are sealed to their member, and a person who leaves is purged, so an export carries only that they existed.
   'kernel.member_vy_private_count': { from: 'ludy_kernel.member_vy_private_counts()', omit: [] },
   'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
+  'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
+  'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
