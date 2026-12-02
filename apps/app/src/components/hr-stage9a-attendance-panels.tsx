@@ -127,7 +127,8 @@ export function HrAttendanceCorrectionsQueuePanel({
           {rows.map((r) => {
             const note = notes[r.id]?.trim() || undefined;
             const canL1 = r.status === 'pending' || r.status === 'pending_l1';
-            const canFinal = r.status === 'pending' || r.status === 'pending_l1' || r.status === 'pending_final';
+            const canFinal = r.status === 'pending_final';
+            const canDecide = canL1 || canFinal;
             const inLabel = formatVietnamTime(r.requestedCheckIn) || '--:--';
             const outLabel = formatVietnamTime(r.requestedCheckOut) || '--:--';
             return (
@@ -151,7 +152,7 @@ export function HrAttendanceCorrectionsQueuePanel({
                 </div>
                 {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
                 {r.decisionNote && <p className="text-xs text-muted-foreground">{r.decisionNote}</p>}
-                {canFinal && (
+                {canDecide && (
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
                       className={`min-w-48 flex-1 ${PHONE_INPUT_TARGET}`}
@@ -177,18 +178,20 @@ export function HrAttendanceCorrectionsQueuePanel({
                         {t('approveL1')}
                       </Button>
                     )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      className={PHONE_TARGET}
-                      aria-label={`${t('approveFinal')} ${r.employeeName} ${r.attendanceDate}`}
-                      loading={approveFinalMut.isPending && approveFinalMut.variables?.requestId === r.id}
-                      disabled={mutBusy}
-                      onClick={() => approveFinalMut.mutate({ requestId: r.id, ...(note ? { note } : {}) })}
-                      data-testid="hr-attendance-corr-approve-final"
-                    >
-                      {t('approveFinal')}
-                    </Button>
+                    {canFinal && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className={PHONE_TARGET}
+                        aria-label={`${t('approveFinal')} ${r.employeeName} ${r.attendanceDate}`}
+                        loading={approveFinalMut.isPending && approveFinalMut.variables?.requestId === r.id}
+                        disabled={mutBusy}
+                        onClick={() => approveFinalMut.mutate({ requestId: r.id, ...(note ? { note } : {}) })}
+                        data-testid="hr-attendance-corr-approve-final"
+                      >
+                        {t('approveFinal')}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       size="sm"
@@ -290,7 +293,7 @@ export function HrCompOffLedgerPanel({
               >
                 {employees.map((e) => (
                   <NativeSelectOption key={e.id} value={e.id}>
-                    {e.fullName}
+                    {e.displayName}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>

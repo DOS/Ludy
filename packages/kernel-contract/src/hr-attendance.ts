@@ -478,9 +478,24 @@ export const zHrSelfAttendanceCorrectionSubmit = z
   .refine(
     (v) => {
       if (!v.requestedCheckIn || !v.requestedCheckOut) return true;
-      return Date.parse(v.requestedCheckOut) >= Date.parse(v.requestedCheckIn);
+      const inMs = Date.parse(v.requestedCheckIn);
+      const outMs = Date.parse(v.requestedCheckOut);
+      return outMs >= inMs && outMs - inMs <= 24 * 3_600_000;
     },
-    { message: 'requestedCheckOut cannot be earlier than requestedCheckIn', path: ['requestedCheckOut'] },
+    { message: 'requestedCheckOut must be within 24 hours of requestedCheckIn', path: ['requestedCheckOut'] },
+  )
+  .refine(
+    (v) => {
+      const vnDate = (isoTs: string) => new Date(Date.parse(isoTs) + 7 * 3_600_000).toISOString().slice(0, 10);
+      const nextDay = new Date(Date.parse(`${v.attendanceDate}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      if (v.requestedCheckIn && vnDate(v.requestedCheckIn) !== v.attendanceDate) return false;
+      if (v.requestedCheckOut) {
+        const outDate = vnDate(v.requestedCheckOut);
+        if (outDate !== v.attendanceDate && outDate !== nextDay) return false;
+      }
+      return true;
+    },
+    { message: 'requested timestamps must align with attendanceDate in Asia/Ho_Chi_Minh', path: ['attendanceDate'] },
   );
 export type HrSelfAttendanceCorrectionSubmit = z.input<typeof zHrSelfAttendanceCorrectionSubmit>;
 

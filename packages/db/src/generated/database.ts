@@ -2604,7 +2604,6 @@ export interface HrOvertimeRequestTable {
   hours: ColumnType<string, string, NotGranted>;
   day_type: ColumnType<string, string, NotGranted>;
   is_night: ColumnType<boolean, boolean | undefined, NotGranted>;
-  credit_to_comp_off: Generated<boolean>;
   status: Generated<string>;
   l1_approver_user_id: string | null;
   l1_acted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
@@ -2615,6 +2614,7 @@ export interface HrOvertimeRequestTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  credit_to_comp_off: Generated<boolean>;
 }
 
 /** ludy_hr.payroll_adjustment_item */

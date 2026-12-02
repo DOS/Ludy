@@ -23,9 +23,9 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { lockEmployeeErasure, MANAGERS, resolveEntity, userOf } from './employees.ts';
-import { assertL1Authority, assertNotSelfApprover, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { assertL1Authority, assertNotSelfApprover, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './self-helpers.ts';
 
 const CORRECTION = hrManifest.tables.ludy_hr.attendance_correction_request;
 
@@ -632,8 +632,8 @@ export const attendanceCorrectionApproveFinal = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw correctionNotFound();
-    if (existing.status !== 'pending' && existing.status !== 'pending_l1' && existing.status !== 'pending_final') {
-      throw invalidCorrectionState('Chỉ duyệt chốt được đơn giải trình công đang chờ duyệt');
+    if (existing.status !== 'pending_final') {
+      throw invalidCorrectionState('Đơn giải trình công cần được quản lý cấp 1 duyệt trước khi duyệt chính thức');
     }
 
     const workDate = iso(existing.attendance_date);

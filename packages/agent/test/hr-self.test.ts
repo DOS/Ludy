@@ -750,6 +750,18 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
       requestedCheckOutTime: '18:00',
     });
 
+    const hyphenMissedCheckout = parseSelfHrRequestDeterministic({
+      text: 'quên check-out hôm qua 17:30',
+      language: 'vi',
+      referenceDate: '2026-11-24',
+    });
+    expect(hyphenMissedCheckout).toMatchObject({
+      kind: 'attendance_correction',
+      correctionKind: 'missed_checkout',
+      attendanceDate: '2026-11-23',
+      requestedCheckOutTime: '17:30',
+    });
+
     const clientVisitEn = parseSelfHrRequestDeterministic({
       text: 'Client visit outside office today 09:00-17:30',
       language: 'en',

@@ -4,6 +4,7 @@
 import { sql } from 'kysely';
 import {
   tableWrite,
+  vietnamToday,
   zHrCompOffAdjust,
   zHrCompOffList,
   zHrSelfCompOffBalanceAsk,
@@ -18,9 +19,9 @@ import {
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { lockEmployeeErasure, MANAGERS, resolveEntity, userOf } from './employees.ts';
-import { resolveSelfEmployee, STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { resolveSelfEmployee, STAFF_ROLES } from './self-helpers.ts';
 
 function formatHours(val: ReturnType<typeof money>): string {
   const fixed = val.toDecimalPlaces(2).toFixed(2);
@@ -37,20 +38,17 @@ export async function lockCompOffEmployee(
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
+/** Reads scheduled daily hours via a narrow definer helper (effective_from <= asOfDate, zero wage exposure). */
 export async function resolveScheduledHoursPerDay(
   trx: QueryContext['trx'],
   orgId: string,
   employeeId: string,
+  asOfDate: string,
 ): Promise<string> {
-  const row = await trx
-    .selectFrom('ludy_hr.payroll_employment')
-    .select(['scheduled_hours_per_day'])
-    .where('org_id', '=', orgId)
-    .where('employee_id', '=', employeeId)
-    .orderBy('effective_from', 'desc')
-    .limit(1)
-    .executeTakeFirst();
-  const raw = row?.scheduled_hours_per_day;
+  const { rows } = await sql<{ hours: string | null }>`
+    SELECT ludy_hr.employee_scheduled_hours_per_day(${orgId}::uuid, ${employeeId}::uuid, ${asOfDate}::date)::text AS hours
+  `.execute(trx);
+  const raw = rows[0]?.hours;
   if (!raw) return '8';
   const dec = money(raw);
   return dec.greaterThan(0) ? formatHours(dec) : '8';
@@ -65,31 +63,44 @@ export async function loadCompOffTotals(
   totalCreditedHours: string;
   totalDebitedHours: string;
 }> {
-  const rows = await trx
-    .selectFrom('ludy_hr.comp_off_entry')
-    .select(['hours_delta'])
-    .where('org_id', '=', orgId)
-    .where('employee_id', '=', employeeId)
-    .where('status', '=', 'active')
-    .execute();
+  const { rows } = await sql<{ balance: string; credited: string; debited: string }>`
+    SELECT
+      COALESCE(pg_catalog.sum(hours_delta), 0)::text AS balance,
+      COALESCE(pg_catalog.sum(CASE WHEN hours_delta > 0 THEN hours_delta ELSE 0 END), 0)::text AS credited,
+      COALESCE(pg_catalog.sum(CASE WHEN hours_delta < 0 THEN -hours_delta ELSE 0 END), 0)::text AS debited
+    FROM ludy_hr.comp_off_entry
+    WHERE org_id = ${orgId}::uuid
+      AND employee_id = ${employeeId}::uuid
+      AND status = 'active'
+  `.execute(trx);
 
-  let balance = money('0');
-  let credited = money('0');
-  let debited = money('0');
-  for (const row of rows) {
-    const delta = money(row.hours_delta);
-    balance = balance.plus(delta);
-    if (delta.greaterThan(0)) {
-      credited = credited.plus(delta);
-    } else {
-      debited = debited.plus(delta.abs());
-    }
-  }
+  const row = rows[0];
   return {
-    balanceHours: formatHours(balance),
-    totalCreditedHours: formatHours(credited),
-    totalDebitedHours: formatHours(debited),
+    balanceHours: formatHours(money(row?.balance ?? '0')),
+    totalCreditedHours: formatHours(money(row?.credited ?? '0')),
+    totalDebitedHours: formatHours(money(row?.debited ?? '0')),
   };
+}
+
+async function loadPendingCompOffReservedHours(
+  trx: QueryContext['trx'],
+  orgId: string,
+  employeeId: string,
+): Promise<ReturnType<typeof money>> {
+  const { rows } = await sql<{ reserved: string }>`
+    SELECT COALESCE(
+      pg_catalog.sum(
+        lr.days * COALESCE(ludy_hr.employee_scheduled_hours_per_day(lr.org_id, lr.employee_id, lr.start_on), 8)
+      ),
+      0
+    )::text AS reserved
+    FROM ludy_hr.leave_request lr
+    WHERE lr.org_id = ${orgId}::uuid
+      AND lr.employee_id = ${employeeId}::uuid
+      AND lr.kind = 'comp_off'
+      AND lr.status IN ('pending_l1', 'pending_final')
+  `.execute(trx);
+  return money(rows[0]?.reserved ?? '0').toDecimalPlaces(2);
 }
 
 export async function creditOvertimeToCompOff(
@@ -164,7 +175,8 @@ export async function debitLeaveFromCompOff(
   if (existing) {
     return { entryId: existing.id, hoursDebited: formatHours(money(existing.hours_delta).abs()) };
   }
-  const scheduled = await resolveScheduledHoursPerDay(ctx.trx, ctx.orgId, args.employeeId);
+  const workDateStr = iso(args.workDate);
+  const scheduled = await resolveScheduledHoursPerDay(ctx.trx, ctx.orgId, args.employeeId, workDateStr);
   const requiredHours = money(args.days).times(money(scheduled)).toDecimalPlaces(2);
   if (!requiredHours.greaterThan(0)) {
     throw new DomainError('HR_COMP_OFF_INVALID_HOURS', 422, 'Số giờ nghỉ bù quy đổi phải lớn hơn 0');
@@ -186,7 +198,7 @@ export async function debitLeaveFromCompOff(
       hours_delta: `-${requiredHours.toFixed(2)}`,
       source_kind: 'leave_debit',
       leave_request_id: args.leaveRequestId,
-      work_date: iso(args.workDate),
+      work_date: workDateStr,
       status: 'active',
       created_by: args.actorUserId,
       created_at: ctx.now,
@@ -202,22 +214,15 @@ export async function assertSufficientCompOffForLeaveRequest(
   orgId: string,
   employeeId: string,
   days: string,
+  leaveStartDate: string,
 ): Promise<void> {
-  const scheduled = await resolveScheduledHoursPerDay(trx, orgId, employeeId);
+  await lockCompOffEmployee(trx, orgId, employeeId);
+  const [scheduled, totals, reservedHours] = await Promise.all([
+    resolveScheduledHoursPerDay(trx, orgId, employeeId, leaveStartDate),
+    loadCompOffTotals(trx, orgId, employeeId),
+    loadPendingCompOffReservedHours(trx, orgId, employeeId),
+  ]);
   const requestedHours = money(days).times(money(scheduled)).toDecimalPlaces(2);
-  const totals = await loadCompOffTotals(trx, orgId, employeeId);
-  const pendingCompOff = await trx
-    .selectFrom('ludy_hr.leave_request')
-    .select(['days'])
-    .where('org_id', '=', orgId)
-    .where('employee_id', '=', employeeId)
-    .where('kind', '=', 'comp_off')
-    .where('status', 'in', ['pending_l1', 'pending_final'])
-    .execute();
-  let reservedHours = money('0');
-  for (const row of pendingCompOff) {
-    reservedHours = reservedHours.plus(money(row.days).times(money(scheduled)));
-  }
   const available = money(totals.balanceHours).minus(reservedHours);
   if (available.lessThan(requestedHours)) {
     throw new DomainError(
@@ -249,9 +254,11 @@ export const selfCompOffBalance = defineQuery({
         entries: [],
       };
     }
-    const [totals, scheduled, rows] = await Promise.all([
+    const today = vietnamToday(ctx.now);
+    const [totals, reservedHours, scheduled, rows] = await Promise.all([
       loadCompOffTotals(ctx.trx, ctx.orgId, emp.id),
-      resolveScheduledHoursPerDay(ctx.trx, ctx.orgId, emp.id),
+      loadPendingCompOffReservedHours(ctx.trx, ctx.orgId, emp.id),
+      resolveScheduledHoursPerDay(ctx.trx, ctx.orgId, emp.id, today),
       ctx.trx
         .selectFrom('ludy_hr.comp_off_entry')
         .select([
@@ -275,7 +282,9 @@ export const selfCompOffBalance = defineQuery({
         .limit(parsed.limit ?? 50)
         .execute(),
     ]);
-    const availableLeaveDays = formatHours(money(totals.balanceHours).div(money(scheduled)));
+    const netAvailable = money(totals.balanceHours).minus(reservedHours);
+    const availableHours = netAvailable.lessThan(0) ? money('0') : netAvailable;
+    const availableLeaveDays = formatHours(availableHours.div(money(scheduled)));
     const entries: HrCompOffEntryView[] = rows.map((r) => ({
       id: r.id,
       legalEntityId: r.legal_entity_id,
@@ -294,7 +303,7 @@ export const selfCompOffBalance = defineQuery({
     return {
       linked: true,
       employeeId: emp.id,
-      balanceHours: totals.balanceHours,
+      balanceHours: formatHours(availableHours),
       totalCreditedHours: totals.totalCreditedHours,
       totalDebitedHours: totals.totalDebitedHours,
       scheduledHoursPerDay: scheduled,
@@ -311,8 +320,8 @@ export const compOffList = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrCompOffList): Promise<HrCompOffListResult> => {
     const parsed = zHrCompOffList.parse(input);
-    userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
+    const today = vietnamToday(ctx.now);
 
     let q = ctx.trx
       .selectFrom('ludy_hr.comp_off_entry as c')
@@ -345,84 +354,50 @@ export const compOffList = defineQuery({
     }
     const rows = await q.execute();
 
-    let balQ = ctx.trx
-      .selectFrom('ludy_hr.comp_off_entry as c')
-      .leftJoin('ludy_hr.payroll_employee as e', (j) =>
-        j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
-      )
-      .select([
-        'c.employee_id',
-        'c.legal_entity_id',
-        sql<string | null>`CASE WHEN e.erased_at IS NULL THEN e.display_name ELSE NULL END`.as('employee_name'),
-        'c.hours_delta',
-      ])
-      .where('c.org_id', '=', ctx.orgId)
-      .where('c.legal_entity_id', '=', legalEntityId)
-      .where('c.status', '=', 'active');
-    if (parsed.employeeId) {
-      balQ = balQ.where('c.employee_id', '=', parsed.employeeId);
-    }
-    const activeRows = await balQ.execute();
+    const empFilter = parsed.employeeId ? sql`AND c.employee_id = ${parsed.employeeId}::uuid` : sql``;
+    const { rows: aggRows } = await sql<{
+      employee_id: string;
+      legal_entity_id: string;
+      employee_name: string | null;
+      balance_hours: string;
+      credited_hours: string;
+      debited_hours: string;
+      scheduled_hours: string | null;
+    }>`
+      SELECT
+        c.employee_id,
+        c.legal_entity_id,
+        CASE WHEN e.erased_at IS NULL THEN e.display_name ELSE NULL END AS employee_name,
+        COALESCE(pg_catalog.sum(c.hours_delta), 0)::text AS balance_hours,
+        COALESCE(pg_catalog.sum(CASE WHEN c.hours_delta > 0 THEN c.hours_delta ELSE 0 END), 0)::text AS credited_hours,
+        COALESCE(pg_catalog.sum(CASE WHEN c.hours_delta < 0 THEN -c.hours_delta ELSE 0 END), 0)::text AS debited_hours,
+        ludy_hr.employee_scheduled_hours_per_day(c.org_id, c.employee_id, ${today}::date)::text AS scheduled_hours
+      FROM ludy_hr.comp_off_entry c
+      LEFT JOIN ludy_hr.payroll_employee e
+        ON e.org_id = c.org_id AND e.id = c.employee_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.legal_entity_id = ${legalEntityId}::uuid
+        AND c.status = 'active'
+        ${empFilter}
+      GROUP BY c.org_id, c.employee_id, c.legal_entity_id, e.erased_at, e.display_name
+      ORDER BY employee_name ASC NULLS LAST
+    `.execute(ctx.trx);
 
-    const empIds = [...new Set(activeRows.map((r) => r.employee_id))];
-    const scheduledByEmp = new Map<string, string>();
-    if (empIds.length > 0) {
-      const terms = await ctx.trx
-        .selectFrom('ludy_hr.payroll_employment')
-        .select(['employee_id', 'scheduled_hours_per_day', 'effective_from'])
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', 'in', empIds)
-        .orderBy('effective_from', 'asc')
-        .execute();
-      for (const term of terms) {
-        if (term.scheduled_hours_per_day && money(term.scheduled_hours_per_day).greaterThan(0)) {
-          scheduledByEmp.set(term.employee_id, formatHours(money(term.scheduled_hours_per_day)));
-        }
-      }
-    }
-
-    const agg = new Map<
-      string,
-      {
-        employeeId: string;
-        employeeName: string;
-        legalEntityId: string;
-        balance: ReturnType<typeof money>;
-        credited: ReturnType<typeof money>;
-        debited: ReturnType<typeof money>;
-      }
-    >();
-    for (const r of activeRows) {
-      const existing = agg.get(r.employee_id) ?? {
-        employeeId: r.employee_id,
-        employeeName: r.employee_name ?? '',
-        legalEntityId: r.legal_entity_id,
-        balance: money('0'),
-        credited: money('0'),
-        debited: money('0'),
+    const balances: HrCompOffBalanceSummary[] = aggRows.map((item) => {
+      const balanceDec = money(item.balance_hours);
+      const scheduledDec =
+        item.scheduled_hours && money(item.scheduled_hours).greaterThan(0) ? money(item.scheduled_hours) : money('8');
+      return {
+        employeeId: item.employee_id,
+        employeeName: item.employee_name ?? '',
+        legalEntityId: item.legal_entity_id,
+        balanceHours: formatHours(balanceDec),
+        totalCreditedHours: formatHours(money(item.credited_hours)),
+        totalDebitedHours: formatHours(money(item.debited_hours)),
+        scheduledHoursPerDay: formatHours(scheduledDec),
+        availableLeaveDays: formatHours(balanceDec.div(scheduledDec)),
       };
-      const delta = money(r.hours_delta);
-      existing.balance = existing.balance.plus(delta);
-      if (delta.greaterThan(0)) existing.credited = existing.credited.plus(delta);
-      else existing.debited = existing.debited.plus(delta.abs());
-      agg.set(r.employee_id, existing);
-    }
-
-    const balances: HrCompOffBalanceSummary[] = [...agg.values()]
-      .sort((a, b) => a.employeeName.localeCompare(b.employeeName))
-      .map((item) => {
-        const scheduled = scheduledByEmp.get(item.employeeId) ?? '8';
-        return {
-          employeeId: item.employeeId,
-          employeeName: item.employeeName,
-          legalEntityId: item.legalEntityId,
-          balanceHours: formatHours(item.balance),
-          totalCreditedHours: formatHours(item.credited),
-          totalDebitedHours: formatHours(item.debited),
-          scheduledHoursPerDay: scheduled,
-          availableLeaveDays: formatHours(item.balance.div(money(scheduled))),
-        };
-      });
+    });
 
     const entries: HrCompOffEntryView[] = rows.map((r) => ({
       id: r.id,
@@ -475,8 +450,8 @@ export const compOffAdjust = defineCommand({
     const parsed = zHrCompOffAdjust.parse(input);
     const callerUserId = userOf(ctx.actor);
 
-    await lockCompOffEmployee(ctx.trx, ctx.orgId, parsed.employeeId);
     await lockEmployeeErasure(ctx.trx, ctx.orgId, parsed.employeeId);
+    await lockCompOffEmployee(ctx.trx, ctx.orgId, parsed.employeeId);
 
     const emp = await ctx.trx
       .selectFrom('ludy_hr.payroll_employee')

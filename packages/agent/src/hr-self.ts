@@ -653,7 +653,7 @@ function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): Dete
   }
 
   const isAttendanceCorrection =
-    /\b(?:quen cham cong|cham cong bu|bo sung cong|giai trinh cong|giai trinh cham cong|quen check\s*in|quen check\s*out|quen checkout|quen checkin|quen vao ca|quen ra ca|gap khach|di gap khach|client visit|missed punch|missed check\s*in|missed check\s*out|forgot check\s*in|forgot check\s*out|attendance correction|regularize)\b/.test(
+    /\b(?:quen cham cong|cham cong bu|bo sung cong|giai trinh cong|giai trinh cham cong|quen check[-\s]*in|quen check[-\s]*out|quen checkout|quen checkin|quen vao ca|quen ra ca|gap khach|di gap khach|client visit|missed punch|missed check[-\s]*in|missed check[-\s]*out|forgot (?:to )?(?:clock|check)[-\s]*in|forgot (?:to )?(?:clock|check)[-\s]*out|attendance correction|regularize)\b/.test(
       folded,
     );
   if (isAttendanceCorrection) {
@@ -669,12 +669,16 @@ function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): Dete
       };
     }
     let correctionKind: HrAttendanceCorrectionKind = 'time_adjustment';
-    if (/\b(?:gap khach|khach hang|client visit|offsite|off-site|onsite)\b/.test(folded)) {
-      correctionKind = 'client_visit';
-    } else if (/\b(?:quen check\s*in|quen checkin|forgot check\s*in|missed check\s*in|quen vao)\b/.test(folded)) {
+    if (/\b(?:quen check[-\s]*in|quen checkin|forgot (?:to )?(?:clock|check)[-\s]*in|missed check[-\s]*in|quen vao)\b/.test(folded)) {
       correctionKind = 'missed_checkin';
-    } else if (/\b(?:quen check\s*out|quen checkout|forgot check\s*out|missed check\s*out|quen ra)\b/.test(folded)) {
+    } else if (
+      /\b(?:quen check[-\s]*out|quen checkout|forgot (?:to )?(?:clock|check)[-\s]*out|missed check[-\s]*out|quen ra)\b/.test(
+        folded,
+      )
+    ) {
       correctionKind = 'missed_checkout';
+    } else if (/\b(?:gap khach|khach hang|client visit|offsite|off-site|onsite)\b/.test(folded)) {
+      correctionKind = 'client_visit';
     }
     const { requestedCheckInTime, requestedCheckOutTime } = extractCorrectionTimes(folded, correctionKind);
     return {

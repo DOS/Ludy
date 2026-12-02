@@ -236,6 +236,9 @@ BEGIN
   END IF;
 
   IF NEW.status = 'approved' THEN
+    IF OLD.status IS DISTINCT FROM 'pending_final' THEN
+      RAISE EXCEPTION 'HR_ATTENDANCE_CORRECTION_FINAL_REQUIRES_PENDING_FINAL' USING ERRCODE = '42501';
+    END IF;
     IF v_role NOT IN ('owner', 'admin') THEN
       RAISE EXCEPTION 'HR_ATTENDANCE_CORRECTION_FINAL_ADMIN_ONLY' USING ERRCODE = '42501';
     END IF;
@@ -492,9 +495,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS comp_off_entry_overtime_active_uq
   ON ludy_hr.comp_off_entry (org_id, overtime_request_id)
   WHERE overtime_request_id IS NOT NULL AND status = 'active';
 
+CREATE INDEX IF NOT EXISTS comp_off_entry_overtime_fk_idx
+  ON ludy_hr.comp_off_entry (org_id, overtime_request_id)
+  WHERE overtime_request_id IS NOT NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS comp_off_entry_leave_active_uq
   ON ludy_hr.comp_off_entry (org_id, leave_request_id)
   WHERE leave_request_id IS NOT NULL AND status = 'active';
+
+CREATE INDEX IF NOT EXISTS comp_off_entry_leave_fk_idx
+  ON ludy_hr.comp_off_entry (org_id, leave_request_id)
+  WHERE leave_request_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS comp_off_entry_entity_org_idx
   ON ludy_hr.comp_off_entry (legal_entity_id, org_id);
@@ -859,3 +870,67 @@ ALTER TABLE ludy_hr.payroll_leave_entry
       'comp_off'
     )
   );
+
+-- Narrow self/manager scheduled-hours lookup without opening payroll_employment salary columns to members.
+CREATE OR REPLACE FUNCTION ludy_hr.employee_scheduled_hours_per_day(
+  p_org_id uuid,
+  p_employee_id uuid,
+  p_as_of date DEFAULT NULL
+)
+RETURNS numeric(5, 2)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor text := ludy_kernel.ctx_actor_type();
+  v_user uuid := ludy_kernel.ctx_user_id();
+  v_as_of date := COALESCE(p_as_of, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date);
+  v_hours numeric(5, 2);
+BEGIN
+  IF v_org IS NULL OR p_org_id IS DISTINCT FROM v_org OR p_employee_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF v_actor = 'system' THEN
+    NULL;
+  ELSIF v_actor = 'user' AND v_user IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM ludy_kernel.tenant_member m
+       WHERE m.org_id = v_org
+         AND m.user_id = v_user
+         AND (
+           m.role IN ('owner', 'admin')
+           OR (
+             m.role = 'member'
+             AND EXISTS (
+               SELECT 1 FROM ludy_hr.payroll_employee e
+                WHERE e.org_id = v_org AND e.id = p_employee_id AND e.user_id = v_user
+             )
+           )
+         )
+    ) THEN
+      RETURN NULL;
+    END IF;
+  ELSE
+    RETURN NULL;
+  END IF;
+
+  SELECT pe.scheduled_hours_per_day
+    INTO v_hours
+    FROM ludy_hr.payroll_employment pe
+   WHERE pe.org_id = v_org
+     AND pe.employee_id = p_employee_id
+     AND pe.effective_from <= v_as_of
+   ORDER BY pe.effective_from DESC, pe.created_at DESC
+   LIMIT 1;
+
+  RETURN COALESCE(v_hours, 8);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION ludy_hr.employee_scheduled_hours_per_day(uuid, uuid, date)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_hr.employee_scheduled_hours_per_day(uuid, uuid, date)
+  TO ludy_tenant;

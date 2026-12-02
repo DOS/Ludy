@@ -438,6 +438,7 @@ export function computeEmployeeAttendanceRollup(args: {
   hireDate?: string | null | undefined;
   endedOn?: string | null | undefined;
   entries: readonly AttendanceRollupEntry[];
+  compOffOtMinutesByDate?: ReadonlyMap<string, { day: number; night: number }> | undefined;
 }): ComputedEmployeeAttendanceRollup {
   let workedDaysDec = money('0');
   let normalRegularMinutes = 0;
@@ -496,12 +497,25 @@ export function computeEmployeeAttendanceRollup(args: {
         e.checkedInAt && e.checkedOutAt
           ? new Date(Math.min(e.checkedOutAt.getTime(), e.checkedInAt.getTime() + mins * 60_000))
           : null;
-      const night =
+      let night =
         e.checkedInAt && creditedEnd
           ? computeShiftAdjustedNightMinutes(e.checkedInAt, creditedEnd, mins)
           : 0;
+      let day = Math.max(0, mins - night);
+      const compOff = args.compOffOtMinutesByDate?.get(e.workDate);
+      if (compOff) {
+        const deductNight = Math.min(night, compOff.night);
+        night -= deductNight;
+        const leftNight = compOff.night - deductNight;
+        const deductDay = Math.min(day, compOff.day + leftNight);
+        day -= deductDay;
+        const leftDay = compOff.day + leftNight - deductDay;
+        if (leftDay > 0 && night > 0) {
+          night = Math.max(0, night - leftDay);
+        }
+      }
       otMinutes[`${kind}:night`] += night;
-      otMinutes[`${kind}:day`] += Math.max(0, mins - night);
+      otMinutes[`${kind}:day`] += day;
     }
   }
 
@@ -2202,6 +2216,35 @@ export const attendanceRollupToPayroll = defineCommand({
       paidLeaveByEmp.set(lr.employee_id, prev.plus(lr.days));
     }
 
+    const compOffOtRows =
+      payableEmpIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_hr.overtime_request')
+            .select(['employee_id', 'work_date', 'hours', 'is_night'])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', payRun.legal_entity_id)
+            .where('employee_id', 'in', payableEmpIds)
+            .where('month', '=', payRun.month)
+            .where('status', '=', 'approved')
+            .where('credit_to_comp_off', '=', true)
+            .execute();
+    const compOffOtByEmp = new Map<string, Map<string, { day: number; night: number }>>();
+    for (const ot of compOffOtRows) {
+      const dateStr = isoDateOnly(ot.work_date);
+      const mins = Math.max(0, Math.round(Number(ot.hours) * 60));
+      if (mins === 0) continue;
+      let byDate = compOffOtByEmp.get(ot.employee_id);
+      if (!byDate) {
+        byDate = new Map();
+        compOffOtByEmp.set(ot.employee_id, byDate);
+      }
+      const bucket = byDate.get(dateStr) ?? { day: 0, night: 0 };
+      if (ot.is_night) bucket.night += mins;
+      else bucket.day += mins;
+      byDate.set(dateStr, bucket);
+    }
+
     const updates: {
       lineId: string;
       employmentId: string;
@@ -2235,6 +2278,7 @@ export const attendanceRollupToPayroll = defineCommand({
         hireDate: firstHireByEmpId.get(line.employee_id) ?? person.terms.effectiveFrom,
         endedOn: person.endedOn,
         entries: completedLogs,
+        compOffOtMinutesByDate: compOffOtByEmp.get(line.employee_id),
       });
       if (person.terms.payBasis === 'hourly' && computed.workedHours === null) {
         throw new DomainError('HR_ROLLUP_HOURLY_MISSING', 422, 'Nhân viên lương theo giờ thiếu giờ công hợp lệ');

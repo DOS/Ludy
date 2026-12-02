@@ -966,6 +966,21 @@ export const overtimeCreditCompOff = defineCommand({
     if (existing.status !== 'approved') {
       throw invalidOtState('Chỉ quy đổi sang nghỉ bù được đơn làm thêm giờ đã duyệt');
     }
+    if (existing.credit_to_comp_off) {
+      throw invalidOtState('Đơn làm thêm giờ này đã được quy đổi sang quỹ nghỉ bù');
+    }
+    const lockedRun = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', existing.legal_entity_id)
+      .where('month', '=', existing.month)
+      .where('status', 'in', ['approved', 'paid', 'closed'])
+      .limit(1)
+      .executeTakeFirst();
+    if (lockedRun) {
+      throw invalidOtState('Kỳ lương tháng này đã được duyệt hoặc chi trả, không thể quy đổi OT sang nghỉ bù');
+    }
     if (existing.day_type !== 'weekend' && existing.day_type !== 'holiday') {
       throw new DomainError(
         'HR_COMP_OFF_WEEKEND_HOLIDAY_ONLY',
@@ -974,14 +989,12 @@ export const overtimeCreditCompOff = defineCommand({
       );
     }
 
-    if (!existing.credit_to_comp_off) {
-      await ctx.trx
-        .updateTable('ludy_hr.overtime_request')
-        .set({ credit_to_comp_off: true, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .execute();
-    }
+    await ctx.trx
+      .updateTable('ludy_hr.overtime_request')
+      .set({ credit_to_comp_off: true, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
 
     await creditOvertimeToCompOff(ctx, {
       overtimeRequestId: existing.id,

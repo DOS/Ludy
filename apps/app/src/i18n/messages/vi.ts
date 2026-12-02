@@ -19633,6 +19633,7 @@ export const vi = {
       HR_COMP_OFF_WEEKEND_HOLIDAY_ONLY: 'Chỉ có thể quy đổi sang nghỉ bù đối với OT ngày nghỉ hàng tuần hoặc ngày lễ',
       HR_COMP_OFF_INVALID_HOURS: 'Số giờ điều chỉnh quỹ nghỉ bù phải khác 0 và nằm trong giới hạn hợp lệ',
       HR_COMP_OFF_INSUFFICIENT_BALANCE: 'Số dư quỹ nghỉ bù không đủ cho khoản khấu trừ hoặc đơn xin nghỉ bù này',
+      HR_COMP_OFF_LEDGER_MANAGED: 'Dòng nghỉ bù được quản lý tự động qua đơn xin nghỉ bù và sổ quỹ nghỉ bù',
       HR_ROLLUP_HOURLY_MISSING: 'Nhân viên lương theo giờ thiếu giờ công hợp lệ',
       HR_ONBOARDING_NOT_FOUND: 'Không tìm thấy phiếu xác nhận thông tin nhân viên này',
       HR_ONBOARDING_INVALID_STATE: 'Trạng thái hiện tại của phiếu xác nhận nhận việc không cho phép thao tác này',

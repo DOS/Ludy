@@ -19632,6 +19632,7 @@ export const en = {
       HR_COMP_OFF_WEEKEND_HOLIDAY_ONLY: 'Only weekly rest day or public holiday overtime can be credited to comp-off',
       HR_COMP_OFF_INVALID_HOURS: 'Comp-off adjustment hours must be non-zero and within valid limits',
       HR_COMP_OFF_INSUFFICIENT_BALANCE: 'Insufficient compensatory leave balance for this deduction or request',
+      HR_COMP_OFF_LEDGER_MANAGED: 'Comp-off leave entries are managed automatically via comp-off leave requests and adjustments',
       HR_ROLLUP_HOURLY_MISSING: 'Hourly employee has no valid worked hours for rollup',
       HR_ONBOARDING_NOT_FOUND: 'Onboarding submission not found',
       HR_ONBOARDING_INVALID_STATE: 'The current state of this onboarding submission does not allow this action',

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 9A DB integration & security tests (#6009) on real PostgreSQL 17:
 // 1. Self-service attendance correction requests (`missed_checkin`, `missed_checkout`, `client_visit`, `time_adjustment`):
-//    L1 department review + final HR approval updating `ludy_hr.attendance_log`, anti-self-approval, duplicate guard,
-//    approved business trip `cleanMatch` signal, and `Ly` anomaly/correction brief triage.
+//    L1 department review + final HR approval updating `ludy_hr.attendance_log`, blocking L1 skip, anti-self-approval,
+//    duplicate guard, approved business trip `cleanMatch` signal, and `Ly` anomaly/correction brief triage.
 // 2. OT compensatory leave ledger (`ludy_hr.comp_off_entry`):
 //    weekend/holiday OT with `creditToCompOff: true` credits `comp_off_entry` on final approval and excludes cash OT
-//    from payroll (`hr.payroll.run.sync_overtime`); post-approval conversion via `hr.overtime.credit_comp_off`;
-//    weekday OT refused for comp-off; SQL balance trigger prevents negative balance; `comp_off` leave request debits
-//    `comp_off_entry` and counts as paid leave in `hr.attendance.rollup_to_payroll`.
-// 3. Cross-tenant RLS, `le_scope` legal-entity isolation, PDPL `hr.payroll.employee.erase`, and `ludy_kernel.org_purge`.
+//    from payroll (`hr.payroll.run.sync_overtime` AND `hr.attendance.rollup_to_payroll` even with Sunday attendance_log);
+//    post-approval conversion via `hr.overtime.credit_comp_off`; weekday OT refused for comp-off; SQL balance trigger
+//    prevents negative balance; `comp_off` leave request debits `comp_off_entry` and counts as paid leave in rollup;
+//    direct `hr.payroll.leave.set` for `comp_off` refused (`HR_COMP_OFF_LEDGER_MANAGED`).
+// 3. Cross-tenant RLS transaction probe (control + cross-org), PDPL `hr.payroll.employee.erase`, and `ludy_kernel.org_purge`.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -17,6 +18,8 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  type AttendanceAnomalyAiReason,
+  type HrAttendanceAnomaliesSnapshot,
   type HrAttendanceCorrectionActionResult,
   type HrAttendanceCorrectionView,
   type HrAttendanceListResult,
@@ -25,7 +28,7 @@ import {
   type HrDepartmentWritten,
   type HrOvertimeActionResult,
   type HrOvertimeRequestView,
-  type HrPayrollSheet,
+  type HrRunSheet,
   type HrRunWritten,
   type HrSelfAttendanceCorrectionListResult,
   type HrSelfCompOffBalanceResult,
@@ -263,13 +266,13 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     await baseClient.end();
   });
 
-  it('supports attendance correction workflows, comp-off ledger invariants, payroll rollup exclusion/paid leave, RLS/le_scope, PDPL erase, and org_purge', async () => {
+  it('supports attendance correction workflows, comp-off ledger invariants, payroll rollup exclusion/paid leave, RLS probe, PDPL erase, and org_purge', async () => {
     const o1 = await setupOrg();
     const o2 = await setupOrg();
     const targetMonth = '2026-11';
     const workDate = '2026-11-16';
 
-    // Approve a business trip on 2026-11-16 so the employee correction request shows cleanMatch = true.
+    // Approve a business trip on 2026-11-16 (L1 by manager, then final by admin) so correction shows cleanMatch = true.
     const trip = await o1.exec<{ requestId: string }>(o1.staff, 'hr.self.business_trip.submit', {
       destination: 'Đà Nẵng',
       purpose: 'Triển khai khách hàng',
@@ -277,9 +280,10 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       endOn: workDate,
       estimatedAllowance: '0',
     });
+    await o1.exec(o1.manager, 'hr.business_trip.approve_l1', { requestId: trip.requestId });
     await o1.exec(o1.admin, 'hr.business_trip.approve_final', { requestId: trip.requestId });
 
-    // 1. Self-service attendance correction submission, duplicate check, anti-self-approval, L1 -> final approval updating attendance_log.
+    // 1. Self-service attendance correction submission, duplicate check, anti-self-approval, L1 gate, L1 -> final approval updating attendance_log.
     const corr = await o1.exec<HrAttendanceCorrectionActionResult>(o1.staff, 'hr.self.attendance.corrections.submit', {
       attendanceDate: workDate,
       kind: 'client_visit',
@@ -299,6 +303,11 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       }),
     ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_CORRECTION_DUPLICATE' });
 
+    // Admin cannot bypass pending_l1 with approve_final.
+    await expect(
+      o1.exec(o1.admin, 'hr.attendance.corrections.approve_final', { requestId: corr.requestId }),
+    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_CORRECTION_INVALID_STATE' });
+
     const selfList = await o1.query<HrSelfAttendanceCorrectionListResult>(o1.staff, 'hr.self.attendance.corrections.list', {
       month: targetMonth,
       scope: 'mine',
@@ -316,31 +325,35 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     });
     await expect(
       o1.exec(o1.manager, 'hr.attendance.corrections.approve_l1', { requestId: mgrCorr.requestId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'HR_LEAVE_REQUEST_SELF_APPROVAL' });
     await o1.exec(o1.manager, 'hr.self.attendance.corrections.cancel', { requestId: mgrCorr.requestId });
 
     // Ly attendance anomalies brief includes pendingCorrections & cleanCorrectionCount cleanly.
     const briefPorts = {
+      read: (inp: { month?: string; legalEntityId?: string; lang?: 'vi' | 'en' }) =>
+        o1.query<HrAttendanceAnomaliesSnapshot>(o1.admin, 'hr.attendance.anomalies.read', inp),
+      record: async (m: string, le: string, aiReason: AttendanceAnomalyAiReason) => {
+        await o1.exec(o1.admin, 'hr.attendance.anomalies.audit', { month: m, legalEntityId: le, aiReason });
+      },
+    };
+    const briefAi: AttendanceAnomaliesAi = {
       budget: new DraftBudget(),
-      ai: {
-        attendanceAnomalies: async (inp: Parameters<AttendanceAnomaliesAi['attendanceAnomalies']>[0]) => ({
+      reader: {
+        attendanceAnomalies: async (inp) => ({
           summary: `Tháng ${inp.month} có ${inp.pendingCorrections?.length ?? 0} giải trình.`,
           highlights: (inp.pendingCorrections ?? []).map((p) => `${p.employeeName} (${p.attendanceDate})`),
-          ai: { ok: true as const, reason: 'ok' as const },
+          ai: { ok: true, reason: 'ok' },
         }),
       },
     };
-    const brief = await generateAttendanceAnomaliesBrief(
-      { enabled: true, orgId: o1.orgId } as never,
-      briefPorts,
-      o1.orgId,
-      o1.admin,
-      { month: targetMonth, lang: 'vi' },
-    );
+    const brief = await generateAttendanceAnomaliesBrief(briefAi, briefPorts, o1.orgId, o1.admin, {
+      month: targetMonth,
+      lang: 'vi',
+    });
     expect(brief.pendingCorrections?.length).toBe(1);
     expect(brief.cleanCorrectionCount).toBe(1);
 
-    // L1 + final approval writes adjusted row into ludy_hr.attendance_log.
+    // L1 + final approval writes adjusted row into ludy_hr.attendance_log (08:30..17:30 = 540 mins).
     const l1Res = await o1.exec<HrAttendanceCorrectionActionResult>(o1.manager, 'hr.attendance.corrections.approve_l1', {
       requestId: corr.requestId,
       note: 'Đã xác nhận lịch công tác',
@@ -357,7 +370,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     const adminAttendance = await o1.query<HrAttendanceListResult>(o1.admin, 'hr.attendance.list', { month: targetMonth });
     const logRow = adminAttendance.logs.find((l) => l.id === finalRes.attendanceLogId);
     expect(logRow?.status).toBe('adjusted');
-    expect(logRow?.workedMinutes).toBe(480);
+    expect(logRow?.workedMinutes).toBe(540);
 
     // 2. OT compensatory leave ledger: weekend OT with creditToCompOff=true skips payroll cash OT & credits comp_off_entry.
     const sundayOt = await o1.exec<HrOvertimeActionResult>(o1.staff, 'hr.self.overtime.submit', {
@@ -383,7 +396,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       o1.exec(o1.admin, 'hr.overtime.credit_comp_off', { requestId: weekdayOt.requestId }),
     ).rejects.toMatchObject({ code: 'HR_COMP_OFF_WEEKEND_HOLIDAY_ONLY' });
 
-    // Approved holiday OT without initial creditToCompOff can be converted via hr.overtime.credit_comp_off (once).
+    // Approved holiday OT without initial creditToCompOff can be converted via hr.overtime.credit_comp_off (once only).
     const holidayOt = await o1.exec<HrOvertimeActionResult>(o1.staff, 'hr.self.overtime.submit', {
       workDate: '2026-11-22',
       hours: '4',
@@ -399,9 +412,9 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     ).rejects.toMatchObject({ code: 'HR_OVERTIME_INVALID_STATE' });
 
     const selfBal = await o1.query<HrSelfCompOffBalanceResult>(o1.staff, 'hr.self.comp_off.balance', { limit: 20 });
-    expect(selfBal.balanceHours).toBe('12.00');
-    expect(selfBal.totalCreditedHours).toBe('12.00');
-    expect(selfBal.availableLeaveDays).toBe('1.50');
+    expect(selfBal.balanceHours).toBe('12');
+    expect(selfBal.totalCreditedHours).toBe('12');
+    expect(selfBal.availableLeaveDays).toBe('1.5');
 
     // SQL trigger prevents negative balance even on manual adjustment.
     await expect(
@@ -412,7 +425,17 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       }),
     ).rejects.toMatchObject({ code: 'HR_COMP_OFF_INSUFFICIENT_BALANCE' });
 
-    // Comp-off leave request exceeding balance is refused; within balance is accepted & debited on final approval.
+    // Direct payroll.leave.set for comp_off is blocked (ledger-managed only).
+    await expect(
+      o1.exec(o1.admin, 'hr.payroll.leave.set', {
+        employeeId: o1.staffEmp,
+        month: targetMonth,
+        kind: 'comp_off',
+        days: '1',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMP_OFF_LEDGER_MANAGED' });
+
+    // Comp-off leave request exceeding available balance is refused; within balance reserves/debits cleanly.
     await expect(
       o1.exec(o1.staff, 'hr.self.leave.request_submit', {
         startOn: '2026-11-23',
@@ -430,29 +453,46 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       days: '1',
       reason: 'Nghỉ bù ngày 20/11',
     });
+    // While pending_l1, available balance reserves 8h -> only 4h (0.5d) remains available!
+    const pendingBal = await o1.query<HrSelfCompOffBalanceResult>(o1.staff, 'hr.self.comp_off.balance', { limit: 20 });
+    expect(pendingBal.balanceHours).toBe('4');
+    expect(pendingBal.availableLeaveDays).toBe('0.5');
+
     await o1.exec(o1.admin, 'hr.leave.request_approve_final', { requestId: compOffLeave.requestId });
 
     const selfBalAfterLeave = await o1.query<HrSelfCompOffBalanceResult>(o1.staff, 'hr.self.comp_off.balance', { limit: 20 });
-    expect(selfBalAfterLeave.balanceHours).toBe('4.00');
-    expect(selfBalAfterLeave.totalDebitedHours).toBe('8.00');
+    expect(selfBalAfterLeave.balanceHours).toBe('4');
+    expect(selfBalAfterLeave.totalDebitedHours).toBe('8');
 
     // Payroll sync_overtime excludes credit_to_comp_off=true OT (only 2h weekday OT counts),
-    // and attendance.rollup_to_payroll counts comp_off as paid leave day (1.00).
+    // and attendance.rollup_to_payroll excludes comp-off Sunday log OT + counts comp_off as paid leave day (1.00).
     const run = await o1.exec<HrRunWritten>(o1.admin, 'hr.payroll.run.open', {
       legalEntityId: o1.defaultLeId,
       month: targetMonth,
       workingDays: '26',
     });
     await o1.exec(o1.admin, 'hr.payroll.run.sync_overtime', { runId: run.runId });
+
+    const syncedSheet = await o1.query<HrRunSheet>(o1.admin, 'hr.payroll.run.sheet', { runId: run.runId });
+    const syncedStaffLine = syncedSheet.lines.find((l) => l.employeeId === o1.staffEmp);
+    expect(syncedStaffLine?.inputs.overtime).toEqual([
+      { dayKind: 'normal_day', isNight: false, hours: '2' },
+    ]);
+
+    // Also add Sunday attendance_log matching the comp-off Sunday OT on 2026-11-15 -> rollup excludes Sunday comp-off hours!
+    await o1.exec(o1.admin, 'hr.attendance.adjust', {
+      employeeId: o1.staffEmp,
+      workDate: '2026-11-15',
+      checkedInAt: '2026-11-15T08:30:00+07:00',
+      checkedOutAt: '2026-11-15T16:30:00+07:00',
+      method: 'manual',
+      status: 'adjusted',
+      note: 'Chấm công ngày trực Chủ nhật đã quy đổi nghỉ bù',
+    });
     const rollup = await o1.exec<HrAttendanceRollupResult>(o1.admin, 'hr.attendance.rollup_to_payroll', { runId: run.runId });
     const staffRollup = rollup.rows.find((r) => r.employeeId === o1.staffEmp);
     expect(staffRollup?.paidLeaveDays).toBe('1.00');
-
-    const sheet = await o1.query<HrPayrollSheet>(o1.admin, 'hr.payroll.run.sheet', { runId: run.runId });
-    const staffLine = sheet.lines.find((l) => l.employeeId === o1.staffEmp);
-    expect(staffLine?.inputs.overtimeWeekdayHours).toBe('2.00');
-    expect(staffLine?.inputs.overtimeWeekendHours).toBe('0.00');
-    expect(staffLine?.inputs.overtimeHolidayHours).toBe('0.00');
+    expect(staffRollup?.overtimeHours).toBe('0.00');
 
     // Verify OT queue view exposes creditToCompOff cleanly.
     const otList = await o1.query<HrOvertimeRequestView[]>(o1.admin, 'hr.overtime.list', { month: targetMonth });
@@ -460,7 +500,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
     expect(otList.find((r) => r.id === holidayOt.requestId)?.creditToCompOff).toBe(true);
     expect(otList.find((r) => r.id === weekdayOt.requestId)?.creditToCompOff).toBe(false);
 
-    // 3. Cross-tenant & RLS isolation check.
+    // 3. Cross-tenant & transactional RLS isolation check (positive control in o1, zero leakage in o2).
     const o2CorrList = await o2.query<HrAttendanceCorrectionView[]>(o2.admin, 'hr.attendance.corrections.list', {
       month: targetMonth,
     });
@@ -470,6 +510,15 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
 
     const rlsClient = await appPool.connect();
     try {
+      await rlsClient.query('BEGIN');
+      await enterUser(rlsClient, o1.admin, o1.orgId);
+      const ownCorr = await rlsClient.query(`SELECT id FROM ludy_hr.attendance_correction_request WHERE org_id = $1`, [o1.orgId]);
+      const ownComp = await rlsClient.query(`SELECT id FROM ludy_hr.comp_off_entry WHERE org_id = $1`, [o1.orgId]);
+      expect(ownCorr.rowCount).toBeGreaterThanOrEqual(1);
+      expect(ownComp.rowCount).toBeGreaterThanOrEqual(1);
+      await rlsClient.query('ROLLBACK');
+
+      await rlsClient.query('BEGIN');
       await enterUser(rlsClient, o2.admin, o2.orgId);
       const leakedCorr = await rlsClient.query(`SELECT id FROM ludy_hr.attendance_correction_request WHERE org_id = $1`, [
         o1.orgId,
@@ -477,6 +526,7 @@ suite('HR Stage 9A self-service attendance corrections & OT comp-off ledger (#60
       const leakedComp = await rlsClient.query(`SELECT id FROM ludy_hr.comp_off_entry WHERE org_id = $1`, [o1.orgId]);
       expect(leakedCorr.rowCount).toBe(0);
       expect(leakedComp.rowCount).toBe(0);
+      await rlsClient.query('ROLLBACK');
     } finally {
       rlsClient.release();
     }

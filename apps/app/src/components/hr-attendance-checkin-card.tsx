@@ -120,9 +120,10 @@ export function toVnOutTimestamp(workDate: string, inHhmm: string, outHhmm: stri
   if (!outClean) return null;
   const inClean = inHhmm.trim();
   const isOvernight = /^\d{2}:\d{2}$/.test(inClean) && /^\d{2}:\d{2}$/.test(outClean) && outClean < inClean;
-  const targetDate = isOvernight
-    ? new Date(Date.parse(`${workDate}T12:00:00Z`) + DAY_MS).toISOString().slice(0, 10)
-    : workDate;
+  if (!isOvernight) return toVnIsoTimestamp(workDate, outClean);
+  const dayMs = Date.parse(`${workDate}T12:00:00Z`);
+  if (!Number.isFinite(dayMs)) return null;
+  const targetDate = new Date(dayMs + DAY_MS).toISOString().slice(0, 10);
   return toVnIsoTimestamp(targetDate, outClean);
 }
 
