@@ -282,6 +282,8 @@ async function notesInput(ctx: CommandContext | QueryContext, meetingId: string,
         .where('stage', '=', 'draft')
         .where('source_run_id', 'is not', null)
         .orderBy('created_at')
+        // Items made in one statement share a time: the id fixes their order, so the key of the previous notes is the same wherever it is computed (#5932).
+        .orderBy('id')
         .execute()
     : [];
   let lines: Array<{ seq: number; start_seconds: number; end_seconds: number; text: string }> = [];

@@ -591,6 +591,59 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [unkeyed])).toBe(0);
     });
 
+    // What the route does for one window, with a body of the test's own: start, read the input (with its key), store the answer with the key. The copy is left to the test.
+    const finishedWindow = async (who: string, meetingId: string, notes: object) => {
+      const as = { actor: asUser(who), orgId };
+      const started = await app.execute<{ runId: string | null }>('meetings.live.notes_start', { meetingId }, as);
+      const runId = started.runId as string;
+      const input = await app.query<{ sourceKey?: string; sourceThrough?: number }>('meetings.live.notes_input', { meetingId }, as);
+      const body = JSON.stringify({ ...notes, sourceKey: input.sourceKey, sourceThrough: input.sourceThrough });
+      await app.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
+      return runId;
+    };
+    const copyOf = (who: string, meetingId: string, runId: string) => app.execute('meetings.live.notes_copy', { meetingId, runId }, { actor: asUser(who), orgId });
+    const draftSummaries = async (meetingId: string) => (await sql<{ summary: string }>(`SELECT summary FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft' ORDER BY id`, [orgId, meetingId])).rows.map((r) => r.summary);
+
+    it('a REAL personal-data erase that changes the previous notes makes the next copy stale, and no draft is written (#5932)', async () => {
+      const MENTION = 'khach.hang@live-notes.test';
+      // The owner records the meeting, so the erasure may redact it at once.
+      const meetingId = await seedMeeting('owner', { pieces: 0 });
+      await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 0, 0, 10, 'Dòng đầu của cuộc họp')`, [orgId, randomUUID(), meetingId]);
+      const first = await finishedWindow('owner', meetingId, { summary: `Hà gửi báo giá cho ${MENTION}.`, decisions: [], items: [] });
+      await copyOf('owner', meetingId, first);
+      expect(await draftSummaries(meetingId)).toEqual([`Hà gửi báo giá cho ${MENTION}.`]);
+      // The next window reads the lines and the notes as they are now: its key covers the previous notes with the address in them.
+      await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 1, 10, 20, 'Một dòng nữa sau lần sao chép đầu')`, [orgId, randomUUID(), meetingId]);
+      const second = await finishedWindow('owner', meetingId, { summary: 'Hà gửi báo giá, hẹn thứ sáu.', decisions: [], items: [] });
+      // The real erasure, as the owner runs it (step-up session): it rewrites the address in the notes the first copy made.
+      const erased = await app.execute<{ erased?: unknown }>('kernel.personal_data.erase', { value: MENTION }, { actor: { type: 'user', userId: users.owner as string, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) }, orgId, idempotencyKey: randomUUID() });
+      expect(erased).toBeDefined();
+      const kept = await draftSummaries(meetingId);
+      expect(kept.join(' ')).not.toContain(MENTION);
+      // The window's notes were made from the notes as they were before: refused, and the erased draft is left as it is.
+      expect(await refuses(copyOf('owner', meetingId, second))).toBe('LIVE_NOTES_STALE');
+      expect(await draftSummaries(meetingId)).toEqual(kept);
+    });
+
+    it('a REAL redaction that changes the previous notes refuses the next copy, and no draft is written (#5932)', async () => {
+      const PHONE = '0987 654 321';
+      const meetingId = await seedMeeting('recorder', { pieces: 0 });
+      await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 0, 0, 10, 'Dòng đầu của cuộc họp')`, [orgId, randomUUID(), meetingId]);
+      const first = await finishedWindow('recorder', meetingId, { summary: `Hà gọi ${PHONE} để chốt báo giá.`, decisions: [], items: [] });
+      await copyOf('recorder', meetingId, first);
+      await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 1, 10, 20, 'Một dòng nữa sau lần sao chép đầu')`, [orgId, randomUUID(), meetingId]);
+      const second = await finishedWindow('recorder', meetingId, { summary: 'Hà chốt báo giá, hẹn thứ sáu.', decisions: [], items: [] });
+      const as = { actor: asUser('recorder'), orgId };
+      const scan = await app.query<{ candidates: Array<{ surface: string; targetId: string; decisionIndex: number | null; kind: string; startPos: number; version: string }> }>('meetings.transcript.redact_candidates', { meetingId }, as);
+      expect(scan.candidates.length).toBeGreaterThanOrEqual(1);
+      await app.execute('meetings.transcript.redact', { meetingId, confirmed: true, items: scan.candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: c.decisionIndex, kind: c.kind, startPos: c.startPos, version: c.version })) }, as);
+      const kept = await draftSummaries(meetingId);
+      expect(kept.join(' ')).not.toContain('987 654 321');
+      // The redaction also drops the recorder's private results of the meeting, so the finished window is gone or stale: either way it is refused and nothing is written.
+      expect(['LIVE_NOTES_STALE', 'LIVE_NOTES_NOT_FOUND']).toContain(await refuses(copyOf('recorder', meetingId, second)));
+      expect(await draftSummaries(meetingId)).toEqual(kept);
+    });
+
     it('two tabs ticking and copying one meeting at once end whole, with one copy of a window and no deadlock', async () => {
       const meetingId = await seedMeeting('recorder', { pieces: 3 });
       const { runId } = await start('recorder', meetingId);
