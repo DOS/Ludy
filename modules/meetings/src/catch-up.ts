@@ -55,9 +55,10 @@ function nameWords(raw: string, stripHonorifics: boolean): string[] {
 // saves it, and that is the way to an item of one's own.
 function matchesReaderName(whoDrafted: string, askerName: string): boolean {
   const askerWords = nameWords(askerName, false);
-  const whoWords = nameWords(whoDrafted, true);
-  if (askerWords.length === 0 || whoWords.length === 0) return false;
-  return whoWords.length === askerWords.length && whoWords.every((word, idx) => askerWords[idx] === word);
+  if (askerWords.length === 0) return false;
+  const same = (words: readonly string[]) => words.length === askerWords.length && words.every((word, idx) => askerWords[idx] === word);
+  // With the honorific aside ("chị Nguyễn Thị An"), or as written, for a reader whose own name starts with such a word ("Anh Thư").
+  return same(nameWords(whoDrafted, true)) || same(nameWords(whoDrafted, false));
 }
 
 function matchCatchUpItem(row: CatchUpActionRow, userId: string, askerName: string): 'user_id' | 'name' | null {

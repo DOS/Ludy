@@ -68,6 +68,8 @@ describe('yourCatchUpItems (#5130)', () => {
       ['i4', 'name'],
       ['i7', 'user_id'],
     ]);
+    // A reader whose own name starts with a word that is also an honorific still matches their name as written.
+    expect(yourCatchUpItems([row('t', { who_drafted: 'Anh Thư' }), row('u', { who_drafted: 'chị Anh Thư' }), row('v', { who_drafted: 'Thư' })], USER, 'Anh Thư').map((i) => i.itemId)).toEqual(['t', 'u']);
     // A reader with a one-word name still matches that exact name only.
     expect(yourCatchUpItems([row('a', { who_drafted: 'An' }), row('b', { who_drafted: 'Nguyễn Thị An' })], USER, 'An').map((i) => i.itemId)).toEqual(['a']);
   });
