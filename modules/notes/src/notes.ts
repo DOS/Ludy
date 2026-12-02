@@ -493,12 +493,14 @@ export const noteFromMeetingSummary = defineCommand({
 
 const zNoteFromMeetingProcedureCommand = z.strictObject({
   meetingId: zNoteRef.shape.noteId,
+  // The Vy run whose stored proposal this is (the Meetings command that reads it has checked it is the recorder's own finished run of this meeting): kept on the note like the run of an accepted summary.
+  runId: zNoteRef.shape.noteId,
   title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
   body: z.string().min(1).max(NOTE_BODY_MAX),
 });
 
 // Saves a written procedure that Vy drafted from a meeting's transcript as the author's PRIVATE, tainted note linked to the meeting (#5888). The note is derived from the transcript, so it carries
-// source_meeting_id and the meeting's delete, retention purge and replay shred remove it (the trigger of ludy_meetings.meeting). Only the Meetings command meetings.procedure.save runs this (no route of
+// source_meeting_id and the meeting's delete, retention purge and replay shred remove it (the delete trigger of a meeting). Only the Meetings command meetings.procedure.save runs this (no route of
 // its own): it has checked that the author recorded the meeting, and that the text is the checked proposal the recorder saw. Nothing here shares the note; the author may share it later like any note.
 export const noteFromMeetingProcedure = defineCommand({
   name: 'notes.note.from_meeting_procedure',
@@ -512,11 +514,26 @@ export const noteFromMeetingProcedure = defineCommand({
     if (meetingRes.status === 'not_installed') {
       throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
     }
+    // The note is made from the transcript, which only the recorder may use for this: asked again here, not left to the caller (a reader of the meeting is refused).
+    if (!meetingRes.value.isRecorder) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới lưu được quy trình từ cuộc họp này');
+    }
+    // One note a run: the run is the proposal the recorder read, and saving it twice (two tabs, a retry) would write the same text twice.
+    const already = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('author_user_id', '=', userId)
+      .where('source_meeting_id', '=', input.meetingId)
+      .where(sql<boolean>`${input.runId}::uuid = ANY(summary_run_ids)`)
+      .executeTakeFirst();
+    if (already) throw new DomainError('PROCEDURE_ALREADY_SAVED', 409, 'Quy trình này đã được lưu thành ghi chú rồi');
     const row = await ctx.trx
       .insertInto('ludy_notes.note')
       .values({
         org_id: ctx.orgId,
         author_user_id: userId,
+        summary_run_ids: sql`ARRAY[${input.runId}::uuid]`,
         visibility: 'private',
         title: input.title,
         body: input.body,

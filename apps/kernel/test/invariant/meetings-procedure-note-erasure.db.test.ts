@@ -72,7 +72,7 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
   }
 
   const saveProcedure = (meetingId: string, title = 'Quy trình đóng sổ cuối tháng') =>
-    exec<NoteWritten>('recorder', 'notes.note.from_meeting_procedure', { meetingId, title, body: '1. Khóa sổ (00:10)\n2. Đối chiếu ngân hàng (00:42)' });
+    exec<NoteWritten>('recorder', 'notes.note.from_meeting_procedure', { meetingId, runId: randomUUID(), title, body: '1. Khóa sổ (00:10)\n2. Đối chiếu ngân hàng (00:42)' });
   const noteRows = (noteId: string) =>
     sqlAdmin<{ visibility: string; tainted: boolean; source_meeting_id: string | null; author_user_id: string }>(
       'SELECT visibility, tainted, source_meeting_id, author_user_id FROM ludy_notes.note WHERE org_id = $1 AND id = $2',
@@ -143,10 +143,14 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     expect(grant.rows[0]?.ok).toBe(false);
   });
 
-  it('refuses a meeting the author cannot read, and writes nothing', async () => {
-    const meetingId = await seedMeeting('recorder', []);
+  it('refuses anyone but the recorder, a reader of the meeting included, and writes nothing', async () => {
+    const readable = await seedMeeting('recorder', ['attendee']);
+    const hidden = await seedMeeting('recorder', []);
     const before = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.note WHERE org_id = $1', [orgId]);
-    await expect(exec('attendee', 'notes.note.from_meeting_procedure', { meetingId, title: 'Quy trình', body: '1. Một bước' })).rejects.toThrow();
+    // A reader of the meeting reads its transcript but did not record it: the Notes command asks the recorder rule itself.
+    await expect(exec('attendee', 'notes.note.from_meeting_procedure', { meetingId: readable, runId: randomUUID(), title: 'Quy trình', body: '1. Một bước' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // A member who cannot read the meeting at all is refused too.
+    await expect(exec('attendee', 'notes.note.from_meeting_procedure', { meetingId: hidden, runId: randomUUID(), title: 'Quy trình', body: '1. Một bước' })).rejects.toThrow();
     const after = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.note WHERE org_id = $1', [orgId]);
     expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
   });
@@ -227,12 +231,21 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     expect(await noteRows(otherNote.noteId)).toHaveLength(1);
   });
 
-  it('removes the note on every other path that deletes the meeting row (text retention purge, archive shred replay, owner delete)', async () => {
-    const meetingId = await seedMeeting('recorder', ['attendee']);
-    const { noteId } = await saveProcedure(meetingId);
-    // The text-retention purge, the replay shred and an owner's delete all end in this DELETE of the meeting row; the trigger runs for each.
-    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]);
-    expect(await noteRows(noteId)).toEqual([]);
-    expect(await linkCount(noteId)).toBe(0);
+  it('removes the note on the other two paths that delete the meeting row, through their real functions: the archive replay shred and the owner\'s delete', async () => {
+    const replayed = await seedMeeting('recorder', ['attendee']);
+    const ownerDeleted = await seedMeeting('recorder', ['attendee']);
+    const first = await saveProcedure(replayed);
+    const second = await saveProcedure(ownerDeleted);
+
+    const shred = await worker.execute<{ deleted: boolean }>('meetings.shred.replay', { meetingId: replayed }, { actor: { type: 'system', component: 'procedure-note-inv' }, orgId });
+    expect(shred.deleted).toBe(true);
+    expect(await noteRows(first.noteId)).toEqual([]);
+    expect(await linkCount(first.noteId)).toBe(0);
+
+    // The owner is not the author of the private note, and the delete still removes it.
+    const asOwnerMfa = { type: 'user' as const, userId: users.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await runtime.execute('meetings.meeting.owner_delete', { meetingId: ownerDeleted }, { actor: asOwnerMfa, orgId });
+    expect(await noteRows(second.noteId)).toEqual([]);
+    expect(await linkCount(second.noteId)).toBe(0);
   });
 });

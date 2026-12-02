@@ -1,12 +1,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Ludy Meetings (issue #5888, plan section 9): a written procedure that Vy drafted from a meeting's transcript and the recorder saved as a note is text derived from that transcript, so the meeting's
--- retention and erasure must reach it. Two parts:
---   1. ludy_notes.note.source_meeting_id: the meeting whose transcript a note was made from. Only the Notes command notes.note.from_meeting_procedure sets it (on insert; no UPDATE is granted, so a member
---      can neither clear nor move it). A note linked to a meeting by hand, or saved from a summary, has none.
---   2. meeting_discard_transcribe() (the BEFORE DELETE trigger of ludy_meetings.meeting, which every path that removes a meeting runs through: the recorder's delete, an owner's delete, the text-retention purge,
---      the archive shred replay) first deletes the notes with that meeting as source. This is the body of 20270327120000's function with ONE change: the DELETE of those notes, at the top.
---      Signature, owner and search path are as they were; the function is the trigger's and nobody's to call, so it keeps no EXECUTE for any login role.
--- Idempotent; applied files stay untouched.
+-- Ludy Meetings (issue #5888, plan section 9): "Viết thành quy trình". Two changes to the delete trigger of ludy_meetings.meeting, the one every meeting removal runs through (the recorder's delete, an owner's delete,
+-- the text-retention purge, the replay shred):
+--   1. The feature `meetings.procedure` (the recorder's Vy writes a procedure from the transcript) starts its run with subject_type 'meeting' and the meeting's id, and its private result holds the checked proposal
+--      itself, which the save copies into a note (not text from the browser). It is added to the list of those features, in both statements, so the result of a deleted meeting is dropped and a run in flight is cancelled.
+--   2. The notes made from the meeting's transcript (ludy_notes.note.source_meeting_id, 20270410140000) are deleted first.
+-- This is the body of 20270410120000_ludy_meetings_discard_notes_minutes.sql's function (the newest, which adds meetings.notes_minutes) with those two changes. Signature, owner and search path are as they were; the
+-- function is the trigger's and nobody's to call, so it keeps no EXECUTE for any login role. Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_meetings.meeting_discard_transcribe() RETURNS trigger
@@ -22,7 +21,7 @@ BEGIN
     UPDATE ludy_kernel.ai_run a SET status = 'cancelled', finished_at = pg_catalog.now(), error = 'MEETING_REMOVED'
     WHERE a.org_id = OLD.org_id AND a.status = 'running'
       AND a.id IN (SELECT v.run_id FROM ludy_kernel.member_vy_result v
-                   WHERE v.org_id = OLD.org_id AND v.feature IN ('meetings.transcribe', 'meetings.summary', 'meetings.live_notes', 'meetings.live_summary', 'meetings.translate', 'meetings.chapters', 'meetings.title', 'meetings.commitments', 'meetings.followup_note', 'meetings.deal_update', 'meetings.label_suggest') AND v.subject_type = 'meeting' AND v.subject_id = OLD.id)
+                   WHERE v.org_id = OLD.org_id AND v.feature IN ('meetings.transcribe', 'meetings.summary', 'meetings.live_notes', 'meetings.live_summary', 'meetings.translate', 'meetings.chapters', 'meetings.title', 'meetings.commitments', 'meetings.followup_note', 'meetings.deal_update', 'meetings.label_suggest', 'meetings.notes_minutes', 'meetings.procedure') AND v.subject_type = 'meeting' AND v.subject_id = OLD.id)
     RETURNING a.id AS run_id,
               (SELECT v.feature FROM ludy_kernel.member_vy_result v WHERE v.org_id = OLD.org_id AND v.run_id = a.id AND v.subject_type = 'meeting' AND v.subject_id = OLD.id LIMIT 1) AS feature
   LOOP
@@ -32,7 +31,7 @@ BEGIN
             pg_catalog.jsonb_build_object('runId', r.run_id, 'meetingId', OLD.id, 'feature', r.feature, 'reason', 'MEETING_REMOVED'));
   END LOOP;
   DELETE FROM ludy_kernel.member_vy_result v
-  WHERE v.org_id = OLD.org_id AND v.feature IN ('meetings.transcribe', 'meetings.summary', 'meetings.live_notes', 'meetings.live_summary', 'meetings.translate', 'meetings.chapters', 'meetings.title', 'meetings.commitments', 'meetings.followup_note', 'meetings.deal_update', 'meetings.label_suggest') AND v.subject_type = 'meeting' AND v.subject_id = OLD.id;
+  WHERE v.org_id = OLD.org_id AND v.feature IN ('meetings.transcribe', 'meetings.summary', 'meetings.live_notes', 'meetings.live_summary', 'meetings.translate', 'meetings.chapters', 'meetings.title', 'meetings.commitments', 'meetings.followup_note', 'meetings.deal_update', 'meetings.label_suggest', 'meetings.notes_minutes', 'meetings.procedure') AND v.subject_type = 'meeting' AND v.subject_id = OLD.id;
   RETURN OLD;
 END;
 $$;
