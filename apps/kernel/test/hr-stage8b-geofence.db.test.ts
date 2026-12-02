@@ -527,4 +527,195 @@ suite('HR Stage 8B opt-in GPS & WiFi workplace geofence check-in (#5423)', () =>
       expect(left, tbl).toBe('0');
     }
   });
+
+  it('re-opens pending exception on out-of-zone checkout after mid-shift approval, audits hr.legal_entity on create, and bounds geofence list to 200 (#5709)', async () => {
+    const o = await setupGeofenceOrg();
+    const today = vietnamToday(new Date());
+    const month = vietnamMonth(new Date());
+
+    // 1. Pre-insert target type on hr.attendance.geofence.create uses hr.legal_entity (or null when omitted).
+    const geo = await o.exec<HrWorkplaceGeofenceView>(o.admin, 'hr.attendance.geofence.create', {
+      legalEntityId: o.defaultLeId,
+      name: 'Văn phòng Quận 1',
+      latitude: 10.7769,
+      longitude: 106.7009,
+      radiusMeters: 120,
+      enforcementMode: 'advisory',
+      requireOnCheckout: true,
+      enabled: true,
+    });
+    expect(geo.requireOnCheckout).toBe(true);
+
+    const createWithLeAudit = (
+      await adminPool.query<{ target_type: string | null; target_id: string | null }>(
+        `SELECT target_type, target_id
+           FROM ludy_kernel.audit_event
+          WHERE org_id = $1
+            AND command = 'hr.attendance.geofence.create'
+          ORDER BY occurred_at DESC, id DESC
+          LIMIT 1`,
+        [o.orgId],
+      )
+    ).rows[0];
+    expect(createWithLeAudit).toEqual({
+      target_type: 'hr.legal_entity',
+      target_id: o.defaultLeId,
+    });
+
+    await o.exec<HrWorkplaceGeofenceView>(o.admin, 'hr.attendance.geofence.create', {
+      name: 'Chi nhánh dự phòng',
+      latitude: 10.8,
+      longitude: 106.72,
+      radiusMeters: 150,
+      enabled: false,
+    });
+    const createWithoutLeAudit = (
+      await adminPool.query<{ target_type: string | null; target_id: string | null }>(
+        `SELECT target_type, target_id
+           FROM ludy_kernel.audit_event
+          WHERE org_id = $1
+            AND command = 'hr.attendance.geofence.create'
+          ORDER BY occurred_at DESC, id DESC
+          LIMIT 1`,
+        [o.orgId],
+      )
+    ).rows[0];
+    expect(createWithoutLeAudit).toEqual({
+      target_type: null,
+      target_id: null,
+    });
+
+    // 2. Morning check-in out_of_zone -> admin approves mid-shift -> evening out_of_zone checkout re-opens pending.
+    const morningA = await o.exec<HrAttendanceLogView>(o.staffA, 'hr.self.attendance.check_in', {
+      method: 'web',
+      latitude: 10.7837,
+      longitude: 106.7009,
+      note: 'Gặp khách hàng buổi sáng',
+    });
+    expect(morningA.geofenceStatus).toBe('out_of_zone');
+    expect(morningA.exceptionStatus).toBe('pending');
+    expect(morningA.anomalies).toContain('out_of_zone');
+
+    const approvedMidShift = await o.exec<HrAdminAttendanceRow>(o.admin, 'hr.attendance.exception.decide', {
+      logId: morningA.id,
+      decision: 'approved',
+      note: 'Đã duyệt check-in gặp khách hàng sáng',
+    });
+    expect(approvedMidShift.exceptionStatus).toBe('approved');
+    expect(approvedMidShift.exceptionDecidedAt).toBeTruthy();
+    expect(approvedMidShift.anomalies).not.toContain('out_of_zone');
+
+    // Raw SQL trigger defense: self-checkout cannot keep exception_status = 'approved' when checkout is out_of_zone.
+    const forgeCheckoutClient = await appPool.connect();
+    try {
+      await forgeCheckoutClient.query('BEGIN');
+      await enterUser(forgeCheckoutClient, o.staffA, o.orgId);
+      const verdict = (
+        await forgeCheckoutClient.query<{ status: string; distance_meters: number | null; wifi_verified: boolean | null }>(
+          `SELECT status, distance_meters, wifi_verified
+             FROM ludy_hr.verify_attendance_geofence($1::uuid, $2::uuid, 'checkout', $3::double precision, $4::double precision, NULL, NULL)`,
+          [o.orgId, o.defaultLeId, 10.788, 106.7009],
+        )
+      ).rows[0]!;
+      expect(verdict.status).toBe('out_of_zone');
+      await expect(
+        forgeCheckoutClient.query(
+          `UPDATE ludy_hr.attendance_log
+              SET checked_out_at = GREATEST(checked_in_at, pg_catalog.now()),
+                  worked_minutes = LEAST(1440, GREATEST(0, pg_catalog.floor(pg_catalog.date_part('epoch', GREATEST(checked_in_at, pg_catalog.now()) - checked_in_at) / 60)))::integer,
+                  status = CASE WHEN pg_catalog.floor(pg_catalog.date_part('epoch', GREATEST(checked_in_at, pg_catalog.now()) - checked_in_at) / 60) >= 360 THEN 'present' ELSE 'half_day' END,
+                  checkout_geofence_status = $3,
+                  checkout_distance_meters = $4,
+                  checkout_wifi_verified = $5,
+                  exception_status = 'approved',
+                  updated_at = pg_catalog.now()
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, morningA.id, verdict.status, verdict.distance_meters, verdict.wifi_verified],
+        ),
+      ).rejects.toThrow(/self checkout geofence summary must match server verification/);
+      await forgeCheckoutClient.query('ROLLBACK');
+    } finally {
+      forgeCheckoutClient.release();
+    }
+
+    // Legitimate self-checkout out_of_zone re-opens exception_status = 'pending' while preserving check-in approval context.
+    const checkoutReopened = await o.exec<HrAttendanceLogView>(o.staffA, 'hr.self.attendance.check_out', {
+      workDate: today,
+      latitude: 10.788,
+      longitude: 106.7009,
+      note: 'Check-out từ văn phòng khách hàng',
+    });
+    expect(checkoutReopened.checkoutGeofenceStatus).toBe('out_of_zone');
+    expect(checkoutReopened.checkoutDistanceMeters).toBeGreaterThan(1000);
+    expect(checkoutReopened.exceptionStatus).toBe('pending');
+    expect(checkoutReopened.exceptionDecidedAt).toBe(approvedMidShift.exceptionDecidedAt);
+    expect(checkoutReopened.note).toContain('Đã duyệt check-in gặp khách hàng sáng');
+    expect(checkoutReopened.note).toContain('Check-out từ văn phòng khách hàng');
+    expect(checkoutReopened.anomalies).toContain('out_of_zone');
+
+    const checkoutAudit = (
+      await adminPool.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail
+           FROM ludy_kernel.audit_event
+          WHERE org_id = $1
+            AND command = 'hr.self.attendance.check_out'
+          ORDER BY occurred_at DESC, id DESC
+          LIMIT 1`,
+        [o.orgId],
+      )
+    ).rows[0]?.detail;
+    expect(checkoutAudit?.exceptionReopened).toBe(true);
+    expect(checkoutAudit?.priorExceptionStatus).toBe('approved');
+
+    const adminListAfterReopen = await o.query<HrAttendanceListResult>(o.admin, 'hr.attendance.list', { month });
+    const reopenedAnomaly = adminListAfterReopen.anomalies.find(
+      (a) => a.logId === morningA.id && a.kind === 'out_of_zone',
+    );
+    expect(reopenedAnomaly).toMatchObject({
+      logId: morningA.id,
+      kind: 'out_of_zone',
+      exceptionStatus: 'pending',
+      distanceMeters: checkoutReopened.checkoutDistanceMeters,
+    });
+
+    // Contrast case: morning check-in out_of_zone -> admin approves mid-shift -> evening IN-ZONE checkout stays approved.
+    const morningB = await o.exec<HrAttendanceLogView>(o.staffB, 'hr.self.attendance.check_in', {
+      method: 'web',
+      latitude: 10.7837,
+      longitude: 106.7009,
+    });
+    await o.exec<HrAdminAttendanceRow>(o.admin, 'hr.attendance.exception.decide', {
+      logId: morningB.id,
+      decision: 'approved',
+    });
+    const checkoutInZoneB = await o.exec<HrAttendanceLogView>(o.staffB, 'hr.self.attendance.check_out', {
+      workDate: today,
+      latitude: 10.777,
+      longitude: 106.701,
+    });
+    expect(checkoutInZoneB.checkoutGeofenceStatus).toBe('verified');
+    expect(checkoutInZoneB.exceptionStatus).toBe('approved');
+    expect(checkoutInZoneB.anomalies).not.toContain('out_of_zone');
+
+    // 3. Defensive 200-row limit on admin geofence list queries (hr.attendance.geofence.list & hr.attendance.list).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.workplace_geofence (org_id, legal_entity_id, name, enabled)
+       SELECT $1, $2, 'Điểm phụ ' || g::text, false
+         FROM pg_catalog.generate_series(1, 205) AS g`,
+      [o.orgId, o.defaultLeId],
+    );
+    const boundedGeofenceList = await o.query<HrWorkplaceGeofenceListResult>(
+      o.admin,
+      'hr.attendance.geofence.list',
+      { legalEntityId: o.defaultLeId },
+    );
+    expect(boundedGeofenceList.geofences).toHaveLength(200);
+    expect(boundedGeofenceList.geofences[0]?.id).toBe(geo.id);
+
+    const boundedAttendanceList = await o.query<HrAttendanceListResult>(o.admin, 'hr.attendance.list', {
+      month,
+      legalEntityId: o.defaultLeId,
+    });
+    expect(boundedAttendanceList.geofences).toHaveLength(200);
+  });
 });

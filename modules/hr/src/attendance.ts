@@ -6,6 +6,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  HR_ATTENDANCE_NOTE_MAX,
   isVietnamHoliday,
   tableWrite,
   vietnamMonth,
@@ -90,6 +91,7 @@ export const HALF_DAY_THRESHOLD_MINUTES = 360;
 export const SHORT_DAY_ANOMALY_MINUTES = 240;
 export const LONG_DAY_ANOMALY_MINUTES = 600;
 export const REGULAR_SHIFT_MINUTES = 540;
+export const WORKPLACE_GEOFENCE_LIST_LIMIT = 200;
 const EARTH_RADIUS_METERS = 6_371_000;
 const QR_HASH_PREFIX = 'crove-attendance-qr:v1:';
 const CANONICAL_BSSID_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
@@ -1070,12 +1072,18 @@ export const selfAttendanceCheckOut = defineCommand({
     const outStatus: HrAttendanceGeofenceStatus | null = geoVerdict.configured ? geoVerdict.status : null;
     const outDist: number | null = geoVerdict.configured ? geoVerdict.distance_meters : null;
     const outWifi: boolean | null = geoVerdict.configured ? geoVerdict.wifi_verified : null;
+    const checkoutNeedsException = outStatus === 'out_of_zone' || outStatus === 'unverified';
+    const reopenedAfterApproval = checkoutNeedsException && existing.exception_status === 'approved';
     const nextExceptionStatus: HrAttendanceExceptionStatus | null =
-      existing.exception_status !== null
-        ? existing.exception_status
-        : outStatus === 'out_of_zone' || outStatus === 'unverified'
-          ? 'pending'
-          : null;
+      checkoutNeedsException && (existing.exception_status === null || existing.exception_status === 'approved')
+        ? 'pending'
+        : existing.exception_status;
+    let nextNote = parsed.note ?? existing.note;
+    if (reopenedAfterApproval && existing.note && parsed.note) {
+      const merged = `${existing.note} | Check-out: ${parsed.note}`;
+      nextNote =
+        merged.length <= HR_ATTENDANCE_NOTE_MAX ? merged : merged.slice(0, HR_ATTENDANCE_NOTE_MAX).trimEnd();
+    }
 
     const mins = elapsedMinutes(existing.checked_in_at, ctx.now);
     const nextStatus: HrAttendanceStatus = mins >= HALF_DAY_THRESHOLD_MINUTES ? 'present' : 'half_day';
@@ -1085,7 +1093,7 @@ export const selfAttendanceCheckOut = defineCommand({
         checked_out_at: ctx.now,
         worked_minutes: mins,
         status: nextStatus,
-        note: parsed.note ?? existing.note,
+        note: nextNote,
         checkout_geofence_status: outStatus,
         checkout_distance_meters: outDist,
         checkout_wifi_verified: outWifi,
@@ -1104,6 +1112,7 @@ export const selfAttendanceCheckOut = defineCommand({
       workedMinutes: mins,
       status: nextStatus,
       checkoutGeofenceStatus: outStatus,
+      ...(reopenedAfterApproval ? { exceptionReopened: true, priorExceptionStatus: 'approved' } : {}),
     });
     const shiftMap = await loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], workDate, workDate);
     return toAttendanceLogView(updated!, today, shiftMap.get(`${emp.id}:${workDate}`) ?? null, geoVerdict.geofence_name);
@@ -1318,7 +1327,11 @@ async function loadAdminAttendanceData(
         status: view.status,
         ...(kind === 'out_of_zone'
           ? {
-              distanceMeters: view.geofenceDistanceMeters ?? view.checkoutDistanceMeters ?? null,
+              distanceMeters:
+                view.checkoutGeofenceStatus === 'out_of_zone' &&
+                (view.geofenceStatus !== 'out_of_zone' || Boolean(view.exceptionDecidedAt))
+                  ? view.checkoutDistanceMeters ?? view.geofenceDistanceMeters ?? null
+                  : view.geofenceDistanceMeters ?? view.checkoutDistanceMeters ?? null,
               exceptionStatus: view.exceptionStatus ?? null,
             }
           : {}),
@@ -1359,6 +1372,8 @@ export const attendanceList = defineQuery({
       .where('legal_entity_id', '=', legalEntityId)
       .orderBy('enabled', 'desc')
       .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(WORKPLACE_GEOFENCE_LIST_LIMIT)
       .execute();
 
     const filteredLogs = parsed.anomaliesOnly ? allLogs.filter((l) => l.anomalies.length > 0) : allLogs;
@@ -1395,6 +1410,8 @@ export const attendanceGeofenceList = defineQuery({
       .where('legal_entity_id', '=', legalEntityId)
       .orderBy('enabled', 'desc')
       .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(WORKPLACE_GEOFENCE_LIST_LIMIT)
       .execute();
     return {
       legalEntityId,
@@ -1478,7 +1495,7 @@ export const attendanceGeofenceCreate = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   permission: 'hr.payroll.run',
-  target: (input) => (input.legalEntityId ? { type: 'hr.workplace_geofence', id: input.legalEntityId } : null),
+  target: (input) => (input.legalEntityId ? { type: 'hr.legal_entity', id: input.legalEntityId } : null),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'workplace_geofence', [
       'org_id',
