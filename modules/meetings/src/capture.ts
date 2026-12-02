@@ -2,7 +2,7 @@
 // One meeting, one live capture (ADR-0055 slice 1, issue #4123). When a client starts to record a call (the browser extension, or the app's recorder), meetings.meeting.create opens a capture here, in the same
 // transaction as the meeting, and a second open capture of the same call is refused: 409 CAPTURE_ALREADY_RUNNING, saying to an attendee which kind of client holds the call and since when (to anyone else, nothing more than the refusal), never a person and never the other
 // meeting, and the refusal rolls the meeting back, so a refused start leaves nothing. "The same call" is the member's own calendar event or a meeting key (a hash of the org, the platform and the platform's
-// meeting id, read from a join address that is never stored); a capture that names neither is recorded and conflicts with nothing. The rule lives in the database (ludy_meetings.capture_open and its unique indexes over open rows): code
+// meeting id, read from a join address that is never stored); a capture that names neither is recorded and conflicts with nothing, except Ludy Desktop's (ADR-0055 section 3.1 items 3 and 4, #5825): it is given the one calendar event within 15 minutes, else it is refused while the same recorder has another live capture that started within 15 minutes. The rule lives in the database (ludy_meetings.capture_open and its unique indexes over open rows): code
 // here reads what the client says of its call, asks the definer, and turns its answer into the refusal.
 //
 // A capture is kept alive by the client's heartbeat (meetings.capture.heartbeat, every 30 seconds) and is over when it has not been heard from for 90 seconds, which the next start of the same call reads: no job
@@ -12,6 +12,7 @@ import { sql } from 'kysely';
 import { captureCallKey } from '@ludy/kernel';
 import {
   captureCallOf,
+  meetingOverlapWindow,
   zCaptureHeartbeat,
   zCaptureHeartbeatDone,
   type CaptureEndedReason,
@@ -61,14 +62,32 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
       if ((joinUrl === null || captureCallOf(joinUrl) === null) && event.join_url !== null) joinUrl = event.join_url;
     }
   }
-  const key = joinUrl === null ? null : captureKeyOf(ctx.orgId, joinUrl);
+  let key = joinUrl === null ? null : captureKeyOf(ctx.orgId, joinUrl);
+  // Ludy Desktop with nothing known of its call (no readable address, no event named): ADR-0055 section 3.1 item 3. The one calendar event of the recorder's own that the start falls within 15 minutes of is taken
+  // as the call (a person confirmed nothing, but the event only gives the capture its identity: no meeting is linked to it), so a second capture of that event, or of its address, is refused as for a named one.
+  // With none or several such events, capture_open's same-recorder rule (item 4) stands in. The extension and the app keep their slice 1 rule: a start that names nothing conflicts with nothing.
+  if (kind === 'desktop' && agendaId === null && key === null && ctx.actor.type === 'user') {
+    const { windowStart, windowEnd } = meetingOverlapWindow({ startedAt: ctx.now });
+    const { rows: near } = await sql<{ id: string; join_url: string | null }>`
+      SELECT id, join_url FROM ludy_meetings.calendar_agenda
+      WHERE org_id = ${ctx.orgId}::uuid AND user_id = ${ctx.actor.userId}::uuid AND starts_at < ${windowEnd}::timestamptz AND ends_at > ${windowStart}::timestamptz
+      ORDER BY starts_at LIMIT 2`.execute(ctx.trx);
+    const only = near.length === 1 ? near[0] : undefined;
+    if (only) {
+      agendaId = only.id;
+      eventKey = only.join_url === null ? null : captureKeyOf(ctx.orgId, only.join_url);
+      key = eventKey;
+    }
+  }
   const { rows: held } = await sql<{ kind: CaptureKind; since: Date | string }>`
     SELECT kind, since FROM ludy_meetings.capture_open(${meetingId}::uuid, ${kind}::text, ${agendaId}::uuid, ${key}::text)`.execute(ctx.trx);
   const holder = held[0];
   if (holder) {
     // Who holds the call, and since when, is told to an attendee only: a caller with their own calendar event for this very call (its address gives the same key, or the call is known by the event alone).
     // A member who merely knows the join address gets the same 409 without the details, so it cannot be used to learn that someone in the org is recording that call (#4538).
-    const attendee = agendaId !== null && (key === null || eventKey === key);
+    // A desktop start that named nothing and found no one event can only conflict with the same recorder's own capture (capture_open's rule), which is theirs to be told of.
+    const ownCapture = kind === 'desktop' && agendaId === null && key === null;
+    const attendee = ownCapture || (agendaId !== null && (key === null || eventKey === key));
     const details: CaptureRunning | undefined = attendee ? { kind: holder.kind, since: new Date(holder.since).toISOString() } : undefined;
     throw new DomainError('CAPTURE_ALREADY_RUNNING', 409, 'This meeting is already being recorded', details);
   }
