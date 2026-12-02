@@ -23130,9 +23130,10 @@ export const en = {
         send: 'Send the follow-up email of a meeting',
       },
       link: {
-        add: 'Link a meeting to a contact, deal or calendar event',
-        by_target: 'See the meetings linked to a contact or deal',
+        add: 'Link a meeting to a contact, deal, project or calendar event',
+        by_target: 'See the meetings linked to a contact, deal or project',
         list: 'See the links of a meeting',
+        project_card: "See a project's meetings with their decisions and open items",
         remove: 'Remove a link of a meeting',
         suggest: 'Vy suggests contacts and deals from the transcript',
       },

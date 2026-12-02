@@ -23130,9 +23130,10 @@ export const vi = {
         send: 'Gửi thư cảm ơn sau cuộc họp',
       },
       link: {
-        add: 'Liên kết cuộc họp với liên hệ, cơ hội hoặc lịch hẹn',
-        by_target: 'Xem các cuộc họp liên kết với một liên hệ hoặc cơ hội',
+        add: 'Liên kết cuộc họp với liên hệ, cơ hội, dự án hoặc lịch hẹn',
+        by_target: 'Xem các cuộc họp liên kết với một liên hệ, cơ hội hoặc dự án',
         list: 'Xem các liên kết của cuộc họp',
+        project_card: 'Xem các cuộc họp của một dự án cùng quyết định và việc còn mở',
         remove: 'Gỡ liên kết của cuộc họp',
         suggest: 'Vy gợi ý liên hệ và cơ hội từ bản ghi lời',
       },
