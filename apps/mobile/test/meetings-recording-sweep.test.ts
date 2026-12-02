@@ -22,7 +22,7 @@ const SCOPE: MeetingRecordingScope = {
 const OLD = NOW - ORPHAN_RECORDING_GRACE_MS - DAY;
 
 function uriOf(index: number): string {
-  return `file:///var/mobile/meeting-${index}.m4a`;
+  return `file:///var/mobile/ExpoAudio/meeting-${index}.m4a`;
 }
 
 function entry(index: number, overrides: Partial<QueuedMeetingRecording> = {}): QueuedMeetingRecording {
@@ -244,6 +244,21 @@ describe('the sweep of audio files no entry names', () => {
     expect(deleted).toEqual([uriOf(90)]);
   });
 
+  it('judges only files in the recorder\'s own folder: an old audio file in the cache root or in another folder is kept', async () => {
+    const { port, deleted } = fakePort([
+      { uri: uriOf(1), modifiedMs: OLD },
+      { uri: 'file:///var/mobile/Library/Caches/old-cache-audio.m4a', modifiedMs: OLD },
+      { uri: 'file:///var/mobile/Library/Caches/Downloads/meeting-audio.m4a', modifiedMs: OLD },
+      { uri: 'file:///var/mobile/Library/Caches/ExpoAudioExtra/x.m4a', modifiedMs: OLD },
+      { uri: 'file:///var/mobile/Library/Caches/Audio/orphan.m4a', modifiedMs: OLD },
+      { uri: 'file:///var/mobile/Library/Caches/ExpoAudio/orphan-2.m4a', modifiedMs: OLD },
+    ]);
+    const { store, sweeper } = await rig(memoryStore(), port);
+    await store.save(SCOPE, [entry(1)]);
+    expect((await sweeper.run()).orphansDeleted).toBe(2);
+    expect(deleted).toEqual(['file:///var/mobile/Library/Caches/Audio/orphan.m4a', 'file:///var/mobile/Library/Caches/ExpoAudio/orphan-2.m4a']);
+  });
+
   it('judges only the recorder\'s audio files: a receipt photo or a data file is never touched', async () => {
     const { port, deleted } = fakePort([
       { uri: uriOf(1), modifiedMs: OLD },
@@ -382,9 +397,9 @@ describe('the sweep does not judge files on the first run of this version, or af
   it('does not take a query or a fragment for part of a file name', async () => {
     expect(fileKeyOf('file:///x/a.m4a?v=1')).toBe('a.m4a');
     expect(fileKeyOf('file:///x/a.m4a#t=5')).toBe('a.m4a');
-    const { port, deleted } = fakePort([{ uri: 'file:///var/mobile/meeting-1.m4a', modifiedMs: OLD }, { uri: uriOf(90), modifiedMs: OLD }]);
+    const { port, deleted } = fakePort([{ uri: 'file:///var/mobile/ExpoAudio/meeting-1.m4a', modifiedMs: OLD }, { uri: uriOf(90), modifiedMs: OLD }]);
     const { store, sweeper } = await rig(memoryStore(), port);
-    await store.save(SCOPE, [entry(1, { uri: 'file:///var/mobile/meeting-1.m4a?cache=1' })]);
+    await store.save(SCOPE, [entry(1, { uri: 'file:///var/mobile/ExpoAudio/meeting-1.m4a?cache=1' })]);
     expect((await sweeper.run()).orphansDeleted).toBe(1);
     expect(deleted).toEqual([uriOf(90)]);
   });

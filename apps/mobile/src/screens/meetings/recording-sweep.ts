@@ -2,7 +2,7 @@
 // What the phone keeps of a recording after the queue is done with it (#5867). At the start of the app, and again when the member signs in:
 // (1) a recording that failed to upload more than seven days ago is removed from the queue and its audio file deleted (the screen shows the days left until then); the seven days
 //     count from the day this version first ran at the earliest, and no entry expires on a run that follows a gap longer than the seven days (a clock that jumped ahead);
-// (2) a recorder audio file that no queue entry and no held recording names is deleted once it is older than the grace period.
+// (2) a recorder audio file, in the recorder's own folder, that no queue entry and no held recording names is deleted once it is older than the grace period.
 // Never while a recording is being made or sent, never when anything stored could not be read, never when the queue is empty and files are there (a lost queue looks like that),
 // never on a file the recorder did not make, and never on a time that is unknown or ahead of the clock. Files are told apart by their name, not their path.
 import type { LocalAudioFilePort } from '../../platform/audio-recorder.ts';
@@ -23,6 +23,20 @@ export const ORPHAN_RECORDING_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 // The audio files the recorder makes: nothing else in the folder (a receipt photo, a cache file) is ever judged. The adapter of #5869 also confines the listing to the recorder's
 // own folder; the extension check is the second wall.
 const RECORDER_FILE = /\.(m4a|mp4|aac|caf|wav|3gp|webm|ogg|mp3)$/i;
+// The folders the recorder writes to (the port's recordingSubdirs). A file is judged only when its PARENT folder is one of these, whatever an adapter lists: an audio file in the cache root,
+// or in any other folder, belongs to something else and is never deleted by this sweep.
+export const RECORDER_FOLDERS: ReadonlySet<string> = new Set(['ExpoAudio', 'Audio']);
+
+// The name of the folder a file sits in ('' when there is none), compared as the phone spells it.
+function parentFolderOf(uri: string): string {
+  const parts = (uri.split(/[?#]/, 1)[0] ?? '').split('/').filter((part) => part !== '');
+  const parent = parts.length >= 2 ? (parts[parts.length - 2] as string) : '';
+  try {
+    return decodeURIComponent(parent);
+  } catch {
+    return parent;
+  }
+}
 
 export { fileKeyOf };
 
@@ -154,7 +168,7 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         if (longGap) return result;
         // The files are listed FIRST, then the queue and the held recording are read: an entry saved while the sweep runs (a held recording saved again, a recording just made)
         // is then always seen as named, never as an orphan.
-        const files = (await port.listFiles()).filter((file) => RECORDER_FILE.test(fileKeyOf(file.uri)));
+        const files = (await port.listFiles()).filter((file) => RECORDER_FILE.test(fileKeyOf(file.uri)) && RECORDER_FOLDERS.has(parentFolderOf(file.uri)));
         const named = new Set<string>(deps.heldUris().map(fileKeyOf));
         const snapshot = await deps.store.snapshot();
         // An entry that cannot be read (or was found unreadable not long ago) may still name a file: judge no file this time, the next start asks again.
