@@ -5788,6 +5788,33 @@ suite('ads on PostgreSQL (#2217)', () => {
         await runAdsDeletions({ runtime: worker, workerDb });
         expect(await metaDeletionStatus(api, code)).toMatchObject({ completedAt: null });
       });
+
+      it('forgets a pre-rotation write grant via CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS without touching read data (#2776)', async () => {
+        const READ_APP = 'meta-read-app-secret-2776';
+        const WRITE_OLD = 'meta-write-old-secret-2776';
+        const WRITE_NEW = 'meta-write-new-secret-2776';
+        const apps = { ads: READ_APP, adsWrite: WRITE_NEW, adsWritePrevious: WRITE_OLD };
+        const form = (secret: string, userId: string) => {
+          const encoded = Buffer.from(JSON.stringify({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now() / 1000), user_id: userId })).toString('base64url');
+          return new URLSearchParams({ signed_request: `${createHmac('sha256', secret).update(encoded).digest('base64url')}.${encoded}` }).toString();
+        };
+        await open();
+        const made = await withWrite('Write before secret rotation');
+        await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, made.adAccountId, platformUserHash(READ_APP, '9502')]);
+        await api.execute('ads.account.link_write', { connectionId: made.writeConnectionId, grantedByHash: platformUserHash(WRITE_OLD, '9501') }, { actor: asOwner(), orgId });
+        await sync(made.connectionId);
+
+        const accepted = await acceptMetaDeletion(api, apps, form(WRITE_NEW, '9501'));
+        expect(accepted.status).toBe(200);
+        const code = (accepted as { code: string }).code;
+        expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(2);
+        expect(await status(made.writeConnectionId)).toBe('revoked');
+        expect(await sealed(made.writeConnectionId)).toBe('0');
+        expect(await attached(made.adAccountId)).toBeNull();
+        expect(await status(made.connectionId)).toBe('active');
+        expect(await metaDeletionStatus(api, code)).toMatchObject({ accounts: 0 });
+        expect((await metaDeletionStatus(api, code))?.completedAt).not.toBeNull();
+      });
     });
 
     // #2378: the deterministic spend flags. Owners and admins read them; the figures are seeded in the second org (so no other account
@@ -6446,6 +6473,87 @@ suite('ads on PostgreSQL (#2217)', () => {
       await expect(pool.query('SELECT * FROM ludy_ads.deletion_request_erased')).rejects.toMatchObject({ code: '42501' });
       await expect(workerPool.query('SELECT * FROM ludy_ads.deletion_request_hash')).rejects.toMatchObject({ code: '42501' });
       await expect(workerPool.query('SELECT * FROM ludy_ads.deletion_request_erased')).rejects.toMatchObject({ code: '42501' });
+    });
+
+    it('erases pre-rotation and post-rotation Ads accounts via *_PREVIOUS, aggregates status, and refuses replays (#2776)', async () => {
+      const OLD_ADS = 'meta-ads-secret-before-rotation';
+      const NEW_ADS = 'meta-ads-secret-after-rotation1';
+      const preAccount = await linkedAs(orgId, asOwner(), 'Ads pre-rotation', '7780');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, preAccount.adAccountId, platformUserHash(OLD_ADS, '7780')]);
+      const postAccount = await linkedAs(orgId, asOwner(), 'Ads post-rotation', '7780');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, postAccount.adAccountId, platformUserHash(NEW_ADS, '7780')]);
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const apps = { ads: NEW_ADS, adsPrevious: OLD_ADS };
+      const req1 = form(signed('7780', NEW_ADS, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 90, user_id: '7780' }));
+      const accepted = await acceptMetaDeletion(api, apps, req1);
+      expect(accepted.status).toBe(200);
+      const code = (accepted as { code: string }).code;
+
+      const workerPool = workerPools[0] as pg.Pool;
+      // If only the primary request finishes while the previous-secret request is still open, metaDeletionStatus stays pending.
+      const prevRows = await row<{ code: string }>(`SELECT code FROM ludy_ads.deletion_request WHERE user_hash = $1 AND completed_at IS NULL`, [platformUserHash(OLD_ADS, '7780')]);
+      expect(prevRows).toHaveLength(1);
+      const prevCode = prevRows[0]?.code as string;
+      expect(prevCode).not.toBe(code);
+      await workerPool.query('SELECT ludy_ads.deletion_request_defer($1, 0)', [prevCode]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, postAccount.adAccountId])).toEqual([]);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, preAccount.adAccountId])).toHaveLength(1);
+      expect(await metaDeletionStatus(api, code)).toMatchObject({ completedAt: null, accounts: 1 });
+
+      // Now run the previous-secret request: both accounts are erased and status reports the combined count (2).
+      await row(`UPDATE ludy_ads.deletion_request SET next_attempt_at = pg_catalog.now() WHERE code = $1`, [prevCode]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, preAccount.adAccountId])).toEqual([]);
+      expect(await metaDeletionStatus(api, code)).toMatchObject({ accounts: 2 });
+      expect((await metaDeletionStatus(api, code))?.completedAt).not.toBeNull();
+
+      // Re-link under the old secret hash and replay req1: refused on BOTH secrets and erases nothing (#5508).
+      const relinked = await linkedAs(orgId, asOwner(), 'Ads relinked pre-rotation', '7780');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId, platformUserHash(OLD_ADS, '7780')]);
+      expect(await acceptMetaDeletion(api, apps, req1)).toEqual({ status: 200, code });
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toHaveLength(1);
+
+      // A fresh signed request (signed with OLD_ADS in-flight) is not a replay and erases the re-linked account.
+      const req2 = form(signed('7780', OLD_ADS, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 30, user_id: '7780' }));
+      const next = await acceptMetaDeletion(api, apps, req2);
+      expect(next.status).toBe(200);
+      expect((next as { code: string }).code).not.toBe(code);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(2);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toEqual([]);
+
+      // Cross-rotation replay refusal (sec-5849): SR_pre accepted and completed before rotation under { ads: OLD_ADS }
+      // must still be refused after rotating to { ads: NEW_ADS, adsPrevious: OLD_ADS }, opening 0 requests on NEW_ADS.
+      const crossPre = await linkedAs(orgId, asOwner(), 'Ads pre-rotation SR_pre', '7781');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, crossPre.adAccountId, platformUserHash(OLD_ADS, '7781')]);
+      const srPre = form(signed('7781', OLD_ADS, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 120, user_id: '7781' }));
+      const preAccepted = await acceptMetaDeletion(api, { ads: OLD_ADS }, srPre);
+      expect(preAccepted.status).toBe(200);
+      const cPre = (preAccepted as { code: string }).code;
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, crossPre.adAccountId])).toEqual([]);
+      // Rotate secrets, reconnect under NEW_ADS, and replay SR_pre within its 24h window.
+      const crossPost = await linkedAs(orgId, asOwner(), 'Ads post-rotation keep', '7781');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, crossPost.adAccountId, platformUserHash(NEW_ADS, '7781')]);
+      expect(await acceptMetaDeletion(api, apps, srPre)).toEqual({ status: 200, code: cPre });
+      expect(await row(`SELECT 1 FROM ludy_ads.deletion_request WHERE user_hash = $1`, [platformUserHash(NEW_ADS, '7781')])).toEqual([]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, crossPost.adAccountId])).toHaveLength(1);
+
+      // Permissions on new Ads lock, replay, linking, and family lookup functions (#2776).
+      const can = async (role: string, signature: string) =>
+        (await row<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
+      for (const fn of [
+        'ludy_ads.deletion_request_link(text, text)',
+        'ludy_ads.deletion_request_link_pair(text, text)',
+        'ludy_ads.deletion_request_family(text)',
+        'ludy_ads.deletion_request_lock(text)',
+        'ludy_ads.deletion_request_replay(text, text)',
+      ]) {
+        expect([await can('ludy_app', fn), await can('ludy_worker', fn), await can('ludy_tenant', fn), await can('public', fn)]).toEqual([true, false, false, false]);
+      }
     });
   });
 

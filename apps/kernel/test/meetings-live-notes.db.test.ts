@@ -582,6 +582,13 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(await refuses(app.execute('meetings.live.notes_copy', { meetingId: erased, runId: second.runId }, as))).toBe('LIVE_NOTES_STALE');
       expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [erased])).toBe(0);
       expect(await count('SELECT 1 FROM ludy_meetings.action_item WHERE meeting_id = $1', [erased])).toBe(0);
+      // A result with no key (stored before the key existed; a private result lives 30 days) is stale too, as the summary's copy reads it.
+      const unkeyed = await seedMeeting('recorder', { pieces: 0 });
+      await seedLines(unkeyed, [[0, 0, OLD], [1, 10, NEW]]);
+      const third = await app.execute<{ runId: string | null }>('meetings.live.notes_start', { meetingId: unkeyed }, as);
+      await app.execute('kernel.member_vy.result.store', { runId: third.runId as string, outcome: { status: 'ready', body: answer } }, as);
+      expect(await refuses(app.execute('meetings.live.notes_copy', { meetingId: unkeyed, runId: third.runId as string }, as))).toBe('LIVE_NOTES_STALE');
+      expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [unkeyed])).toBe(0);
     });
 
     it('two tabs ticking and copying one meeting at once end whole, with one copy of a window and no deadlock', async () => {
@@ -592,7 +599,10 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 90, 0, 10, 'Một dòng để ghi chú')`, [orgId, randomUUID(), meetingId]);
       const as = { actor: asUser('recorder'), orgId };
       const notes = await app.execute<{ runId: string | null }>('meetings.live.notes_start', { meetingId }, as);
-      await app.execute('kernel.member_vy.result.store', { runId: notes.runId as string, outcome: { status: 'ready', body: answer } }, as);
+      // The result carries the key the route stores (a result with no key is stale): the input names the lines it reads.
+      const input = await app.query<{ sourceKey?: string; sourceThrough?: number }>('meetings.live.notes_input', { meetingId }, as);
+      const keyed = JSON.stringify({ ...JSON.parse(answer), sourceKey: input.sourceKey, sourceThrough: input.sourceThrough });
+      await app.execute('kernel.member_vy.result.store', { runId: notes.runId as string, outcome: { status: 'ready', body: keyed } }, as);
 
       const settled = await Promise.all([
         refuses(tick('recorder', meetingId)),

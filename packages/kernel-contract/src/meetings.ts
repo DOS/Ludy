@@ -917,7 +917,7 @@ export const zSummaryResult = z.strictObject({
   speakers: z.array(zSpeakerSuggestion).max(SPEAKER_SUGGESTIONS_MAX).default([]),
   dropped: z.number().int().min(0),
   // A hash of the text the run was made from (the recorder's transcript lines, and their notes for an expansion of them), set by the route that stores the result (#5922). The copy refuses a run whose
-  // key is not the key of the text as it is now, so text an erase or a correction has changed since is never copied back into a draft. A body stored before the key existed has none (a private result lives 30 minutes).
+  // key is not the key of the text as it is now, so text an erase or a correction has changed since is never copied back into a draft. A body stored before the key existed has none and is refused too (a private result lives 30 days).
   sourceKey: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   // The live notes only (#5932): the last live line (its seq) the run read, so the copy keys the same lines and not the ones written while the model was working. Absent for every other summary.
   sourceThrough: z.number().int().min(-1).optional(),

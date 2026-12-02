@@ -19743,6 +19743,7 @@ export const en = {
       SUMMARY_RESULT_INVALID: 'The summary result cannot be read. Ask Vy to summarize again.',
       SUMMARY_SOURCE_CHANGED: 'The transcript or notes changed since Vy wrote this. Ask Vy again.',
       LIVE_NOTES_STALE: 'The live lines changed since Vy wrote these notes (for example, a name was erased). Ask Vy again.',
+      TRANSCRIPT_ALREADY_COPIED: 'This transcription was already copied into the draft. Ask Vy to transcribe again.',
       SUMMARY_RESULT_NOT_FOUND: 'There is no summary result for this meeting.',
       SUMMARY_RESULT_NOT_READY: 'Vy has not finished the summary yet.',
       SUMMARY_REQUIRED: 'Write at least one section before saving.',

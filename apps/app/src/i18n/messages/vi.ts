@@ -19743,6 +19743,7 @@ export const vi = {
       SUMMARY_RESULT_INVALID: 'Không đọc được kết quả tóm tắt. Hãy nhờ Vy tóm tắt lại.',
       SUMMARY_SOURCE_CHANGED: 'Bản ghi lời nói hoặc ghi chú đã đổi từ lúc Vy viết. Hãy nhờ Vy viết lại.',
       LIVE_NOTES_STALE: 'Các dòng trực tiếp đã đổi từ lúc Vy viết ghi chú này (ví dụ có tên vừa bị xóa). Hãy nhờ Vy viết lại.',
+      TRANSCRIPT_ALREADY_COPIED: 'Bản ghi lời nói này đã được chép vào bản nháp. Hãy nhờ Vy ghi lại lần nữa.',
       SUMMARY_RESULT_NOT_FOUND: 'Cuộc họp này chưa có kết quả tóm tắt.',
       SUMMARY_RESULT_NOT_READY: 'Vy chưa tóm tắt xong.',
       SUMMARY_REQUIRED: 'Hãy viết ít nhất một mục trước khi lưu.',
