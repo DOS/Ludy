@@ -1,16 +1,100 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Serialize morning_brief_lines erasure against source snapshot reads and line upserts (#5924):
---   1. morning_brief_lines_erase acquires an org-scoped exclusive advisory xact lock before deleting.
---   2. morning_brief_lines_upsert acquires the matching shared advisory xact lock and locks the target meeting row FOR SHARE.
---   3. morning_brief_source_snapshot reads published source decisions, action items, and linked party name under the shared
---      advisory xact lock and FOR SHARE meeting locks for worker-only staleness verification before storing lines.
+-- Serialize morning_brief_lines erasure against source verification and line storage (#5924):
+--   1. Add nullable source_meeting_id and party_id foreign keys + partial indexes on ludy_meetings.morning_brief_lines.
+--   2. Add pure SECURITY INVOKER IMMUTABLE helper ludy_meetings.morning_brief_digest_of(...) returning sha256 bytea.
+--   3. Restate morning_brief_lines_upsert with org advisory shared lock, FOR SHARE meeting lock, and text_retention_date check.
+--   4. Add worker-only morning_brief_lines_store(...) returning boolean: verifies eligibility, readability, retention, task/LE scope,
+--      and digest under shared org advisory lock + FOR SHARE meeting locks, then atomically inserts/updates or returns false.
+--   5. Add tenant-owner morning_brief_lines_erase_for(...) acquiring the exclusive org advisory lock before deleting by party_id,
+--      meeting_id/source_meeting_id, or text mentions, and restate morning_brief_lines_erase(text, text) to delegate to it.
 -- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
 
-CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_lines_erase(p_kind text, p_value text)
-RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+ALTER TABLE ludy_meetings.morning_brief_lines
+  ADD COLUMN IF NOT EXISTS source_meeting_id uuid,
+  ADD COLUMN IF NOT EXISTS party_id uuid;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_constraint c
+    JOIN pg_catalog.pg_class r ON r.oid = c.conrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+    WHERE n.nspname = 'ludy_meetings' AND r.relname = 'morning_brief_lines' AND c.conname = 'morning_brief_lines_source_meeting_fk'
+  ) THEN
+    ALTER TABLE ludy_meetings.morning_brief_lines
+      ADD CONSTRAINT morning_brief_lines_source_meeting_fk
+      FOREIGN KEY (org_id, source_meeting_id) REFERENCES ludy_meetings.meeting (org_id, id) ON DELETE CASCADE;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_constraint c
+    JOIN pg_catalog.pg_class r ON r.oid = c.conrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+    WHERE n.nspname = 'ludy_meetings' AND r.relname = 'morning_brief_lines' AND c.conname = 'morning_brief_lines_party_fk'
+  ) THEN
+    ALTER TABLE ludy_meetings.morning_brief_lines
+      ADD CONSTRAINT morning_brief_lines_party_fk
+      FOREIGN KEY (org_id, party_id) REFERENCES ludy_kernel.party (org_id, id) ON DELETE CASCADE;
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS morning_brief_lines_source_meeting_idx
+  ON ludy_meetings.morning_brief_lines (org_id, source_meeting_id)
+  WHERE source_meeting_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS morning_brief_lines_party_idx
+  ON ludy_meetings.morning_brief_lines (org_id, party_id)
+  WHERE party_id IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_digest_of(
+  p_source_meeting_id uuid,
+  p_party_id uuid,
+  p_decisions jsonb,
+  p_items jsonb,
+  p_party_name text
+) RETURNS bytea LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT pg_catalog.sha256(
+    pg_catalog.convert_to(
+      pg_catalog.jsonb_build_array(
+        p_source_meeting_id,
+        p_party_id,
+        COALESCE(p_decisions, '[]'::jsonb),
+        COALESCE(p_items, '[]'::jsonb),
+        p_party_name
+      )::text,
+      'UTF8'
+    )
+  );
+$$;
+REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, jsonb, jsonb, text) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, jsonb, jsonb, text) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, jsonb, jsonb, text) TO ludy_tenant, ludy_worker;
+
+CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_lines_erase_for(
+  p_kind text,
+  p_value text,
+  p_party_ids uuid[] DEFAULT ARRAY[]::uuid[],
+  p_match_text boolean DEFAULT true,
+  p_source_meeting_ids uuid[] DEFAULT ARRAY[]::uuid[]
+) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
+  v_parties uuid[] := COALESCE(p_party_ids, ARRAY[]::uuid[]);
+  v_meetings uuid[] := COALESCE(p_source_meeting_ids, ARRAY[]::uuid[]);
+  v_match boolean := COALESCE(p_match_text, true);
   v_deleted bigint;
 BEGIN
   IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR NOT EXISTS (
@@ -19,17 +103,54 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
-  PERFORM ludy_kernel.text_mention_pattern(p_kind, p_value);
+  IF v_match THEN
+    PERFORM ludy_kernel.text_mention_pattern(p_kind, p_value);
+  END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meetings.brief_lines:' || v_org::text, 0));
   DELETE FROM ludy_meetings.morning_brief_lines b
   WHERE b.org_id = v_org
-    AND EXISTS (
-      SELECT 1 FROM pg_catalog.jsonb_array_elements(b.lines) e(v)
-      WHERE pg_catalog.jsonb_typeof(e.v) = 'string'
-        AND ludy_kernel.text_mentions(e.v #>> '{}', p_kind, p_value)
+    AND (
+      (pg_catalog.cardinality(v_parties) > 0 AND b.party_id = ANY (v_parties))
+      OR (pg_catalog.cardinality(v_meetings) > 0 AND (b.meeting_id = ANY (v_meetings) OR b.source_meeting_id = ANY (v_meetings)))
+      OR (
+        v_match
+        AND EXISTS (
+          SELECT 1 FROM pg_catalog.jsonb_array_elements(b.lines) e(v)
+          WHERE pg_catalog.jsonb_typeof(e.v) = 'string'
+            AND ludy_kernel.text_mentions(e.v #>> '{}', p_kind, p_value)
+        )
+      )
     );
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
   RETURN v_deleted;
+END $$;
+REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_erase_for(text, text, uuid[], boolean, uuid[]) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_erase_for(text, text, uuid[], boolean, uuid[]) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_lines_erase_for(text, text, uuid[], boolean, uuid[]) TO ludy_tenant;
+
+-- Owner PDPL erasure for morning_brief_lines mentioning the target value (#5924: delegates to morning_brief_lines_erase_for).
+CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_lines_erase(p_kind text, p_value text)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant_member m
+    WHERE m.org_id = v_org AND m.user_id = ludy_kernel.ctx_user_id() AND m.role = 'owner'
+  ) THEN
+    RAISE EXCEPTION 'MEETINGS_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  RETURN ludy_meetings.morning_brief_lines_erase_for(p_kind, p_value, ARRAY[]::uuid[], true, ARRAY[]::uuid[]);
 END $$;
 REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_erase(text, text) FROM PUBLIC;
 DO $$
@@ -55,6 +176,7 @@ CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_lines_upsert(
 DECLARE
   v_vis text;
   v_recorder uuid;
+  v_text_retention date;
 BEGIN
   IF (ludy_kernel.ctx_verified() ->> 'kind') = 'member_briefing' THEN
     RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
@@ -100,7 +222,7 @@ BEGIN
 
   PERFORM pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('meetings.brief_lines:' || p_org_id::text, 0));
 
-  SELECT mt.visibility, mt.recorder_user_id INTO v_vis, v_recorder
+  SELECT mt.visibility, mt.recorder_user_id, mt.text_retention_date INTO v_vis, v_recorder, v_text_retention
   FROM ludy_meetings.meeting mt WHERE mt.org_id = p_org_id AND mt.id = p_meeting_id FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'BRIEF_LINES_MEETING_MISSING' USING ERRCODE = '22023';
@@ -126,11 +248,16 @@ BEGIN
      ) THEN
     RAISE EXCEPTION 'BRIEF_LINES_MEETING_NOT_READABLE' USING ERRCODE = '42501';
   END IF;
+  IF v_text_retention IS NOT NULL AND v_text_retention <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN
+    RAISE EXCEPTION 'BRIEF_LINES_MEETING_MISSING' USING ERRCODE = '22023';
+  END IF;
 
   INSERT INTO ludy_meetings.morning_brief_lines (org_id, user_id, meeting_id, lines, expires_at)
   VALUES (p_org_id, p_user_id, p_meeting_id, p_lines, p_expires_at)
   ON CONFLICT (org_id, user_id, meeting_id) DO UPDATE
-    SET lines = EXCLUDED.lines,
+    SET source_meeting_id = NULL,
+        party_id = NULL,
+        lines = EXCLUDED.lines,
         expires_at = EXCLUDED.expires_at,
         created_at = pg_catalog.now();
 END $$;
@@ -148,19 +275,30 @@ BEGIN
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_lines_upsert(uuid, uuid, uuid, jsonb, timestamptz) TO ludy_worker;
 
-CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_source_snapshot(
+CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_lines_store(
   p_org_id uuid,
   p_user_id uuid,
   p_meeting_id uuid,
   p_source_meeting_id uuid,
-  p_party_id uuid
-) RETURNS TABLE (decisions jsonb, items jsonb, party_name text)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  p_party_id uuid,
+  p_item_ids uuid[],
+  p_expected_digest bytea,
+  p_lines jsonb,
+  p_expires_at timestamptz
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_expected integer := CASE WHEN p_source_meeting_id IS NOT NULL AND p_source_meeting_id IS DISTINCT FROM p_meeting_id THEN 2 ELSE 1 END;
   v_found integer := 0;
-  v_whole_org boolean := false;
+  v_whole boolean := false;
+  v_entities uuid[] := ARRAY[]::uuid[];
   v_unreadable boolean := false;
+  v_expired boolean := false;
+  v_today date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+  v_item_ids uuid[] := COALESCE(p_item_ids, ARRAY[]::uuid[]);
+  v_decisions jsonb := '[]'::jsonb;
+  v_items jsonb := '[]'::jsonb;
+  v_party_name text := NULL;
+  v_actual bytea;
   v_mt record;
 BEGIN
   IF (ludy_kernel.ctx_verified() ->> 'kind') = 'member_briefing' THEN
@@ -171,6 +309,26 @@ BEGIN
      OR ludy_kernel.ctx_org_id() IS DISTINCT FROM p_org_id
      OR p_org_id IS NULL OR p_user_id IS NULL OR p_meeting_id IS NULL THEN
     RAISE EXCEPTION 'MEETINGS_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_lines IS NULL
+     OR pg_catalog.jsonb_typeof(p_lines) <> 'array'
+     OR pg_catalog.jsonb_array_length(p_lines) > 20
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.jsonb_array_elements(p_lines) e(v)
+       WHERE pg_catalog.jsonb_typeof(e.v) <> 'string'
+          OR pg_catalog.char_length(e.v #>> '{}') > 300
+     ) THEN
+    RAISE EXCEPTION 'BRIEF_LINES_INVALID' USING ERRCODE = '22023';
+  END IF;
+  IF p_expected_digest IS NULL
+     OR pg_catalog.octet_length(p_expected_digest) <> 32
+     OR pg_catalog.cardinality(v_item_ids) > 10 THEN
+    RAISE EXCEPTION 'BRIEF_LINES_INVALID' USING ERRCODE = '22023';
+  END IF;
+  IF p_expires_at IS NULL
+     OR p_expires_at <= pg_catalog.now()
+     OR p_expires_at > pg_catalog.now() + interval '48 hours' THEN
+    RAISE EXCEPTION 'BRIEF_LINES_EXPIRY_INVALID' USING ERRCODE = '22023';
   END IF;
   IF NOT EXISTS (
     SELECT 1
@@ -192,18 +350,17 @@ BEGIN
 
   PERFORM pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('meetings.brief_lines:' || p_org_id::text, 0));
 
-  SELECT EXISTS (
-    SELECT 1 FROM ludy_kernel.tenant_member tm
-    WHERE tm.org_id = p_org_id AND tm.user_id = p_user_id
-      AND (
-        tm.role IN ('owner', 'admin')
-        OR NOT EXISTS (SELECT 1 FROM ludy_kernel.role_assignment a WHERE a.org_id = p_org_id AND a.user_id = p_user_id AND a.legal_entity_id IS NOT NULL)
-        OR EXISTS (SELECT 1 FROM ludy_kernel.role_assignment a WHERE a.org_id = p_org_id AND a.user_id = p_user_id AND a.legal_entity_id IS NULL)
-      )
-  ) INTO v_whole_org;
+  v_whole := EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = p_org_id AND tm.user_id = p_user_id AND tm.role IN ('owner', 'admin'))
+    OR EXISTS (SELECT 1 FROM ludy_kernel.role_assignment ra WHERE ra.org_id = p_org_id AND ra.user_id = p_user_id AND ra.legal_entity_id IS NULL)
+    OR NOT EXISTS (SELECT 1 FROM ludy_kernel.role_assignment ra WHERE ra.org_id = p_org_id AND ra.user_id = p_user_id);
+  IF NOT v_whole THEN
+    SELECT COALESCE(pg_catalog.array_agg(DISTINCT ra.legal_entity_id), ARRAY[]::uuid[]) INTO v_entities
+    FROM ludy_kernel.role_assignment ra
+    WHERE ra.org_id = p_org_id AND ra.user_id = p_user_id AND ra.legal_entity_id IS NOT NULL;
+  END IF;
 
   FOR v_mt IN
-    SELECT mt.id, mt.visibility, mt.recorder_user_id
+    SELECT mt.id, mt.visibility, mt.recorder_user_id, mt.text_retention_date
     FROM ludy_meetings.meeting mt
     WHERE mt.org_id = p_org_id
       AND (mt.id = p_meeting_id OR (p_source_meeting_id IS NOT NULL AND mt.id = p_source_meeting_id))
@@ -216,67 +373,134 @@ BEGIN
          SELECT 1 FROM ludy_meetings.meeting_reader r
          WHERE r.org_id = p_org_id AND r.meeting_id = v_mt.id AND r.user_id = p_user_id
        )
-       AND NOT (v_mt.visibility = 'org' AND v_whole_org) THEN
+       AND NOT (v_mt.visibility = 'org' AND v_whole) THEN
       v_unreadable := true;
+    END IF;
+    IF v_mt.text_retention_date IS NOT NULL AND v_mt.text_retention_date <= v_today THEN
+      v_expired := true;
     END IF;
   END LOOP;
 
-  IF v_found <> v_expected THEN
-    RAISE EXCEPTION 'BRIEF_LINES_MEETING_MISSING' USING ERRCODE = '22023';
-  END IF;
   IF v_unreadable THEN
     RAISE EXCEPTION 'BRIEF_LINES_MEETING_NOT_READABLE' USING ERRCODE = '42501';
   END IF;
+  IF v_found <> v_expected OR v_expired THEN
+    RAISE EXCEPTION 'BRIEF_LINES_MEETING_MISSING' USING ERRCODE = '22023';
+  END IF;
 
   IF p_source_meeting_id IS NOT NULL THEN
-    SELECT r.decisions INTO decisions
-    FROM ludy_meetings.meeting_result r
-    WHERE r.org_id = p_org_id
-      AND r.meeting_id = p_source_meeting_id
-      AND r.stage = 'published'
-    ORDER BY r.created_at, r.id
-    LIMIT 1;
-    IF NOT FOUND THEN
-      decisions := NULL;
-    END IF;
-
     SELECT COALESCE(
-      pg_catalog.jsonb_agg(
-        pg_catalog.jsonb_build_array(
-          i.id::text,
-          i.title,
-          COALESCE(i.who_drafted, ''),
-          COALESCE(i.when_drafted, ''),
-          i.status
-        )
-        ORDER BY i.transcript_seconds NULLS LAST, i.created_at, i.id
+      (
+        SELECT pg_catalog.jsonb_agg(f.v ORDER BY f.ord)
+        FROM (
+          SELECT e.v, e.ord
+          FROM ludy_meetings.meeting_result r,
+               LATERAL pg_catalog.jsonb_array_elements(
+                 CASE WHEN pg_catalog.jsonb_typeof(r.decisions) = 'array' THEN r.decisions ELSE '[]'::jsonb END
+               ) WITH ORDINALITY AS e(v, ord)
+          WHERE r.org_id = p_org_id
+            AND r.meeting_id = p_source_meeting_id
+            AND r.stage = 'published'
+            AND r.id = (
+              SELECT r2.id
+              FROM ludy_meetings.meeting_result r2
+              WHERE r2.org_id = p_org_id
+                AND r2.meeting_id = p_source_meeting_id
+                AND r2.stage = 'published'
+              ORDER BY r2.created_at, r2.id
+              LIMIT 1
+            )
+            AND pg_catalog.jsonb_typeof(e.v) = 'string'
+            AND (e.v #>> '{}') ~ '[^[:space:]]'
+          ORDER BY e.ord
+          LIMIT 8
+        ) f
       ),
       '[]'::jsonb
-    ) INTO items
-    FROM ludy_meetings.action_item i
-    WHERE i.org_id = p_org_id
-      AND i.meeting_id = p_source_meeting_id
-      AND i.stage = 'published';
-  ELSE
-    decisions := NULL;
-    items := '[]'::jsonb;
+    ) INTO v_decisions;
+
+    IF pg_catalog.cardinality(v_item_ids) > 0 THEN
+      SELECT COALESCE(
+        pg_catalog.jsonb_agg(
+          pg_catalog.jsonb_build_array(
+            i.id::text,
+            i.title,
+            COALESCE(i.who_drafted, ''),
+            COALESCE(i.when_drafted, ''),
+            i.status,
+            COALESCE(t.status, ''),
+            COALESCE(pg_catalog.to_char(t.due AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '')
+          )
+          ORDER BY i.transcript_seconds NULLS LAST, i.created_at, i.id
+        ),
+        '[]'::jsonb
+      ) INTO v_items
+      FROM ludy_meetings.action_item i
+      LEFT JOIN ludy_kernel.task t
+        ON t.org_id = i.org_id
+       AND t.id = i.task_id
+       AND (t.legal_entity_id IS NULL OR v_whole OR t.legal_entity_id = ANY (v_entities))
+       AND NOT EXISTS (
+         SELECT 1 FROM ludy_projects.project_task pt
+         JOIN ludy_projects.project pr ON pr.org_id = pt.org_id AND pr.id = pt.project_id
+         WHERE pt.org_id = t.org_id AND pt.task_id = t.id AND pr.visibility <> 'org'
+           AND pr.owner_user_id IS DISTINCT FROM p_user_id
+           AND NOT EXISTS (SELECT 1 FROM ludy_projects.project_member pm WHERE pm.org_id = pr.org_id AND pm.project_id = pr.id AND pm.user_id = p_user_id)
+           AND NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = t.org_id AND tm.user_id = p_user_id AND tm.role IN ('owner', 'admin'))
+       )
+      WHERE i.org_id = p_org_id
+        AND i.meeting_id = p_source_meeting_id
+        AND i.stage = 'published'
+        AND i.id = ANY (v_item_ids);
+    END IF;
   END IF;
 
   IF p_party_id IS NOT NULL THEN
-    SELECT p.name INTO party_name
-    FROM ludy_kernel.party p
-    WHERE p.org_id = p_org_id
-      AND p.id = p_party_id;
-    IF NOT FOUND THEN
-      party_name := NULL;
+    IF EXISTS (
+         SELECT 1
+         FROM ludy_meetings.meeting_link l
+         WHERE l.org_id = p_org_id
+           AND (l.meeting_id = p_meeting_id OR (p_source_meeting_id IS NOT NULL AND l.meeting_id = p_source_meeting_id))
+           AND (l.party_id = p_party_id OR l.deal_id IS NOT NULL)
+       )
+       AND (
+         v_whole
+         OR EXISTS (
+           SELECT 1
+           FROM ludy_kernel.record_le rl
+           WHERE rl.org_id = p_org_id
+             AND rl.record_type = 'kernel.party'
+             AND rl.record_id = p_party_id
+             AND rl.legal_entity_id = ANY (v_entities)
+         )
+       ) THEN
+      SELECT p.name INTO v_party_name
+      FROM ludy_kernel.party p
+      WHERE p.org_id = p_org_id
+        AND p.id = p_party_id;
     END IF;
-  ELSE
-    party_name := NULL;
+    IF v_party_name IS NULL THEN
+      RETURN false;
+    END IF;
   END IF;
 
-  RETURN NEXT;
+  v_actual := ludy_meetings.morning_brief_digest_of(p_source_meeting_id, p_party_id, v_decisions, v_items, v_party_name);
+  IF v_actual IS DISTINCT FROM p_expected_digest THEN
+    RETURN false;
+  END IF;
+
+  INSERT INTO ludy_meetings.morning_brief_lines (org_id, user_id, meeting_id, source_meeting_id, party_id, lines, expires_at)
+  VALUES (p_org_id, p_user_id, p_meeting_id, p_source_meeting_id, p_party_id, p_lines, p_expires_at)
+  ON CONFLICT (org_id, user_id, meeting_id) DO UPDATE
+    SET source_meeting_id = EXCLUDED.source_meeting_id,
+        party_id = EXCLUDED.party_id,
+        lines = EXCLUDED.lines,
+        expires_at = EXCLUDED.expires_at,
+        created_at = pg_catalog.now();
+
+  RETURN true;
 END $$;
-REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_source_snapshot(uuid, uuid, uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], bytea, jsonb, timestamptz) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -285,7 +509,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_source_snapshot(uuid, uuid, uuid, uuid, uuid) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], bytea, jsonb, timestamptz) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_source_snapshot(uuid, uuid, uuid, uuid, uuid) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], bytea, jsonb, timestamptz) TO ludy_worker;

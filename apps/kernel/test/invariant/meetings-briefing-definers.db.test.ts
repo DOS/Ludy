@@ -24,7 +24,8 @@ const suite = ADMIN ? describe : describe.skip;
 const ZONE = 'Asia/Ho_Chi_Minh';
 const UPSERT = 'ludy_meetings.morning_brief_lines_upsert(uuid,uuid,uuid,jsonb,timestamptz)';
 const WINDOW = 'ludy_meetings.morning_briefing_window(date)';
-const SNAPSHOT = 'ludy_meetings.morning_brief_source_snapshot(uuid,uuid,uuid,uuid,uuid)';
+const STORE = 'ludy_meetings.morning_brief_lines_store(uuid,uuid,uuid,uuid,uuid,uuid[],bytea,jsonb,timestamptz)';
+const ERASE_FOR = 'ludy_meetings.morning_brief_lines_erase_for(text,text,uuid[],boolean,uuid[])';
 
 suite('morning briefing definers (#5882)', () => {
   const dbName = `ludy_test_briefing_definers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -36,7 +37,9 @@ suite('morning briefing definers (#5882)', () => {
   let orgId = '';
   let runtime: Runtime;
   const users: Record<string, string> = {};
-  const NAMES: Record<string, string> = { owner: 'Chủ Bản Tin', rec: 'Người Ghi Họp', reader: 'Người Đọc Họp', outsider: 'Người Ngoài Họp' };
+  const NAMES: Record<string, string> = { owner: 'Chủ Bản Tin', rec: 'Người Ghi Họp', reader: 'Người Đọc Họp', outsider: 'Người Ngoài Họp', limited: 'Người Giới Hạn Chi Nhánh' };
+  let branchAId = '';
+  let branchBId = '';
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
 
   async function sqlAdmin<R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) {
@@ -87,32 +90,42 @@ suite('morning briefing definers (#5882)', () => {
   }
 
   const storedLines = (who: string, meetingId: string) =>
-    sqlAdmin<{ lines: string[] }>(`SELECT lines FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2 AND meeting_id = $3`, [orgId, users[who], meetingId]).then((r) => r.rows);
+    sqlAdmin<{ lines: string[]; source_meeting_id: string | null; party_id: string | null }>(
+      `SELECT lines, source_meeting_id, party_id FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2 AND meeting_id = $3`,
+      [orgId, users[who], meetingId],
+    ).then((r) => r.rows);
 
-  async function snapshotAsWorker(
+  async function storeAsWorker(
     who: string,
     meetingId: string,
-    sourceMeetingId: string | null = null,
-    partyId: string | null = null,
-  ): Promise<{ error: { code?: string; message?: string } | null; rowCount: number }> {
+    sourceMeetingId: string | null,
+    partyId: string | null,
+    decisions: readonly string[],
+    partyName: string | null,
+    lines: readonly string[] = ['Một dòng chuẩn bị'],
+  ): Promise<{ error: { code?: string; message?: string } | null; stored: boolean }> {
     const client = createDbClient({ connectionString: workerUrl }, dbIds);
     await client.connect();
     try {
       await client.query('BEGIN');
       await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
       try {
-        const res = await client.query(
-          `SELECT * FROM ludy_meetings.morning_brief_source_snapshot($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid)`,
-          [orgId, users[who], meetingId, sourceMeetingId, partyId],
+        const res = await client.query<{ stored: boolean }>(
+          `SELECT ludy_meetings.morning_brief_lines_store(
+             $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, ARRAY[]::uuid[],
+             ludy_meetings.morning_brief_digest_of($4::uuid, $5::uuid, $6::jsonb, '[]'::jsonb, $7::text),
+             $8::jsonb, now() + interval '12 hours'
+           ) AS stored`,
+          [orgId, users[who], meetingId, sourceMeetingId, partyId, JSON.stringify(decisions), partyName, JSON.stringify(lines)],
         );
         await client.query('COMMIT');
-        return { error: null, rowCount: res.rowCount ?? res.rows.length };
+        return { error: null, stored: res.rows[0]?.stored === true };
       } catch (error) {
         await client.query('ROLLBACK');
         const e = error as { code?: string; message?: string };
         return {
           error: { ...(e.code !== undefined ? { code: e.code } : {}), ...(e.message !== undefined ? { message: e.message } : {}) },
-          rowCount: 0,
+          stored: false,
         };
       }
     } finally {
@@ -150,9 +163,27 @@ suite('morning briefing definers (#5882)', () => {
       users[key] = await upsertIdentity(db, { issuer: 'briefing-definers', subject: key, email: `${key}@briefing-definers.test`, name: NAMES[key] as string });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Bản Tin Bất Biến')).orgId;
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member')`, [orgId, users.rec, users.reader, users.outsider]);
-    // The two members whose lines are asked for are eligible: the morning notice on, with Vy lines (the command is the one a member uses).
-    for (const who of ['reader', 'outsider']) {
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member')`,
+      [orgId, users.rec, users.reader, users.outsider, users.limited],
+    );
+    const brA = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh A', 'branch', $2) RETURNING id`,
+      [orgId, users.owner],
+    );
+    const brB = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`,
+      [orgId, users.owner],
+    );
+    branchAId = brA.rows[0]!.id;
+    branchBId = brB.rows[0]!.id;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1, $2, 'external_accountant', $3, $4)`,
+      [orgId, users.limited, branchAId, users.owner],
+    );
+    // The members whose lines are asked for are eligible: the morning notice on, with Vy lines (the command is the one a member uses).
+    for (const who of ['reader', 'outsider', 'limited']) {
       await runtime.execute('meetings.morning.set', { enabled: true, minute: 420, timeZone: ZONE, language: 'vi', content: 'full', vyLines: true }, { actor: asUser(who), orgId });
     }
   }, 300_000);
@@ -166,9 +197,10 @@ suite('morning briefing definers (#5882)', () => {
     await root.end();
   });
 
-  it('pins both definers: SECURITY DEFINER, a pinned search_path, and EXECUTE for the worker login alone', async () => {
+  it('pins the morning briefing definers: SECURITY DEFINER, a pinned search_path, and role-scoped EXECUTE', async () => {
     const worker = dbIds ? dbIds.role('worker') : 'ludy_worker';
-    for (const signature of [UPSERT, WINDOW, SNAPSHOT]) {
+    const tenant = dbIds ? dbIds.role('tenant') : 'ludy_tenant';
+    for (const signature of [UPSERT, WINDOW, STORE]) {
       const fn = await sqlAdmin<{ prosecdef: boolean; proconfig: string[] | null }>(`SELECT prosecdef, proconfig FROM pg_catalog.pg_proc WHERE oid = pg_catalog.to_regprocedure($1)::oid`, [signature]);
       expect(fn.rows, signature).toHaveLength(1);
       expect(fn.rows[0]?.prosecdef, signature).toBe(true);
@@ -187,15 +219,39 @@ suite('morning briefing definers (#5882)', () => {
       expect(grantees.rows.map((r) => r.grantee), signature).toEqual([worker]);
     }
 
+    const eraseFn = await sqlAdmin<{ prosecdef: boolean; proconfig: string[] | null }>(`SELECT prosecdef, proconfig FROM pg_catalog.pg_proc WHERE oid = pg_catalog.to_regprocedure($1)::oid`, [ERASE_FOR]);
+    expect(eraseFn.rows, ERASE_FOR).toHaveLength(1);
+    expect(eraseFn.rows[0]?.prosecdef, ERASE_FOR).toBe(true);
+    expect(eraseFn.rows[0]?.proconfig, ERASE_FOR).toContain('search_path=pg_catalog, pg_temp');
+    const eraseGrantees = await sqlAdmin<{ grantee: string }>(
+      `SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee
+         FROM pg_catalog.pg_proc p
+         CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+         LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+        WHERE p.oid = pg_catalog.to_regprocedure($1)::oid AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
+        ORDER BY 1`,
+      [ERASE_FOR],
+    );
+    expect(eraseGrantees.rows.map((r) => r.grantee), ERASE_FOR).toEqual([tenant]);
+
     // What each role can really do, membership included: the worker may, no other role that is not a superuser or a built-in one may.
     const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
     await adminClient.connect();
     try {
-      for (const signature of [UPSERT, WINDOW, SNAPSHOT]) {
+      for (const signature of [UPSERT, WINDOW, STORE]) {
         const { rows, activeAllowed } = await auditRoleFunctionExecute(adminClient, dbIds, signature, ['crove_worker'], 'non_system');
         expect(rows.some((r) => r.rolname === activeAllowed[0] && r.ok), `active role ${activeAllowed[0]} executes ${signature}`).toBe(true);
         expect(rows.filter((r) => r.ok !== r.expected), `${signature}: a role whose EXECUTE is not the worker's`).toEqual([]);
       }
+      const mismatchRoles = await adminClient.query<{ rolname: string }>(
+        `SELECT r.rolname
+           FROM pg_catalog.pg_roles r
+          WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper
+            AND pg_catalog.has_function_privilege(r.oid, pg_catalog.to_regprocedure($1), 'EXECUTE')
+                IS DISTINCT FROM pg_catalog.has_function_privilege(r.oid, pg_catalog.to_regprocedure('ludy_meetings.morning_brief_lines_erase(text,text)'), 'EXECUTE')`,
+        [ERASE_FOR],
+      );
+      expect(mismatchRoles.rows).toEqual([]);
     } finally {
       await adminClient.end();
     }
@@ -207,7 +263,7 @@ suite('morning briefing definers (#5882)', () => {
     try {
       await expect(client.query(`SELECT ludy_meetings.morning_brief_lines_upsert($1::uuid, $2::uuid, $3::uuid, '[]'::jsonb, now() + interval '1 hour')`, [orgId, users.reader, randomUUID()])).rejects.toThrow(/permission denied/i);
       await expect(client.query(`SELECT * FROM ludy_meetings.morning_briefing_window(current_date)`)).rejects.toThrow(/permission denied/i);
-      await expect(client.query(`SELECT * FROM ludy_meetings.morning_brief_source_snapshot($1::uuid, $2::uuid, $3::uuid, NULL::uuid, NULL::uuid)`, [orgId, users.reader, randomUUID()])).rejects.toThrow(/permission denied/i);
+      await expect(client.query(`SELECT ludy_meetings.morning_brief_lines_store($1::uuid, $2::uuid, $3::uuid, NULL::uuid, NULL::uuid, ARRAY[]::uuid[], '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea, '[]'::jsonb, now() + interval '1 hour')`, [orgId, users.reader, randomUUID()])).rejects.toThrow(/permission denied/i);
     } finally {
       await client.end();
     }
@@ -215,7 +271,13 @@ suite('morning briefing definers (#5882)', () => {
 
   it('stores the lines of a meeting the member reads, and refuses and stores nothing for one they cannot read', async () => {
     const readable = await createMeeting('rec', 'Họp có người đọc', ['reader']);
+    const readableSource = await createMeeting('rec', 'Họp trước có người đọc', ['reader']);
     const hidden = await createMeeting('rec', 'Họp kín không có người này', []);
+    const expired = await createMeeting('rec', 'Họp hết hạn chữ', ['reader']);
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET text_retention_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE org_id = $1 AND id = $2`,
+      [orgId, expired],
+    );
 
     // The control: the same call for a meeting the member reads goes through.
     expect(await upsertAsWorker('reader', readable)).toBeNull();
@@ -230,20 +292,61 @@ suite('morning briefing definers (#5882)', () => {
     expect((await upsertAsWorker('reader', hidden))?.message).toMatch(/BRIEF_LINES_MEETING_NOT_READABLE/);
     expect(await storedLines('reader', hidden)).toEqual([]);
 
-    // morning_brief_source_snapshot enforces the same readability on both the target meeting and source meeting (#5924).
-    const readableSnap = await snapshotAsWorker('reader', readable, readable, null);
-    expect(readableSnap).toEqual({ error: null, rowCount: 1 });
+    // Expired text retention date is refused on both upsert and store (#5924).
+    const expiredUpsert = await upsertAsWorker('reader', expired);
+    expect(expiredUpsert?.code).toBe('22023');
+    expect(expiredUpsert?.message).toMatch(/BRIEF_LINES_MEETING_MISSING/);
+    expect(await storedLines('reader', expired)).toEqual([]);
 
-    const hiddenTargetSnap = await snapshotAsWorker('outsider', hidden, null, null);
-    expect(hiddenTargetSnap.error?.code).toBe('42501');
-    expect(hiddenTargetSnap.error?.message).toMatch(/BRIEF_LINES_MEETING_NOT_READABLE/);
+    const expiredStore = await storeAsWorker('reader', expired, null, null, [], null);
+    expect(expiredStore.error?.code).toBe('22023');
+    expect(expiredStore.error?.message).toMatch(/BRIEF_LINES_MEETING_MISSING/);
+    expect(await storedLines('reader', expired)).toEqual([]);
 
-    const hiddenSourceSnap = await snapshotAsWorker('reader', readable, hidden, null);
-    expect(hiddenSourceSnap.error?.code).toBe('42501');
-    expect(hiddenSourceSnap.error?.message).toMatch(/BRIEF_LINES_MEETING_NOT_READABLE/);
+    // morning_brief_lines_store enforces the same readability on both the target meeting and source meeting (#5924).
+    const readableStore = await storeAsWorker('reader', readable, readableSource, null, [], null, ['Dòng từ store']);
+    expect(readableStore).toEqual({ error: null, stored: true });
+    expect((await storedLines('reader', readable))[0]).toMatchObject({ lines: ['Dòng từ store'], source_meeting_id: readableSource, party_id: null });
 
-    const missingSourceSnap = await snapshotAsWorker('reader', readable, randomUUID(), null);
-    expect(missingSourceSnap.error?.code).toBe('22023');
-    expect(missingSourceSnap.error?.message).toMatch(/BRIEF_LINES_MEETING_MISSING/);
+    const hiddenTargetStore = await storeAsWorker('outsider', hidden, null, null, [], null);
+    expect(hiddenTargetStore.error?.code).toBe('42501');
+    expect(hiddenTargetStore.error?.message).toMatch(/BRIEF_LINES_MEETING_NOT_READABLE/);
+    expect(await storedLines('outsider', hidden)).toEqual([]);
+
+    const hiddenSourceStore = await storeAsWorker('reader', readable, hidden, null, [], null, ['Không được ghi đè']);
+    expect(hiddenSourceStore.error?.code).toBe('42501');
+    expect(hiddenSourceStore.error?.message).toMatch(/BRIEF_LINES_MEETING_NOT_READABLE/);
+    expect((await storedLines('reader', readable))[0]?.lines).toEqual(['Dòng từ store']);
+
+    const missingSourceStore = await storeAsWorker('reader', readable, randomUUID(), null, [], null, ['Không được ghi đè']);
+    expect(missingSourceStore.error?.code).toBe('22023');
+    expect(missingSourceStore.error?.message).toMatch(/BRIEF_LINES_MEETING_MISSING/);
+
+    // Unlinked party_id or a party outside an LE-scoped user's record_le returns false and stores nothing (#5924).
+    const partyBId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách Chi Nhánh B', 'organization') RETURNING id`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.record_le (org_id, record_type, record_id, legal_entity_id, created_by)
+       VALUES ($1, 'kernel.party', $2, $3, $4)`,
+      [orgId, partyBId, branchBId, users.owner],
+    );
+    const limitedMeeting = await createMeeting('rec', 'Họp cho limited', ['limited']);
+
+    const unlinkedPartyRes = await storeAsWorker('limited', limitedMeeting, null, partyBId, [], 'Khách Chi Nhánh B');
+    expect(unlinkedPartyRes).toEqual({ error: null, stored: false });
+    expect(await storedLines('limited', limitedMeeting)).toEqual([]);
+
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [orgId, randomUUID(), limitedMeeting, partyBId, users.owner],
+    );
+    const outOfLeRes = await storeAsWorker('limited', limitedMeeting, null, partyBId, [], 'Khách Chi Nhánh B');
+    expect(outOfLeRes).toEqual({ error: null, stored: false });
+    expect(await storedLines('limited', limitedMeeting)).toEqual([]);
   });
 });

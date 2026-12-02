@@ -9,7 +9,7 @@
 // meetings.brief.status   whether Vy may write the few sentences now (the same switches as asking across meetings); the facts above work with AI off.
 // meetings.brief.start    starts the member's own Vy run for one brief (the kernel's run.start checks vy.use, the kill switches and the budget).
 // The model call, the checks of its sentences and the counts-only result row are in apps/kernel (member-vy-ports.ts) and packages/agent (member-vy/meeting-brief.ts).
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   AGENDA_LIST_MAX,
@@ -203,57 +203,15 @@ export const briefStart = defineCommand({
 
 const DAILY_BRIEF_SCAN_MAX = 20;
 
-type SourceItemTuple = readonly [string, string, string, string, string];
-
-function parseJsonbValue(raw: unknown): unknown {
-  if (typeof raw !== 'string') return raw;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
+type SourceItemTuple = readonly [string, string, string, string, string, string, string];
 
 function normalizeSourceDecisions(raw: unknown): string[] {
-  const parsed = parseJsonbValue(raw);
-  if (!Array.isArray(parsed)) return [];
-  return parsed.filter((d): d is string => typeof d === 'string' && d.trim() !== '').slice(0, BRIEF_DECISIONS_MAX);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((d): d is string => typeof d === 'string' && d.trim() !== '').slice(0, BRIEF_DECISIONS_MAX);
 }
 
-function normalizeSourceItems(raw: unknown): SourceItemTuple[] {
-  const parsed = parseJsonbValue(raw);
-  if (!Array.isArray(parsed)) return [];
-  return parsed.map((entry) => {
-    const tuple = Array.isArray(entry) ? entry : [];
-    return [
-      String(tuple[0] ?? ''),
-      String(tuple[1] ?? ''),
-      String(tuple[2] ?? ''),
-      String(tuple[3] ?? ''),
-      String(tuple[4] ?? ''),
-    ];
-  });
-}
-
-/** Computes a deterministic SHA-256 key over the DB-backed brief source state (#5924). */
-export function computeBriefDbSourceKey(input: {
-  previousMeetingId: string | null;
-  customerPartyId: string | null;
-  decisions: readonly string[];
-  items: readonly SourceItemTuple[];
-  partyName: string | null;
-}): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        input.previousMeetingId,
-        input.customerPartyId,
-        input.decisions,
-        input.items,
-        input.partyName,
-      ]),
-    )
-    .digest('hex');
+function uuidArraySql(ids: readonly string[]) {
+  return ids.length > 0 ? sql`ARRAY[${sql.join(ids.map((id) => sql`${id}::uuid`))}]::uuid[]` : sql`ARRAY[]::uuid[]`;
 }
 
 function mapBriefLinesDefinerError(error: unknown): never {
@@ -331,46 +289,55 @@ export const briefDailyFacts = defineQuery({
       }
       if (brief.empty) continue;
 
-      let sourceDecisions: string[] = [];
+      const itemIds = brief.items.map((it) => it.id);
       let sourceItems: SourceItemTuple[] = [];
-      if (brief.previous !== null) {
-        const resultRow = await ctx.trx
-          .selectFrom('ludy_meetings.meeting_result')
-          .select('decisions')
-          .where('org_id', '=', ctx.orgId)
-          .where('meeting_id', '=', brief.previous.meetingId)
-          .where('stage', '=', 'published')
-          .orderBy('created_at')
-          .orderBy('id')
-          .limit(1)
-          .executeTakeFirst();
-        sourceDecisions = normalizeSourceDecisions(resultRow?.decisions);
-        const itemRows = await ctx.trx
-          .selectFrom('ludy_meetings.action_item')
-          .select(['id', 'title', 'who_drafted', 'when_drafted', 'status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('meeting_id', '=', brief.previous.meetingId)
-          .where('stage', '=', 'published')
-          .orderBy(sql`transcript_seconds NULLS LAST`)
-          .orderBy('created_at')
-          .orderBy('id')
-          .execute();
+      if (brief.previous !== null && itemIds.length > 0) {
+        const { rows: itemRows } = await sql<{
+          id: string;
+          title: string;
+          who_drafted: string;
+          when_drafted: string;
+          status: string;
+          task_status: string;
+          task_due: string;
+        }>`
+          SELECT i.id::text AS id,
+                 i.title,
+                 COALESCE(i.who_drafted, '') AS who_drafted,
+                 COALESCE(i.when_drafted, '') AS when_drafted,
+                 i.status,
+                 COALESCE(t.status, '') AS task_status,
+                 COALESCE(pg_catalog.to_char(t.due AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '') AS task_due
+          FROM ludy_meetings.action_item i
+          LEFT JOIN ludy_kernel.task t ON t.org_id = i.org_id AND t.id = i.task_id
+          WHERE i.org_id = ${ctx.orgId}::uuid
+            AND i.meeting_id = ${brief.previous.meetingId}::uuid
+            AND i.stage = 'published'
+            AND i.id = ANY (${uuidArraySql(itemIds)})
+          ORDER BY i.transcript_seconds NULLS LAST, i.created_at, i.id`.execute(ctx.trx);
         sourceItems = itemRows.map((itemRow) => [
           itemRow.id,
           itemRow.title,
-          itemRow.who_drafted ?? '',
-          itemRow.when_drafted ?? '',
+          itemRow.who_drafted,
+          itemRow.when_drafted,
           itemRow.status,
+          itemRow.task_status,
+          itemRow.task_due,
         ]);
       }
 
-      const sourceKey = computeBriefDbSourceKey({
-        previousMeetingId: brief.previous?.meetingId ?? null,
-        customerPartyId: brief.customer?.partyId ?? null,
-        decisions: sourceDecisions,
-        items: sourceItems,
-        partyName: brief.customer?.name ?? null,
-      });
+      const { rows: digestRows } = await sql<{ digest: string }>`
+        SELECT pg_catalog.encode(
+          ludy_meetings.morning_brief_digest_of(
+            ${brief.previous?.meetingId ?? null}::uuid,
+            ${brief.customer?.partyId ?? null}::uuid,
+            ${JSON.stringify(brief.decisions)}::jsonb,
+            ${JSON.stringify(sourceItems)}::jsonb,
+            ${brief.customer?.name ?? null}::text
+          ),
+          'hex'
+        ) AS digest`.execute(ctx.trx);
+      const sourceKey = digestRows[0]?.digest ?? '';
 
       items.push({
         agendaId: row.id,
@@ -395,44 +362,26 @@ export const briefStoreLines = defineCommand({
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới lưu được dòng chuẩn bị buổi sáng');
     }
-    let snapshotRow: { decisions: unknown; items: unknown; party_name: string | null } | undefined;
+    let stored = false;
     try {
-      const { rows } = await sql<{ decisions: unknown; items: unknown; party_name: string | null }>`
-        SELECT decisions, items, party_name
-        FROM ludy_meetings.morning_brief_source_snapshot(
+      const { rows } = await sql<{ stored: boolean }>`
+        SELECT ludy_meetings.morning_brief_lines_store(
           ${ctx.orgId}::uuid,
           ${input.userId}::uuid,
           ${input.meetingId}::uuid,
           ${input.sourceMeetingId}::uuid,
-          ${input.customerPartyId}::uuid
-        )`.execute(ctx.trx);
-      snapshotRow = rows[0];
-    } catch (error: unknown) {
-      mapBriefLinesDefinerError(error);
-    }
-
-    const actualKey = computeBriefDbSourceKey({
-      previousMeetingId: input.sourceMeetingId,
-      customerPartyId: input.customerPartyId,
-      decisions: normalizeSourceDecisions(snapshotRow?.decisions),
-      items: normalizeSourceItems(snapshotRow?.items),
-      partyName: snapshotRow?.party_name ?? null,
-    });
-    if (actualKey !== input.sourceKey) {
-      throw new DomainError('BRIEF_SOURCE_STALE', 409, 'Nguồn dữ liệu chuẩn bị buổi sáng đã thay đổi');
-    }
-
-    try {
-      await sql`
-        SELECT ludy_meetings.morning_brief_lines_upsert(
-          ${ctx.orgId}::uuid,
-          ${input.userId}::uuid,
-          ${input.meetingId}::uuid,
+          ${input.customerPartyId}::uuid,
+          ${uuidArraySql(input.sourceItemIds)},
+          pg_catalog.decode(${input.sourceKey}, 'hex'),
           ${JSON.stringify(input.lines)}::jsonb,
           ${input.expiresAt}::timestamptz
-        )`.execute(ctx.trx);
+        ) AS stored`.execute(ctx.trx);
+      stored = rows[0]?.stored === true;
     } catch (error: unknown) {
       mapBriefLinesDefinerError(error);
+    }
+    if (!stored) {
+      throw new DomainError('BRIEF_SOURCE_STALE', 409, 'Nguồn dữ liệu chuẩn bị buổi sáng đã thay đổi');
     }
     ctx.audit({ lineCount: input.lines.length });
     return { stored: true, lineCount: input.lines.length };

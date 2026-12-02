@@ -788,6 +788,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
           meetingId: mRecorded,
           sourceMeetingId: null,
           customerPartyId: null,
+          sourceItemIds: [],
           sourceKey: '0'.repeat(64),
           lines: [validLine1],
           expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
@@ -804,6 +805,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
           meetingId: mRecorded,
           sourceMeetingId: null,
           customerPartyId: null,
+          sourceItemIds: [],
           sourceKey: '0'.repeat(64),
           lines: ['z'.repeat(241)],
           expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
@@ -1286,6 +1288,16 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     let prevMeetingId = '';
     let currMeetingId = '';
 
+    const dayWindow = (
+      await admin((c) =>
+        c.query<{ window_from: Date; window_to: Date }>(
+          `SELECT ($1::date::timestamp AT TIME ZONE $2) AS window_from,
+                  (($1::date + 1)::timestamp AT TIME ZONE $2) AS window_to`,
+          [daytimeDay, daytimeZone],
+        ),
+      )
+    ).rows[0]!;
+
     await admin(async (c) => {
       await c.query(`UPDATE ludy_meetings.morning_notice SET enabled = false WHERE org_id = $1`, [orgId]);
       await seedNoticePref(c, users.staleDirect, { sendMinute: daytimeMinute + 5 });
@@ -1319,11 +1331,9 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     );
     try {
       const vy = memberVyRuntime(worker, orgId, started);
-      const from = new Date(Date.now() - 12 * 3_600_000).toISOString();
-      const to = new Date(Date.now() + 12 * 3_600_000).toISOString();
       const facts = await vy.query<DailyBriefFacts>('meetings.brief.daily_facts', {
-        from,
-        to,
+        from: dayWindow.window_from.toISOString(),
+        to: dayWindow.window_to.toISOString(),
         connectionIds: [conns.staleDirect!],
       });
       expect(facts.items).toHaveLength(1);
@@ -1340,6 +1350,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
             meetingId: currMeetingId,
             sourceMeetingId: prevMeetingId,
             customerPartyId: null,
+            sourceItemIds: [],
             sourceKey: 'a'.repeat(64),
             lines: ['Dong chuan bi gia'],
             expiresAt,
@@ -1369,6 +1380,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
             meetingId: currMeetingId,
             sourceMeetingId: prevMeetingId,
             customerPartyId: null,
+            sourceItemIds: [],
             sourceKey: item.sourceKey,
             lines: [`Lien he ${stalePii}`],
             expiresAt,
@@ -1398,9 +1410,10 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     }
   });
 
-  it('serializes concurrent morning_brief_lines_erase and store_lines/upsert in both lock orders (#5924)', async () => {
+  it('serializes concurrent morning_brief_lines_erase and store_lines/store in both lock orders (#5924)', async () => {
     const piiA = 'lockorder-a@example.test';
     const piiB = 'lockorder-b@example.test';
+    const partyNameB = 'Cong ty Lock Order B';
     const seriesA = randomUUID();
     const seriesB = randomUUID();
     const eventTimeSql = `('${daytimeDay}'::timestamp + interval '22 hours') AT TIME ZONE '${daytimeZone}'`;
@@ -1408,6 +1421,42 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     let mCurrA = '';
     let mPrevB = '';
     let mCurrB = '';
+
+    async function waitUntilBlockedBy(holderPid: number, timeoutMs = 5000): Promise<void> {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const { rows } = await admin((c) =>
+          c.query<{ blocked: boolean }>(
+            `SELECT EXISTS (
+               SELECT 1 FROM pg_catalog.pg_stat_activity
+               WHERE pid <> $1 AND $1 = ANY (pg_catalog.pg_blocking_pids(pid))
+             ) AS blocked`,
+            [holderPid],
+          ),
+        );
+        if (rows[0]?.blocked) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      throw new Error(`Timed out waiting for another session to block on backend pid ${holderPid}`);
+    }
+
+    const dayWindow = (
+      await admin((c) =>
+        c.query<{ window_from: Date; window_to: Date }>(
+          `SELECT ($1::date::timestamp AT TIME ZONE $2) AS window_from,
+                  (($1::date + 1)::timestamp AT TIME ZONE $2) AS window_to`,
+          [daytimeDay, daytimeZone],
+        ),
+      )
+    ).rows[0]!;
+
+    const partyBId = (
+      await app.execute<{ partyId: string }>(
+        'kernel.party.create',
+        { kind: 'organization', name: partyNameB, email: piiB },
+        { actor: asUser(users.owner), orgId },
+      )
+    ).partyId;
 
     await admin(async (c) => {
       await c.query(`UPDATE ludy_meetings.morning_notice SET enabled = false WHERE org_id = $1`, [orgId]);
@@ -1441,7 +1490,8 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
         seriesId: seriesB,
         title: 'Hop B truoc',
         startedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
-        decision: `Lien he ${piiB} cho hop B.`,
+        decision: 'Chot hop tac quy 4.',
+        partyId: partyBId,
       });
       mCurrB = await seedMeetingWithFacts(c, {
         recorderId: users.owner,
@@ -1449,6 +1499,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
         title: 'Hop B sau',
         startedAt: new Date().toISOString(),
         decision: 'Chot B.',
+        partyId: partyBId,
       });
     });
 
@@ -1462,8 +1513,8 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     try {
       const vyA = memberVyRuntime(worker, orgId, startedA);
       const factsA = await vyA.query<DailyBriefFacts>('meetings.brief.daily_facts', {
-        from: new Date(Date.now() - 12 * 3_600_000).toISOString(),
-        to: new Date(Date.now() + 12 * 3_600_000).toISOString(),
+        from: dayWindow.window_from.toISOString(),
+        to: dayWindow.window_to.toISOString(),
         connectionIds: [conns.lockOrderA!],
       });
       expect(factsA.items).toHaveLength(1);
@@ -1483,6 +1534,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     try {
       await eraseClientA.query('BEGIN');
       txAOpen = true;
+      const erasePidA = (await eraseClientA.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
       await enterUser(eraseClientA, users.owner, orgId);
       await eraseClientA.query(`SELECT ludy_meetings.morning_brief_lines_erase('email', $1)`, [piiA]);
       await eraseClientA.query(`SELECT * FROM ludy_meetings.personal_erase('email', $1)`, [piiA]);
@@ -1496,6 +1548,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
             meetingId: mCurrA,
             sourceMeetingId: mPrevA,
             customerPartyId: null,
+            sourceItemIds: [],
             sourceKey: preEraseKeyA,
             lines: [`Dong chuan bi ${piiA}`],
             expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
@@ -1513,7 +1566,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
           },
         );
 
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await waitUntilBlockedBy(erasePidA);
       expect(storeSettled).toBe(false);
 
       await eraseClientA.query('COMMIT');
@@ -1541,49 +1594,61 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       await eraseClientA.end();
     }
 
-    // Order B: tx1 holds shared lock (snapshot + upsert) while tx2 waits on morning_brief_lines_erase, then deletes the newly committed row.
+    // Order B: tx1 holds shared lock (morning_brief_lines_store) inserting a row mentioning only party.name (not email),
+    // while tx2 (kernel.personal_data.erase('email', piiB)) blocks on the exclusive lock and then deletes the committed row by party_id.
     const workerClientB = new pg.Client({ connectionString: roleUrl('ludy_worker') });
-    const eraseClientB = new pg.Client({ connectionString: roleUrl('ludy_app') });
     await workerClientB.connect();
-    await eraseClientB.connect();
     let txWorkerOpen = false;
-    let txEraseOpen = false;
     try {
       await workerClientB.query('BEGIN');
       txWorkerOpen = true;
+      const workerPidB = (await workerClientB.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
       await workerClientB.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
-      await workerClientB.query(
-        `SELECT * FROM ludy_meetings.morning_brief_source_snapshot($1::uuid, $2::uuid, $3::uuid, $4::uuid, NULL::uuid)`,
-        [orgId, users.lockOrderB, mCurrB, mPrevB],
+      const storeResB = await workerClientB.query<{ stored: boolean }>(
+        `SELECT ludy_meetings.morning_brief_lines_store(
+           $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, ARRAY[]::uuid[],
+           ludy_meetings.morning_brief_digest_of($4::uuid, $5::uuid, $6::jsonb, '[]'::jsonb, $7::text),
+           $8::jsonb, now() + interval '12 hours'
+         ) AS stored`,
+        [
+          orgId,
+          users.lockOrderB,
+          mCurrB,
+          mPrevB,
+          partyBId,
+          JSON.stringify(['Chot hop tac quy 4.']),
+          partyNameB,
+          JSON.stringify([`${partyNameB} dang cho hop dong moi.`]),
+        ],
       );
-      await workerClientB.query(
-        `SELECT ludy_meetings.morning_brief_lines_upsert($1::uuid, $2::uuid, $3::uuid, $4::jsonb, now() + interval '12 hours')`,
-        [orgId, users.lockOrderB, mCurrB, JSON.stringify([`Lien he ${piiB} truoc cuoc hop`])],
-      );
-
-      await eraseClientB.query('BEGIN');
-      txEraseOpen = true;
-      await enterUser(eraseClientB, users.owner, orgId);
+      expect(storeResB.rows[0]?.stored).toBe(true);
 
       let eraseSettled = false;
-      const erasePromise = eraseClientB
-        .query<{ erased: string }>(`SELECT ludy_meetings.morning_brief_lines_erase('email', $1)::text AS erased`, [piiB])
-        .then((res) => {
-          eraseSettled = true;
-          return res;
-        });
+      const erasePromise = app
+        .execute<{ erased: Record<string, number> }>(
+          'kernel.personal_data.erase',
+          { value: piiB },
+          { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
+        )
+        .then(
+          (res) => {
+            eraseSettled = true;
+            return res;
+          },
+          (err) => {
+            eraseSettled = true;
+            throw err;
+          },
+        );
 
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await waitUntilBlockedBy(workerPidB);
       expect(eraseSettled).toBe(false);
 
       await workerClientB.query('COMMIT');
       txWorkerOpen = false;
 
       const eraseRes = await erasePromise;
-      await eraseClientB.query('COMMIT');
-      txEraseOpen = false;
-
-      expect(Number(eraseRes.rows[0]?.erased ?? 0)).toBe(1);
+      expect(eraseRes.erased['ludy_meetings.morning_brief_lines.lines']).toBeGreaterThanOrEqual(1);
 
       await admin(async (c) => {
         const rowsB = await c.query(
@@ -1594,9 +1659,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       });
     } finally {
       if (txWorkerOpen) await workerClientB.query('ROLLBACK').catch(() => undefined);
-      if (txEraseOpen) await eraseClientB.query('ROLLBACK').catch(() => undefined);
       await workerClientB.end();
-      await eraseClientB.end();
     }
   });
 });
