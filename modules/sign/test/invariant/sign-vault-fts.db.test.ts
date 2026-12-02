@@ -358,6 +358,7 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
     const mtgDraftEnv = { envelopeId: randomUUID() };
     const mtgNullFileA = await ingestSignPdf(ownerA, orgA, 'mtg-null-secret');
     const mtgNullEnv = { envelopeId: randomUUID() };
+    const mtgNullInitialSourceId = randomUUID();
     const mtgSetupClient = await adminPool!.connect();
     try {
       await mtgSetupClient.query('BEGIN');
@@ -370,7 +371,7 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
          VALUES
            ($1::uuid, $2::uuid, 'Bien ban hop HDQT da ky', 'sequential', 'meeting_minutes', $3::uuid, $4::uuid, $5, $6, $7, 'pending', $8::uuid),
            ($1::uuid, $9::uuid, 'Bien ban hop chua ky BiMatBienBanDraft2027', 'sequential', 'meeting_minutes', $3::uuid, $10::uuid, $11, $12, $13, 'pending', $8::uuid),
-           ($1::uuid, $14::uuid, 'Bien ban hop null source BiMatBienBanNull2027', 'sequential', 'meeting_minutes', NULL, $15::uuid, $16, $17, $18, 'pending', $8::uuid)`,
+           ($1::uuid, $14::uuid, 'Bien ban hop null source BiMatBienBanNull2027', 'sequential', 'meeting_minutes', $19::uuid, $15::uuid, $16, $17, $18, 'pending', $8::uuid)`,
         [
           orgA,
           mtgCompletedEnv.envelopeId,
@@ -390,6 +391,7 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
           mtgNullFileA.storageKey,
           mtgNullFileA.generation,
           mtgNullFileA.sha256,
+          mtgNullInitialSourceId,
         ],
       );
       await mtgSetupClient.query('COMMIT');
@@ -463,6 +465,12 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       await oblClient.query(
         `UPDATE ludy_sign.envelope SET status = 'completed', completed_at = now() WHERE org_id = $1::uuid AND id IN ($2::uuid, $3::uuid, $4::uuid)`,
         [orgA, targetEnv.envelopeId, hrEnv.envelopeId, mtgCompletedEnv.envelopeId],
+      );
+      await oblClient.query(
+        `UPDATE ludy_sign.envelope
+         SET status = 'completed', completed_at = now(), source_id = NULL, retained_org_visible = false
+         WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgA, mtgNullEnv.envelopeId],
       );
       await oblClient.query(
         `INSERT INTO ludy_sign.envelope_obligation (org_id, id, envelope_id, counterparty_name, contract_value, currency, expiry_date, status, confirmed_by, confirmed_at)

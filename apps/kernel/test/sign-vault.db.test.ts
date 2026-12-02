@@ -14,6 +14,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { buildKernelCommands, kernelQueries } from '@ludy/kernel';
 import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { signAiCommands, signAiQueries, signCommands, signQueries } from '@ludy/mod-sign';
 import { createAuthenticator } from '../src/auth.ts';
 import { AVAILABLE_MODULES, loadConfig } from '../src/config.ts';
@@ -255,8 +256,8 @@ suite('eSign Slice 5a Contract Vault search & metered Vy Q&A (#4439)', () => {
     workerDb = createDb(workerPool);
 
     const kernelCmds = buildKernelCommands({ shippedModules: AVAILABLE_MODULES });
-    const sharedQueries = [...kernelQueries({ inboundDomain: null }), ...signQueries, ...signAiQueries];
-    const sharedCommands = [...kernelCmds, ...signCommands, ...signAiCommands];
+    const sharedQueries = [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...signQueries, ...signAiQueries];
+    const sharedCommands = [...kernelCmds, ...meetingsCommands, ...signCommands, ...signAiCommands];
 
     runtime = new Runtime(db, {
       manifests: TEST_MANIFESTS,
