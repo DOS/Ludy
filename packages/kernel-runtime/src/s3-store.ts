@@ -437,7 +437,7 @@ export class S3BlobStore implements BlobStore {
 
   // A streamed create-only write (see StagedWrite). The content address is the sha256 of the whole object, known only at the
   // end, so the pieces go to a multipart upload under a random staging key (parts of MULTIPART_PART_BYTES, each sent with its
-  // own SHA-256 checksum, which S3 verifies), and commit() completes it, checks the stored size, and copies the object to
+  // own SHA-256 checksum, which S3 verifies; on GCS none is sent and digestCurrent() is the check, #5870), and commit() completes it, checks the stored size, and copies the object to
   // its org key (CopyObject, one request for the 2 GB the caps allow) before the staging key is deleted. A key that already
   // exists is accepted only if its bytes hash to the same sha256 (digestCurrent streams them), as put does. CopyObject has no
   // create-only condition, so two identical writes racing may each copy once: the same bytes, one more version. Memory is one
@@ -458,7 +458,10 @@ export class S3BlobStore implements BlobStore {
     );
     const uploadId = created.UploadId;
     if (!uploadId) throw new Error(`multipart upload not started: ${staging}`);
-    const parts: Array<{ ETag: string; PartNumber: number; ChecksumSHA256: string }> = [];
+    // The per-part checksums ride on the algorithm chosen at create: where none was (GCS, whose XML API takes only MD5 or CRC32C per part and lists only PartNumber and ETag in the complete body, #5870),
+    // neither the part request nor the complete body carries one. The staged object is then verified by digestCurrent() after the copy, as for any part the server does not confirm.
+    const partChecksums = this.flavor === 's3';
+    const parts: Array<{ ETag: string; PartNumber: number; ChecksumSHA256?: string }> = [];
     const whole = createHash('sha256');
     const part = Buffer.allocUnsafe(MULTIPART_PART_BYTES);
     let partLength = 0;
@@ -478,13 +481,13 @@ export class S3BlobStore implements BlobStore {
           PartNumber: parts.length + 1,
           Body: body,
           ContentLength: body.byteLength,
-          ChecksumSHA256: checksum,
+          ...(partChecksums ? { ChecksumSHA256: checksum } : {}),
         }),
       );
       if (!out.ETag) throw new Error(`part ${parts.length + 1} was not acknowledged: ${staging}`);
       if (out.ChecksumSHA256 !== undefined && out.ChecksumSHA256 !== checksum) throw new Error(`part ${parts.length + 1} failed its sha256 check: ${staging}`);
       if (out.ChecksumSHA256 === undefined) allPartsConfirmed = false;
-      parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ChecksumSHA256: checksum });
+      parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ...(partChecksums ? { ChecksumSHA256: checksum } : {}) });
       partLength = 0;
     };
     const cleanup = async () => {
