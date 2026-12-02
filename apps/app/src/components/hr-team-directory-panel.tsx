@@ -5,7 +5,7 @@
 // - RBAC-safe Internal Directory (no wages, CCCD, bank, tax ID, or DOB year)
 // - Deterministic Birthdays (day/month only) & 1+ year Work Anniversaries
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -40,6 +40,18 @@ function addDaysLocalDate(dateStr: string, days: number): string {
 }
 
 export type HrTeamTab = 'absences' | 'orgChart' | 'directory' | 'celebrations';
+
+export const HR_TEAM_TABS: readonly HrTeamTab[] = ['absences', 'orgChart', 'directory', 'celebrations'];
+
+export function nextHrTeamTab(current: HrTeamTab, key: string): HrTeamTab | null {
+  const idx = HR_TEAM_TABS.indexOf(current);
+  if (idx === -1) return null;
+  if (key === 'ArrowRight') return HR_TEAM_TABS[(idx + 1) % HR_TEAM_TABS.length] ?? null;
+  if (key === 'ArrowLeft') return HR_TEAM_TABS[(idx - 1 + HR_TEAM_TABS.length) % HR_TEAM_TABS.length] ?? null;
+  if (key === 'Home') return HR_TEAM_TABS[0] ?? null;
+  if (key === 'End') return HR_TEAM_TABS[HR_TEAM_TABS.length - 1] ?? null;
+  return null;
+}
 
 export function HrTeammateOverlapAlert({
   overlaps,
@@ -213,15 +225,32 @@ export function HrTeamDirectoryWorkspace({
   const directoryItems: readonly HrTeamDirectoryMember[] = directoryQ.data?.items ?? [];
   const celebrations: readonly HrTeamCelebrationItem[] = celebrationsQ.data?.items ?? [];
 
-  const tabs = useMemo<ReadonlyArray<{ id: HrTeamTab; label: string }>>(
-    () => [
-      { id: 'absences', label: t('tabs.absences') },
-      { id: 'orgChart', label: t('tabs.orgChart') },
-      { id: 'directory', label: t('tabs.directory') },
-      { id: 'celebrations', label: t('tabs.celebrations') },
-    ],
-    [t],
-  );
+  const tabs = useMemo<ReadonlyArray<{ id: HrTeamTab; label: string }>>(() => {
+    const labels: Record<HrTeamTab, string> = {
+      absences: t('tabs.absences'),
+      orgChart: t('tabs.orgChart'),
+      directory: t('tabs.directory'),
+      celebrations: t('tabs.celebrations'),
+    };
+    return HR_TEAM_TABS.map((id) => ({ id, label: labels[id] }));
+  }, [t]);
+
+  const tabRefs = useRef<Record<HrTeamTab, HTMLButtonElement | null>>({
+    absences: null,
+    orgChart: null,
+    directory: null,
+    celebrations: null,
+  });
+  const tabId = (id: HrTeamTab) => `hr-team-tab-${mode}-${id}`;
+  const panelId = (id: HrTeamTab) => `hr-team-tabpanel-${mode}-${id}`;
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: HrTeamTab) => {
+    const next = nextHrTeamTab(current, event.key);
+    if (!next) return;
+    event.preventDefault();
+    setTab(next);
+    tabRefs.current[next]?.focus();
+  };
 
   return (
     <Card className="mt-6 block space-y-4 p-4" data-testid="hr-team-workspace">
@@ -266,13 +295,20 @@ export function HrTeamDirectoryWorkspace({
           return (
             <button
               key={item.id}
+              ref={(el) => {
+                tabRefs.current[item.id] = el;
+              }}
+              id={tabId(item.id)}
               type="button"
               role="tab"
               aria-selected={active}
+              aria-controls={active ? panelId(item.id) : undefined}
+              tabIndex={active ? 0 : -1}
               onClick={() => setTab(item.id)}
+              onKeyDown={(ev) => onTabKeyDown(ev, item.id)}
               data-testid={`hr-team-tab-${item.id}`}
               className={cn(
-                'inline-flex min-h-11 items-center rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                'inline-flex min-h-11 items-center rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 active
                   ? 'bg-primary text-primary-foreground'
                   : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground',
@@ -285,7 +321,13 @@ export function HrTeamDirectoryWorkspace({
       </div>
 
       {tab === 'absences' && (
-        <div role="tabpanel" aria-label={t('tabs.absences')} className="space-y-4" data-testid="hr-team-panel-absences">
+        <div
+          id={panelId('absences')}
+          role="tabpanel"
+          aria-labelledby={tabId('absences')}
+          className="space-y-4"
+          data-testid="hr-team-panel-absences"
+        >
           <div className="flex flex-wrap items-end gap-3">
             <div className="space-y-1">
               <Label htmlFor={`hr-absence-start-${mode}`}>{t('filters.startOn')}</Label>
@@ -378,7 +420,13 @@ export function HrTeamDirectoryWorkspace({
       )}
 
       {tab === 'orgChart' && (
-        <div role="tabpanel" aria-label={t('tabs.orgChart')} className="space-y-4" data-testid="hr-team-panel-org-chart">
+        <div
+          id={panelId('orgChart')}
+          role="tabpanel"
+          aria-labelledby={tabId('orgChart')}
+          className="space-y-4"
+          data-testid="hr-team-panel-org-chart"
+        >
           {orgChartQ.isPending ? (
             <TableSkeleton columns={3} rows={3} />
           ) : orgChartQ.error ? (
@@ -461,7 +509,13 @@ export function HrTeamDirectoryWorkspace({
       )}
 
       {tab === 'directory' && (
-        <div role="tabpanel" aria-label={t('tabs.directory')} className="space-y-4" data-testid="hr-team-panel-directory">
+        <div
+          id={panelId('directory')}
+          role="tabpanel"
+          aria-labelledby={tabId('directory')}
+          className="space-y-4"
+          data-testid="hr-team-panel-directory"
+        >
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
@@ -538,7 +592,13 @@ export function HrTeamDirectoryWorkspace({
       )}
 
       {tab === 'celebrations' && (
-        <div role="tabpanel" aria-label={t('tabs.celebrations')} className="space-y-4" data-testid="hr-team-panel-celebrations">
+        <div
+          id={panelId('celebrations')}
+          role="tabpanel"
+          aria-labelledby={tabId('celebrations')}
+          className="space-y-4"
+          data-testid="hr-team-panel-celebrations"
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-subtle-foreground">{t('celebrations.privacyNote')}</p>
             <div className="flex items-center gap-2">
