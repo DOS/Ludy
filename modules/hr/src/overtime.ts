@@ -25,6 +25,7 @@ import {
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { lockEmployeeErasure, MANAGERS, userOf } from './employees.ts';
+import { creditOvertimeToCompOff } from './comp-off.ts';
 import { assertL1Authority, assertNotSelfApprover, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -69,6 +70,7 @@ interface RawOvertimeRow {
   hours: string;
   day_type: HrOvertimeDayType;
   is_night: boolean;
+  credit_to_comp_off: boolean;
   status: HrOvertimeStatus;
   l1_approver_user_id: string | null;
   l1_acted_at: Date | string | null;
@@ -104,6 +106,7 @@ function mapOvertimeView(
     hours: formatHoursString(money(row.hours)),
     dayType: row.day_type,
     isNight: row.is_night,
+    creditToCompOff: row.credit_to_comp_off,
     multiplierPercent: rule.multiplierPercent,
     ruleStatus: rule.status,
     ruleId: rule.ruleId,
@@ -152,6 +155,7 @@ async function queryOvertimeViews(
       'ot.hours',
       'ot.day_type',
       'ot.is_night',
+      'ot.credit_to_comp_off',
       'ot.status',
       'ot.l1_approver_user_id',
       'ot.l1_acted_at',
@@ -254,6 +258,7 @@ export const selfOvertimeSubmit = defineCommand({
       'hours',
       'day_type',
       'is_night',
+      'credit_to_comp_off',
       'status',
       'reason',
       'created_by',
@@ -330,6 +335,15 @@ export const selfOvertimeSubmit = defineCommand({
       }
     }
 
+    const creditToCompOff = input.creditToCompOff === true;
+    if (creditToCompOff && input.dayType !== 'weekend' && input.dayType !== 'holiday') {
+      throw new DomainError(
+        'HR_COMP_OFF_WEEKEND_HOLIDAY_ONLY',
+        422,
+        'Chỉ làm thêm vào ngày nghỉ hàng tuần hoặc ngày lễ mới quy đổi sang nghỉ bù được',
+      );
+    }
+
     const inserted = await ctx.trx
       .insertInto('ludy_hr.overtime_request')
       .values({
@@ -341,6 +355,7 @@ export const selfOvertimeSubmit = defineCommand({
         hours: formatHoursString(money(input.hours)),
         day_type: input.dayType,
         is_night: input.isNight,
+        credit_to_comp_off: creditToCompOff,
         status: initialStatus,
         reason: input.reason ?? null,
         created_by: callerUserId,
@@ -363,6 +378,7 @@ export const selfOvertimeSubmit = defineCommand({
       hours: formatHoursString(money(input.hours)),
       dayType: input.dayType,
       isNight: input.isNight,
+      creditToCompOff,
       status: initialStatus,
       exceedsMonthlyCap,
       exceedsDailyCap,
@@ -598,9 +614,23 @@ export const overtimeApproveFinal = defineCommand({
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'overtime_request', [
       'status',
+      'credit_to_comp_off',
       'final_acted_by',
       'final_acted_at',
       'decision_note',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'comp_off_entry', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'hours_delta',
+      'source_kind',
+      'overtime_request_id',
+      'work_date',
+      'status',
+      'created_by',
+      'created_at',
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [
@@ -648,7 +678,7 @@ export const overtimeApproveFinal = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.overtime_request')
-      .select(['id', 'legal_entity_id', 'employee_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'credit_to_comp_off', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
@@ -692,10 +722,21 @@ export const overtimeApproveFinal = defineCommand({
       throw new DomainError('VALIDATION', 422, 'Tổng số giờ làm thêm đã duyệt trong tháng không được vượt quá 744 giờ');
     }
 
+    const nextCreditToCompOff =
+      input.creditToCompOff !== undefined ? input.creditToCompOff : existing.credit_to_comp_off;
+    if (nextCreditToCompOff && existing.day_type !== 'weekend' && existing.day_type !== 'holiday') {
+      throw new DomainError(
+        'HR_COMP_OFF_WEEKEND_HOLIDAY_ONLY',
+        422,
+        'Chỉ làm thêm vào ngày nghỉ hàng tuần hoặc ngày lễ mới quy đổi sang nghỉ bù được',
+      );
+    }
+
     await ctx.trx
       .updateTable('ludy_hr.overtime_request')
       .set({
         status: 'approved',
+        credit_to_comp_off: nextCreditToCompOff,
         final_acted_by: callerUserId,
         final_acted_at: ctx.now,
         ...(input.note !== undefined ? { decision_note: input.note } : {}),
@@ -704,6 +745,18 @@ export const overtimeApproveFinal = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
+
+    if (nextCreditToCompOff) {
+      await creditOvertimeToCompOff(ctx, {
+        overtimeRequestId: existing.id,
+        legalEntityId: existing.legal_entity_id,
+        employeeId: existing.employee_id,
+        hours: formatHoursString(money(existing.hours)),
+        dayType: existing.day_type,
+        workDate: existing.work_date,
+        actorUserId: callerUserId,
+      });
+    }
 
     const payrollRunUpdated = await syncEmployeeDraftPayrollOvertime(
       ctx,
@@ -724,6 +777,7 @@ export const overtimeApproveFinal = defineCommand({
       hours: formatHoursString(money(existing.hours)),
       dayType: existing.day_type,
       isNight: existing.is_night,
+      creditToCompOff: nextCreditToCompOff,
       exceedsMonthlyCap,
       exceedsDailyCap,
       selfApproved,
@@ -735,6 +789,7 @@ export const overtimeApproveFinal = defineCommand({
       requestId: existing.id,
       status: 'approved',
       payrollRunUpdated,
+      creditToCompOff: nextCreditToCompOff,
       monthHoursTotal,
       exceedsMonthlyCap,
       dayHoursTotal,
@@ -838,6 +893,132 @@ export const overtimeReject = defineCommand({
   },
 });
 
+export const overtimeCreditCompOff = defineCommand({
+  name: 'hr.overtime.credit_comp_off',
+  input: zHrOvertimeRef,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input: { requestId: string }) => ({ type: 'hr.overtime_request', id: input.requestId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'overtime_request', ['credit_to_comp_off', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'comp_off_entry', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'hours_delta',
+      'source_kind',
+      'overtime_request_id',
+      'work_date',
+      'status',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [
+      'employment_id',
+      'inputs',
+      'status',
+      'gross',
+      'employee_insurance',
+      'employer_insurance',
+      'union_fee',
+      'taxable_income',
+      'pit',
+      'net',
+      'employer_cost',
+      'breakdown',
+      'checks',
+      'rules_used',
+      'refusal',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
+  ],
+  handler: async (ctx, input): Promise<HrOvertimeActionResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const role = ctx.role;
+    if (!role) throw new DomainError('FORBIDDEN', 403, 'Chưa xác định vai trò trong tổ chức');
+
+    const preRead = await ctx.trx
+      .selectFrom('ludy_hr.overtime_request')
+      .select(['id', 'legal_entity_id', 'employee_id', 'month', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.requestId)
+      .executeTakeFirst();
+    if (!preRead) throw otNotFound();
+
+    await lockOvertimeRun(ctx.trx, ctx.orgId, preRead.legal_entity_id, preRead.month);
+    await lockOvertimeEmployeeMonth(ctx.trx, ctx.orgId, preRead.employee_id, preRead.month);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
+    await assertEmployeeNotErasedForRequest(ctx.trx, ctx.orgId, preRead.id);
+    await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, role, preRead.employee_id, true);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.overtime_request')
+      .select(['id', 'legal_entity_id', 'employee_id', 'month', 'work_date', 'hours', 'day_type', 'credit_to_comp_off', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.requestId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw otNotFound();
+    if (existing.status !== 'approved') {
+      throw invalidOtState('Chỉ quy đổi sang nghỉ bù được đơn làm thêm giờ đã duyệt');
+    }
+    if (existing.day_type !== 'weekend' && existing.day_type !== 'holiday') {
+      throw new DomainError(
+        'HR_COMP_OFF_WEEKEND_HOLIDAY_ONLY',
+        422,
+        'Chỉ làm thêm vào ngày nghỉ hàng tuần hoặc ngày lễ mới quy đổi sang nghỉ bù được',
+      );
+    }
+
+    if (!existing.credit_to_comp_off) {
+      await ctx.trx
+        .updateTable('ludy_hr.overtime_request')
+        .set({ credit_to_comp_off: true, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+    }
+
+    await creditOvertimeToCompOff(ctx, {
+      overtimeRequestId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      employeeId: existing.employee_id,
+      hours: formatHoursString(money(existing.hours)),
+      dayType: existing.day_type,
+      workDate: existing.work_date,
+      actorUserId: callerUserId,
+    });
+
+    const payrollRunUpdated = await syncEmployeeDraftPayrollOvertime(
+      ctx,
+      existing.legal_entity_id,
+      existing.month,
+      existing.employee_id,
+    );
+
+    ctx.audit({
+      requestId: existing.id,
+      employeeId: existing.employee_id,
+      month: existing.month,
+      hours: formatHoursString(money(existing.hours)),
+      dayType: existing.day_type,
+      creditToCompOff: true,
+      payrollRunUpdated,
+    });
+
+    return {
+      requestId: existing.id,
+      status: 'approved',
+      payrollRunUpdated,
+      creditToCompOff: true,
+    };
+  },
+});
+
 export const overtimeSettingsGet = defineQuery({
   name: 'hr.overtime.settings.get',
   input: zHrOvertimeSettingsGet,
@@ -874,6 +1055,7 @@ export const hrOvertimeCommands = [
   overtimeApproveL1,
   overtimeApproveFinal,
   overtimeReject,
+  overtimeCreditCompOff,
   overtimeSettingsSet,
 ];
 

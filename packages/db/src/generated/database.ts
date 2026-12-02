@@ -122,12 +122,14 @@ export interface LudyFinanceSchema {
 }
 
 export interface LudyHrSchema {
+  'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
+  'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
@@ -2125,6 +2127,30 @@ export interface FinanceVendorAccountRuleTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.attendance_correction_request */
+export interface HrAttendanceCorrectionRequestTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  department_id: ColumnType<string | null, string | null, NotGranted>;
+  attendance_log_id: string | null;
+  kind: ColumnType<string, string, NotGranted>;
+  attendance_date: ColumnType<string, string, NotGranted>;
+  requested_check_in: ColumnType<Date | null, Date | string | null, NotGranted>;
+  requested_check_out: ColumnType<Date | null, Date | string | null, NotGranted>;
+  reason: string | null;
+  status: Generated<string>;
+  l1_approver_user_id: string | null;
+  l1_acted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  final_acted_by: string | null;
+  final_acted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.attendance_log */
 export interface HrAttendanceLogTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2270,6 +2296,25 @@ export interface HrCandidateTable {
   cv_sha256: string | null;
   cv_storage_key: string | null;
   cv_storage_generation: string | null;
+}
+
+/** ludy_hr.comp_off_entry */
+export interface HrCompOffEntryTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  hours_delta: ColumnType<string, string, NotGranted>;
+  source_kind: ColumnType<string, string, NotGranted>;
+  overtime_request_id: ColumnType<string | null, string | null, NotGranted>;
+  leave_request_id: ColumnType<string | null, string | null, NotGranted>;
+  work_date: ColumnType<string | null, string | null, NotGranted>;
+  expires_on: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_hr.contract_addendum */
@@ -2559,6 +2604,7 @@ export interface HrOvertimeRequestTable {
   hours: ColumnType<string, string, NotGranted>;
   day_type: ColumnType<string, string, NotGranted>;
   is_night: ColumnType<boolean, boolean | undefined, NotGranted>;
+  credit_to_comp_off: Generated<boolean>;
   status: Generated<string>;
   l1_approver_user_id: string | null;
   l1_acted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;

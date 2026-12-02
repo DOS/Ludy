@@ -448,6 +448,7 @@ export async function loadApprovedOvertimeByEmployee(
     .where('employee_id', 'in', [...employeeIds])
     .where('month', '=', month)
     .where('status', '=', 'approved')
+    .where('credit_to_comp_off', '=', false)
     .execute();
   const bucketsByEmp = new Map<string, Map<string, { dayKind: HrOvertimeDayKind; night: boolean; hours: Decimal }>>();
   for (const row of rows) {

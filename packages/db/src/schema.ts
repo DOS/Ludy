@@ -1384,9 +1384,9 @@ export type HrPayrollEmploymentTable = Refine<
 export const HR_RUN_STATUSES = ['draft', 'approved', 'paid', 'closed'] as const;
 export const HR_LINE_KINDS = ['pay', 'adjustment'] as const;
 export const HR_LINE_STATUSES = ['calculated', 'refused'] as const;
-export const HR_LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'] as const;
+export const HR_LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh', 'comp_off'] as const;
 export type HrLeaveEntryKind = (typeof HR_LEAVE_ENTRY_KINDS)[number];
-export const HR_LEAVE_REQUEST_KINDS = ['annual_leave', 'personal_paid', 'unpaid_leave'] as const;
+export const HR_LEAVE_REQUEST_KINDS = ['annual_leave', 'personal_paid', 'unpaid_leave', 'comp_off'] as const;
 export type HrLeaveRequestKind = (typeof HR_LEAVE_REQUEST_KINDS)[number];
 export const HR_LEAVE_REQUEST_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
 export type HrLeaveRequestStatus = (typeof HR_LEAVE_REQUEST_STATUSES)[number];
@@ -1414,6 +1414,32 @@ export const HR_ATTENDANCE_GEOFENCE_STATUSES = ['not_configured', 'verified', 'o
 export type HrAttendanceGeofenceStatus = (typeof HR_ATTENDANCE_GEOFENCE_STATUSES)[number];
 export const HR_ATTENDANCE_EXCEPTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
 export type HrAttendanceExceptionStatus = (typeof HR_ATTENDANCE_EXCEPTION_STATUSES)[number];
+export const HR_ATTENDANCE_CORRECTION_KINDS = ['missed_checkin', 'missed_checkout', 'client_visit', 'time_adjustment'] as const;
+export type HrAttendanceCorrectionKind = (typeof HR_ATTENDANCE_CORRECTION_KINDS)[number];
+export const HR_ATTENDANCE_CORRECTION_STATUSES = ['pending', 'pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
+export type HrAttendanceCorrectionStatus = (typeof HR_ATTENDANCE_CORRECTION_STATUSES)[number];
+export type HrAttendanceCorrectionRequestTable = Refine<
+  G.HrAttendanceCorrectionRequestTable,
+  {
+    kind: ColumnType<HrAttendanceCorrectionKind, HrAttendanceCorrectionKind, never>;
+    status: Generated<HrAttendanceCorrectionStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_COMP_OFF_SOURCE_KINDS = ['overtime_credit', 'leave_debit', 'manual_adjustment', 'expiry_debit', 'reversal'] as const;
+export type HrCompOffSourceKind = (typeof HR_COMP_OFF_SOURCE_KINDS)[number];
+export const HR_COMP_OFF_STATUSES = ['active', 'voided'] as const;
+export type HrCompOffStatus = (typeof HR_COMP_OFF_STATUSES)[number];
+export type HrCompOffEntryTable = Refine<
+  G.HrCompOffEntryTable,
+  {
+    source_kind: ColumnType<HrCompOffSourceKind, HrCompOffSourceKind, never>;
+    status: Generated<HrCompOffStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrAttendanceLogTable = Refine<
   G.HrAttendanceLogTable,
   {
@@ -2193,12 +2219,14 @@ type Refined = Tables<{
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+  'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
+  'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;

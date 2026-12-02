@@ -11,6 +11,11 @@ export const hrManifest = defineModule({
   dependsOn: ['kernel'],
   tables: {
     ludy_hr: {
+      // Self-service missed-punch or client-visit attendance correction requests with L1 -> final approval (#6009 Stage 9A).
+      attendance_correction_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'attendance_log_id', 'kind', 'attendance_date', 'requested_check_in', 'requested_check_out', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
+        { reason: 'pii', decision_note: 'pii' },
+      ),
       // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
       attendance_log: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'created_by', 'created_at', 'updated_at'],
@@ -82,6 +87,11 @@ export const hrManifest = defineModule({
         'created_by',
         'created_at',
       ]),
+      // OT compensatory leave credit/debit ledger per employee (#6009 Stage 9A): hours_delta holds plain hour counts (no money or PII), note cleared on employee erasure.
+      comp_off_entry: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'hours_delta', 'source_kind', 'overtime_request_id', 'leave_request_id', 'work_date', 'expires_on', 'status', 'created_by', 'created_at', 'updated_at'],
+        { note: 'pii' },
+      ),
       // Labor contract addendums (#4528 Stage 6C): owners/admins only; wage deltas are sensitive, free-text summaries/titles are PII.
       contract_addendum: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'employment_id', 'addendum_number', 'effective_on', 'status', 'issued_at', 'voided_at', 'created_by', 'created_at', 'updated_at'],
@@ -201,9 +211,9 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'manager_member_id', 'okr_objective_id', 'quarter', 'note_date', 'created_by', 'created_at', 'updated_at'],
         { summary: 'pii', action_items: 'pii', employee_reflection: 'pii' },
       ),
-      // 2-level overtime requests feeding draft payroll runs (#4448 Stage 5B).
+      // 2-level overtime requests feeding draft payroll runs (#4448 Stage 5B, #6009 Stage 9A comp-off toggle).
       overtime_request: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'credit_to_comp_off', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii' },
       ),
       // Retro pay and offset deduction items reviewed by owner/admin before rolling into draft payroll (#4527 Stage 6B).
@@ -327,9 +337,11 @@ export const hrManifest = defineModule({
   // Its entities (#1656): the records its commands name as their audit target. The employment rows are written by the commands of their employee and are never a target; their
   // table is append-only with the purge-aware guard (a closing org's purge deletes them), not reject_mutation, which is what audit: append_only stands for.
   entities: [
-    // Daily attendance logs and office QR config (#4447 Stage 5C).
+    // Daily attendance logs, correction requests, comp-off ledger, and office QR config (#4447 Stage 5C, #6009 Stage 9A).
+    { type: 'hr.attendance_correction_request', table: 'attendance_correction_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_qr_config', table: 'attendance_qr_config', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.comp_off_entry', table: 'comp_off_entry', legalEntityScoped: true, audit: 'command' },
     // Employee business trip requests and post-trip expense reimbursements (#4527 Stage 6B, #5420 Stage 8A).
     { type: 'hr.business_trip_expense', table: 'business_trip_expense', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.business_trip_request', table: 'business_trip_request', legalEntityScoped: true, audit: 'command' },

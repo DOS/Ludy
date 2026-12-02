@@ -17,6 +17,7 @@ import {
   zHrSelfProfileAsk,
   type HrLeaveEntryView,
   type HrLeaveRequestActionResult,
+  type HrLeaveRequestKind,
   type HrLeaveRequestView,
   type HrPayslip,
   type HrSelfLeaveBalanceResult,
@@ -26,6 +27,7 @@ import {
 } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { assertSufficientCompOffForLeaveRequest, debitLeaveFromCompOff } from './comp-off.ts';
 import { MANAGERS, memberLabel, userOf } from './employees.ts';
 import { erasedError, evaluateLeaveBalanceSummary, loadEmployeeForLeave, validateMonthlyLeaveBounds } from './leave.ts';
 import { hrManifest } from './manifest.ts';
@@ -87,7 +89,7 @@ interface LeaveRequestRawRow {
   month: string;
   start_on: Date | string;
   end_on: Date | string;
-  kind: 'annual_leave' | 'personal_paid' | 'unpaid_leave';
+  kind: HrLeaveRequestKind;
   days: string;
   status: 'pending_l1' | 'pending_final' | 'approved' | 'rejected' | 'cancelled';
   reason: string | null;
@@ -450,6 +452,10 @@ export const selfLeaveRequestSubmit = defineCommand({
       hireDate,
       endedOn: emp.ended_on,
     });
+
+    if (input.kind === 'comp_off') {
+      await assertSufficientCompOffForLeaveRequest(ctx.trx, ctx.orgId, emp.id, storedDays);
+    }
 
     let initialStatus: 'pending_l1' | 'pending_final' = 'pending_final';
     if (emp.department_id !== null) {
@@ -920,6 +926,19 @@ export const leaveRequestApproveFinal = defineCommand({
   permission: 'hr.payroll.run',
   target: (input: { requestId: string }) => ({ type: 'hr.leave_request', id: input.requestId }),
   writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'comp_off_entry', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'hours_delta',
+      'source_kind',
+      'leave_request_id',
+      'work_date',
+      'status',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_leave_entry', [
       'org_id',
       'legal_entity_id',
@@ -967,7 +986,7 @@ export const leaveRequestApproveFinal = defineCommand({
     }
     const existing = await ctx.trx
       .selectFrom('ludy_hr.leave_request')
-      .select(['id', 'employee_id', 'month', 'kind', 'days', 'status'])
+      .select(['id', 'employee_id', 'month', 'start_on', 'kind', 'days', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
@@ -1007,6 +1026,17 @@ export const leaveRequestApproveFinal = defineCommand({
       hireDate: iso(firstTerm.effective_from),
       endedOn: employee.ended_on,
     });
+
+    if (existing.kind === 'comp_off') {
+      await debitLeaveFromCompOff(ctx, {
+        leaveRequestId: existing.id,
+        legalEntityId: employee.legal_entity_id,
+        employeeId: employee.id,
+        days: toMoney(money(existing.days)),
+        workDate: existing.start_on,
+        actorUserId: callerUserId,
+      });
+    }
 
     const savedEntry = await ctx.trx
       .insertInto('ludy_hr.payroll_leave_entry')

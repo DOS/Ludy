@@ -1664,6 +1664,14 @@ export function createRpcHandler(
           checkIn: os.hr.self.attendance.checkIn.handler(hrCommand('hr.self.attendance.check_in')),
           checkOut: os.hr.self.attendance.checkOut.handler(hrCommand('hr.self.attendance.check_out')),
           list: os.hr.self.attendance.list.handler(hrQuery('hr.self.attendance.list')),
+          corrections: {
+            list: os.hr.self.attendance.corrections.list.handler(hrQuery('hr.self.attendance.corrections.list')),
+            submit: os.hr.self.attendance.corrections.submit.handler(hrCommand('hr.self.attendance.corrections.submit')),
+            cancel: os.hr.self.attendance.corrections.cancel.handler(hrCommand('hr.self.attendance.corrections.cancel')),
+          },
+        },
+        compOff: {
+          balance: os.hr.self.compOff.balance.handler(hrQuery('hr.self.comp_off.balance')),
         },
         onboarding: {
           get: os.hr.self.onboarding.get.handler(hrQuery('hr.self.onboarding.get')),
@@ -1811,6 +1819,16 @@ export function createRpcHandler(
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
         adjust: os.hr.attendance.adjust.handler(hrCommand('hr.attendance.adjust')),
         decideException: os.hr.attendance.decideException.handler(hrCommand('hr.attendance.exception.decide')),
+        corrections: {
+          list: os.hr.attendance.corrections.list.handler(hrQuery('hr.attendance.corrections.list')),
+          approveL1: os.hr.attendance.corrections.approveL1.handler(hrCommand('hr.attendance.corrections.approve_l1')),
+          approveFinal: os.hr.attendance.corrections.approveFinal.handler(hrCommand('hr.attendance.corrections.approve_final')),
+          reject: os.hr.attendance.corrections.reject.handler(hrCommand('hr.attendance.corrections.reject')),
+        },
+        compOff: {
+          list: os.hr.attendance.compOff.list.handler(hrQuery('hr.comp_off.list')),
+          adjust: os.hr.attendance.compOff.adjust.handler(hrCommand('hr.comp_off.adjust')),
+        },
         qr: {
           rotate: os.hr.attendance.qr.rotate.handler(hrCommand('hr.attendance.qr.rotate')),
         },
@@ -1837,6 +1855,7 @@ export function createRpcHandler(
         approveL1: os.hr.overtimeRequests.approveL1.handler(hrCommand('hr.overtime.approve_l1')),
         approveFinal: os.hr.overtimeRequests.approveFinal.handler(hrCommand('hr.overtime.approve_final')),
         reject: os.hr.overtimeRequests.reject.handler(hrCommand('hr.overtime.reject')),
+        creditCompOff: os.hr.overtimeRequests.creditCompOff.handler(hrCommand('hr.overtime.credit_comp_off')),
         settings: {
           get: os.hr.overtimeRequests.settings.get.handler(hrQuery('hr.overtime.settings.get')),
           set: os.hr.overtimeRequests.settings.set.handler(hrCommand('hr.overtime.settings.set')),

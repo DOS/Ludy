@@ -166,6 +166,11 @@ describe('HR Stage 6A self-service request drafting (hr.request_draft, #4526)', 
             hours: null,
             dayType: null,
             isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
             destination: null,
             reason: 'Nghi phep',
           },
@@ -192,6 +197,11 @@ describe('HR Stage 6A self-service request drafting (hr.request_draft, #4526)', 
             hours: null,
             dayType: null,
             isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
             destination: null,
             reason: 'Hijacked leave',
           },
@@ -477,6 +487,11 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
               hours: null,
               dayType: null,
               isNight: null,
+              creditToCompOff: null,
+              correctionKind: null,
+              attendanceDate: null,
+              requestedCheckInTime: null,
+              requestedCheckOutTime: null,
               destination: null,
               reason: `ab\u200Bcd`,
             },
@@ -624,6 +639,11 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
             hours: null,
             dayType: null,
             isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
             destination: null,
             reason: 'annual leave',
           },
@@ -665,6 +685,11 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
             hours: null,
             dayType: null,
             isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
             destination: null,
             reason: 'annual leave',
           },
@@ -710,5 +735,92 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
     );
     expect(emptyExcluded.aiStatus).toBe('no_matches');
     expect(emptyExcluded.matches).toEqual([]);
+  });
+
+  it('parses attendance_correction, comp_off leave, and creditToCompOff overtime deterministically and with AI (#6009)', async () => {
+    const missedCheckout = parseSelfHrRequestDeterministic({
+      text: 'Quen check out hom qua 18:00 do hop khach hang',
+      language: 'vi',
+      referenceDate: '2026-11-24',
+    });
+    expect(missedCheckout).toMatchObject({
+      kind: 'attendance_correction',
+      correctionKind: 'missed_checkout',
+      attendanceDate: '2026-11-23',
+      requestedCheckOutTime: '18:00',
+    });
+
+    const clientVisitEn = parseSelfHrRequestDeterministic({
+      text: 'Client visit outside office today 09:00-17:30',
+      language: 'en',
+      referenceDate: '2026-11-24',
+    });
+    expect(clientVisitEn).toMatchObject({
+      kind: 'attendance_correction',
+      correctionKind: 'client_visit',
+      attendanceDate: '2026-11-24',
+      requestedCheckInTime: '09:00',
+      requestedCheckOutTime: '17:30',
+    });
+
+    const compOffLeave = parseSelfHrRequestDeterministic({
+      text: 'Xin nghi bu ngay mai 1 ngay',
+      language: 'vi',
+      referenceDate: '2026-11-24',
+    });
+    expect(compOffLeave).toMatchObject({
+      kind: 'leave',
+      leaveKind: 'comp_off',
+      startOn: '2026-11-25',
+      endOn: '2026-11-25',
+      days: '1',
+    });
+
+    const compOffOt = parseSelfHrRequestDeterministic({
+      text: 'Dang ky OT Chu nhat 4 gio doi nghi bu',
+      language: 'vi',
+      referenceDate: '2026-11-24',
+    });
+    expect(compOffOt).toMatchObject({
+      kind: 'overtime',
+      workDate: '2026-11-29',
+      hours: '4',
+      dayType: 'weekend',
+      creditToCompOff: true,
+    });
+
+    const aiCorrection = await draftSelfHrRequestWithLy(
+      { text: 'Forgot to clock in at 08:45 today', language: 'en', referenceDate: '2026-11-24' },
+      {
+        generate: async () => ({
+          output: {
+            kind: 'attendance_correction',
+            startOn: null,
+            endOn: null,
+            leaveKind: null,
+            days: null,
+            halfDaySession: null,
+            workDate: null,
+            hours: null,
+            dayType: null,
+            isNight: null,
+            creditToCompOff: null,
+            correctionKind: 'missed_checkin',
+            attendanceDate: '2026-11-24',
+            requestedCheckInTime: '08:45',
+            requestedCheckOutTime: null,
+            destination: null,
+            reason: 'Forgot to clock in',
+          },
+        }),
+      },
+    );
+    expect(aiCorrection.aiStatus).toBe('used');
+    expect(aiCorrection.draft).toMatchObject({
+      kind: 'attendance_correction',
+      correctionKind: 'missed_checkin',
+      attendanceDate: '2026-11-24',
+      requestedCheckInTime: '08:45',
+    });
   });
 });

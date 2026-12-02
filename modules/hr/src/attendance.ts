@@ -64,6 +64,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { money, toMoney } from '@ludy/l10n-vn';
+import { loadPendingCorrectionAnomalies } from './attendance-corrections.ts';
 import { MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
@@ -2039,7 +2040,10 @@ export const attendanceAnomaliesRead = defineQuery({
     const parsed = zHrAttendanceAnomaliesAsk.parse(input);
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
     const month = parsed.month ?? vietnamMonth(new Date());
-    const { today, anomalies } = await loadAdminAttendanceData(ctx, { month, legalEntityId });
+    const [{ today, anomalies }, pendingCorrections] = await Promise.all([
+      loadAdminAttendanceData(ctx, { month, legalEntityId }),
+      loadPendingCorrectionAnomalies(ctx.trx, ctx.orgId, legalEntityId, month),
+    ]);
 
     return {
       month,
@@ -2047,6 +2051,7 @@ export const attendanceAnomaliesRead = defineQuery({
       legalEntityId,
       lang: parsed.lang,
       anomalies,
+      pendingCorrections,
     };
   },
 });
@@ -2188,7 +2193,7 @@ export const attendanceRollupToPayroll = defineCommand({
             .where('legal_entity_id', '=', payRun.legal_entity_id)
             .where('employee_id', 'in', payableEmpIds)
             .where('month', '=', payRun.month)
-            .where('kind', 'in', ['annual_leave', 'personal_paid'])
+            .where('kind', 'in', ['annual_leave', 'personal_paid', 'comp_off'])
             .where('approved', '=', true)
             .execute();
     const paidLeaveByEmp = new Map<string, ReturnType<typeof money>>();
