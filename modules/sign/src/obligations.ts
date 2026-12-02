@@ -1728,6 +1728,99 @@ export const signObligationsToday = defineQuery({
   },
 });
 
+export function resolveSealedContractValueFromFields(
+  fields: ReadonlyArray<{
+    fieldKey: string | null;
+    fieldType: string;
+    label: string | null;
+    formulaCurrency: string | null;
+    valueText: string | null;
+    filledAt: Date | string | null;
+  }>,
+  preferredFormulaFieldKey: string | null | undefined,
+): { contractValue: string; currency: string } | null {
+  const hasTotalHint = (fieldKey: string | null, label: string | null): boolean => {
+    const raw = `${fieldKey ?? ''} ${label ?? ''}`
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\u0111/g, 'd')
+      .replace(/\u0110/g, 'D')
+      .toLowerCase()
+      .replace(/[\s_-]+/g, '_');
+    return /(?:^|_)(?:total|grand_total|contract_value|tong|tong_tien|gia_tri|thanh_tien)(?:$|_)/.test(raw);
+  };
+
+  const valid: Array<{
+    fieldKey: string | null;
+    fieldType: 'formula' | 'number';
+    label: string | null;
+    currency: string | null;
+    value: string;
+  }> = [];
+
+  for (const field of fields) {
+    if (!field.filledAt || (field.fieldType !== 'formula' && field.fieldType !== 'number')) continue;
+    if (!field.valueText) continue;
+    let parsed: string | null = null;
+    try {
+      parsed = parseContractValueDecimal(field.valueText);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || new Decimal(parsed).lte(0)) continue;
+    valid.push({
+      fieldKey: field.fieldKey,
+      fieldType: field.fieldType,
+      label: field.label,
+      currency: field.formulaCurrency ? field.formulaCurrency.trim().toUpperCase() : null,
+      value: parsed,
+    });
+  }
+
+  if (valid.length === 0) return null;
+
+  const normalizeObligationCurrency = (raw: string | null): 'VND' | 'USD' =>
+    raw === 'USD' ? 'USD' : 'VND';
+
+  if (preferredFormulaFieldKey) {
+    const preferred = valid.find((c) => c.fieldKey === preferredFormulaFieldKey);
+    if (preferred) {
+      return {
+        contractValue: preferred.value,
+        currency: normalizeObligationCurrency(preferred.currency),
+      };
+    }
+  }
+
+  const totalVndFormula = [...valid]
+    .reverse()
+    .find(
+      (c) =>
+        c.fieldType === 'formula' &&
+        (c.currency === 'VND' || c.currency === 'NONE' || c.currency === null) &&
+        hasTotalHint(c.fieldKey, c.label),
+    );
+  if (totalVndFormula) {
+    return { contractValue: totalVndFormula.value, currency: 'VND' };
+  }
+
+  const totalUsdFormula = [...valid]
+    .reverse()
+    .find((c) => c.fieldType === 'formula' && c.currency === 'USD' && hasTotalHint(c.fieldKey, c.label));
+  if (totalUsdFormula) {
+    return { contractValue: totalUsdFormula.value, currency: 'USD' };
+  }
+
+  const totalNumber = [...valid]
+    .reverse()
+    .find((c) => c.fieldType === 'number' && hasTotalHint(c.fieldKey, c.label));
+  if (totalNumber) {
+    return { contractValue: totalNumber.value, currency: 'VND' };
+  }
+
+  return null;
+}
+
 export const signObligationCommands = [
   obligationPropose,
   obligationUpsert,

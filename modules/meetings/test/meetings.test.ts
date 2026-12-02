@@ -289,6 +289,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.label.in_use',
       'meetings.minutes_docx.download',
       'meetings.today.facts',
+      'meetings.today.home',
       'meetings.morning.get',
       'meetings.morning.mail_content',
       'meetings.weekly.get',

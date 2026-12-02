@@ -304,6 +304,30 @@ export {
   roadmapItemSyncStage,
   roadmapOtpMailData,
 } from './roadmap.ts';
+import {
+  projectPortalCommands,
+  projectPortalLinkCreate,
+  projectPortalLinkList,
+  projectPortalLinkRevoke,
+  projectPortalLinkRotate,
+  projectPortalLinkUpdate,
+  projectPortalQueries,
+  projectPortalTaskAdd,
+  projectPortalTaskRemove,
+  projectPortalTaskReorder,
+  projectPortalTaskUpdate,
+} from './portal.ts';
+export {
+  projectPortalLinkCreate,
+  projectPortalLinkList,
+  projectPortalLinkRevoke,
+  projectPortalLinkRotate,
+  projectPortalLinkUpdate,
+  projectPortalTaskAdd,
+  projectPortalTaskRemove,
+  projectPortalTaskReorder,
+  projectPortalTaskUpdate,
+};
 export {
   projectArchive,
   projectBoard,
@@ -357,6 +381,7 @@ export const projectsCommands = [
   projectTimeUpdate,
   projectTimeDelete,
   ...projectsWorkloadCommands,
+  ...projectPortalCommands,
 ];
 
 export const projectsQueries = [
@@ -386,4 +411,5 @@ export const projectsQueries = [
   projectTimeSummary,
   projectTimeExportCsv,
   ...projectsWorkloadQueries,
+  ...projectPortalQueries,
 ];

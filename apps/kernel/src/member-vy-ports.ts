@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText } from '@ludy/agent';
 import { LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate } from '@ludy/agent/member-vy';
-import { MEETING_LABELS_MAX, transcriptSourceText, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskLines, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
+import { MEETING_LABELS_MAX, transcriptSourceText, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer } from '@ludy/kernel-contract';
 import { readTasksFromSourceData, type SourceQueryFn } from '@ludy/mod-projects';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -1580,7 +1580,11 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
     const started = await deps.runtime.execute<{ meetingId: string; runId: string | null }>('meetings.live.notes_start', { meetingId }, as);
     const runId = started.runId;
     // Nothing new since the notes were last made: nothing was started and nothing is spent.
-    if (runId === null) return { meetingId, state: 'nothing', runId: null, errorCode: null, decisions: 0, items: 0 };
+    if (runId === null) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { meetingId, state: 'nothing', runId: null, errorCode: null, decisions: 0, items: 0 };
+    }
     const fail = async (errorCode: string): Promise<LiveNotesDone> => {
       try {
         await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
@@ -1764,7 +1768,22 @@ export async function askStatusOf(deps: Pick<MeetingAskDeps, 'runtime' | 'price'
   return status.enabled ? { ...status, estimate: askEstimate(deps.price) } : status;
 }
 
-export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string): Promise<AskAnswer> {
+/**
+ * The plain list of lines of a question about one customer (no model): a read of up to 8 linked meetings (#5980). It takes a ticket of the same budget as the question, so a member cannot read the meetings of
+ * a customer in a loop through this route, which has no model call and so no AI meter to stop it. A list of one meeting, or the question itself, is not changed by this.
+ */
+export async function plainAskLines(deps: Pick<MeetingAskDeps, 'runtime' | 'budget'>, orgId: string, actor: UserActor, input: AskInput): Promise<AskLines> {
+  if (input.target === undefined) return deps.runtime.query<AskLines>('meetings.ask.lines', input, { actor, orgId });
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('ASK_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  try {
+    return await deps.runtime.query<AskLines>('meetings.ask.lines', input, { actor, orgId });
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget): Promise<AskAnswer> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
   const model = deps.model;
@@ -1781,8 +1800,12 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
   if (!ticket.allowed) throw new DomainError('ASK_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     // 2. The lines the member's own search finds.
-    const { lines } = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}) }, as);
-    if (lines.length === 0) return { state: 'none', errorCode: null, sentences: [], sources: [], hits: [], dropped: 0 };
+    const { lines } = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}) }, as);
+    if (lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { state: 'none', errorCode: null, sentences: [], sources: [], hits: [], dropped: 0 };
+    }
     const hits = lines.slice(0, ASK_HITS_MAX);
     // 3. The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run, and the member still has the lines their
     //    search found: the answer is the plain hit list with the fixed code.
@@ -1907,7 +1930,11 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
     // 2. The facts, as the member reads them. Nothing to say: no run and no call.
     const facts = await deps.runtime.query<BriefFacts>('meetings.brief.facts', target, as);
     const lines = briefLines(facts);
-    if (facts.empty || lines.length === 0) return none();
+    if (facts.empty || lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     // 3. The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run, and the member still has the facts list.
     let started: { runId: string };
     try {
@@ -2041,7 +2068,11 @@ export async function runMeetingAssignee(deps: MeetingBriefDeps, orgId: string, 
   if (!ticket.allowed) throw new DomainError('ASSIGNEE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     const facts = await deps.runtime.query<AssigneeFacts>('meetings.assignee.facts', ask, as);
-    if (!facts.eligible || facts.people.length === 0) return none();
+    if (!facts.eligible || facts.people.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.assignee.start', {}, as);
@@ -2144,7 +2175,11 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
     const facts = await deps.runtime.query<DigestFacts>('meetings.digest.facts', ask, as);
     const lines = digestLines(facts);
     count = lines.length;
-    if (facts.empty || lines.length === 0) return none();
+    if (facts.empty || lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.digest.start', {}, as);
@@ -2247,7 +2282,11 @@ export async function runMeetingAdherence(deps: MeetingBriefDeps, orgId: string,
   if (!ticket.allowed) throw new DomainError('ADHERENCE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     const facts = await deps.runtime.query<AdherenceFacts>('meetings.adherence.facts', ask, as);
-    if (!facts.eligible) return { state: 'none', errorCode: null, reason: facts.reason, items: [], dropped: 0 };
+    if (!facts.eligible) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { state: 'none', errorCode: null, reason: facts.reason, items: [], dropped: 0 };
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.adherence.start', { meetingId: ask.meetingId }, as);
@@ -3676,6 +3715,8 @@ export async function runMeetingCatchUp(deps: MeetingBriefDeps, orgId: string, a
         { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, lines: 0, dropped: 0, decisions: 0, items: 0 }) } },
         as,
       );
+      // No model call is made: the slots of the rate limit are given back (#6031).
+      ticket.refund?.();
       return { state: 'none', errorCode: null, lines: [], dropped: 0 };
     }
 
