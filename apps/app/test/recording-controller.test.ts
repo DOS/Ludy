@@ -369,6 +369,20 @@ describe('the capture of a call', () => {
     } finally {
       setRecorderTranslator((key) => key);
     }
+    // The capture that holds it is the recorder's own, of another meeting (the recorder rule, #5917): said as theirs.
+    setRecorderTranslator((key, params) => (params ? `${key}:${JSON.stringify(params)}` : key));
+    try {
+      api.create.mockImplementationOnce(async () =>
+        Promise.reject(Object.assign(new Error('This meeting is already being recorded'), { code: 'CAPTURE_ALREADY_RUNNING', status: 409, data: { kind: 'extension', since: '2027-01-20T07:02:00.000Z', own: true } })),
+      );
+      await startRecording(input(memoryStore()));
+      expect(getRecorderSnapshot().phase).toBe('idle');
+      expect(getRecorderSnapshot().error).toContain('record.captureRunningOwn');
+      expect(getRecorderSnapshot().error).toContain('record.captureKindExtension');
+      expect(getRecorderSnapshot().error).not.toContain('record.captureRunning:');
+    } finally {
+      setRecorderTranslator((key) => key);
+    }
     // Any other refusal keeps its own message.
     api.create.mockImplementationOnce(async () => Promise.reject(Object.assign(new Error('boom'), { code: 'INTERNAL' })));
     await startRecording(input(memoryStore()));
