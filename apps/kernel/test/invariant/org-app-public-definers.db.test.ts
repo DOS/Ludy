@@ -105,6 +105,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
+    'ludy_meetings.erase_void_minutes_envelopes(uuid[])',
+    'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command, which hands it the meetings it rewrote; it voids the unsigned minutes envelopes of those meetings and keeps the signed ones',
+    { reason: 'Step 1 of 2 pre-registration for #6110 (the personal-data erase voids the unsigned eSign minutes envelopes of the meetings it rewrote and counts the signed ones it keeps)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_meetings.erase_drop_private_results(uuid[],uuid[])',
     'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command',
     { reason: '#5950 the erasure drops the private Vy results of the meetings it rewrote', expires: '2026-12-31' },
