@@ -292,6 +292,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
+  'ludy_projects.member_capacity': ProjectsMemberCapacityTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
@@ -4702,6 +4703,18 @@ export interface ProjectsGithubTaskLinkTable {
   last_outbound_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+/** ludy_projects.member_capacity */
+export interface ProjectsMemberCapacityTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  weekly_minutes: Generated<number>;
+  max_active_tasks: number | null;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_column */
 export interface ProjectsProjectColumnTable {
   org_id: string;
@@ -4809,6 +4822,7 @@ export interface ProjectsProjectTaskTable {
   cycle_id: string | null;
   story_points: number | null;
   task_number: number | null;
+  estimated_minutes: number | null;
 }
 
 /** ludy_projects.project_triage_item */
@@ -5178,6 +5192,9 @@ export interface SignFieldTable {
   attachment_size_bytes: number | null;
   attachment_sha256: string | null;
   document_id: string | null;
+  field_key: string | null;
+  condition_json: ColumnType<unknown, string | null | undefined, string | null>;
+  formula_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.kyc_check */
@@ -5360,6 +5377,9 @@ export interface SignTemplateFieldTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   options_json: ColumnType<unknown, string | null | undefined, string | null>;
   doc_index: Generated<number>;
+  field_key: string | null;
+  condition_json: ColumnType<unknown, string | null | undefined, string | null>;
+  formula_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.template_role */

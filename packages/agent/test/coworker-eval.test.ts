@@ -348,6 +348,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectWorkloadRebalanceAssist: async () => ({
+      output: {
+        moves: [
+          {
+            taskId: 'task-1',
+            moveKind: 'both',
+            targetAssigneePositionId: 'seat-2',
+            targetUserId: 'user-2',
+            proposedDue: '2026-09-29',
+            reason: 'Chuyen cho Tran Lan trong tuan 40 vi Nguyen Minh dang qua tai.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     recruitingBrief: async () => ({
       output: {
         summary: 'Ung vien C1 co 3 nam kinh nghiem ke toan va khop 1 trong 2 ky nang yeu cau.',
@@ -667,6 +682,20 @@ function createStubRuntime() {
             {
               heading: 'Dieu 1. Thoi han gia han',
               body: 'Hai ben thong nhat gia han hop dong den het ngay 2027-12-31 voi gia tri 10.000.000 VND.',
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      logicSuggest: async () => ({
+        output: {
+          suggestions: [
+            {
+              fieldId: '11111111-1111-4111-8111-111111111102',
+              fieldKey: 'tien_vat',
+              reason: 'Tinh VAT 8% tu o tam tinh.',
+              condition: null,
+              formula: { expression: 'VAT(tam_tinh, 8)', decimals: 0, currency: 'VND' },
             },
           ],
         },

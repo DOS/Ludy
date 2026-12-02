@@ -47,6 +47,8 @@ export interface EInvoiceDraftRequest {
   date: string;
   // The names of the customers the buyer may be, in the order offered (the answer is a number into this list).
   parties: ReadonlyArray<{ name: string }>;
+  // Exact plain decimal strings from server-formatted previous invoice lines that fit in `text`.
+  trustedNumbers?: readonly string[];
 }
 
 export interface EInvoiceDraftModelLine {
@@ -113,7 +115,7 @@ const MULTIPLIER: Record<string, number> = { k: 1e3, nghìn: 1e3, nghin: 1e3, ng
 const FIGURE = /(\d+(?:[.,]\d+)*)(?:\s*(tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}])(\d+)?)?/gu;
 
 /** Every figure the text holds as a plain decimal string: each number as written, and, where a magnitude word follows ("120k", "1tr2", "2 triệu"), the number it stands for. */
-export function figuresOfText(text: string): Set<string> {
+export function figuresOfText(text: string, trustedNumbers?: readonly string[]): Set<string> {
   const figures = new Set<string>();
   // Both readings are allowed: the grouped one ("1 500 000") and the plain one ("2 500" as a 2 and a 500), so a space never makes a true figure refused.
   for (const match of [...read(text).matchAll(FIGURE), ...readPlain(text).matchAll(FIGURE)]) {
@@ -128,6 +130,7 @@ export function figuresOfText(text: string): Set<string> {
       // Not a number money() reads: it states nothing.
     }
   }
+  for (const n of parseTrustedNumbers(trustedNumbers)) figures.add(n);
   return figures;
 }
 
@@ -1557,11 +1560,27 @@ function buildLockedItemClause(input: {
 }
 
 const DECIMAL = /^\d{1,12}(\.\d{1,6})?$/;
+
+function parseTrustedNumbers(trustedNumbers?: readonly string[]): Set<string> {
+  const trusted = new Set<string>();
+  if (!trustedNumbers) return trusted;
+  for (const raw of trustedNumbers) {
+    const value = plainDecimal(raw);
+    if (value !== null) trusted.add(value);
+  }
+  return trusted;
+}
+
+const trustedDecimalOf = (raw: string, trustedNumbers: ReadonlySet<string>): string | null => {
+  const exact = plainDecimal(raw);
+  return exact !== null && trustedNumbers.has(exact) ? exact : null;
+};
+
 const PREVIOUS_INVOICE_HEADER = /^\s*hóa\s+đơn\s+trước\s+gửi\s+cùng\s+khách\s*:\s*$/iu;
 const STRUCTURED_INVOICE_ROW =
   /^\s*-\s+(.+?)(?:,\s*(?:đơn\s+vị|don\s+vi)\s+([^,\r\n]+?))?,\s*(?:số\s+lượng|so\s+luong)\s+([^,\r\n]+?),\s*(?:đơn\s+giá|don\s+gia)\s+([^,\r\n]+?)(?:,\s*(?:vat|gtgt)\s+([^,\r\n]+?))?\s*$/iu;
 
-function buildStructuredInvoiceRowClause(rawLine: string): SourceClause | null {
+function buildStructuredInvoiceRowClause(rawLine: string, trustedNumbers: ReadonlySet<string>): SourceClause | null {
   const m = STRUCTURED_INVOICE_ROW.exec(rawLine);
   if (!m) return null;
   const desc = m[1]!.trim();
@@ -1588,7 +1607,8 @@ function buildStructuredInvoiceRowClause(rawLine: string): SourceClause | null {
     UNSUPPORTED_CELL_CURRENCY.test(rawQty) ||
     UNSUPPORTED_CELL_CURRENCY.test(rawPrice);
   if (!hasForeignCurrency) {
-    // Parse figures with the same extractFigureTokens/canon rules as ordinary text so a hand-typed header never alters dot-grouping semantics ("12.345" -> "12345").
+    // Parse figures with extractFigureTokens/canon rules by default so a hand-typed header never alters dot-grouping semantics ("12.345" -> "12345"),
+    // while preserving exact server-formatted decimals (e.g. "1.125") that appear in `trustedNumbers`.
     if (!/^\s*[-−]/u.test(rawQty)) {
       const qtyCellMatch = PLAIN_QTY_CELL.exec(rawQty);
       if (qtyCellMatch) {
@@ -1598,7 +1618,10 @@ function buildStructuredInvoiceRowClause(rawLine: string): SourceClause | null {
           const unitWord = qtyCellMatch[1];
           const okWithUnit =
             unitWord === undefined || unitClean === '' || !/^[\p{L}][\p{L}\p{N}]*$/u.test(unitClean) || unitsAccentCompatible(unitClean, unitWord);
-          if (okWithUnit) tokens.push(tok);
+          if (okWithUnit) {
+            const trustedQty = trustedDecimalOf(rawQty, trustedNumbers);
+            tokens.push(trustedQty === null ? tok : { ...tok, value: trustedQty });
+          }
         }
       }
     }
@@ -1608,7 +1631,10 @@ function buildStructuredInvoiceRowClause(rawLine: string): SourceClause | null {
         const tok = pToks[0]!;
         const okWithUnit =
           tok.priceUnit === undefined || unitClean === '' || !/^[\p{L}][\p{L}\p{N}]*$/u.test(unitClean) || unitsAccentCompatible(unitClean, tok.priceUnit);
-        if (okWithUnit) tokens.push({ ...tok, labeledPrice: true, dealValueOnly: false });
+        if (okWithUnit) {
+          const trustedPrice = trustedDecimalOf(rawPrice, trustedNumbers);
+          tokens.push({ ...tok, ...(trustedPrice === null ? {} : { value: trustedPrice }), labeledPrice: true, dealValueOnly: false });
+        }
       }
     }
   }
@@ -1659,7 +1685,7 @@ function isTableHeaderCandidate(cells: readonly string[]): boolean {
 
 type SourceBlock = { kind: 'table'; clauses: SourceClause[] } | { kind: 'prose'; text: string };
 
-function splitSourceBlocks(body: string): SourceBlock[] {
+function splitSourceBlocks(body: string, trustedNumbers: ReadonlySet<string>): SourceBlock[] {
   if (!body.includes('\t') && !/(?:^|\n)\s*hóa\s+đơn\s+trước\s+gửi\s+cùng\s+khách\s*:/iu.test(body)) return [{ kind: 'prose', text: body }];
   const lines = body.split(/\r?\n/u);
   const blocks: SourceBlock[] = [];
@@ -1694,7 +1720,7 @@ function splitSourceBlocks(body: string): SourceBlock[] {
           proseBuf.push(line);
           continue;
         }
-        const invClause = buildStructuredInvoiceRowClause(line);
+        const invClause = buildStructuredInvoiceRowClause(line, trustedNumbers);
         if (invClause !== null) {
           pushTableClause(invClause);
           continue;
@@ -1806,8 +1832,8 @@ function parsePriceTaxInclusivePreamble(rawPrefix: string): { isPriceTaxInclusiv
   return { isPriceTaxInclusive, rates };
 }
 
-function parseSourceClauses(source: string): { clauses: SourceClause[]; sharedRates: Set<string> } {
-  const blocks = splitSourceBlocks(readPlain(source));
+function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>): { clauses: SourceClause[]; sharedRates: Set<string> } {
+  const blocks = splitSourceBlocks(readPlain(source), trustedNumbers);
   const clauses: SourceClause[] = [];
   const leadingShared = new Set<string>();
   const trailingShared = new Set<string>();
@@ -2404,7 +2430,8 @@ export function checkEInvoiceDraft(request: EInvoiceDraftRequest, output: EInvoi
   }
   if (lines.length === 0) return { kind: 'proposal', lines, buyerIndex };
 
-  const { clauses, sharedRates } = parseSourceClauses(source);
+  const trustedNumbers = parseTrustedNumbers(request.trustedNumbers);
+  const { clauses, sharedRates } = parseSourceClauses(source, trustedNumbers);
   const validClauseCount = clauses.filter((c) => c.usable.length >= 2).length;
   if (lines.length > validClauseCount) return { kind: 'none', code: 'FIGURES' };
 

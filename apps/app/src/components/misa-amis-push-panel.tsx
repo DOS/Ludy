@@ -84,6 +84,22 @@ export function MisaAmisPushConfirm({ result, ask, connectionId, offer }: { resu
 
 const STATE_VARIANT = { queued: 'outline', sending: 'outline', sent: 'outline', accepted: 'secondary', refused: 'destructive', ambiguous: 'outline', failed: 'destructive' } as const;
 
+const INTERNAL_REASON_KEYS = new Map<string, `reasons.${'MATCH_STALE' | 'MATCH_UNREAD' | 'STALE' | 'CONFIRMED_IN_AMIS' | 'NOT_IN_AMIS'}`>([
+  ['MATCH_STALE', 'reasons.MATCH_STALE'],
+  ['MATCH_UNREAD', 'reasons.MATCH_UNREAD'],
+  ['STALE', 'reasons.STALE'],
+  ['CONFIRMED_IN_AMIS', 'reasons.CONFIRMED_IN_AMIS'],
+  ['NOT_IN_AMIS', 'reasons.NOT_IN_AMIS'],
+]);
+
+const formatPushReason = (reason: string, t: ReturnType<typeof useTranslations<'misaAmisPush'>>): string => {
+  const key = INTERNAL_REASON_KEYS.get(reason);
+  return key ? t(key) : reason;
+};
+
+const showPushReason = (row: MisaAmisPushRow): boolean =>
+  Boolean(row.reason) && (row.state === 'refused' || row.state === 'failed' || ((row.state === 'sent' || row.state === 'accepted') && row.reason === 'CONFIRMED_IN_AMIS'));
+
 function PushRow({ row, connectionId, canManage, now }: { row: MisaAmisPushRow; connectionId: string; canManage: boolean; now: number }) {
   const t = useTranslations('misaAmisPush');
   const f = useFormat();
@@ -107,10 +123,10 @@ function PushRow({ row, connectionId, canManage, now }: { row: MisaAmisPushRow; 
         {row.attempts > 1 && <span className="text-xs text-muted-foreground">{t('attempts', { count: String(row.attempts) })}</span>}
         <span className="ml-auto text-xs text-subtle-foreground">{t('changedAt', { when: f.dateTime(row.changedAt) })}</span>
       </div>
-      {row.reason && (row.state === 'refused' || row.state === 'failed') && (
+      {row.reason && showPushReason(row) && (
         <p className="mt-1 break-words text-xs text-muted-foreground" data-testid="misa-amis-push-reason">
           {row.state === 'refused' ? `${t('refusedNote')} ` : ''}
-          {row.reason === 'MATCH_STALE' ? t('reasons.MATCH_STALE') : row.reason === 'MATCH_UNREAD' ? t('reasons.MATCH_UNREAD') : row.reason === 'STALE' ? t('reasons.STALE') : row.reason}
+          {formatPushReason(row.reason, t)}
         </p>
       )}
       {settle && (

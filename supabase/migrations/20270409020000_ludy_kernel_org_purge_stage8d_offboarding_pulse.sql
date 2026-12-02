@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Issue #5425 (HR Stage 8D / B4): restate ludy_kernel.org_purge from 20270409000000_ludy_kernel_org_purge_stage8a_trip_expense.sql
--- preserving ludy_hr.workplace_geofence and ludy_hr.business_trip_expense, and deleting ludy_hr.offboarding_task,
--- ludy_hr.one_on_one_note, ludy_hr.pulse_participation, ludy_hr.pulse_response, ludy_hr.pulse_survey_secret,
--- and ludy_hr.pulse_survey in FK-safe child-before-parent order.
+-- Issue #5425 (HR Stage 8D / B4): restate ludy_kernel.org_purge from 20270409060000_ludy_projects_workload_capacity.sql
+-- preserving ludy_projects.member_capacity, ludy_hr.workplace_geofence, and ludy_hr.business_trip_expense, and deleting
+-- ludy_hr.offboarding_task, ludy_hr.one_on_one_note, ludy_hr.pulse_participation, ludy_hr.pulse_response,
+-- ludy_hr.pulse_survey_secret, and ludy_hr.pulse_survey in FK-safe child-before-parent order.
 -- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
 
@@ -57,7 +57,7 @@ DECLARE
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
-    'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_member', 'ludy_projects.project',
+    'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project',
     'ludy_kernel.activity', 'ludy_kernel.agent_wakeup', 'ludy_kernel.extraction',
     'ludy_kernel.push_subscription', 'ludy_kernel.native_push_device', 'ludy_kernel.native_push_sent', 'ludy_kernel.notification', 'ludy_kernel.notification_mute', 'ludy_kernel.inbox_item',
     'ludy_kernel.mail_event', 'ludy_kernel.mail_suppression', 'ludy_kernel.mail_message',

@@ -87,6 +87,7 @@
  "apps/kernel/test/finance-legal-entity-books.db.test.ts": 3.1,
  "apps/kernel/test/finance-legal-entity.db.test.ts": 3.1,
  "apps/kernel/test/finance-live-revision.db.test.ts": 2.6,
+ "apps/kernel/test/finance-marketplace-columns-plan.db.test.ts": 7.5,
  "apps/kernel/test/finance-marketplace-settlement.db.test.ts": 2.3,
  "apps/kernel/test/finance-marketplace.db.test.ts": 16.5,
  "apps/kernel/test/finance-misa-goods.db.test.ts": 3.0,

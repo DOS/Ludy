@@ -11,8 +11,9 @@ const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const USER_ID = '00000000-0000-4000-8000-000000000002';
 const GRANT_ID = '00000000-0000-4000-8000-000000000003';
 const ENTITY_ID = '00000000-0000-4000-8000-000000000004';
+const SECOND_ENTITY_ID = '00000000-0000-4000-8000-000000000005';
 
-function createWholeOrgTrx(opts: { scopeRows: Array<{ whole: boolean }>; entityCount: string }): { trx: Transaction<Database>; queries: CompiledQuery[] } {
+function createWholeOrgTrx(opts: { scopeRows: Array<{ whole: boolean }>; entityRows: Array<{ id: string }> }): { trx: Transaction<Database>; queries: CompiledQuery[] } {
   const queries: CompiledQuery[] = [];
   const conn: DatabaseConnection = {
     executeQuery: async <R>(compiled: CompiledQuery): Promise<QueryResult<R>> => {
@@ -21,11 +22,8 @@ function createWholeOrgTrx(opts: { scopeRows: Array<{ whole: boolean }>; entityC
       if (text.includes('ctx_le_scope')) {
         return { rows: opts.scopeRows as R[] };
       }
-      if (text.includes('count(*)') && text.includes('legal_entity')) {
-        return { rows: [{ n: opts.entityCount }] as R[] };
-      }
-      if (text.includes('from "ludy_kernel"."legal_entity"')) {
-        return { rows: [{ id: ENTITY_ID, is_default: true }] as R[] };
+      if (text.includes('FROM ludy_kernel.legal_entity') && text.includes('LIMIT 2')) {
+        return { rows: opts.entityRows.slice(0, 2) as R[] };
       }
       return { rows: [] as R[] };
     },
@@ -74,21 +72,21 @@ const ctxOf = (trx: Transaction<Database>, actor: Actor): QueryContext =>
 describe('wholeOrgEntity (#3928 F2)', () => {
   it('refuses a partial-scope grant with SIGNAL_PARTIAL_VIEW even when the org has only one legal entity', async () => {
     for (const scopeRows of [[{ whole: false }], []] as Array<Array<{ whole: boolean }>>) {
-      const { trx, queries } = createWholeOrgTrx({ scopeRows, entityCount: '1' });
+      const { trx, queries } = createWholeOrgTrx({ scopeRows, entityRows: [{ id: ENTITY_ID }] });
       const error = await wholeOrgEntity(ctxOf(trx, mcpActor('company'))).then(
         () => null,
         (e: unknown) => e,
       );
       expect(error).toBeInstanceOf(DomainError);
       expect(error).toMatchObject({ code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
-      // Stops right after the ctx_le_scope() check: never counts legal_entity or resolves the entity.
+      // Stops right after the ctx_le_scope() check: never queries legal_entity.
       expect(queries).toHaveLength(1);
       expect(queries[0]?.sql).toContain('ctx_le_scope');
     }
   });
 
   it('refuses a whole-org grant when the org has more than one legal entity', async () => {
-    const { trx, queries } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityCount: '2' });
+    const { trx, queries } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityRows: [{ id: ENTITY_ID }, { id: SECOND_ENTITY_ID }] });
     const error = await wholeOrgEntity(ctxOf(trx, mcpActor('company'))).then(
       () => null,
       (e: unknown) => e,
@@ -96,13 +94,32 @@ describe('wholeOrgEntity (#3928 F2)', () => {
     expect(error).toBeInstanceOf(DomainError);
     expect(error).toMatchObject({ code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
     expect(queries).toHaveLength(2);
-    expect(queries[1]?.sql).toContain('count(*)');
+    expect(queries[1]?.sql).toContain('FROM ludy_kernel.legal_entity');
+    expect(queries[1]?.sql).toContain('ORDER BY is_default DESC, created_at ASC, id ASC');
+    expect(queries[1]?.sql).toContain('LIMIT 2');
+    expect(queries[1]?.sql).not.toContain('count(*)');
   });
 
-  it('returns the single legal entity when the grant sees the whole org and only one entity exists', async () => {
-    const { trx, queries } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityCount: '1' });
+  it('refuses with LEGAL_ENTITY_NOT_ALLOWED when no legal entity exists for the org', async () => {
+    const { trx, queries } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityRows: [] });
+    const error = await wholeOrgEntity(ctxOf(trx, mcpActor('company'))).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(DomainError);
+    expect(error).toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+    expect(queries).toHaveLength(2);
+    expect(queries[1]?.sql).toContain('FROM ludy_kernel.legal_entity');
+    expect(queries[1]?.sql).toContain('LIMIT 2');
+  });
+
+  it('returns the single legal entity in one legal_entity query when the grant sees the whole org and only one entity exists', async () => {
+    const { trx, queries } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityRows: [{ id: ENTITY_ID }] });
     await expect(wholeOrgEntity(ctxOf(trx, mcpActor('company')))).resolves.toBe(ENTITY_ID);
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.sql).toContain('ctx_le_scope');
+    expect(queries[1]?.sql).toContain('FROM ludy_kernel.legal_entity');
+    expect(queries[1]?.sql).toContain('LIMIT 2');
   });
 
   it('refuses a non-MCP session before executing any SQL', async () => {
@@ -111,7 +128,7 @@ describe('wholeOrgEntity (#3928 F2)', () => {
       { type: 'system', component: 'test' },
     ];
     for (const actor of actors) {
-      const { trx, queries } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityCount: '1' });
+      const { trx, queries } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityRows: [{ id: ENTITY_ID }] });
       const error = await wholeOrgEntity(ctxOf(trx, actor)).then(
         () => null,
         (e: unknown) => e,
@@ -125,7 +142,7 @@ describe('wholeOrgEntity (#3928 F2)', () => {
 
 describe('companyGrantOnly', () => {
   it('refuses a non-MCP caller and a member-bound grant, and allows a company grant', () => {
-    const { trx } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityCount: '1' });
+    const { trx } = createWholeOrgTrx({ scopeRows: [{ whole: true }], entityRows: [{ id: ENTITY_ID }] });
     expect(() => companyGrantOnly(ctxOf(trx, { type: 'user', userId: USER_ID, aal: 'aal1' }))).toThrow(DomainError);
     let memberError: unknown = null;
     try {

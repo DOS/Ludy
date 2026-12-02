@@ -123,6 +123,8 @@ function SettlementRow({ s, open }: { s: MarketplaceSettlementToPost; open: bool
               <span data-testid="marketplace-vat-ask">{t('askVatRate')}</span>
             )}
           </span>
+        ) : s.spansBooksSwitch ? (
+          <span className="text-sm text-subtle-foreground" data-testid="marketplace-post-spans-books">{t('spansBooksSwitch')}</span>
         ) : (
           <AskButton
             label={t('post')}

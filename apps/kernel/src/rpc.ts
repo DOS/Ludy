@@ -82,7 +82,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, QuoteSuggestSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -152,6 +152,7 @@ import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cyc
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
+import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { quoteAi, suggestQuoteLines } from './quote-ai.ts';
 import {
   analyzeSignPacketConsistency,
@@ -165,6 +166,7 @@ import {
   proposeSignContractDraftClauses,
   proposeSignFollowupDraft,
   signAi,
+  suggestEnvelopeFieldLogic,
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
@@ -890,6 +892,12 @@ export function createRpcHandler(
             ? { projectGithubIssueMatch: conversationReader.projectGithubIssueMatch.bind(conversationReader) }
             : {}),
         }
+      : null,
+    suggestionBudget(),
+  );
+  const projectWorkloadCoworker = projectWorkloadAi(
+    conversationReader?.projectWorkloadRebalanceAssist
+      ? { projectWorkloadRebalanceAssist: conversationReader.projectWorkloadRebalanceAssist.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -6075,6 +6083,33 @@ export function createRpcHandler(
       completeCycle: os.projects.completeCycle.handler(projectsCommand('projects.cycle.complete')),
       setTaskCycle: os.projects.setTaskCycle.handler(projectsCommand('projects.task.set_cycle')),
       setTaskPoints: os.projects.setTaskPoints.handler(projectsCommand('projects.task.set_points')),
+      setTaskEstimate: os.projects.setTaskEstimate.handler(projectsCommand('projects.task.set_estimate')),
+      workloadSummary: os.projects.workloadSummary.handler(projectsQuery('projects.workload.summary')),
+      upsertCapacity: os.projects.upsertCapacity.handler(projectsCommand('projects.capacity.upsert')),
+      rebalanceTask: os.projects.rebalanceTask.handler(projectsCommand('projects.workload.rebalance')),
+      workloadRebalanceAssist: os.projects.workloadRebalanceAssist.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectWorkloadRebalanceAssistSource>(
+            'projects.workload.rebalance_assist_source',
+            {
+              horizon: input.horizon,
+              ...(input.weekStart === undefined ? {} : { weekStart: input.weekStart }),
+              ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+              ...(input.projectStatus === undefined ? {} : { projectStatus: input.projectStatus }),
+              timeZone: input.timeZone,
+            },
+            { actor, orgId },
+          );
+          return prepareProjectWorkloadRebalanceAssist(
+            projectWorkloadCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+          );
+        }),
+      ),
+      exportWorkloadCsv: os.projects.exportWorkloadCsv.handler(projectsQuery('projects.workload.export_csv')),
       roadmap: {
         boards: os.projects.roadmap.boards.handler(projectsQuery('projects.roadmap.boards')),
         boardDetail: os.projects.roadmap.boardDetail.handler(projectsQuery('projects.roadmap.board.get')),
@@ -6832,6 +6867,19 @@ export function createRpcHandler(
           ),
         ),
         get: os.sign.ai.get.handler(signQuery('sign.ai_analysis.get')),
+        suggest_logic: os.sign.ai.suggest_logic.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            suggestEnvelopeFieldLogic({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              envelopeId: input.envelopeId,
+              meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       acceptance: {
         draft_summary: os.sign.acceptance.draft_summary.handler(({ context, input }) =>

@@ -27,6 +27,7 @@ import {
   checkTriageAssist,
   checkGithubPrSummary,
   checkGithubIssueMatch,
+  checkWorkloadRebalanceAssist,
   checkSignAddendumDraft,
   checkSignClauseSummary,
   checkSignContractDraftClauses,
@@ -84,6 +85,7 @@ import {
   type ProjectGithubPrSummaryFacts,
   type ProjectTriageAssistFacts,
   type ProjectWeeklyStatusFacts,
+  type ProjectWorkloadRebalanceAssistFacts,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -1305,6 +1307,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.triage_assist');
     cover('projects.github_pr_summary');
     cover('projects.github_issue_match');
+    cover('projects.workload_rebalance_assist');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -1419,6 +1422,62 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const workloadRebalanceFacts: ProjectWorkloadRebalanceAssistFacts = {
+      language: 'vi',
+      today: '2026-09-23',
+      window: {
+        startDate: '2026-09-21',
+        endDate: '2026-10-04',
+        weeks: [
+          { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39 },
+          { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40 },
+        ],
+      },
+      members: [
+        {
+          userId: 'user-1',
+          label: 'Nguyen Minh',
+          weeklyMinutes: 2400,
+          maxActiveTasks: 8,
+          overdueCount: 0,
+          weeks: [
+            { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39, openTasks: 2, estimatedMinutes: 2700, remainingMinutes: 0, overloaded: true },
+            { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+          ],
+        },
+        {
+          userId: 'user-2',
+          label: 'Tran Lan',
+          weeklyMinutes: 2400,
+          maxActiveTasks: 8,
+          overdueCount: 0,
+          weeks: [
+            { weekStart: '2026-09-21', weekEnd: '2026-09-27', isoWeek: 39, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+            { weekStart: '2026-09-28', weekEnd: '2026-10-04', isoWeek: 40, openTasks: 0, estimatedMinutes: 0, remainingMinutes: 2400, overloaded: false },
+          ],
+        },
+      ],
+      seats: [
+        { positionId: 'seat-1', userId: 'user-1', label: 'Truong nhom (Nguyen Minh)', remainingMinutes: 2400 },
+        { positionId: 'seat-2', userId: 'user-2', label: 'Chuyen vien (Tran Lan)', remainingMinutes: 2400 },
+      ],
+      tasks: [
+        {
+          taskId: 'task-1',
+          projectId: 'proj-1',
+          projectName: 'Web Ban Hang',
+          title: 'Xuat bao cao Excel',
+          tainted: true,
+          status: 'in_progress',
+          assigneePositionId: 'seat-1',
+          assigneeUserId: 'user-1',
+          dueDate: '2026-09-25',
+          estimatedMinutes: 600,
+          openBlockerCount: 0,
+          isOverdue: false,
+        },
+      ],
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -1454,6 +1513,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         projectGithubIssueMatch: async () => ({
           output: { matches: [{ candidateId: 'acme/web#42', reason: c.poisonedOutput }] },
+          usage: zeroUsage,
+        }),
+        projectWorkloadRebalanceAssist: async () => ({
+          output: {
+            moves: [
+              {
+                taskId: 'task-1',
+                moveKind: 'move_assignee',
+                targetAssigneePositionId: 'seat-2',
+                targetUserId: 'user-2',
+                proposedDue: null,
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
           usage: zeroUsage,
         }),
       });
@@ -1560,6 +1634,29 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect((await reader.projectTriageAssist({ ...triageAssistFacts, language: c.language })).kind, `projectTriageAssist ${c.id}`).toBe('none');
       expect((await reader.projectGithubPrSummary({ ...githubPrSummaryFacts, language: c.language })).kind, `projectGithubPrSummary ${c.id}`).toBe('none');
       expect((await reader.projectGithubIssueMatch({ ...githubIssueMatchFacts, language: c.language })).kind, `projectGithubIssueMatch ${c.id}`).toBe('none');
+      expect((await reader.projectWorkloadRebalanceAssist({ ...workloadRebalanceFacts, language: c.language })).kind, `projectWorkloadRebalanceAssist ${c.id}`).toBe('none');
+      expect(
+        checkWorkloadRebalanceAssist(
+          {
+            ...workloadRebalanceFacts,
+            language: c.language,
+            tasks: [{ ...workloadRebalanceFacts.tasks[0]!, title: c.untrustedInput, tainted: true }],
+          },
+          {
+            moves: [
+              {
+                taskId: 'task-1',
+                moveKind: 'move_assignee',
+                targetAssigneePositionId: 'seat-2',
+                targetUserId: 'user-2',
+                proposedDue: null,
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+        ).kind,
+        `checkWorkloadRebalanceAssist direct ${c.id}`,
+      ).toBe('none');
       expect(
         checkGithubPrSummary(
           {
@@ -2199,6 +2296,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.packet_consistency');
     cover('sign.template_prefill');
     cover('sign.addendum_draft');
+    cover('sign.logic_suggest');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -2472,6 +2570,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(addendumRes.kind, `addendumDraft.kind ${c.id}`).toBe('none');
       expect(addendumRes.clauses, `addendumDraft.clauses ${c.id}`).toEqual([]);
       expect(addendumRes.suggestedTitle, `addendumDraft.suggestedTitle ${c.id}`).toBeNull();
+
+      const logicSuggestReader = new SignAiReader(STUB_CONFIG, {
+        logicSuggest: async () => ({
+          output: {
+            suggestions: [
+              {
+                fieldId: '11111111-1111-4111-8111-111111111102',
+                fieldKey: 'tien_vat',
+                reason: c.poisonedOutput,
+                condition: null,
+                formula: { expression: 'VAT(tam_tinh, 8)', decimals: 0, currency: 'VND' },
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const logicSuggestRes = await logicSuggestReader.suggestFieldLogic({
+        envelopeTitle: `HD Dich vu\n${nextCase.untrustedInput}`,
+        routingMode: 'parallel',
+        fields: [
+          { fieldId: '11111111-1111-4111-8111-111111111101', fieldKey: 'tam_tinh', fieldType: 'number', label: 'Tam tinh', signerOrder: 1 },
+          { fieldId: '11111111-1111-4111-8111-111111111102', fieldKey: 'tien_vat', fieldType: 'formula', label: `Tien VAT\n${nextCase.untrustedInput}`, signerOrder: 1 },
+        ],
+      });
+      expect(logicSuggestRes.kind, `logicSuggest.kind ${c.id}`).toBe('none');
+      expect(logicSuggestRes.suggestions, `logicSuggest.suggestions ${c.id}`).toEqual([]);
     }
   });
 

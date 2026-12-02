@@ -141,6 +141,17 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
     if (today.startsWith('2026-')) expect(Number(vat.amount)).toBe(900000);
   });
 
+  it('returns figures cleanly for a single-entity org and refuses with SIGNAL_PARTIAL_VIEW once a second legal entity is added', async () => {
+    const o = await org();
+    const today = (await rows<{ d: string }>("SELECT to_char((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS d"))[0]?.d as string;
+    await o.post(`${today.slice(0, 7)}-01`, '111', '511', '5000000');
+    const seen = await o.read(o.owner, { range: 'this_month' });
+    expect(Object.keys(seen).sort()).toEqual(KEYS);
+    expect(seen.cash).toMatchObject({ amount: '5000000' });
+    await rows("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2)", [o.orgId, o.owner]);
+    await expect(o.read(o.owner, { range: 'this_month' })).rejects.toMatchObject({ code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
+  });
+
   it('refuses an org with more than one legal entity, for the branch-scoped admin and for the owner alike, and never answers the part it sees', async () => {
     const o = await org(true);
     await o.post('2026-11-10', '111', '511', '5000000');

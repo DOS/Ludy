@@ -53,7 +53,8 @@ const MACHINERY = new Set([
   'ludy_ads.ad_token_seal',
   // #540 (Email E3, step 0): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.dkim_key',
-  // #5425 (Stage 8D): anonymous pulse eNPS participation tokens, de-identified responses, and per-survey HMAC keys: reached only by definers, RLS enabled, zero login role grants.
+  // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
+  // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
   'ludy_hr.pulse_response',
   'ludy_hr.pulse_survey_secret',
@@ -133,7 +134,7 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'ludy_email.dkim_key',
   'ludy_email.sender_domain',
-  // Stage 8 Group B (#5423, #5424, #5425): geofences, recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys and responses (org_id, le_scope, apply_tenant_rls).
+  // Stage 8 Group B (#5424): recurring allowances and KPI commissions.
   // #5383 (Stage 7F): standardized 3-to-5-criterion interview scorecards and Offer Letter PDF records (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.interview_scorecard',
   'ludy_hr.job_offer',
@@ -141,8 +142,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.recurring_allowance',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #5460 Step 0 / #5461 Slice 1 (Projects Workload, ADR-0061): per-member weekly capacity overrides (apply_tenant_rls, user/system-scoped SELECT, RBAC writes, briefing_sealed_closed).
-  'ludy_projects.member_capacity',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -2925,7 +2924,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #5425 (Stage 8D): keyed HMAC participation token preventing duplicate pulse eNPS submissions (definer-only machinery; zero login role grants).
+  // #5425 (Stage 8D): per-survey HMAC participation mark preventing duplicate submissions without linking employee_id to pulse_response. Definer-only, in MACHINERY.
   'ludy_hr.pulse_participation': {
     make: (o) => {
       const survey = randomUUID();
@@ -2935,7 +2934,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #5425 (Stage 8D): de-identified anonymous pulse eNPS response with zero respondent link and zero timestamps (definer-only machinery; zero login role grants).
+  // #5425 (Stage 8D): anonymous pulse eNPS response with no respondent identifier; read only in aggregate (>= 5 closed responses) through definers. Definer-only, in MACHINERY.
   'ludy_hr.pulse_response': {
     make: (o) => {
       const survey = randomUUID();
@@ -2950,7 +2949,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }),
   },
-  // #5425 (Stage 8D): per-survey 256-bit HMAC key for anonymous pulse participation tokens (definer-only machinery; zero login role grants).
+  // #5425 (Stage 8D): per-survey 32-byte HMAC secret for anonymous participation deduplication. Definer-only, in MACHINERY.
   'ludy_hr.pulse_survey_secret': {
     make: (o) => {
       const survey = randomUUID();
