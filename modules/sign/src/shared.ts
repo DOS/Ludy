@@ -918,7 +918,8 @@ export async function sendDraftEnvelope(
     ...(depositFreeze.frozen
       ? {
           depositMemoToken: depositFreeze.memoToken,
-          depositAmount: depositFreeze.amount,
+          depositAmountMode: depositFreeze.amountMode,
+          ...(depositFreeze.amount !== null ? { depositAmount: depositFreeze.amount } : {}),
         }
       : {}),
   });

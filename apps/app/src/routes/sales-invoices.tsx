@@ -1179,19 +1179,48 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const defaultSeries = series.find((s) => s.isDefault) ?? series[0];
 
   const prefillDescription = prefill ? formatSalesInvoicePrefillDescription(prefill) : '';
-  const activePrefillKey = prefillDescription ? `${slug}:${prefillDescription}` : null;
+  const prefillFingerprint = prefill
+    ? [
+        prefillDescription,
+        prefill.unitPrice ?? '',
+        prefill.vatRate ?? '',
+        prefill.buyerName ?? '',
+        prefill.buyerTaxCode ?? '',
+        prefill.sourceKind ?? '',
+      ]
+        .filter(Boolean)
+        .join('|')
+    : '';
+  const activePrefillKey = prefillFingerprint ? `${slug}:${prefillFingerprint}` : null;
   const prefillActive =
     editing === null &&
     canWrite &&
     activePrefillKey !== null &&
     prefillDismissedKey !== activePrefillKey &&
     !seriesQuery.isPending;
+  const basePrefillForm = prefillActive ? blankForm(defaultSeries?.id ?? '') : null;
   const activeForm: FormState | null =
     editing ??
-    (prefillActive
+    (basePrefillForm
       ? {
-          ...blankForm(defaultSeries?.id ?? ''),
-          lines: [{ ...blankLine(), description: prefillDescription }],
+          ...basePrefillForm,
+          ...(prefill?.buyerName || prefill?.buyerTaxCode
+            ? {
+                buyer: {
+                  ...basePrefillForm.buyer,
+                  ...(prefill.buyerName ? { name: prefill.buyerName } : {}),
+                  ...(prefill.buyerTaxCode ? { taxCode: prefill.buyerTaxCode } : {}),
+                },
+              }
+            : {}),
+          lines: [
+            {
+              ...blankLine(),
+              description: prefillDescription,
+              ...(prefill?.unitPrice ? { unitPrice: prefill.unitPrice } : {}),
+              ...(prefill?.vatRate ? { vatRate: prefill.vatRate } : {}),
+            },
+          ],
         }
       : null);
   const activeFormKey = editing

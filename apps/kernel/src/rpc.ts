@@ -181,6 +181,7 @@ import {
   analyzeSignPacketConsistency,
   askSignVault,
   compareSignPdfVersions,
+  draftEnvelopePostSealSummary,
   evaluateEnvelopePlaybook,
   prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
@@ -7107,6 +7108,20 @@ export function createRpcHandler(
               actor,
               envelopeId: input.envelopeId,
               meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        post_seal_draft: os.sign.ai.post_seal_draft.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftEnvelopePostSealSummary({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              envelopeId: input.envelopeId,
+              ...(input.language ? { language: input.language } : {}),
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             }),
           ),
