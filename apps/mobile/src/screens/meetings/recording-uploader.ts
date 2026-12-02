@@ -610,6 +610,8 @@ export interface MeetingRecordingController {
   clearCompleted(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]>;
   clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
   clearAll(): Promise<void>;
+  // True while an upload pass is running: the file sweep waits.
+  isBusy(): boolean;
 }
 
 const MAX_DRAIN_PASSES = 3;
@@ -1130,13 +1132,14 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
     async clearCompleted(scope) {
       const startEpoch = deps.store.epoch();
-      const removedIds: string[] = [];
+      let removed: QueuedMeetingRecording[] = [];
       const res = await deps.store.update(
         scope,
         (current) => {
+          removed = [];
           const kept = current.filter((i) => {
             if (i.status === 'uploaded') {
-              removedIds.push(i.id);
+              removed.push(i);
               return false;
             }
             return true;
@@ -1147,7 +1150,11 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         writeOpts(scope, startEpoch),
       );
       if (res.saved) {
-        for (const id of removedIds) deps.store.deleteMemoryBytes(scope, id);
+        for (const entry of removed) {
+          deps.store.deleteMemoryBytes(scope, entry.id);
+          // The file went with the upload; this covers a delete that failed then (the entry is the only thing that names it).
+          if (entry.uri && deps.deleteLocalFile) await deps.deleteLocalFile(entry.uri).catch(() => undefined);
+        }
         emit();
       }
       return res.items;
@@ -1171,6 +1178,10 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       }
       await deps.store.clearScope(scope);
       emit();
+    },
+
+    isBusy() {
+      return activeDrains.size > 0;
     },
 
     async clearAll() {

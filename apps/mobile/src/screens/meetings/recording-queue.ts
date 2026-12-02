@@ -32,6 +32,11 @@ export const MAX_RECORDING_SCOPES = 8;
 
 export const MAX_RECORDING_RETRY_ATTEMPTS = 5;
 
+// A recording that failed to upload is kept this long, shown with the days left, and then deleted with its audio file. Counted from the entry's last change (the day it failed).
+export const FAILED_RECORDING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+// A time this far ahead of the clock is a clock that is wrong now: such an entry is never judged by it.
+const FUTURE_SLACK_MS = 10 * 60 * 1000;
+
 export interface MeetingRecordingScope {
   serverUrl: string;
   orgId: string;
@@ -75,6 +80,38 @@ export interface RecordingQueueUpdateResult<R = void> {
   saved: boolean;
   items: QueuedMeetingRecording[];
   result: R;
+}
+
+// The moment an entry last changed, or null when the entry does not say (never judged, so never deleted by age).
+function lastChangeOf(item: Pick<QueuedMeetingRecording, 'updatedAt' | 'createdAt'>): number | null {
+  const at = item.updatedAt > 0 ? item.updatedAt : item.createdAt;
+  return Number.isFinite(at) && at > 0 ? at : null;
+}
+
+// Whole days left before a failed entry is deleted, or null when it is not failed or its time is unknown.
+export function failedRecordingDaysLeft(item: QueuedMeetingRecording, nowMs: number): number | null {
+  if (item.status !== 'failed') return null;
+  const at = lastChangeOf(item);
+  if (at === null) return null;
+  const left = FAILED_RECORDING_MAX_AGE_MS - Math.max(0, nowMs - at);
+  return Math.max(0, Math.ceil(left / (24 * 60 * 60 * 1000)));
+}
+
+// The failed entries past their time. Only `failed` ever expires: a recording that waits for a network, or is uploading, is never deleted by age, and neither is one whose time
+// is unknown or ahead of the clock.
+export function expiredFailedRecordings(items: readonly QueuedMeetingRecording[], nowMs: number): QueuedMeetingRecording[] {
+  return items.filter((item) => {
+    if (item.status !== 'failed') return false;
+    const at = lastChangeOf(item);
+    if (at === null || at - nowMs > FUTURE_SLACK_MS) return false;
+    return nowMs - at > FAILED_RECORDING_MAX_AGE_MS;
+  });
+}
+
+export interface MeetingRecordingQueueStoreOptions {
+  // Told which entries left the queue without anyone removing them (cut by the size fit, by the limit, or with an evicted account), so their audio files can go too.
+  // Never throws into the store.
+  onDropped?: (items: readonly QueuedMeetingRecording[]) => void;
 }
 
 export interface MeetingRecordingQueueStore {
@@ -409,7 +446,7 @@ function isValidScope(scope: MeetingRecordingScope): boolean {
   return Boolean(scope.serverUrl && scope.orgId && scope.orgSlug && scope.userId);
 }
 
-export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecordingQueueStore {
+export function createMeetingRecordingQueueStore(store: KeyValue, options: MeetingRecordingQueueStoreOptions = {}): MeetingRecordingQueueStore {
   let clearEpoch = 0;
   let lock = Promise.resolve();
   const memoryBytes = new Map<string, Uint8Array>();
@@ -462,6 +499,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
     for (const s of dropped) {
       deleteScopeMemory(s.serverUrl, s.orgId, s.userId);
       recoveredScopesOnStart.delete(scopeTupleKey(s.serverUrl, s.orgId, s.userId));
+      reportDropped(await readSlotItems(s.slotId));
       await deleteSlotStorage(s.slotId);
     }
   }
@@ -553,6 +591,34 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
     await flushCleanup(toClean);
   }
 
+  function reportDropped(items: readonly QueuedMeetingRecording[]): void {
+    if (items.length === 0 || !options.onDropped) return;
+    try {
+      options.onDropped(items);
+    } catch {
+      // The callback is the app's; a failure there never breaks the queue.
+    }
+  }
+
+  // The entries of a slot as stored, or none when they cannot be read (a slot about to be evicted: best effort).
+  async function readSlotItems(slotId: number): Promise<QueuedMeetingRecording[]> {
+    try {
+      const meta = await readSlotMeta(slotId);
+      if (!meta) return [];
+      const parts: string[] = [];
+      for (let i = 0; i < meta.chunks; i += 1) {
+        const part = await store.get(slotChunkKey(meta.slotId, meta.gen, i));
+        if (part === null) return [];
+        parts.push(part);
+      }
+      const parsed: unknown = JSON.parse(parts.join(''));
+      const rawItems = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).items : null;
+      return Array.isArray(rawItems) ? sanitizeItems(rawItems as QueuedMeetingRecording[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
   function deleteScopeMemory(serverUrl: string, orgId: string, userId: string): void {
     const prefix = `${scopeTupleKey(serverUrl, orgId, userId)}|`;
     for (const key of memoryBytes.keys()) {
@@ -616,6 +682,8 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
     const nextGen = (Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
 
     const { chunks, fitted } = fitSlotChunks(items);
+    const fittedIds = new Set(fitted.map((item) => item.id));
+    const cutByFit = items.filter((item) => !fittedIds.has(item.id));
 
     if (staged && staged.gen !== previous?.gen) {
       await removeChunks(slotId, staged.gen, staged.chunks);
@@ -663,7 +731,9 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
     await store.remove(slotStageKey(slotId));
     await flushCleanup(toClean, { slotId, gen: nextGen });
 
+    reportDropped(cutByFit);
     for (const oldSlotId of evictedSlots) {
+      reportDropped(await readSlotItems(oldSlotId));
       await deleteSlotStorage(oldSlotId);
     }
 

@@ -60,6 +60,7 @@ import {
   type MeetingLanguage,
 } from './recording-model.ts';
 import {
+  failedRecordingDaysLeft,
   MAX_RECORDING_QUEUE_ITEMS,
   queueHasRoomForRecording,
   type MeetingRecordingScope,
@@ -869,6 +870,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           items.map((item) => {
             const badge = queueStatusBadge(item);
             const errText = queueErrorText(item);
+            const daysLeft = failedRecordingDaysLeft(item, Date.now());
             const metaLine = [
               formatFileSize(item.sizeBytes),
               item.lengthSeconds ? formatRecordingClock(item.lengthSeconds * 1000) : null,
@@ -894,6 +896,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                     <Body tone="danger">{errText}</Body>
                   </Banner>
                 ) : null}
+
+                {daysLeft !== null ? <Body tone="muted">{t('meetings.record.failedExpires', { days: String(daysLeft) })}</Body> : null}
 
                 {scope && item.status !== 'uploading' && item.status !== 'uploaded' ? (
                   <View style={styles.actionsRow}>

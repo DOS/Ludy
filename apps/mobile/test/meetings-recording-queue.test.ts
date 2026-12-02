@@ -2,6 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMeetingRecordingQueueStore,
+  expiredFailedRecordings,
+  failedRecordingDaysLeft,
+  FAILED_RECORDING_MAX_AGE_MS,
   MAX_RECORDING_QUEUE_ITEMS,
   MAX_RECORDING_SCOPES,
   queueHasRoomForRecording,
@@ -231,5 +234,84 @@ describe('the recording queue limit counts only what still waits for its upload'
     expect(loaded.map((i) => i.id)).not.toContain('rec-100');
     expect(loaded.map((i) => i.id)).toContain('rec-101');
     expect(waitingRecordingCount(loaded)).toBe(waiting.length);
+  });
+});
+
+const NOW = 1_764_700_000_000;
+const DAY = 24 * 60 * 60 * 1000;
+
+describe('a failed recording expires, and nothing else does by age', () => {
+  it('expires only failed entries past seven days, counted from their last change', () => {
+    const items = [
+      makeRecording(1, { status: 'failed', updatedAt: NOW - 8 * DAY }),
+      makeRecording(2, { status: 'failed', updatedAt: NOW - 6 * DAY }),
+      makeRecording(3, { status: 'queued', updatedAt: NOW - 90 * DAY }),
+      makeRecording(4, { status: 'uploading', updatedAt: NOW - 90 * DAY }),
+      makeRecording(5, { status: 'uploaded', updatedAt: NOW - 90 * DAY }),
+    ];
+    expect(expiredFailedRecordings(items, NOW).map((i) => i.id)).toEqual(['rec-1']);
+  });
+
+  it('judges a failed entry whose time is unknown, or ahead of the clock, never', () => {
+    const items = [
+      makeRecording(1, { status: 'failed', updatedAt: 0, createdAt: 0 }),
+      makeRecording(2, { status: 'failed', updatedAt: NOW + 3 * DAY, createdAt: NOW + 3 * DAY }),
+    ];
+    expect(expiredFailedRecordings(items, NOW)).toEqual([]);
+  });
+
+  it('falls back to the creation time when the last change is not recorded', () => {
+    const old = makeRecording(1, { status: 'failed', updatedAt: 0, createdAt: NOW - 10 * DAY });
+    expect(expiredFailedRecordings([old], NOW).map((i) => i.id)).toEqual(['rec-1']);
+  });
+
+  it('counts the whole days left for a failed entry, and none for any other', () => {
+    expect(failedRecordingDaysLeft(makeRecording(1, { status: 'failed', updatedAt: NOW }), NOW)).toBe(7);
+    expect(failedRecordingDaysLeft(makeRecording(1, { status: 'failed', updatedAt: NOW - 6 * DAY - DAY / 2 }), NOW)).toBe(1);
+    expect(failedRecordingDaysLeft(makeRecording(1, { status: 'failed', updatedAt: NOW - FAILED_RECORDING_MAX_AGE_MS - 1 }), NOW)).toBe(0);
+    expect(failedRecordingDaysLeft(makeRecording(1, { status: 'queued', updatedAt: NOW }), NOW)).toBeNull();
+    expect(failedRecordingDaysLeft(makeRecording(1, { status: 'failed', updatedAt: 0, createdAt: 0 }), NOW)).toBeNull();
+  });
+});
+
+describe('the entries that leave the queue by themselves are told to the app, so their files can go', () => {
+  it('reports an entry cut by the limit, never a waiting one while an uploaded one can go', async () => {
+    const dropped: string[] = [];
+    const store = createMeetingRecordingQueueStore(memoryStore(), { onDropped: (items) => dropped.push(...items.map((i) => i.id)) });
+    const items = [
+      makeRecording(1),
+      makeRecording(100, { status: 'uploaded' }),
+      ...Array.from({ length: MAX_RECORDING_QUEUE_ITEMS - 1 }, (_, i) => makeRecording(i + 2)),
+    ];
+    expect(await store.save(SCOPE_A, items)).toBe(true);
+    expect(dropped).toEqual(['rec-100']);
+  });
+
+  it('reports the entries of an account evicted by a ninth account', async () => {
+    const dropped: string[] = [];
+    const store = createMeetingRecordingQueueStore(memoryStore(), { onDropped: (items) => dropped.push(...items.map((i) => i.id)) });
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_764_600_000_000);
+    for (let i = 1; i <= MAX_RECORDING_SCOPES + 1; i += 1) {
+      const scope: MeetingRecordingScope = {
+        serverUrl: SERVER,
+        orgId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        orgSlug: `org-${i}`,
+        userId: 'user-same-ms',
+      };
+      expect(await store.save(scope, [makeRecording(i)])).toBe(true);
+    }
+    nowSpy.mockRestore();
+    expect(dropped).toEqual(['rec-1']);
+  });
+
+  it('keeps working when the callback throws', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore(), {
+      onDropped: () => {
+        throw new Error('callback failed');
+      },
+    });
+    const items = [makeRecording(100, { status: 'uploaded' }), ...Array.from({ length: MAX_RECORDING_QUEUE_ITEMS }, (_, i) => makeRecording(i + 1))];
+    expect(await store.save(SCOPE_A, items)).toBe(true);
+    expect((await store.load(SCOPE_A)).length).toBe(MAX_RECORDING_QUEUE_ITEMS);
   });
 });

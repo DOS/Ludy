@@ -742,3 +742,22 @@ describe('the recording queue limit and the uploaded entries', () => {
     expect(deletedUris).toEqual([]);
   });
 });
+
+describe('clearing the uploaded entries', () => {
+  it('deletes the audio file of every entry it removes, and no other', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const deletedUris: string[] = [];
+    await store.save(SCOPE, [storedItem(1, 'uploaded'), storedItem(2, 'queued'), storedItem(3, 'uploaded'), storedItem(4, 'failed')]);
+    const controller = queueTestController(store, deletedUris);
+
+    const kept = await controller.clearCompleted(SCOPE);
+    expect(kept.map((i) => i.id)).toEqual(['rec-2', 'rec-4']);
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-1.m4a', 'file:///var/mobile/meeting-3.m4a']);
+  });
+
+  it('reports a busy upload pass only while one runs', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const controller = queueTestController(store, []);
+    expect(controller.isBusy()).toBe(false);
+  });
+});

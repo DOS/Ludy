@@ -9,7 +9,7 @@ import { createVault } from './auth/vault.ts';
 import { serverAllowed, serverPolicy } from './config.ts';
 import { revokeCurrentSession } from './auth/revoke.ts';
 import { createTranslator, deviceLocale } from './i18n.ts';
-import { deviceAudioRecorder } from './platform/audio-recorder.ts';
+import { deviceAudioFilePort, deviceAudioRecorder } from './platform/audio-recorder.ts';
 import { systemBrowser } from './platform/browser.ts';
 import { deviceCrypto } from './platform/crypto.ts';
 import { deviceLocalAuth } from './platform/local-auth.ts';
@@ -31,6 +31,7 @@ import {
   createMeetingRecordingQueueStore,
   type MeetingRecordingQueueStore,
 } from './screens/meetings/recording-queue.ts';
+import { createRecordingSweeper, type RecordingSweeper } from './screens/meetings/recording-sweep.ts';
 import {
   createMeetingRecordingController,
   type MeetingRecordingController,
@@ -45,8 +46,14 @@ export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
 export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
-export const meetingRecordingQueueStore: MeetingRecordingQueueStore =
-  createMeetingRecordingQueueStore(secureKeyValue);
+// An entry that leaves the queue without anyone removing it (cut by the size fit, by the limit, or with an evicted account) takes its audio file with it.
+export const meetingRecordingQueueStore: MeetingRecordingQueueStore = createMeetingRecordingQueueStore(secureKeyValue, {
+  onDropped: (items) => {
+    for (const item of items) {
+      if (item.uri) void deviceAudioRecorder.deleteLocalFile(item.uri).catch(() => undefined);
+    }
+  },
+});
 
 // Inlined by Expo at build time; public settings, never secrets (config.ts serverPolicy).
 export const SERVER_POLICY = serverPolicy(process.env['EXPO_PUBLIC_LUDY_URL'], process.env['EXPO_PUBLIC_LUDY_CUSTOM_SERVER']);
@@ -117,6 +124,17 @@ export const meetingRecordingController: MeetingRecordingController = createMeet
     }
     const bound = session.boundUserId();
     return bound === null || bound === scope.userId;
+  },
+});
+
+// What the phone keeps of a recording once the queue is done with it: failed entries expire after 7 days, and a file no entry names goes after a grace period (#5867).
+export const meetingRecordingSweeper: RecordingSweeper = createRecordingSweeper({
+  store: meetingRecordingQueueStore,
+  port: deviceAudioFilePort,
+  isBusy: () => activeRecordingStore.get() !== null || meetingRecordingController.isBusy(),
+  heldUris: () => {
+    const uri = heldRecordingStore.get()?.asset.uri;
+    return uri ? [uri] : [];
   },
 });
 

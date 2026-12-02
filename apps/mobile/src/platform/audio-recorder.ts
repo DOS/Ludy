@@ -35,9 +35,17 @@ export interface AudioRecorderStatus {
   backgroundEnabled: boolean;
 }
 
+export interface LocalAudioFileEntry {
+  uri: string;
+  // When the file last changed, or null when the platform does not say (such a file is never judged by age).
+  modifiedMs: number | null;
+}
+
 export interface LocalAudioFilePort {
   getSizeBytes?(uri: string): Promise<number | null>;
   deleteFile?(uri: string): Promise<void>;
+  // The recordings the recorder left in its own folder, and nothing outside it: the sweep of files no queue entry names (#5867).
+  listFiles?(): Promise<LocalAudioFileEntry[]>;
 }
 
 export interface AudioRecorderPort {
@@ -448,4 +456,10 @@ export function createAudioRecorderPort(options?: {
   };
 }
 
-export const deviceAudioRecorder: AudioRecorderPort = createAudioRecorderPort();
+// The phone's file port. There is none yet: deleting, sizing and listing a file need expo-file-system, which is not a dependency (#5869). Everything that deletes audio
+// goes through this one value, so the day an adapter is assigned here, the deletes and the sweep start working together.
+export const deviceAudioFilePort: LocalAudioFilePort | undefined = undefined;
+
+export const deviceAudioRecorder: AudioRecorderPort = createAudioRecorderPort(
+  deviceAudioFilePort ? { filePort: deviceAudioFilePort } : undefined,
+);
