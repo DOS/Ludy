@@ -1,7 +1,19 @@
 // The Facebook Page connector against recorded Graph API answers (shapes from Meta's docs); no live call.
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { allowlistedFetch, ConnectorError, FacebookPageConnector, newOAuthAttempt, oauthStateHash, platformUserHash, type Fetch } from '../src/index.ts';
+import {
+  allowlistedFetch,
+  ConnectorError,
+  FacebookPageConnector,
+  Graph,
+  GraphError,
+  META_BUC_MAX_RETRY_MINUTES,
+  META_GRAPH_MAX_BODY_BYTES,
+  newOAuthAttempt,
+  oauthStateHash,
+  platformUserHash,
+  type Fetch,
+} from '../src/index.ts';
 
 const APP = { appId: '1234567890', appSecret: 'test-app-secret-not-real' };
 const REDIRECT = 'https://ludy.example/channels/oauth/facebook_page/callback';
@@ -220,5 +232,131 @@ describe('OAuth helpers', () => {
     await expect(guarded('https://evil.example/v24.0/me')).rejects.toThrow(/not allowed/);
     await expect(guarded('http://graph.facebook.com/v24.0/me')).rejects.toThrow(/not allowed/);
     expect(calls).toEqual([{ url: 'https://graph.facebook.com/v24.0/me', redirect: 'manual' }]);
+  });
+});
+
+describe('Graph', () => {
+  it('caps streamed response bodies before JSON.parse so unbounded pages cannot exhaust memory', async () => {
+    const chunkSize = 1024 * 1024;
+    const chunksNeededToExceed = Math.floor(META_GRAPH_MAX_BODY_BYTES / chunkSize) + 1;
+    let pulled = 0;
+    let cancelled = false;
+    const graph = new Graph(APP.appSecret, 'v24.0', async () => {
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            if (pulled === 1) {
+              controller.enqueue(new TextEncoder().encode('{"data":["' + 'a'.repeat(chunkSize - 10)));
+            } else {
+              controller.enqueue(new Uint8Array(chunkSize).fill(97));
+            }
+          },
+          cancel() {
+            cancelled = true;
+          },
+        },
+        new CountQueuingStrategy({ highWaterMark: 0 }),
+      );
+      return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    const err = await graph.call('GET', 'me/accounts', { token: 'user-token' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GraphError);
+    expect((err as GraphError).status).toBe(200);
+    expect((err as GraphError).message).toContain('too large');
+    expect(cancelled).toBe(true);
+    expect(pulled).toBe(chunksNeededToExceed);
+  });
+
+  it('rejects responses whose declared Content-Length exceeds META_GRAPH_MAX_BODY_BYTES without reading the body', async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const graph = new Graph(APP.appSecret, 'v24.0', async () => {
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            controller.enqueue(new TextEncoder().encode('{"ok":true}'));
+            controller.close();
+          },
+          cancel() {
+            cancelled = true;
+          },
+        },
+        new CountQueuingStrategy({ highWaterMark: 0 }),
+      );
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'content-length': String(META_GRAPH_MAX_BODY_BYTES + 1) },
+      });
+    });
+
+    const err = await graph.call('GET', 'me', { token: 'user-token' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GraphError);
+    expect((err as GraphError).message).toContain('too large');
+    expect(cancelled).toBe(true);
+    expect(pulled).toBe(0);
+  });
+
+  it('parses multi-chunk UTF-8 JSON within the body cap', async () => {
+    const payload = new TextEncoder().encode(JSON.stringify({ name: 'Quán Cà Phê Việt' }));
+    const split = 12;
+    const graph = new Graph(APP.appSecret, 'v24.0', async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(payload.slice(0, split));
+          controller.enqueue(payload.slice(split));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    await expect(graph.call<{ name: string }>('GET', 'me', { token: 'user-token' })).resolves.toEqual({ name: 'Quán Cà Phê Việt' });
+  });
+
+  it('extracts the longest estimated_time_to_regain_access from x-business-use-case-usage onto GraphError', async () => {
+    const callWithHeader = async (headerValue: string | null): Promise<GraphError> => {
+      const graph = new Graph(
+        APP.appSecret,
+        'v24.0',
+        async () =>
+          new Response(JSON.stringify({ error: { code: 80004, message: 'Too many calls' } }), {
+            status: 400,
+            headers: {
+              'content-type': 'application/json',
+              ...(headerValue === null ? {} : { 'x-business-use-case-usage': headerValue }),
+            },
+          }),
+      );
+      return graph.call('GET', 'act_1001/insights', { token: 'user-token' }).then(
+        () => {
+          throw new Error('expected GraphError');
+        },
+        (e: unknown) => {
+          expect(e).toBeInstanceOf(GraphError);
+          return e as GraphError;
+        },
+      );
+    };
+
+    const withBuc = await callWithHeader(
+      JSON.stringify({
+        act_1001: [
+          { type: 'ads_insights', call_count: 100, estimated_time_to_regain_access: 12 },
+          { type: 'ads_management', call_count: 100, estimated_time_to_regain_access: 27 },
+        ],
+      }),
+    );
+    expect(withBuc.retryAfterMs).toBe(27 * 60_000);
+
+    const cappedBuc = await callWithHeader(
+      JSON.stringify({ act_1001: [{ type: 'ads_insights', estimated_time_to_regain_access: META_BUC_MAX_RETRY_MINUTES + 500 }] }),
+    );
+    expect(cappedBuc.retryAfterMs).toBe(META_BUC_MAX_RETRY_MINUTES * 60_000);
+
+    expect((await callWithHeader(JSON.stringify({ act_1001: [{ estimated_time_to_regain_access: 0 }] }))).retryAfterMs).toBeUndefined();
+    expect((await callWithHeader('not json')).retryAfterMs).toBeUndefined();
+    expect((await callWithHeader(null)).retryAfterMs).toBeUndefined();
   });
 });

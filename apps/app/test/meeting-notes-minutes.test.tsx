@@ -28,7 +28,10 @@ vi.mock('../src/lib/api.ts', async () => {
 const {
   MeetingNotesMinutes,
   NotesMinutesBody,
-  buildApplySummaryPayload,
+  buildApplyPayload,
+  draftVersionOf,
+  isDraftChanged,
+  isDraftExists,
   notesMinutesRunCodeOf,
 } = await import('../src/components/meeting-notes-minutes.tsx');
 
@@ -77,7 +80,7 @@ describe('MeetingNotesMinutes (#5129)', () => {
       const html = renderToStaticMarkup(
         <IntlProvider locale="vi" messages={catalog('vi')}>
           <QueryClientProvider client={qc}>
-            <MeetingNotesMinutes meetingId={MEETING_ID} template="general" />
+            <MeetingNotesMinutes meetingId={MEETING_ID} />
           </QueryClientProvider>
         </IntlProvider>,
       );
@@ -94,7 +97,7 @@ describe('MeetingNotesMinutes (#5129)', () => {
     const readyHtml = renderToStaticMarkup(
       <IntlProvider locale="vi" messages={catalog('vi')}>
         <QueryClientProvider client={readyQc}>
-          <MeetingNotesMinutes meetingId={MEETING_ID} template="general" />
+          <MeetingNotesMinutes meetingId={MEETING_ID} />
         </QueryClientProvider>
       </IntlProvider>,
     );
@@ -169,30 +172,72 @@ describe('MeetingNotesMinutes (#5129)', () => {
     expect(notesMinutesRunCodeOf('UNKNOWN_CODE')).toBe('default');
   });
 
-  it('adapts summary payload cleanly for general and sectioned templates without losing decisions', () => {
+  it('sends the proposal text to the one apply command, and nothing when there is nothing to apply (#5787, #5789)', () => {
     const answer: NotesMinutesAnswer = {
       state: 'drafted',
       errorCode: null,
-      summary: '',
+      summary: ' Chot gia ban Q4 ',
       decisions: [{ text: 'Chot gia ban Q4', noteLine: 1 }],
-      items: [],
+      items: [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau', noteLine: 2 }],
       dropped: 0,
     };
-    expect(buildApplySummaryPayload(MEETING_ID, answer, 'general', null)).toEqual({
+    expect(buildApplyPayload(MEETING_ID, answer, false)).toEqual({
       meetingId: MEETING_ID,
       summary: 'Chot gia ban Q4',
       decisions: ['Chot gia ban Q4'],
+      items: [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
+      replace: false,
     });
-    expect(buildApplySummaryPayload(MEETING_ID, answer, 'customer', null)).toMatchObject({
-      meetingId: MEETING_ID,
-      decisions: ['Chot gia ban Q4'],
-      sections: [
-        { key: 'needs', text: 'Chot gia ban Q4' },
-        { key: 'discussed', text: '' },
-        { key: 'feedback', text: '' },
-        { key: 'next_steps', text: '' },
-      ],
-    });
-    expect(buildApplySummaryPayload(MEETING_ID, { ...answer, decisions: [] }, 'general', null)).toBeNull();
+    expect(buildApplyPayload(MEETING_ID, answer, true)?.replace).toBe(true);
+    // The version of the draft the recorder was asked about goes back with a replace, and only with one (#5802 review).
+    expect(buildApplyPayload(MEETING_ID, answer, true, 'v1')).toMatchObject({ replace: true, draftVersion: 'v1' });
+    expect(buildApplyPayload(MEETING_ID, answer, false, 'v1')).not.toHaveProperty('draftVersion');
+    expect(buildApplyPayload(MEETING_ID, answer, true)).not.toHaveProperty('draftVersion');
+    expect(buildApplyPayload(MEETING_ID, { ...answer, summary: '', decisions: [], items: [] }, false)).toBeNull();
+  });
+
+  it('asks before it replaces the recorder\'s own draft, and words the refusal (#5789)', () => {
+    const readyStatus: NotesMinutesStatus = { meetingId: MEETING_ID, available: true, reason: null, estimate: null };
+    const drafted: NotesMinutesAnswer = {
+      state: 'drafted',
+      errorCode: null,
+      summary: 'Chot ngan sach.',
+      decisions: [],
+      items: [],
+      dropped: 0,
+    };
+    const refusal = { code: 'DRAFT_EXISTS', status: 409 };
+    expect(isDraftExists(refusal)).toBe(true);
+    expect(isDraftExists(new Error('x'))).toBe(false);
+    expect(isDraftExists(null)).toBe(false);
+    const plain = renderBody({ status: readyStatus, answer: drafted });
+    expect(plain).not.toContain('notes-minutes-replace-warning');
+    expect(plain).toContain(escaped(viMessages.meetings.notesMinutes.applyButton));
+    const html = renderBody({ status: readyStatus, answer: drafted, applyError: refusal });
+    expect(html).toContain('notes-minutes-replace-warning');
+    expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceWarning));
+    expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceButton));
+    expect(html).not.toContain(escaped(viMessages.meetings.notesMinutes.applyButton));
+  });
+
+  it('asks again, with its own wording, when the draft changed after the recorder was asked, and reads the version off the refusal (#5802 review)', () => {
+    const readyStatus: NotesMinutesStatus = { meetingId: MEETING_ID, available: true, reason: null, estimate: null };
+    const drafted: NotesMinutesAnswer = { state: 'drafted', errorCode: null, summary: 'Chot ngan sach.', decisions: [], items: [], dropped: 0 };
+    const exists = { code: 'DRAFT_EXISTS', status: 409, data: { draftVersion: 'abc123' } };
+    const changed = { code: 'DRAFT_CHANGED', status: 409, data: { draftVersion: 'def456' } };
+    expect(draftVersionOf(exists)).toBe('abc123');
+    expect(draftVersionOf(changed)).toBe('def456');
+    expect(draftVersionOf({ code: 'DRAFT_EXISTS' })).toBeUndefined();
+    expect(draftVersionOf({ data: { draftVersion: 7 } })).toBeUndefined();
+    expect(draftVersionOf({ data: { draftVersion: '' } })).toBeUndefined();
+    expect(draftVersionOf(null)).toBeUndefined();
+    expect(isDraftChanged(changed)).toBe(true);
+    expect(isDraftChanged(exists)).toBe(false);
+    expect(isDraftChanged(null)).toBe(false);
+    const html = renderBody({ status: readyStatus, answer: drafted, applyError: changed });
+    expect(html).toContain('notes-minutes-replace-warning');
+    expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceChangedWarning));
+    expect(html).not.toContain(escaped(viMessages.meetings.notesMinutes.replaceWarning));
+    expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceButton));
   });
 });
