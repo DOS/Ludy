@@ -944,9 +944,11 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     expect(afterMulti[0]?.body).toBe('Ghi chú sẵn có\n\nGhi chú\n\nĐoạn một\n\nĐoạn hai');
 
     // Near NOTES_BODY_MAX: partial draft fits and returns truncated: true.
+    const latestNotes = await o.query<{ updatedAt: string | null }>(o.host, 'meetings.notes.get', { meetingId: created.meetingId });
     await o.exec(o.host, 'meetings.notes.save', {
       meetingId: created.meetingId,
       body: 'a'.repeat(NOTES_BODY_MAX - 10),
+      basedOn: latestNotes.updatedAt,
     });
     await o.exec(o.host, 'meetings.brief_draft.save', {
       targetKind: 'meeting',
