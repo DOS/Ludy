@@ -14,9 +14,10 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries, type SealedCalendarCredential } from '@ludy/kernel';
 import { calendarBinding } from '@ludy/kernel-contract';
 import { CalDavAdapter, type Fetch } from '@ludy/channel';
-import { CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, keyedHash, parseVaultKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { createAuthenticator } from '../src/auth.ts';
 import { runCalendarSync, syncCalendars } from '../src/calendar-sync.ts';
+import { resealCredentials } from '../src/credential-reseal.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -98,10 +99,11 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let http: ReturnType<typeof createHttpApp>;
-  let makeHttp: (connectClock?: () => number) => ReturnType<typeof createHttpApp>;
+  let makeHttp: (connectClock?: () => number, broker?: CredentialVault) => ReturnType<typeof createHttpApp>;
   let worker: Runtime;
   let workerDb: ReturnType<typeof createDb>;
-  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+  const primaryVaultKey = parseVaultKey(randomBytes(32).toString('base64'));
+  const vault = new CredentialVault([primaryVaultKey]);
   const stub = caldavServer();
   // The REAL adapter over the scripted transport, as the API (the connect) and the worker (the sweep) both hold it.
   const adapter = new CalDavAdapter(stub.fetchImpl);
@@ -192,7 +194,7 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
     const config = loadConfig({ DATABASE_URL: appUrl, AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
     const authenticate = createAuthenticator(config, db);
-    makeHttp = (connectClock) =>
+    makeHttp = (connectClock, broker = vault) =>
       createHttpApp({
         config,
         runtime: api,
@@ -200,7 +202,7 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
         authenticate,
         pool,
         aiEnabled: false,
-        channels: { broker: vault, publicUrl: 'https://app.example.test', calendars: { caldav: adapter }, ...(connectClock ? { connectClock } : {}) } as never,
+        channels: { broker, publicUrl: 'https://app.example.test', calendars: { caldav: adapter }, ...(connectClock ? { connectClock } : {}) } as never,
       });
     http = makeHttp();
     for (const who of [owner, member, other, viewer]) who.userId = String((await rpc('me/get', who, undefined, { slug: null })).body?.userId);
@@ -558,5 +560,88 @@ suite('a CalDAV calendar from the connect to the disconnect (C6d, #2126)', () =>
 
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = ANY($2::uuid[])', [org.orgId, [bookingId, ...extraIds]]);
     expectNoSecrets();
+  });
+
+  it('stores an org-keyed HMAC url_hash and preserves connection identity across credential key rotation (#5977)', async () => {
+    const keyedHttp = makeHttp(() => 2_000_000);
+    const created2 = await rpc('org/create', member, { name: 'Công ty CalDAV Keyed Hash', idempotencyKey: randomUUID() }, { slug: null, app: keyedHttp });
+    expect(created2.status).toBe(200);
+    const org2 = { slug: String(created2.body?.slug), orgId: String(created2.body?.orgId) };
+
+    const calUrl = `https://${HOST}${CAL_PATH}`;
+    const unsalted = sha256Hex(calUrl);
+
+    const c1 = await rpc('calendar/connectCaldav', member, connectInput(PASSWORD, CAL_PATH), { app: keyedHttp });
+    expect(c1.status).toBe(200);
+    const connId1 = String(c1.body.connectionId);
+
+    const c2 = await rpc('calendar/connectCaldav', member, connectInput(PASSWORD, CAL_PATH), { app: keyedHttp, slug: org2.slug });
+    expect(c2.status).toBe(200);
+    const connId2 = String(c2.body.connectionId);
+
+    const hashRow1 = (await sqlAdmin<{ url_hash: string | null }>('SELECT url_hash FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [org.orgId, connId1])).rows[0];
+    const hashRow2 = (await sqlAdmin<{ url_hash: string | null }>('SELECT url_hash FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [org2.orgId, connId2])).rows[0];
+
+    const [root1] = vault.deriveKeys('crove.keyed-hash.root.v1');
+    const expectedHash1 = keyedHash(root1!.key, org.orgId, 'calendar_connection.url', unsalted);
+    const expectedHash2 = keyedHash(root1!.key, org2.orgId, 'calendar_connection.url', unsalted);
+    root1!.key.fill(0);
+
+    expect(hashRow1?.url_hash).toBe(expectedHash1);
+    expect(hashRow1?.url_hash).not.toBe(unsalted);
+    expect(hashRow2?.url_hash).toBe(expectedHash2);
+    expect(hashRow2?.url_hash).not.toBe(hashRow1?.url_hash);
+
+    // Pre-upgrade legacy unsalted SHA-256 row: reconnecting the same URL preserves connId1 and upgrades url_hash to the keyed HMAC.
+    await sqlAdmin('UPDATE ludy_kernel.calendar_connection SET url_hash = $3 WHERE org_id = $1 AND id = $2', [org.orgId, connId1, unsalted]);
+    const c1FromLegacy = await rpc('calendar/connectCaldav', member, connectInput(PASSWORD, CAL_PATH), { app: keyedHttp });
+    expect(c1FromLegacy.status).toBe(200);
+    expect(c1FromLegacy.body).toMatchObject({ connectionId: connId1, reconnected: true });
+    const upgradedRow1 = (await sqlAdmin<{ url_hash: string | null; status: string }>('SELECT url_hash, status FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [org.orgId, connId1])).rows[0];
+    expect(upgradedRow1).toEqual({ url_hash: expectedHash1, status: 'active' });
+
+    // 1. Renewing during sync after key rotation (before reseal sweep) updates url_hash on connId2 alongside the new envelope.
+    const nextVaultKey = parseVaultKey(randomBytes(32).toString('base64'));
+    const rotatedVault = new CredentialVault([nextVaultKey, primaryVaultKey]);
+    const [nextRoot] = rotatedVault.deriveKeys('crove.keyed-hash.root.v1');
+    const expectedRotatedHash1 = keyedHash(nextRoot!.key, org.orgId, 'calendar_connection.url', unsalted);
+    const expectedRotatedHash2 = keyedHash(nextRoot!.key, org2.orgId, 'calendar_connection.url', unsalted);
+    nextRoot!.key.fill(0);
+
+    await sqlAdmin("UPDATE ludy_kernel.calendar_connection SET expires_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2", [org2.orgId, connId2]);
+    expect(await runCalendarSync({ runtime: worker, broker: rotatedVault, adapters: { caldav: adapter } }, { orgId: org2.orgId, connectionId: connId2 })).toMatchObject({ outcome: 'synced' });
+    const refreshedRow2 = (await sqlAdmin<{ url_hash: string | null; status: string }>('SELECT url_hash, status FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [org2.orgId, connId2])).rows[0];
+    expect(refreshedRow2).toEqual({ url_hash: expectedRotatedHash2, status: 'active' });
+
+    // 2. Resealing remaining old-key credentials updates url_hash on connId1 alongside the envelope.
+    const resealOutcome = await resealCredentials({ runtime: worker, broker: rotatedVault, workerDb });
+    expect(resealOutcome.resealed).toBe(1);
+    const resealedRow1 = (await sqlAdmin<{ url_hash: string | null; status: string }>('SELECT url_hash, status FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [org.orgId, connId1])).rows[0];
+    expect(resealedRow1).toEqual({ url_hash: expectedRotatedHash1, status: 'active' });
+
+    // 3. Once the previous key is retired, reconnecting the same URL in both orgs preserves connId1 and connId2.
+    const newKeyOnlyVault = new CredentialVault([nextVaultKey]);
+    const newKeyOnlyHttp = makeHttp(() => 2_000_000, newKeyOnlyVault);
+    const c1AfterRetireOldKey = await rpc('calendar/connectCaldav', member, connectInput(PASSWORD, CAL_PATH), { app: newKeyOnlyHttp });
+    expect(c1AfterRetireOldKey.status).toBe(200);
+    expect(c1AfterRetireOldKey.body).toMatchObject({ connectionId: connId1, reconnected: true });
+    const c2AfterRetireOldKey = await rpc('calendar/connectCaldav', member, connectInput(PASSWORD, CAL_PATH), { app: newKeyOnlyHttp, slug: org2.slug });
+    expect(c2AfterRetireOldKey.status).toBe(200);
+    expect(c2AfterRetireOldKey.body).toMatchObject({ connectionId: connId2, reconnected: true });
+    const afterRow1 = (await sqlAdmin<{ url_hash: string | null; status: string }>('SELECT url_hash, status FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [org.orgId, connId1])).rows[0];
+    expect(afterRow1).toEqual({ url_hash: expectedRotatedHash1, status: 'active' });
+
+    // 4. Personal-data finder/export matches calendar_connection by external_account but omits sensitive url_hash.
+    const pdRes = await rpc('org/personalData', member, { value: ACCOUNT }, { app: newKeyOnlyHttp, slug: org2.slug });
+    expect(pdRes.status).toBe(200);
+    const calMatches = (pdRes.body.matches as Array<{ column: string; rowId: string | null; row: Record<string, unknown> }>).filter(
+      (m) => m.column === 'ludy_kernel.calendar_connection.external_account' && m.rowId === connId2,
+    );
+    expect(calMatches).toHaveLength(1);
+    expect(Object.hasOwn(calMatches[0]!.row, 'url_hash')).toBe(false);
+    expect(JSON.stringify(pdRes.body)).not.toContain(expectedRotatedHash2);
+
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [org.orgId, connId1]);
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [org2.orgId, connId2]);
   });
 });

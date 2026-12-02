@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The words of a question across meetings (Meetings A3, #3161): the L2 search wants every word, so the question is cut to its significant words in code and asked in a few passes.
 import { describe, expect, it } from 'vitest';
-import { ASK_LINES_MAX, ASK_QUESTION_MAX, ASK_QUESTION_MIN, askKeywords, askQueries, askRank, zAskAnswer, zAskInput } from '../src/index.ts';
+import { ASK_LINES_MAX, ASK_QUESTION_MAX, ASK_QUESTION_MIN, askKeywords, askQueries, askRank, zAskAnswer, zAskInput, zAskMeetingLinesInput } from '../src/index.ts';
 
 describe('askKeywords', () => {
   it('drops stop words and short words, keeps the spelling, puts a figure first and then the longer word', () => {
@@ -39,6 +39,22 @@ describe('askQueries', () => {
 });
 
 describe('the ask shapes', () => {
+  it('takes one optional customer target, a party or a deal, and refuses a meeting and a target together (#5980)', () => {
+    const id = '0197a3c0-1111-7000-8000-000000000001';
+    const question = 'Khách này đã hỏi gì về giá?';
+    expect(zAskInput.safeParse({ question, target: { kind: 'party', targetId: id } }).success).toBe(true);
+    expect(zAskInput.safeParse({ question, target: { kind: 'deal', targetId: id } }).success).toBe(true);
+    expect(zAskInput.safeParse({ question, target: { kind: 'project', targetId: id } }).success).toBe(false);
+    expect(zAskInput.safeParse({ question, target: { kind: 'party', targetId: 'not-an-id' } }).success).toBe(false);
+    expect(zAskInput.safeParse({ question, target: { kind: 'party', targetId: id, extra: 1 } }).success).toBe(false);
+    expect(zAskInput.safeParse({ question, meetingId: id, target: { kind: 'party', targetId: id } }).success).toBe(false);
+    // The plain list wants exactly one of them: never the search across every meeting without the box's budget.
+    expect(zAskMeetingLinesInput.safeParse({ question }).success).toBe(false);
+    expect(zAskMeetingLinesInput.safeParse({ question, meetingId: id }).success).toBe(true);
+    expect(zAskMeetingLinesInput.safeParse({ question, target: { kind: 'deal', targetId: id } }).success).toBe(true);
+    expect(zAskMeetingLinesInput.safeParse({ question, meetingId: id, target: { kind: 'deal', targetId: id } }).success).toBe(false);
+  });
+
   it('bounds the question and the answer', () => {
     expect(zAskInput.safeParse({ question: 'x'.repeat(ASK_QUESTION_MIN - 1) }).success).toBe(false);
     expect(zAskInput.safeParse({ question: 'x'.repeat(ASK_QUESTION_MAX + 1) }).success).toBe(false);

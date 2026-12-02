@@ -43,10 +43,16 @@ const SECRET = "Tóm tắt riêng: khách đề nghị giảm giá 12%";
 // The only member-Vy definers a tenant login may call, by exact signature: counts for an owner or admin, the cancellation of a member's live runs by an owner, an admin or the system,
 // and ludy_meetings.member_vy_media_files (#2874): returns only the sealed run's own meeting's segment file ids; empty otherwise.
 // All return numbers, ids or one boolean, never text, and refuse every other caller (cases below). A name listed here that does not exist yet is harmless: the check walks the functions that exist.
+// ludy_meetings.erase_drop_private_results (#5950): the owner's erasure drops the private Vy results of the meetings it rewrote, so the erasure (a tenant context) calls it; it deletes rows and returns a count, never
+// text, and refuses every caller but an owner of the org (the case below).
+// ludy_meetings.redact_drop_private_results (#6038): the recorder's redaction drops every member's private Vy results of the meeting it rewrote (the member-scoped drop reaches the caller's own alone), so the redaction (a tenant
+// context) calls it; it deletes rows, cancels running runs and returns a count, never text, and refuses every caller but the recorder of that meeting (the case below).
 const TENANT_CALLABLE = [
   "ludy_kernel.member_vy_private_counts()",
   "ludy_kernel.member_vy_runs_cancel(uuid[],uuid,text,text)",
   "ludy_meetings.member_vy_media_files()",
+  "ludy_meetings.erase_drop_private_results(uuid[],uuid[])",
+  "ludy_meetings.redact_drop_private_results(uuid)",
 ];
 // The department roles that grant vy.use (ADR-0049 decision 10, #2612) and the one that does not.
 const VY_ROLES = [
@@ -748,6 +754,70 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
         ),
       );
       expect(refused, `${actor.name} asking for the counts`).toMatchObject({
+        ok: false,
+        code: "42501",
+      });
+    }
+  });
+
+  // The owner's erasure drops the private results of the meetings it rewrote (#5950): a count and nothing else, for an owner of the org alone.
+  it("lets only an owner of the org call erase_drop_private_results, and returns a count", async () => {
+    const found = await admin((c) =>
+      c.query<{ fn: string; result: string }>(
+        `SELECT p.oid::regprocedure::text AS fn, pg_get_function_result(p.oid) AS result FROM pg_proc p WHERE p.pronamespace = 'ludy_meetings'::regnamespace AND p.proname = 'erase_drop_private_results'`,
+      ),
+    );
+    // The function arrives with the change that follows this one: until then there is nothing to call.
+    if (!found.rows[0]) return;
+    expect(
+      found.rows.map((r) => r.fn),
+      "one erase function with this signature",
+    ).toEqual(["ludy_meetings.erase_drop_private_results(uuid[],uuid[])"]);
+    expect(found.rows[0].result, "it answers a count and nothing else").toBe("integer");
+    const call = "SELECT ludy_meetings.erase_drop_private_results(ARRAY[]::uuid[], ARRAY[]::uuid[]) AS n";
+    const ok = await outcome(run(member("an owner", () => users.owner), (c) => c.query(call)));
+    expect(ok.ok, "an owner calling it with nothing to drop (positive control)").toBe(true);
+    for (const actor of [
+      member("an admin", () => users.admin),
+      member("another member", () => users.member),
+      member("a viewer", () => users.viewer),
+      agentActor,
+      system,
+    ]) {
+      const refused = await outcome(run(actor, (c) => c.query(call)));
+      expect(refused, `${actor.name} calling it`).toMatchObject({
+        ok: false,
+        code: "42501",
+      });
+    }
+  });
+
+  // The recorder's redaction drops every member's private results of the meeting it rewrote (#6038): a count and nothing else, for the recorder of that meeting alone. The positive control (a real recorder with
+  // a real meeting) is the db test of the change that adds the function; here the guard is pinned: no one of this fixture records the meeting asked about, and the owner is no exception.
+  it("lets only the recorder of the meeting call redact_drop_private_results, and returns a count", async () => {
+    const found = await admin((c) =>
+      c.query<{ fn: string; result: string }>(
+        `SELECT p.oid::regprocedure::text AS fn, pg_get_function_result(p.oid) AS result FROM pg_proc p WHERE p.pronamespace = 'ludy_meetings'::regnamespace AND p.proname = 'redact_drop_private_results'`,
+      ),
+    );
+    // The function arrives with the change that follows this one: until then there is nothing to call.
+    if (!found.rows[0]) return;
+    expect(
+      found.rows.map((r) => r.fn),
+      "one redact function with this signature",
+    ).toEqual(["ludy_meetings.redact_drop_private_results(uuid)"]);
+    expect(found.rows[0].result, "it answers a count and nothing else").toBe("integer");
+    const call = "SELECT ludy_meetings.redact_drop_private_results(gen_random_uuid()) AS n";
+    for (const actor of [
+      member("an owner", () => users.owner),
+      member("an admin", () => users.admin),
+      member("another member", () => users.member),
+      member("a viewer", () => users.viewer),
+      agentActor,
+      system,
+    ]) {
+      const refused = await outcome(run(actor, (c) => c.query(call)));
+      expect(refused, `${actor.name} calling it for a meeting it does not record`).toMatchObject({
         ok: false,
         code: "42501",
       });

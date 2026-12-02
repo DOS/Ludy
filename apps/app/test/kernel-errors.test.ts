@@ -72,6 +72,7 @@ const NOT_SHOWN: Record<string, string> = {
   // System-started daily member-Vy runs (#5073): internal worker-only command, never called from the SPA.
   TENANT_NOT_ACTIVE: 'worker',
   BRIEF_LINES_NOT_ELIGIBLE: 'worker',
+  BRIEF_SOURCE_STALE: 'worker',
   // The operator's org-purge command (#1024) runs in the worker's container, never from a browser.
   ORG_PURGE_REFUSED: 'operator',
   ORG_PURGE_BLOB_FAILED: 'operator',
@@ -238,9 +239,12 @@ describe('kernel error codes', () => {
     const slice6Codes = [
       'SIGN_PRIMARY_DOC_CHANGED',
       'SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN',
+      'SIGN_CONFIDENTIAL_POST_SEAL_FORBIDDEN',
+      'SIGN_DEPOSIT_CURRENCY_MISMATCH',
       'SIGN_DEPOSIT_EMVCO_INVALID',
       'SIGN_DEPOSIT_FROZEN',
       'SIGN_DEPOSIT_INVALID_AMOUNT',
+      'SIGN_DEPOSIT_INVALID_FORMULA_FIELD',
       'SIGN_DEPOSIT_MEMO_CONFLICT',
       'SIGN_DEPOSIT_PROFILE_CHANGED',
       'SIGN_DEPOSIT_PROFILE_INCOMPLETE',

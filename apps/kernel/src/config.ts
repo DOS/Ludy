@@ -534,6 +534,10 @@ const schema = z.object({
   // The verify token Meta sends on GET /api/channels/facebook/webhook when subscribing the app's Page webhook (conversation core CV2, #2307).
   // Set alongside CHANNEL_META_APP_ID and CHANNEL_META_APP_SECRET, the route /api/channels/facebook/webhook exists and Page comment notices are taken in.
   CHANNEL_META_WEBHOOK_VERIFY_TOKEN: optional,
+  // Whether Meta *_PREVIOUS secrets are accepted when verifying webhook HMACs (Pages, Instagram, Threads, WhatsApp) and data deletion signed_request
+  // signatures during a rotation overlap window (#5969). Unset or true keeps accepting *_PREVIOUS signatures; false restricts signature checks to
+  // current secrets while keeping *_PREVIOUS active for platformUserHash data deletion matching.
+  CHANNEL_META_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).default('true')),
   // Reconcile recent comments on connected Facebook Pages that granted pages_read_user_content (conversation core CV2, #2307).
   CHANNEL_FACEBOOK_HISTORY: z.enum(['true', 'false']).default('true'),
   // Reconcile the replies under recent posts of connected Threads profiles that opted in to reading replies (#3133). Nothing is read for a
@@ -687,6 +691,22 @@ const schema = z.object({
   // Requests per minute per signed-in user on /api (429 RATE_LIMITED with Retry-After past it), per API process; see
   // rate-limit.ts. 0 turns it off, for a deployment whose edge (proxy, CDN or WAF) limits per user instead.
   API_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).max(999_999).default(600),
+  // Number of API replicas sharing traffic behind a load balancer (#6044). Scales each in-process DraftBudget
+  // per-minute AI draft cap by 1 / LUDY_API_REPLICAS (floored at 1) so per-minute limits do not multiply across
+  // replicas; the 1-in-flight lock remains per replica, and hard spend limits remain cross-replica in Postgres AiMeter.
+  LUDY_API_REPLICAS: optional.transform((value, ctx): number => {
+    if (value === undefined) return 1;
+    if (!/^\d+$/.test(value)) {
+      ctx.addIssue({ code: 'custom', message: 'must be an integer between 1 and 100' });
+      return z.NEVER;
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100) {
+      ctx.addIssue({ code: 'custom', message: 'must be an integer between 1 and 100' });
+      return z.NEVER;
+    }
+    return parsed;
+  }),
   // Realtime invalidation (issue #69, plan §9): GET /api/stream sends ids of changed records over SSE. Each API process
   // LISTENs on one dedicated connection to DATABASE_LISTEN_URL, which must be a direct or session-mode connection
   // (LISTEN does not work through a transaction-mode pooler such as PgBouncer in transaction mode or Supavisor :6543);

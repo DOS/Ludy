@@ -13,6 +13,7 @@ import {
   AiMeterMissingError,
   SIGN_AI_PROMPT_VERSION,
   SIGN_PLAYBOOK_CHECK_PROMPT_VERSION,
+  buildDeterministicPostSealDraft,
   deterministicPrefillTemplateVariables,
   withAiScope,
   type AiMeter,
@@ -63,6 +64,7 @@ import {
   type SignPacketConsistencyFinding,
   type SignPlaybookAiOutcome,
   type SignPlaybookEvaluateResult,
+  type SignPostSealDraftResult,
   type SignTemplatePrefillInput,
   type SignTemplatePrefillResult,
   type SignVaultAskInput,
@@ -93,6 +95,7 @@ import {
   type SignObligationSource,
   type SignPacketConsistencySource,
   type SignPlaybookSource,
+  type SignPostSealSource,
 } from '@ludy/mod-sign';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import { guardAiMeter, memberMeter, systemMeter, type MeterOptions } from './ai-meter.ts';
@@ -111,6 +114,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'prefillTemplateVariables'
       | 'proposeAddendumDraft'
       | 'suggestFieldLogic'
+      | 'draftPostSealSummary'
       | 'summarizeAuditReadiness'
     >
   >;
@@ -2195,6 +2199,113 @@ export async function suggestEnvelopeFieldLogic(
     }
     console.error('[sign-ai] logic suggest failed', error instanceof Error ? error.name : typeof error);
     return { ai: 'failed', suggestions: [] };
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface DraftEnvelopePostSealParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: UserActor;
+  envelopeId: string;
+  language?: 'vi' | 'en' | undefined;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions | undefined;
+}
+
+export async function draftEnvelopePostSealSummary(
+  params: DraftEnvelopePostSealParams,
+): Promise<SignPostSealDraftResult> {
+  const { ai, runtime, orgId, actor, envelopeId, language } = params;
+  const source = await runtime.query<SignPostSealSource>(
+    'sign.ai.post_seal_source',
+    { envelopeId },
+    { actor, orgId },
+  );
+
+  const request = {
+    language,
+    envelopeTitle: source.title,
+    certificateCode: source.certificateCode,
+    completedAt: source.completedAt,
+    sourceKind: source.sourceKind,
+    counterpartyName: source.counterpartyName,
+    contractValue: source.contractValue,
+    currency: source.currency,
+    depositAmount: source.depositAmount,
+    depositMemoToken: source.depositMemoToken,
+    parties: source.parties,
+  };
+  const fallback = buildDeterministicPostSealDraft(request);
+
+  if (source.status !== 'completed' || source.sealStatus !== 'sealed') {
+    return { ai: 'not_ready', ...fallback, proposedByAi: false };
+  }
+  if (!ai.reader?.draftPostSealSummary || source.aiStopped) {
+    return { ai: 'off', ...fallback, proposedByAi: false };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return { ai: 'busy', ...fallback, proposedByAi: false };
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignPostSealSource>(
+      'sign.ai.post_seal_source',
+      { envelopeId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const draftPostSeal = ai.reader.draftPostSealSummary.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => draftPostSeal(request));
+
+    if (await isAiStopped()) {
+      return { ai: 'off', ...fallback, proposedByAi: false };
+    }
+    if (aiRes.kind === 'none') {
+      return {
+        ai: aiRes.code === 'REFUSED' ? 'failed' : 'used',
+        ...fallback,
+        proposedByAi: false,
+      };
+    }
+
+    return {
+      ai: 'used',
+      invoiceDescription: aiRes.invoiceDescription ?? fallback.invoiceDescription,
+      summaryNote: aiRes.summaryNote ?? fallback.summaryNote,
+      proposedByAi: true,
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return { ai: 'off', ...fallback, proposedByAi: false };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return { ai: 'budget', ...fallback, proposedByAi: false };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] post-seal draft failed', error instanceof Error ? error.name : typeof error);
+    return { ai: 'failed', ...fallback, proposedByAi: false };
   } finally {
     ticket.release();
   }

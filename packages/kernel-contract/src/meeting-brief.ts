@@ -84,6 +84,7 @@ export const zDailyBriefFactsInput = z
     from: z.iso.datetime({ offset: true }),
     to: z.iso.datetime({ offset: true }),
     connectionIds: z.array(zId).max(20).optional(),
+    agendaId: zId.optional(),
   })
   .refine(
     (v) => {
@@ -99,6 +100,8 @@ export const zDailyBriefItem = z.strictObject({
   meetingId: zId.nullable(),
   startsAt: z.string(),
   brief: zBriefFacts,
+  crmChecked: z.boolean(),
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type DailyBriefItem = z.infer<typeof zDailyBriefItem>;
 export const zDailyBriefFacts = z.strictObject({

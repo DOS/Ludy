@@ -539,6 +539,7 @@ export const HR_PAYROLL_DIFF_REASONS = [
   'deduction_change',
   'retro_pay',
   'offset_deduction',
+  'expense_reimbursement',
 ] as const;
 export type HrPayrollDiffReason = (typeof HR_PAYROLL_DIFF_REASONS)[number];
 
@@ -565,6 +566,7 @@ export const zHrPayrollPreviewLineFigures = z.object({
   pit: z.string(),
   otherDeductions: z.string(),
   employeeDeductions: z.string(),
+  expenseReimbursement: z.string(),
   net: z.string(),
   employerInsurance: z.string(),
   unionFee: z.string(),
@@ -586,6 +588,7 @@ export const zHrPayrollPreviewDeltas = z.object({
   pitDelta: z.string(),
   otherDeductionDelta: z.string(),
   employeeDeductionDelta: z.string(),
+  expenseReimbursementDelta: z.string(),
   netDelta: z.string(),
   employerInsuranceDelta: z.string(),
   unionFeeDelta: z.string(),
@@ -608,6 +611,7 @@ export const zHrPayrollPreviewEmployeeDiff = z.object({
   pitDelta: z.string(),
   otherDeductionDelta: z.string(),
   employeeDeductionDelta: z.string(),
+  expenseReimbursementDelta: z.string(),
   netDelta: z.string(),
   employerInsuranceDelta: z.string(),
   unionFeeDelta: z.string(),

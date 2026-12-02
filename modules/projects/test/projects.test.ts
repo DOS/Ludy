@@ -19,6 +19,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'github_webhook_notice',
       'github_webhook_pending',
       'member_capacity',
+      'portal_link',
+      'portal_task',
       'project',
       'project_column',
       'project_cycle',
@@ -90,6 +92,8 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_triage_item.tainted).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
@@ -101,7 +105,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 75 commands and 42 queries with consistent module prefix', () => {
+  it('exports all 83 commands and 43 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.capacity.upsert',
       'projects.column.create',
@@ -129,6 +133,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.repo.unbind',
       'projects.member.add',
       'projects.member.remove',
+      'projects.portal.link.create',
+      'projects.portal.link.revoke',
+      'projects.portal.link.rotate',
+      'projects.portal.link.update',
+      'projects.portal.task.add',
+      'projects.portal.task.remove',
+      'projects.portal.task.reorder',
+      'projects.portal.task.update',
       'projects.project.archive',
       'projects.project.create',
       'projects.project.create_from_template',
@@ -202,6 +214,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
       'projects.member_completed_tasks',
+      'projects.portal.link.list',
       'projects.project.get',
       'projects.project.list',
       'projects.roadmap.ai_changelog_source',
@@ -239,7 +252,8 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.binding.save' ||
         command.name === 'projects.github.repo.bind' ||
         command.name === 'projects.github.hook_set' ||
-        command.name === 'projects.github.link.add'
+        command.name === 'projects.github.link.add' ||
+        command.name.startsWith('projects.portal.')
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');

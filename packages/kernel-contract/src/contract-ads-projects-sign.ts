@@ -140,6 +140,23 @@ import {
   zProjectWeeklyStatusShareNoteInput,
 } from './projects.ts';
 import {
+  zProjectPortalLinkCreateInput,
+  zProjectPortalLinkCreateResult,
+  zProjectPortalLinkListInput,
+  zProjectPortalLinkListResult,
+  zProjectPortalLinkMutateResult,
+  zProjectPortalLinkRevokeInput,
+  zProjectPortalLinkRotateInput,
+  zProjectPortalLinkUpdateInput,
+  zProjectPortalTaskAddInput,
+  zProjectPortalTaskMutateResult,
+  zProjectPortalTaskRemoveInput,
+  zProjectPortalTaskRemoveResult,
+  zProjectPortalTaskReorderInput,
+  zProjectPortalTaskReorderResult,
+  zProjectPortalTaskUpdateInput,
+} from './projects-portal.ts';
+import {
   zRoadmapAdminItem,
   zRoadmapAnnouncement,
   zRoadmapAnnouncementCreateInput,
@@ -278,6 +295,8 @@ import {
   zSignAiAnalyzeResult,
   zSignAiSuggestLogicInput,
   zSignAiSuggestLogicResult,
+  zSignPostSealDraftInput,
+  zSignPostSealDraftResult,
   zSignCaConnectionDisableInput,
   zSignCaConnectionRecord,
   zSignCaConnectionSaveInput,
@@ -744,6 +763,33 @@ export const projectsContract = {
     aiPrSummary: oc.input(zGithubPrSummaryRpcInput).output(zGithubPrSummaryRpcResult),
     aiIssueMatch: oc.input(zGithubIssueMatchRpcInput).output(zGithubIssueMatchRpcResult),
   },
+  portal: {
+    linkList: oc.input(zProjectPortalLinkListInput).output(zProjectPortalLinkListResult),
+    linkCreate: oc
+      .input(zProjectPortalLinkCreateInput)
+      .output(zProjectPortalLinkCreateResult),
+    linkUpdate: oc
+      .input(zProjectPortalLinkUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalLinkMutateResult),
+    linkRotate: oc
+      .input(zProjectPortalLinkRotateInput)
+      .output(zProjectPortalLinkCreateResult),
+    linkRevoke: oc
+      .input(zProjectPortalLinkRevokeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalLinkMutateResult),
+    taskAdd: oc
+      .input(zProjectPortalTaskAddInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalTaskMutateResult),
+    taskUpdate: oc
+      .input(zProjectPortalTaskUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalTaskMutateResult),
+    taskRemove: oc
+      .input(zProjectPortalTaskRemoveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalTaskRemoveResult),
+    taskReorder: oc
+      .input(zProjectPortalTaskReorderInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalTaskReorderResult),
+  },
 };
 
   // Electronic signatures (docs/plan/esign.md, #3325). Off-switchable via LUDY_MODULES and org_app_on.
@@ -787,6 +833,7 @@ export const signContract = {
     analyze: oc.input(zSignAiAnalyzeInput).output(zSignAiAnalyzeResult),
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignAiAnalysisRecord.nullable()),
     suggest_logic: oc.input(zSignAiSuggestLogicInput).output(zSignAiSuggestLogicResult),
+    post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),

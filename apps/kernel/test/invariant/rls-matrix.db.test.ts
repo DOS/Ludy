@@ -137,14 +137,25 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'ludy_email.dkim_key',
   'ludy_email.sender_domain',
+  // Stage 9 (#6009, #6010, #6012, step 0): self-service attendance corrections, OT comp-off ledger, dependent registration drafts, and 1-time candidate interview booking links (org_id, le_scope, apply_tenant_rls).
+  'ludy_hr.attendance_correction_request',
+  'ludy_hr.comp_off_entry',
+  'ludy_hr.dependent_request',
+  'ludy_hr.interview_booking_link',
+  // #5914 (Slice A, ADR-0063): frozen HR copy of published meeting minutes on a candidate or employee record (org_id, le_scope, apply_tenant_rls, owner_admin).
+  'ludy_hr.record_minutes',
+  // #5914 (Slice A, ADR-0063): id-only marker on an attendees-only meeting that published minutes were attached to HR (org_id, apply_tenant_rls, recorder and owner/admin only).
+  'ludy_meetings.minutes_hr_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) adds portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
+  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
   'ludy_projects.portal_feedback',
-  'ludy_projects.portal_link',
   'ludy_projects.portal_otp',
-  'ludy_projects.portal_task',
   'ludy_projects.portal_update',
+  // #6022 Slice 7c-2 (eSign Wave 2): signer-side clause Q&A thread comments (org_id, apply_tenant_rls).
+  'ludy_sign.envelope_comment',
+  // #6023 Slice 7c-4 (eSign Wave 2): per-page extracted PDF/DOCX text for Contract Vault FTS (org_id, apply_tenant_rls).
+  'ludy_sign.envelope_page_text',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -192,15 +203,19 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
+  ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_qr_config', () => 'false'], // HR, as above.
   ['ludy_hr.business_trip_expense', () => 'false'], // HR, as above.
   ['ludy_hr.business_trip_request', () => 'false'], // HR, as above.
   ['ludy_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.candidate_stage_transition', () => 'false'], // HR, as above.
+  ['ludy_hr.comp_off_entry', () => 'false'], // HR, as above.
   ['ludy_hr.contract_addendum', () => 'false'], // HR, as above.
   ['ludy_hr.department', () => 'false'], // HR, as above.
+  ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
+  ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
   ['ludy_hr.job_opening', () => 'false'], // HR, as above.
@@ -224,6 +239,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['ludy_hr.probation_review', () => 'false'], // HR, as above.
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
+  ['ludy_hr.record_minutes', () => 'false'], // HR, as above (#5914, ADR-0063).
   ['ludy_hr.recurring_allowance', () => 'false'], // HR, as above.
   ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
@@ -278,6 +294,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_meetings.meeting_reader', () => 'false'], // As above.
   ['ludy_meetings.meeting_result', () => 'false'], // As above (summaries and decisions, ADR-0047).
   ['ludy_meetings.meeting_video', () => 'false'], // As above.
+  ['ludy_meetings.minutes_hr_link', () => 'false'], // Id-only marker that published minutes were attached to HR, read by the recorder, owners and admins in a user context (#5914, ADR-0063); an agent context reads none.
   ['ludy_meetings.minutes_link', () => 'false'], // The recorder's own links to the published minutes, read by the recorder (and owners and admins), users (#4822); an agent context reads none.
   ['ludy_meetings.minutes_version', () => 'false'], // The recorder's published second-language version of the minutes, read by the meeting's readers, users (#4777).
   ['ludy_meetings.morning_brief_lines', () => 'false'], // Short-lived 36h prep lines for opted-in members, read in user and member_briefing contexts only (#5073 / #5080, ADR-0049 #5108); member_vy reads none.
@@ -306,7 +323,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
   ['ludy_social.notification', () => 'false'], // Per member.
@@ -359,15 +378,19 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_crm.party_attention_seen', 'false'],
   // Payroll (ADR-0046 point 4, #2530) is read and written by an owner or admin of the org alone, in a user context: the system context sees and changes none of it. This entry proves only that; that no other person reaches it is the "is for owners and admins only" case for every ludy_hr table (#2715).
   // Departments and lightweight recruiting (#3403), Stage 5C attendance (#4447), Stage 6 HR (#4527, #4528, #4529), and Stage 7A shifts (#5216): user-context only; system and agent contexts read and write none.
+  ['ludy_hr.attendance_correction_request', 'false'],
   ['ludy_hr.attendance_log', 'false'],
   ['ludy_hr.attendance_qr_config', 'false'],
   ['ludy_hr.business_trip_expense', 'false'],
   ['ludy_hr.business_trip_request', 'false'],
   ['ludy_hr.candidate', 'false'],
   ['ludy_hr.candidate_stage_transition', 'false'],
+  ['ludy_hr.comp_off_entry', 'false'],
   ['ludy_hr.contract_addendum', 'false'],
   ['ludy_hr.department', 'false'],
+  ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
+  ['ludy_hr.interview_booking_link', 'false'],
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
   ['ludy_hr.job_opening', 'false'],
@@ -393,6 +416,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.policy_acknowledgement', 'false'],
   ['ludy_hr.probation_review', 'false'],
   ['ludy_hr.pulse_survey', 'false'],
+  ['ludy_hr.record_minutes', 'false'],
   ['ludy_hr.recurring_allowance', 'false'],
   ['ludy_hr.salary_advance_request', 'false'],
   ['ludy_hr.shift_assignment', 'false'],
@@ -442,6 +466,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_meetings.meeting_result', 'false'],
   // Meeting videos (ADR-0047 point 2): worker system context reads and writes nothing.
   ['ludy_meetings.meeting_video', 'false'],
+  // Id-only marker that published minutes were attached to HR (#5914, ADR-0063): written by the recorder and read by that meeting's recorder, owners and admins alone (M6), users only; worker system context reads and writes nothing.
+  ['ludy_meetings.minutes_hr_link', 'false'],
   // The recorder's links to the published minutes for people outside the org (#4822): written by the recorder and read by that meeting's recorder, owners and admins alone (#5782), users only; worker system context reads and writes nothing (the page's count is made by a definer).
   ['ludy_meetings.minutes_link', 'false'],
   // The recorder's published second-language version of a meeting's minutes (#4777): read by the meeting's readers, users only; worker system context reads and writes nothing.
@@ -2472,6 +2498,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6009 (Stage 9A): self-service employee missed-punch or client-visit attendance correction request with L1/admin approval
+  // (owner/admin, linked self employee, and L1 department manager in a user context; system and agent contexts read and write none).
+  // Lands in PENDING_TABLES before its Stage 9A migration.
+  'ludy_hr.attendance_correction_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const day = hrShiftDate();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          kind: 'missed_checkout',
+          attendance_date: day,
+          requested_check_in: `${day}T01:30:00Z`,
+          requested_check_out: `${day}T10:30:00Z`,
+          reason: 'RLS matrix correction',
+          status: 'pending',
+        },
+      };
+    },
+  },
   // #4447 (Stage 5C): employee daily attendance log (owner/admin or owning non-viewer employee in user context; system and agent contexts read and write none).
   'ludy_hr.attendance_log': {
     update: { set: 'updated_at = updated_at' },
@@ -2580,6 +2630,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6009 (Stage 9A): OT-to-comp-off credit/debit ledger entry per employee
+  // (owner/admin management and linked self employee read in a user context; system and agent contexts read and write none).
+  // Lands in PENDING_TABLES before its Stage 9A migration.
+  'ludy_hr.comp_off_entry': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          hours_delta: '4.00',
+          source_kind: 'overtime_credit',
+          status: 'active',
+        },
+      };
+    },
+  },
   // #4528 (Stage 6C): employment contract addendum (owners and admins in a user context; system and agent contexts read and write none).
   'ludy_hr.contract_addendum': {
     update: { set: 'updated_at = updated_at' },
@@ -2605,6 +2675,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'name = name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS matrix ${hrDepartmentSeq++}` } }),
   },
+  // #6010 (Stage 9B): self-service employee PIT dependent registration draft awaiting owner/admin review before commit to payroll_dependent
+  // (owner/admin and linked self employee in a user context; system and agent contexts read and write none).
+  // Optional sealed identifier columns (national_id_sealed, tax_code_sealed per ADR-0017) are left NULL in this minimal RLS matrix row, matching payroll_employee and onboarding_submission.
+  // Lands in PENDING_TABLES before its Stage 9B migration.
+  'ludy_hr.dependent_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          full_name: 'RLS matrix dependent',
+          relationship: 'child',
+          birth_date: '2018-05-15',
+          status: 'pending',
+        },
+      };
+    },
+  },
   // #4528 (Stage 6C): employee asset issuance and return handover record (owner/admin management and linked employee read in a user context; system and agent contexts read and write none).
   'ludy_hr.employee_asset_handover': {
     update: { set: 'updated_at = updated_at' },
@@ -2620,6 +2712,36 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           asset_name: 'RLS matrix laptop',
           handed_over_on: '2026-11-01',
           status: 'assigned',
+        },
+      };
+    },
+  },
+  // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
+  // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
+  // Lands in PENDING_TABLES before its Stage 9D migration.
+  'ludy_hr.interview_booking_link': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const opening = randomUUID();
+      const candidate = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.job_opening', values: { org_id: o.id, id: opening, title: 'RLS matrix opening' } },
+          { table: 'ludy_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          candidate_id: candidate,
+          job_opening_id: opening,
+          token_hash: hex64(),
+          slot_options: JSON.stringify([
+            { startIso: '2026-12-10T02:00:00Z', endIso: '2026-12-10T02:45:00Z' },
+            { startIso: '2026-12-10T07:00:00Z', endIso: '2026-12-10T07:45:00Z' },
+            { startIso: '2026-12-11T02:00:00Z', endIso: '2026-12-11T02:45:00Z' },
+          ]),
+          expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+          status: 'active',
         },
       };
     },
@@ -2974,6 +3096,36 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.pulse_survey', values: { org_id: o.id, id: survey, title: 'RLS matrix survey', status: 'open', closes_on: `${payrollMonth()}-28` } }],
         row: { org_id: o.id, id: randomUUID(), survey_id: survey, hmac_key: `\\x${hex64()}` },
+      };
+    },
+  },
+  // #5914 (Slice A, ADR-0063): frozen HR copy of published meeting minutes attached to a candidate or employee record, with its own consent record.
+  // Owners and admins in a user context alone (H1, AUTHOR_ONLY, MEMBER_VY_READS false), le_scope filled from candidate_id or employee_id by legal_entity_fill (H2),
+  // meeting_id without a cross-module FK, and updated_at updatable for erase and probe sweeps. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.record_minutes': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const candidate = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.candidate', values: { org_id: o.id, id: candidate, display_name: 'RLS matrix candidate' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          kind: 'interview',
+          candidate_id: candidate,
+          meeting_id: randomUUID(),
+          language: 'vi',
+          minutes_key: hex64(),
+          summary: 'RLS matrix interview summary',
+          decisions: '[]',
+          action_items: '[]',
+          feature: 'manual',
+          consent_method: 'told_at_start',
+          consent_confirmed_by: o.owner,
+          consent_confirmed_at: new Date().toISOString(),
+          consent_notice_version: '2026-12-hrm-v1',
+          consent_subject_name: 'RLS matrix candidate',
+        },
       };
     },
   },
@@ -4267,6 +4419,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, user_id: o.owner, url: 'https://hooks.example.com/ludy-minutes', secret_sealed: '{"keyId":"k1","envelope":"AAAAAAAAAAAAAAAA"}', secret_hint: 'whk_00000000' },
     }),
   },
+  // #5914 (Slice A, ADR-0063): id-only marker on an attendees-only meeting that published minutes were attached to HR (copy_id has no cross-module FK; cascades with its meeting).
+  // Read and removed by the meeting's recorder, owners and admins in a user context alone (M6); worker system context and agent contexts read and write none. Lands in PENDING_TABLES before its migration.
+  'ludy_meetings.minutes_hr_link': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      return {
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          meeting_id: meeting.id,
+          copy_id: randomUUID(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // #4822 (step 0): a read-only link to the published minutes of a meeting for people outside the org. The token is stored only as a hash; the row cascades with its meeting.
   'ludy_meetings.minutes_link': {
     make: (o) => {
@@ -5071,6 +5240,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // eSign Slice 1 (#3330 / #3323): a signing packet whose source_file_id is a logical ref to ludy_kernel.file (no cross-module FK).
   'ludy_sign.envelope': { make: (o) => ({ row: signEnvelopeRow(o) }) },
+  // #6022 Slice 7c-2 (eSign Wave 2): signer-side clause Q&A comment bound to an envelope and signer; agent reads none.
+  'ludy_sign.envelope_comment': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const signer = signSignerRow(o.id, envelope.id);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          signer_id: signer.id,
+          author_type: 'signer',
+          body: 'RLS matrix clause question',
+          tainted: 'true',
+        },
+      };
+    },
+  },
   // eSign Slice 6d (#4723, step 0): optional non-custodial post-sign deposit instruction bound to a non-confidential envelope; agent reads none.
   'ludy_sign.envelope_deposit': {
     update: { set: 'updated_at = updated_at' },
@@ -5132,6 +5323,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           status: 'confirmed',
           confirmed_by: o.owner,
           created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #6023 Slice 7c-4 (eSign Wave 2): per-page extracted PDF/DOCX text for Contract Vault full-text search; agent reads none.
+  'ludy_sign.envelope_page_text': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          doc_index: 1,
+          page_number: 1,
+          page_text: 'RLS matrix page text',
         },
       };
     },
@@ -7129,6 +7337,90 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             for (const who of [plainMember, viewerPerson]) {
               expectDenied(await probe(who, (c) => c.query(`DELETE FROM ${table}`)), PRIVILEGE_DENIED, `${who.name} blind-deleting from ${table}`);
             }
+          }
+        });
+      }
+
+      // ADR-0063 M6 (#5914): the HR-copy marker on an attendees-only meeting is shown only to that meeting's recorder and to
+      // the org's owners and admins, never to another attendee reader of the meeting, a plain member or a viewer.
+      if (table === 'ludy_meetings.minutes_hr_link') {
+        it('shows the HR-copy marker only to the meeting recorder, owners and admins, and hides it from attendee readers, plain members and viewers', async () => {
+          const { rows: extraUsers } = await admin.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
+             VALUES ('rls-matrix', $1, $2), ('rls-matrix', $3, $4) RETURNING id`,
+            [
+              `hr-link-rec-${randomUUID()}`,
+              `hr-link-rec-${randomUUID()}@rls.test`,
+              `hr-link-att-${randomUUID()}`,
+              `hr-link-att-${randomUUID()}@rls.test`,
+            ],
+          );
+          const [recRow, attRow] = extraUsers;
+          expect(recRow).toBeDefined();
+          expect(attRow).toBeDefined();
+          if (!recRow || !attRow) throw new Error('expected two inserted user_account rows');
+          const recUser = recRow.id;
+          const attUser = attRow.id;
+          const mtg = meetingsMeetingRow({ id: orgs.A.id, owner: recUser }, 'attendees');
+          const markerId = randomUUID();
+          const readerRow = { org_id: orgs.A.id, id: randomUUID(), meeting_id: mtg.id, user_id: attUser };
+          const markerRow = {
+            org_id: orgs.A.id,
+            id: markerId,
+            meeting_id: mtg.id,
+            copy_id: randomUUID(),
+            created_by: recUser,
+          };
+          await adminTx([
+            { table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: recUser, role: 'member' } },
+            { table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: attUser, role: 'member' } },
+            { table: 'ludy_meetings.meeting', values: mtg },
+            { table: 'ludy_meetings.meeting_reader', values: readerRow },
+            { table: 'ludy_meetings.minutes_hr_link', values: markerRow },
+          ]);
+          const userActor = (label: string, userId: string): Actor => ({
+            name: `ludy_app as ${label} of org A`,
+            role: 'ludy_app',
+            client: member.client,
+            org: 'A',
+            enter: async (c) => {
+              await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(userId, orgs.A.id)]);
+            },
+          });
+          const recActor = userActor('the meeting recorder (member)', recUser);
+          const attActor = userActor('a non-recorder attendee reader', attUser);
+          try {
+            // Positive control: the attendee reader reads the attendees-only meeting itself.
+            const attMeeting = expectRows(
+              await probe(attActor, (c) => c.query('SELECT id::text AS org FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgs.A.id, mtg.id])),
+              `${attActor.name} reading meeting`,
+            );
+            expect(attMeeting.rows, 'attendee reader reads the attendees-only meeting').toEqual([{ org: mtg.id }]);
+
+            // Recorder, owner and admin each read the marker row.
+            for (const allowed of [recActor, member, adminPerson]) {
+              const seen = expectRows(
+                await probe(allowed, (c) => c.query('SELECT id::text AS org FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND id = $2', [orgs.A.id, markerId])),
+                `${allowed.name} reading minutes_hr_link`,
+              );
+              expect(seen.rows, `${allowed.name} reads minutes_hr_link`).toEqual([{ org: markerId }]);
+            }
+
+            // Attendee reader, plain member and viewer read zero rows and cannot delete the marker.
+            for (const hidden of [attActor, plainMember, viewerPerson]) {
+              const seen = expectRows(
+                await probe(hidden, (c) => c.query('SELECT id::text AS org FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND id = $2', [orgs.A.id, markerId])),
+                `${hidden.name} reading minutes_hr_link`,
+              );
+              expect(seen.rows, `${hidden.name} sees no minutes_hr_link row`).toEqual([]);
+              const del = await probe(hidden, (c) => c.query('DELETE FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND id = $2', [orgs.A.id, markerId]));
+              if (del.ok) expect(del.rowCount, `${hidden.name} deleting minutes_hr_link`).toBe(0);
+              else expect(del, `${hidden.name} deleting minutes_hr_link`).toMatchObject({ code: '42501' });
+            }
+          } finally {
+            await admin.query('DELETE FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND id = $2', [orgs.A.id, markerId]);
+            await admin.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgs.A.id, mtg.id]);
+            await admin.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = ANY($2::uuid[])', [orgs.A.id, [recUser, attUser]]);
           }
         });
       }

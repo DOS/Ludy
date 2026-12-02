@@ -22,6 +22,7 @@ import {
   zAskStatus,
   type AskLines,
   type AskStatus,
+  type AskTarget,
   type MeetingSearchHit,
   type TranscriptStage,
 } from '@ludy/kernel-contract';
@@ -106,6 +107,42 @@ export async function linesOfMeeting(trx: QueryContext['trx'], orgId: string, me
   return pickLines(hits.filter((h) => askRank(h.text, words) > 0), words).sort((a, b) => a.startSeconds - b.startSeconds);
 }
 
+/**
+ * The lines for a question about ONE CUSTOMER (#5980): the meetings linked to the party or the deal that the caller reads, newest first and at most ASK_MEETINGS_MAX of them, and in each the lines
+ * `linesOfMeeting` gives (the same reader rule: the recorder's working draft while one exists, else the published lines; a meeting the caller cannot read, an attendees-only one of someone else
+ * or one past its text date, is not a row of the join, so it is neither a line nor a title). The link rows and the meetings are read under the policies of both tables, as the contact page's list of
+ * meetings is, so the target opens no door a member does not already have. With words only the lines holding one of them go on, the ones holding most first, at most ASK_LINES_MAX in all; a question with
+ * no usable word gets lines spread evenly over each meeting, the same number from each. The lines are handed over meeting by meeting (newest first), each in the order of its transcript. A party or a
+ * deal with no readable meeting, or one that does not exist, is "no lines".
+ */
+export async function linesOfTarget(trx: QueryContext['trx'], orgId: string, target: AskTarget, words: readonly string[]): Promise<MeetingSearchHit[]> {
+  const column = target.kind === 'party' ? 'l.party_id' : 'l.deal_id';
+  const linked = await trx
+    .selectFrom('ludy_meetings.meeting_link as l')
+    .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
+    .select('m.id as meeting_id')
+    .where('l.org_id', '=', orgId)
+    .where(column, '=', target.targetId)
+    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]))
+    .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
+    .orderBy('m.id', 'desc')
+    .limit(ASK_MEETINGS_MAX)
+    .execute();
+  const meetingIds = [...new Set(linked.map((r) => r.meeting_id))];
+  if (meetingIds.length === 0) return [];
+  const perMeeting: MeetingSearchHit[][] = [];
+  for (const id of meetingIds) perMeeting.push(await linesOfMeeting(trx, orgId, id, words));
+  if (words.length === 0) {
+    // A general question: the same number of lines from each meeting, spread over it, so the newest meeting does not take them all.
+    const share = Math.max(1, Math.floor(ASK_LINES_MAX / meetingIds.length));
+    return perMeeting.flatMap((hits) => (hits.length <= share ? hits : Array.from({ length: share }, (_, i) => hits[Math.floor((i * hits.length) / share)] as MeetingSearchHit)));
+  }
+  // With words: the lines holding most of them first across the meetings (a tie goes to the newer meeting, then the earlier line), then handed over meeting by meeting.
+  const order = new Map(meetingIds.map((id, index) => [id, index] as const));
+  const picked = pickLines(perMeeting.flat(), words);
+  return picked.sort((a, b) => (order.get(a.meetingId) ?? 0) - (order.get(b.meetingId) ?? 0) || a.startSeconds - b.startSeconds);
+}
+
 // The lines a question's search finds, as the member reads them: a sensitive read (the question is hashed into its audit row, never kept), run when the member asks.
 export const askLines = defineQuery({
   name: 'meetings.ask.lines',
@@ -118,6 +155,8 @@ export const askLines = defineQuery({
     const words = askKeywords(input.question);
     // One meeting asked about (#4815): the same lines rules, limited to that meeting.
     if (input.meetingId) return zAskLines.parse({ lines: await linesOfMeeting(ctx.trx, ctx.orgId, input.meetingId, words) });
+    // One customer asked about (#5980): the meetings linked to that party or deal that the caller reads, under the same reader rule.
+    if (input.target) return zAskLines.parse({ lines: await linesOfTarget(ctx.trx, ctx.orgId, input.target, words) });
     const queries = askQueries(words);
     const found = new Map<string, MeetingSearchHit>();
     for (const [index, q] of queries.entries()) {
