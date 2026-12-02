@@ -755,5 +755,49 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${deadAttempt}`, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
     expect(await rows<{ state: string; error_code: string | null }>('SELECT state, error_code FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.hide:${m2}:${deadAttempt}`])).toEqual([{ state: 'failed', error_code: 'WORKER_LOST' }]);
+
+    // Clear uncertainty via fresh history sync, then test reversed-order overlap completion AND TIMEOUT->WORKER_LOST:
+    // if attempt A starts, attempt B starts concurrently (overlap), A finishes hide_record('done') FIRST and then B
+    // finishes 'done' SECOND, hideUncertain must remain true after B finishes until a later history sync confirms.
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 360_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const overlapA = deadAttempt + 2;
+    await worker.execute('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: overlapA }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const overlapB = overlapA + 1;
+    await worker.execute('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: overlapB }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    // Attempt A finishes first (stale branch), then attempt B finishes second: hideUncertain stays true!
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${overlapA}`, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${overlapB}`, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'visible' });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 420_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // If a call had an earlier TIMEOUT ('ambiguous'), resumed to 'started' via hide_begin, then timed out in hide_stale
+    // (preserving error_code = 'TIMEOUT' while marking external_ref = 'worker_lost'), a late 'done' still raises hideUncertain.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const retryTimeoutAttempt = overlapB + 1;
+    await worker.execute('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: retryTimeoutAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${retryTimeoutAttempt}`, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: retryTimeoutAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_stale', { messageId: m2, force: true, hideAttempt: retryTimeoutAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 480_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${retryTimeoutAttempt}`, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
   });
 });

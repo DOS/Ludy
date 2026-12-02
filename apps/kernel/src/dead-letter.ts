@@ -27,7 +27,7 @@ import type { JobWithMetadata } from 'pg-boss';
 import type { Db } from '@ludy/db';
 import { inboxPruneCutoffs } from '@ludy/kernel';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
-import { jobGroup, keyOrg } from './job-keys.ts';
+import { keyOrg } from './job-keys.ts';
 import { opsAlert } from './ops-alert.ts';
 
 // Orgs one page of the daily prune names, and pages one run takes at most (past them it logs an ALERT).
@@ -106,11 +106,6 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
   const deadEnvelopeId = deadJobData && typeof deadJobData.envelopeId === 'string' && UUID.test(deadJobData.envelopeId) ? deadJobData.envelopeId : null;
   const deadTemplateId = deadJobData && typeof deadJobData.templateId === 'string' && UUID.test(deadJobData.templateId) ? deadJobData.templateId : null;
   const deadDocumentId = deadJobData && typeof deadJobData.documentId === 'string' && UUID.test(deadJobData.documentId) ? deadJobData.documentId : null;
-  const deadMessageId = deadJobData && typeof deadJobData.messageId === 'string' && UUID.test(deadJobData.messageId) ? deadJobData.messageId : null;
-  const deadHideAttempt =
-    deadJobData && typeof deadJobData.hideAttempt === 'number' && Number.isInteger(deadJobData.hideAttempt) && deadJobData.hideAttempt >= 1
-      ? deadJobData.hideAttempt
-      : undefined;
   const deadDocxSha256 =
     deadJobData && typeof deadJobData.sourceDocxSha256 === 'string' && /^[0-9a-f]{64}$/.test(deadJobData.sourceDocxSha256)
       ? deadJobData.sourceDocxSha256
@@ -159,25 +154,7 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
                 label: 'Sign Template Document Inspect',
                 idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
               }
-            : queue === 'kernel-conversation-reply' &&
-                deadJobData?.action === 'hide' &&
-                deadMessageId &&
-                deadHideAttempt !== undefined &&
-                typeof job.singletonKey === 'string' &&
-                job.singletonKey.startsWith(`${owner.orgId}:${queue}:hide:${deadMessageId}:`) &&
-                (job.groupId == null || job.groupId === jobGroup(owner.orgId, queue).id)
-              ? {
-                  command: 'kernel.conversation.hide_stale',
-                  input: {
-                    messageId: deadMessageId,
-                    force: true,
-                    hideAttempt: deadHideAttempt,
-                  },
-                  component: 'conversations',
-                  label: 'Conversation Hide',
-                  idemKey: `dead-letter-hide:${queue}:${deadMessageId}:${job.sourceId as string}`,
-                }
-              : null;
+            : null;
   if (deadExtractCommand) {
     try {
       await runtime.execute(deadExtractCommand.command, deadExtractCommand.input, {

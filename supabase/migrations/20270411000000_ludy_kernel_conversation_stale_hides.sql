@@ -9,8 +9,10 @@ ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS hide_uncertain_at timestamptz,
   ADD COLUMN IF NOT EXISTS hide_observed_at timestamptz,
   ADD COLUMN IF NOT EXISTS hide_requested_at timestamptz,
-  ADD COLUMN IF NOT EXISTS hide_event_id uuid;
-GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_requested_at, hide_event_id)
+  ADD COLUMN IF NOT EXISTS hide_event_id uuid,
+  ADD COLUMN IF NOT EXISTS hide_active_attempts integer[] NOT NULL DEFAULT '{}'::integer[],
+  ADD COLUMN IF NOT EXISTS hide_overlap boolean NOT NULL DEFAULT false;
+GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_requested_at, hide_event_id, hide_active_attempts, hide_overlap)
   ON ludy_kernel.conversation_message TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(

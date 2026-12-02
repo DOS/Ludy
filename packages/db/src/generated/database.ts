@@ -3315,6 +3315,8 @@ export interface KernelConversationMessageTable {
   hide_observed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_event_id: string | null;
+  hide_active_attempts: Generated<number[]>;
+  hide_overlap: Generated<boolean>;
 }
 
 /** ludy_kernel.conversation_note */
