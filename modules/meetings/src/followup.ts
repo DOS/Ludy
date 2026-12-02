@@ -45,10 +45,12 @@ import { createMailMessage, mailAddressHash } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { lockFollowup } from './followup-erase.ts';
+import { missingVersionKeys, versionIncomplete } from './minutes-version.ts';
 import { recorderMeeting } from './results.ts';
 import { vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { openMeeting, userOf } from './transcript.ts';
+import { sourceSegments } from './minutes-segments.ts';
 
 export const FOLLOWUP_NOTE_FEATURE = 'meetings.followup_note';
 
@@ -164,6 +166,9 @@ async function stageFacts(
     }
     const parsedSegments = zMinutesVersionSegments.parse(version.body);
     const byKey = new Map(parsedSegments.map((s) => [s.key, s.text]));
+    // A version that lacks a part of the published minutes is refused (a stored one that predates the whole-text rule of the publish): the mail would leave a decision or an action item out without a word (#5784).
+    const missing = missingVersionKeys(sourceSegments(result, items), new Set(byKey.keys()));
+    if (missing.length > 0) throw versionIncomplete(missing, 409);
     const facts: FollowupFacts = {
       summary: byKey.get('summary') ?? '',
       decisions: rawDecisions.flatMap((_, idx) => {

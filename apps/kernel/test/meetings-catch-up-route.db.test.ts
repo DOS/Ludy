@@ -142,7 +142,7 @@ suite('meeting catch-up for a member who missed a meeting (#5130)', () => {
         `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
          VALUES
            ($1, $2, $3, 'Gửi báo giá 15.000.000 đ cho khách A', 'Lan', $4, 'thứ năm', 'published', 'suggested', null, false, 10),
-           ($1, $5, $3, 'Rà soát tài liệu ra mắt', 'chị Hùng', null, 'thứ sáu', 'published', 'suggested', null, false, 20),
+           ($1, $5, $3, 'Rà soát tài liệu ra mắt', 'chị Văn Hùng', null, 'thứ sáu', 'published', 'suggested', null, false, 20),
            ($1, $6, $3, 'Việc riêng của người đọc khác', 'Văn Hùng', $7, 'tuần tới', 'published', 'suggested', null, false, 30)`,
         [orgId, itemById, meetingId, users.reader, itemByName, itemOtherParsed, users.otherReader],
       );
