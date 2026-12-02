@@ -8,6 +8,7 @@ import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { MAILPIT_URL } from '../lib/mail.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openCustomers } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 // The fixture's synthetic tax codes: checksum-invalid on purpose (#157). The org is the fixture's seller here.
@@ -55,7 +56,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
 
   await test.step('nothing is overdue before a sale is booked', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Khách hàng', exact: true }).click();
+    await openCustomers(page);
     await page.getByRole('link', { name: 'Nhắc thu nợ' }).click();
     await expect(page.getByRole('heading', { name: 'Nhắc thu nợ' })).toBeVisible();
     await expect(page.getByText('Không có khách hàng nào quá hạn thanh toán.')).toBeVisible();
@@ -79,7 +80,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
 
   await test.step('the customer has no email yet: the reminder cannot be sent', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Khách hàng', exact: true }).click();
+    await openCustomers(page);
     await page.getByRole('link', { name: 'Nhắc thu nợ' }).click();
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });
     await expect(row).toBeVisible();
@@ -93,7 +94,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
   });
 
   await test.step('the owner adds the email in the customers screen', async () => {
-    await nav.getByRole('link', { name: 'Khách hàng' }).click();
+    await openCustomers(page);
     const customer = page.getByRole('row').filter({ hasText: BUYER });
     await customer.getByRole('button', { name: `Sửa thông tin của ${BUYER}` }).click();
     const form = page.getByRole('form', { name: `Sửa thông tin của ${BUYER}` });
@@ -103,7 +104,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
   });
 
   await test.step('review the draft, edit the opening words and send', async () => {
-    await nav.getByRole('link', { name: 'Khách hàng', exact: true }).click();
+    await openCustomers(page);
     await page.getByRole('link', { name: 'Nhắc thu nợ' }).click();
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });
     await row.getByRole('button', { name: `Soạn thư nhắc cho ${BUYER}` }).click();

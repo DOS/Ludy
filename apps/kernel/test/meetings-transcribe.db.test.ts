@@ -207,6 +207,8 @@ suite('transcription as the recorder\'s own Vy (#2578, M4b)', () => {
     expect((await drafts()).rows[0]?.n).toBe('0');
     const copied = await app.execute<{ stored: number }>('meetings.transcript.copy_result', { meetingId, runId }, { actor: asUser('recorder'), orgId });
     expect(copied.stored).toBe(4);
+    // One copy of a run (#5922): a second copy would write back words an erasure has since rewritten.
+    expect(await refuses(app.execute('meetings.transcript.copy_result', { meetingId, runId }, { actor: asUser('recorder'), orgId }))).toBe('TRANSCRIPT_ALREADY_COPIED');
     // The copied rows are the model's text: born tainted, and each names the run it came from (#2941); nothing but the recorder's review clears either.
     const born = await admin((c) => c.query<{ tainted: boolean; source_run_id: string | null }>(`SELECT tainted, source_run_id FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId]));
     expect(born.rows).toHaveLength(4);

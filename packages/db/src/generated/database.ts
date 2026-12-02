@@ -3089,6 +3089,7 @@ export interface KernelCalendarConnectionTable {
   connected_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   read_events: Generated<boolean>;
+  url_hash: string | null;
 }
 
 /** ludy_kernel.calendar_event_link */
