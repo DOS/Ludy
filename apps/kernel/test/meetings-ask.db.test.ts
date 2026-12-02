@@ -30,6 +30,8 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
   const pools: pg.Pool[] = [];
   let orgId = '';
   let runtime: Runtime;
+  // The mail worker's own runtime (login ludy_worker): the email intake is a system command, so a mail reaches the database the way a real one does.
+  let worker: Runtime;
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
   const exec = <O = unknown>(who: string, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
@@ -102,6 +104,12 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
     const appPool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(appPool);
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    pools.push(workerPool);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands] });
     setSummaryEnabled(true);
     for (const key of ['owner', 'admin', 'recorder', 'attendee', 'outsider', 'viewer']) users[key] = await upsertIdentity(createDb(appPool), { issuer: 'ask', subject: key, email: `${key}@ask.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Hỏi')).orgId;
@@ -713,6 +721,59 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
       expect(ok.sentences.map((s) => s.text)).toEqual(['Khách chốt hợp đồng giá 90 triệu.']);
       expect(ok.dropped).toBe(1);
       expect((await read(verified)).lines.map((l) => l.text)).toContain('Spoofask khách chốt hợp đồng SPOOF-SECRET-6620 giá 90 triệu');
+    } finally {
+      await setDirectRead('attendee', false);
+    }
+  });
+
+  // The same canary through the real email intake (#6076): the thread is made by `kernel.conversation.email_ingest`, not seeded, so a change that starts to link a party to a thread nobody vouched for fails here
+  // at the first check (the intake), and not only at the resolver's second one.
+  it('a spoofed mail from the address of a known contact, taken in through the real email intake, makes a thread with no customer, and asking from it reaches no model (#6076, canary)', async () => {
+    const victim = await newParty('Khách bị mạo danh qua thư');
+    const m = await meeting('recorder', 'Họp nhạy cảm của khách thư', 'attendees', ['attendee'], '2026-11-12T05:31:00Z');
+    await linkTo(m, 'party', victim);
+    await line(m, 'Intakeask khách chốt hợp đồng INTAKE-SECRET-7741 giá 120 triệu', 'published', 1);
+    const address = `khach.${randomUUID().slice(0, 8)}@mau.test`;
+    const mail = (messageId: string, subject: string, verified: boolean) => ({
+      kind: 'email' as const,
+      threadId: messageId,
+      messageId,
+      direction: 'in' as const,
+      contact: { id: address, name: 'Khách quen' },
+      text: 'Cho tôi hỏi lại giá hợp đồng.',
+      at: '2026-11-12T05:00:00Z',
+      subject,
+      refs: [] as string[],
+      verified,
+    });
+    const intake = (events: ReturnType<typeof mail>[]) => worker.execute('kernel.conversation.email_ingest', { events }, { actor: { type: 'system' as const, component: 'meetings-ask-test' }, orgId });
+    const threadOf = async (messageId: string) =>
+      (await sqlAdmin<{ id: string; party_id: string | null; sender_unverified: boolean }>('SELECT id, party_id, sender_unverified FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [orgId, messageId])).rows[0];
+    // The customer's real mail (the server vouched for it); a person links the contact to the thread, as in the Inbox.
+    const realId = `<real-${randomUUID()}@mau.test>`;
+    await intake([mail(realId, 'Thật', true)]);
+    await exec('owner', 'kernel.conversation.link_contact', { conversationId: (await threadOf(realId))?.id, partyId: victim });
+    // A mail claiming the same address that nobody vouched for, and a later verified mail of the real customer.
+    const spoofedId = `<spoof-${randomUUID()}@mau.test>`;
+    const verifiedId = `<later-${randomUUID()}@mau.test>`;
+    await intake([mail(spoofedId, 'Giả mạo', false)]);
+    await intake([mail(verifiedId, 'Thật sau', true)]);
+    const spoofed = await threadOf(spoofedId);
+    const later = await threadOf(verifiedId);
+    // The intake itself: the spoofed thread has no customer and carries the mark; the verified one inherits the person's link.
+    expect(spoofed).toMatchObject({ party_id: null, sender_unverified: true });
+    expect(later).toMatchObject({ party_id: victim, sender_unverified: false });
+    await setDirectRead('attendee', true);
+    try {
+      modelCalls = 0;
+      const out = await askThread('attendee', spoofed?.id as string, 'Intakeask chốt hợp đồng bao nhiêu?', { model: answering((lines) => [{ text: 'Hợp đồng INTAKE-SECRET-7741.', cites: lines.map((l) => l.n) }]) });
+      expect(out).toMatchObject({ state: 'none', sources: [], hits: [], sentences: [] });
+      expect(modelCalls, 'no model call for a thread nobody vouched for').toBe(0);
+      expect(JSON.stringify(out)).not.toContain('INTAKE-SECRET-7741');
+      // Positive control: the same question from the verified thread of the same address reaches the model and is answered.
+      const ok = await askThread('attendee', later?.id as string, 'Intakeask chốt hợp đồng bao nhiêu?', { model: answering((lines) => [{ text: 'Khách chốt hợp đồng giá 120 triệu.', cites: lines.map((l) => l.n) }]) });
+      expect(modelCalls).toBe(1);
+      expect(ok).toMatchObject({ state: 'answered' });
     } finally {
       await setDirectRead('attendee', false);
     }
