@@ -378,6 +378,24 @@ function activeEl(): unknown {
   return (globalThis.document as unknown as { activeElement: unknown }).activeElement;
 }
 
+function describeNode(node: unknown): string {
+  if (node === null) return 'null';
+  if (node === undefined) return 'undefined';
+  if (node instanceof FakeDomNode) {
+    const testId = node.getAttribute('data-testid');
+    const id = node.id;
+    return `<${node.tagName.toLowerCase()}${id ? `#${id}` : ''}${testId ? `[data-testid="${testId}"]` : ''}>`;
+  }
+  return String(node);
+}
+
+function expectFocused(expected: FakeDomNode, context: string): void {
+  const actual = activeEl();
+  if (actual !== expected) {
+    throw new Error(`Expected focus on ${describeNode(expected)} (${context}), but got ${describeNode(actual)}`);
+  }
+}
+
 function docBody(): unknown {
   return (globalThis.document as unknown as { body: unknown }).body;
 }
@@ -703,11 +721,11 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
     // Dialog opens with focus on Cancel ("Keep").
     const dialog = container.querySelector('[data-slot="dialog-content"]')!;
     const keepBtn = dialog.querySelectorAll('button')[0]!;
-    expect(activeEl()).toBe(keepBtn);
+    expectFocused(keepBtn, 'erase dialog open');
 
     // Cancelling returns focus to the erase trigger.
     await click(keepBtn);
-    expect(activeEl()).toBe(eraseOpen);
+    expectFocused(eraseOpen, 'erase dialog cancel');
 
     // Step-up cancel returns focus to the erase trigger when StepUpPrompt unmounts.
     testState.eraseContact.mockRejectedValueOnce(Object.assign(new Error('MFA required'), { code: 'STEP_UP_REQUIRED' }));
@@ -715,9 +733,10 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
     const confirmStepUp = container.querySelector('[data-slot="dialog-content"]')!.querySelectorAll('button')[1]!;
     await click(confirmStepUp);
     await flush();
-    expect(activeEl()).toBe(container.querySelector('[data-testid="step-up-code"]'));
+    expectFocused(container.querySelector('[data-testid="step-up-code"]')!, 'step-up prompt open');
     await click(container.querySelector('[data-testid="step-up-cancel"]')!);
-    expect(activeEl()).toBe(eraseOpen);
+    await flush();
+    expectFocused(eraseOpen, 'step-up prompt cancel');
 
     // Non-step-up error returns focus to the erase trigger once re-enabled.
     testState.eraseContact.mockRejectedValueOnce(new Error('Network down'));
@@ -725,7 +744,7 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
     const confirmErr = container.querySelector('[data-slot="dialog-content"]')!.querySelectorAll('button')[1]!;
     await click(confirmErr);
     await flush();
-    expect(activeEl()).toBe(eraseOpen);
+    expectFocused(eraseOpen, 'non-step-up erase error');
 
     // Fast non-step-up error while dialog exit animation is still mounted restores focus via finalFocus on close completion.
     testState.deferDialogClose = true;
@@ -739,7 +758,7 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
       testState.finishDialogClose?.();
     });
     testState.deferDialogClose = false;
-    expect(activeEl()).toBe(eraseOpen);
+    expectFocused(eraseOpen, 'fast non-step-up erase error on deferred close');
 
     // Erasing another commenter moves focus to the mounted customer erase button.
     testState.eraseContact.mockResolvedValueOnce({ threads: 0, messages: 1 });
@@ -749,7 +768,7 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
     const confirmAuthor = container.querySelector('[data-slot="dialog-content"]')!.querySelectorAll('button')[1]!;
     await click(confirmAuthor);
     await flush();
-    expect(activeEl()).toBe(eraseOpen);
+    expectFocused(eraseOpen, 'author erase success');
 
     // Successful contact erase unmounts the thread and moves focus to the mounted active status tab.
     testState.eraseContact.mockImplementationOnce(async () => {
@@ -762,7 +781,7 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
     await click(confirmContact);
     await flush();
     const activeTab = container.querySelector('[data-testid="conversation-tab-new"]')!;
-    expect(activeEl()).toBe(activeTab);
+    expectFocused(activeTab, 'contact erase success');
   });
 
   it('InboxScreen on mobile moves focus to the status tab once the list mounts after contact erase', async () => {

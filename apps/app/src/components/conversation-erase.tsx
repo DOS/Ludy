@@ -158,6 +158,7 @@ function EraseCustomer({
         onConfirm={() => {
           confirmedCloseRef.current = true;
           restoreAfterEraseRef.current = true;
+          hasNonStepUpErrorRef.current = false;
           erase.mutate();
         }}
         render={<Button ref={triggerRef} type="button" size="sm" variant="outline" disabled={erase.isPending} className={cn('h-auto min-h-8 w-full justify-start whitespace-normal text-left text-destructive', TOUCH_BUTTON)} data-testid={kind === 'contact' ? 'conversation-erase-open' : 'conversation-message-erase-open'} />}
