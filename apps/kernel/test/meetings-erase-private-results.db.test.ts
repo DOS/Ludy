@@ -39,14 +39,14 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
   // A meeting held on 2026-11-10 (a Tuesday), recorded by `recorder` and shared with `readers`.
-  async function seedMeeting(recorder: string, readers: string[]): Promise<string> {
+  async function seedMeeting(recorder: string, readers: string[], org: string = orgId): Promise<string> {
     const meetingId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
        VALUES ($1, $2, 'Họp tuần', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
-      [orgId, meetingId, users[recorder]],
+      [org, meetingId, users[recorder]],
     );
-    for (const reader of readers) await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), meetingId, users[reader]]);
+    for (const reader of readers) await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [org, randomUUID(), meetingId, users[reader]]);
     return meetingId;
   }
   // A finished run of `who`'s Vy for the meeting, its result stored as the interactive route will store it.
@@ -100,6 +100,31 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
   async function lineWith(meetingId: string, text: string): Promise<void> {
     await sqlAdmin(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 5, 9, 'Nam', $4, 'draft')`, [orgId, randomUUID(), meetingId, text]);
   }
+
+  // A private result seeded as the superuser with the binding set aside: the subject type a feature uses for a meeting ('meeting', or 'meetings.meeting' for the tasks a note of Projects takes from one), whoever the member and org.
+  async function seedResult(org: string, userId: string, subjectType: string, subjectId: string, feature = 'meetings.summary'): Promise<void> {
+    await admin(async (c) => {
+      await c.query('SET session_replication_role = replica');
+      let agentId = (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.agent WHERE org_id = $1 AND kind = 'member_vy' AND member_user_id = $2`, [org, userId])).rows[0]?.id;
+      if (!agentId) {
+        agentId = randomUUID();
+        await c.query(`INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`, [org, agentId, userId]);
+      }
+      const runId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at) VALUES ($1, $2, $3, 'meetings', 'succeeded', true, now() - interval '2 hours', now() + interval '1 hour', now() - interval '90 minutes')`, [org, runId, agentId]);
+      await c.query(
+        `INSERT INTO ludy_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', 'Kết quả riêng', now(), now() + interval '30 days')`,
+        [org, randomUUID(), userId, runId, feature, subjectType, subjectId],
+      );
+    });
+  }
+  // Every private result held under the meeting, of any member and either subject type.
+  const heldFor = (org: string, meetingId: string) =>
+    sqlAdmin<{ member_user_id: string; subject_type: string }>(
+      `SELECT member_user_id, subject_type FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_id = $2 AND subject_type IN ('meeting', 'meetings.meeting') ORDER BY member_user_id, subject_type`,
+      [org, meetingId],
+    ).then((r) => r.rows);
 
   it('drops the private results of every feature for a meeting whose lines the erasure rewrote, and leaves those of a meeting it did not touch', async () => {
     const value = 'xoa.5950.a@erase.test';
@@ -165,5 +190,42 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
     expect(await refuses(exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runB }))).toBe('RESULT_NOT_FOUND');
     const lines = await sqlAdmin<{ text: string }>('SELECT text FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
     expect(lines.rows.every((l) => !l.text.includes(value))).toBe(true);
+  });
+
+  it('drops the results of every member of a meeting, and those held under the meetings.meeting subject, for the meeting the erasure rewrote only', async () => {
+    const value = 'xoa.5950.e@erase.test';
+    const changed = await seedMeeting('owner', ['attendee', 'another']);
+    const untouched = await seedMeeting('owner', ['attendee', 'another']);
+    await lineWith(changed, `Báo ${value} sau`);
+    await lineWith(untouched, 'Chốt lịch họp tuần sau');
+    // Three members each hold a result under the meeting; one holds another under the subject a note of Projects uses.
+    for (const meetingId of [changed, untouched]) {
+      for (const who of ['owner', 'attendee', 'another']) await seedResult(orgId, users[who] as string, 'meeting', meetingId);
+      await seedResult(orgId, users.attendee as string, 'meetings.meeting', meetingId, 'projects.tasks_from_note');
+    }
+    expect(await heldFor(orgId, changed)).toHaveLength(4);
+    await eraseValue(value);
+    expect(await heldFor(orgId, changed), 'every member and both subject types are gone').toEqual([]);
+    expect(await heldFor(orgId, untouched), 'the meeting the erasure did not rewrite keeps all four').toHaveLength(4);
+    expect(await lastAudit()).toMatchObject({ private_vy_results_dropped: 4 });
+  });
+
+  it('deletes nothing of another org: its meetings, its results and a recorder who records in both', async () => {
+    const value = 'xoa.5950.f@erase.test';
+    // A second org the recorder owns, with a meeting of theirs there and a result on it, and a meeting in the first org with the same person's rough notes carrying the value.
+    const other = (await createOrg(runtime, asUser('recorder'), 'Tổ chức khác')).orgId;
+    const foreign = await seedMeeting('recorder', [], other);
+    await lineWith(foreign, `Báo ${value} sau`);
+    await seedResult(other, users.recorder as string, 'meeting', foreign);
+    await seedResult(other, users.recorder as string, 'meetings.meeting', foreign, 'projects.tasks_from_note');
+    const mine = await seedMeeting('recorder', []);
+    await exec('recorder', 'meetings.notes.save', { meetingId: mine, body: `Hẹn ${value}` });
+    await seedResult(orgId, users.recorder as string, 'meeting', mine);
+    await eraseValue(value);
+    // The erasure of the first org rewrote that org's notes: the results of the recorder's meetings there are gone; those of their meeting in the other org, its lines included, stay.
+    expect(await heldFor(orgId, mine)).toEqual([]);
+    expect(await heldFor(other, foreign)).toHaveLength(2);
+    const lines = await sqlAdmin<{ text: string }>('SELECT text FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [other, foreign]);
+    expect(lines.rows.map((l) => l.text)).toEqual([`Báo ${value} sau`]);
   });
 });
