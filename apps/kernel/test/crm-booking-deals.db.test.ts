@@ -337,7 +337,7 @@ suite('a booking linked to a deal on PostgreSQL (#3103)', () => {
     const deal = await o.deal(await o.party('Khách để xóa'));
     const booking = await o.book(day, 540);
     await o.exec(o.host, 'crm.booking.link_deal', { bookingId: booking, dealId: deal.id });
-    await o.exec(o.owner, 'crm.deal.delete', { dealId: deal.id });
+    await o.exec(o.owner, 'crm.deal.delete', { dealId: deal.id, version: deal.version });
     expect(await o.dealOf(booking)).toBeNull();
     expect((await o.item(o.host, booking)).status).toBe('confirmed');
   });

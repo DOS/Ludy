@@ -1794,6 +1794,7 @@ export const zProjectTaskSetEstimateInput = z.strictObject({
   projectId: zId,
   taskId: zId,
   estimatedMinutes: zProjectTaskEstimatedMinutes.nullable(),
+  expectedEstimatedMinutes: zProjectTaskEstimatedMinutes.nullable().optional(),
 });
 export type ProjectTaskSetEstimateInput = z.infer<typeof zProjectTaskSetEstimateInput>;
 
@@ -1811,6 +1812,7 @@ export const zProjectWorkloadRebalanceFields = z.strictObject({
   due: z.iso.datetime({ offset: true }).nullable().optional(),
   estimatedMinutes: zProjectTaskEstimatedMinutes.nullable().optional(),
   expectedRevision: z.number().int().positive().optional(),
+  expectedEstimatedMinutes: zProjectTaskEstimatedMinutes.nullable().optional(),
 });
 export const validWorkloadRebalanceInput = (v: {
   assigneePositionId?: string | null | undefined;

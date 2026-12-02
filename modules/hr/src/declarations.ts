@@ -129,6 +129,7 @@ export interface DeclarationBreakdown {
   tax: {
     mode: WithholdingMode;
     exemptMealCash: string;
+    exemptOtherAllowances?: string;
     exemptOvertime: string;
     exemptNightWork: string;
     personalDeduction: string;
@@ -236,7 +237,13 @@ function assessableNote(lines: readonly DeclarationLine[]): string | null {
   return n === 0 ? null : `${n} dòng điều chỉnh không có chi tiết thu nhập tính thuế: cột Thu nhập tính thuế chưa gồm phần điều chỉnh của chúng (thuế đã khấu trừ thì đã gồm).`;
 }
 
-const exemptOf = (b: DeclarationBreakdown | null): Decimal => (b === null ? zero() : money(b.tax.exemptMealCash).plus(b.tax.exemptOvertime).plus(b.tax.exemptNightWork));
+const exemptOf = (b: DeclarationBreakdown | null): Decimal =>
+  b === null
+    ? zero()
+    : money(b.tax.exemptMealCash)
+        .plus(b.tax.exemptOtherAllowances ?? 0)
+        .plus(b.tax.exemptOvertime)
+        .plus(b.tax.exemptNightWork);
 const deductionsOf = (b: DeclarationBreakdown | null): Decimal => (b === null ? zero() : money(b.tax.personalDeduction).plus(b.tax.dependentDeduction).plus(b.tax.pensionDeduction));
 const fundWage = (b: DeclarationBreakdown | null, fund: InsuranceFundKey): Decimal => money(b?.insurance.funds.find((f) => f.fund === fund)?.wage);
 

@@ -117,6 +117,9 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     await expect(o.newDeal(o.member, party, { amount: '1.234' })).rejects.toMatchObject({ code: 'VALIDATION' });
     await expect(o.newDeal(o.member, party, { amount: 15000000 })).rejects.toMatchObject({ code: 'VALIDATION' });
     await expect(o.newDeal(o.member, party, { title: '   ' })).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(o.newDeal(o.member, party, { expectedClose: '2026-02-30' })).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(o.newDeal(o.member, party, { expectedClose: '0000-01-01' })).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    expect((await o.newDeal(o.member, party, { expectedClose: '2028-02-29' })).expectedClose).toBe('2028-02-29');
     await expect(o.newDeal(o.member, randomUUID())).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND' });
     await expect(o.newDeal(o.member, party, { ownerUserId: randomUUID() })).rejects.toMatchObject({ code: 'DEAL_OWNER_INVALID' });
     await expect(o.newDeal(o.member, party, { stageId: (await o.stageNamed('Thắng')).id })).rejects.toMatchObject({ code: 'DEAL_STAGE_CLOSED' });
@@ -132,6 +135,7 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     const updated = await o.exec<Deal>(o.member, 'crm.deal.update', edit);
     expect(updated).toMatchObject({ partyId: other, partyName: 'Công ty XYZ', title: 'Gói kế toán 2 năm', amount: '30000000.00', expectedClose: null, ownerUserId: o.other, version: 2 });
     await expect(o.exec(o.owner, 'crm.deal.update', edit)).rejects.toMatchObject({ code: 'STALE_VERSION', status: 409 });
+    await expect(o.exec(o.owner, 'crm.deal.update', { ...edit, version: 2, expectedClose: '2026-02-30' })).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
     await expect(o.exec(o.viewer, 'crm.deal.update', { ...edit, version: 2 })).rejects.toMatchObject({ status: 403 });
 
     const { rows } = await admin((c) => c.query("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.deal.update' AND outcome = 'ok' AND target_id = $2", [o.orgId, deal.id]));
@@ -238,15 +242,31 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     expect(new Set(rows.rows.map((r) => r.sort_key)).size).toBe(rows.rows.length);
   });
 
-  it('deletes a deal: a member only their own, an owner any, and writes a timeline row without values', async () => {
+  it('deletes a deal: a member only their own, an owner any, checks version, and writes a timeline row without values', async () => {
     const o = await org();
     const party = await o.party('Công ty ABC');
     const theirs = await o.newDeal(o.other, party, { title: 'Bí mật Nguyễn Văn A', amount: '777000' });
     const mine = await o.newDeal(o.member, party);
-    await expect(o.exec(o.member, 'crm.deal.delete', { dealId: theirs.id })).rejects.toMatchObject({ code: 'DEAL_DELETE_FORBIDDEN', status: 403 });
-    await expect(o.exec(o.viewer, 'crm.deal.delete', { dealId: mine.id })).rejects.toMatchObject({ status: 403 });
-    expect(await o.exec(o.member, 'crm.deal.delete', { dealId: mine.id })).toEqual({ dealId: mine.id, deleted: true });
-    expect(await o.exec(o.owner, 'crm.deal.delete', { dealId: theirs.id })).toEqual({ dealId: theirs.id, deleted: true });
+    await expect(o.exec(o.member, 'crm.deal.delete', { dealId: theirs.id, version: theirs.version })).rejects.toMatchObject({ code: 'DEAL_DELETE_FORBIDDEN', status: 403 });
+    await expect(o.exec(o.member, 'crm.deal.delete', { dealId: theirs.id, version: theirs.version + 1 })).rejects.toMatchObject({ code: 'DEAL_DELETE_FORBIDDEN', status: 403 });
+    await expect(o.exec(o.viewer, 'crm.deal.delete', { dealId: mine.id, version: mine.version })).rejects.toMatchObject({ status: 403 });
+    await expect(o.exec(o.member, 'crm.deal.delete', { dealId: mine.id })).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // Editing or moving bumps version, so a stale delete is refused instead of wiping someone else's update.
+    const edited = await o.exec<Deal>(o.owner, 'crm.deal.update', {
+      dealId: mine.id,
+      version: mine.version,
+      partyId: party,
+      title: 'Đã cập nhật',
+      amount: mine.amount,
+      expectedClose: mine.expectedClose,
+      ownerUserId: mine.ownerUserId,
+    });
+    await expect(o.exec(o.member, 'crm.deal.delete', { dealId: mine.id, version: mine.version })).rejects.toMatchObject({ code: 'STALE_VERSION', status: 409 });
+    expect((await o.query<Deal>(o.member, 'crm.deal.get', { dealId: mine.id })).version).toBe(edited.version);
+
+    expect(await o.exec(o.member, 'crm.deal.delete', { dealId: mine.id, version: edited.version })).toEqual({ dealId: mine.id, deleted: true });
+    expect(await o.exec(o.owner, 'crm.deal.delete', { dealId: theirs.id, version: theirs.version })).toEqual({ dealId: theirs.id, deleted: true });
     await expect(o.query(o.owner, 'crm.deal.get', { dealId: theirs.id })).rejects.toMatchObject({ code: 'DEAL_NOT_FOUND', status: 404 });
     expect((await o.query<Deal[]>(o.owner, 'crm.party.deals', { partyId: party }))).toEqual([]);
 
@@ -257,7 +277,7 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     expect(text).not.toContain('777000');
   });
 
-  it('pages the deal list newest first and filters it', async () => {
+  it('pages the deal list newest first, validates the cursor timestamp, and filters it', async () => {
     const o = await org();
     const a = await o.party('Công ty A');
     const b = await o.party('Công ty B');
@@ -270,6 +290,8 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     const third = await o.query<DealPage>(o.viewer, 'crm.deal.list', { limit: 2, cursor: second.next });
     expect(third.items.map((d) => d.id)).toEqual(ids.slice(4));
     expect(third.next).toBeNull();
+    await expect(o.query(o.viewer, 'crm.deal.list', { cursor: { createdAt: 'not-a-date', id: randomUUID() } })).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(o.query(o.viewer, 'crm.deal.list', { cursor: { createdAt: '2026-02-30T00:00:00Z', id: randomUUID() } })).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
     expect((await o.query<DealPage>(o.owner, 'crm.deal.list', { partyId: a })).items).toHaveLength(2);
     expect((await o.query<DealPage>(o.owner, 'crm.deal.list', { status: 'won' })).items).toEqual([]);
     expect((await o.query<DealPage>(o.owner, 'crm.deal.list', { ownerUserId: o.owner })).items).toEqual([]);
@@ -300,7 +322,7 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     // The other org sees nothing, and cannot read, change, move or delete the deal, nor attach one to the party.
     expect((await p.query<DealPage>(p.owner, 'crm.deal.list', {})).items).toEqual([]);
     await expect(p.query(p.owner, 'crm.deal.get', { dealId: deal.id })).rejects.toMatchObject({ code: 'DEAL_NOT_FOUND' });
-    await expect(p.exec(p.owner, 'crm.deal.delete', { dealId: deal.id })).rejects.toMatchObject({ code: 'DEAL_NOT_FOUND' });
+    await expect(p.exec(p.owner, 'crm.deal.delete', { dealId: deal.id, version: 1 })).rejects.toMatchObject({ code: 'DEAL_NOT_FOUND' });
     await expect(p.exec(p.owner, 'crm.deal.move', { dealId: deal.id, version: 1, stageId: (await p.stageNamed('Mới')).id })).rejects.toMatchObject({ code: 'DEAL_NOT_FOUND' });
     await expect(p.newDeal(p.owner, party)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND' });
     await expect(o.newDeal(o.owner, foreignParty)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND' });

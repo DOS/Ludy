@@ -82,6 +82,7 @@ import {
   zBoardQuery,
   zDeal,
   zDealCreate,
+  zDealDelete,
   zDealDeleted,
   zDealListQuery,
   zDealMove,
@@ -420,6 +421,29 @@ import {
   zHrSelfPolicyList,
 } from './hr-stage7e.ts';
 import {
+  zHrKpiCommissionActionResult,
+  zHrKpiCommissionCreate,
+  zHrKpiCommissionDecide,
+  zHrKpiCommissionList,
+  zHrKpiCommissionRef,
+  zHrKpiCommissionUpdate,
+  zHrKpiCommissionView,
+  zHrRaiseApplyInput,
+  zHrRaiseImpactAsk,
+  zHrRaiseImpactResult,
+  zHrRaiseSimulateAsk,
+  zHrRaiseSimulateResult,
+  zHrRecurringAllowanceActionResult,
+  zHrRecurringAllowanceCreate,
+  zHrRecurringAllowanceList,
+  zHrRecurringAllowanceRef,
+  zHrRecurringAllowanceUpdate,
+  zHrRecurringAllowanceView,
+  zHrRunSyncStage8c,
+  zHrSelfCompensationAsk,
+  zHrSelfCompensationResult,
+} from './hr-stage8c.ts';
+import {
   zHrAbsenceCoverageAsk,
   zHrAbsenceCoverageBrief,
   zHrTeamAbsencesAsk,
@@ -538,7 +562,7 @@ export const crmContract = {
     create: oc.input(zDealCreate).output(zDeal),
     update: oc.input(zDealUpdate).output(zDeal),
     move: oc.input(zDealMove).output(zDeal),
-    delete: oc.input(zDealRef).output(zDealDeleted),
+    delete: oc.input(zDealDelete).output(zDealDeleted),
   },
   // The next steps the stale-deal rule raises for open deals (#2381, docs/plan/crm.md): everyone reads, owners, admins and members mark them done
   // or snooze them (up to 20 at once); the rule itself runs in the worker.
@@ -682,6 +706,9 @@ export const hrContract = {
       list: oc.input(zHrSelfShiftsList).output(zHrSelfShiftsResult),
       swapSubmit: oc.input(zHrSelfShiftSwapSubmit).output(zHrShiftSwapView),
       swapCancel: oc.input(zHrSelfShiftSwapCancel).output(zHrShiftSwapView),
+    },
+    compensation: {
+      list: oc.input(zHrSelfCompensationAsk).output(zHrSelfCompensationResult),
     },
   },
   shifts: {
@@ -854,7 +881,27 @@ export const hrContract = {
       syncLeave: oc.input(zHrRunRef).output(zHrRunWritten),
       syncOvertime: oc.input(zHrRunRef).output(zHrRunWritten),
       syncStage6b: oc.input(zHrRunSyncStage6b).output(zHrRunWritten),
+      syncStage8c: oc.input(zHrRunSyncStage8c).output(zHrRunWritten),
       approve: oc.input(zHrRunApprove).output(zHrRunWritten),
+    },
+    recurringAllowances: {
+      list: oc.input(zHrRecurringAllowanceList).output(z.array(zHrRecurringAllowanceView)),
+      create: oc.input(zHrRecurringAllowanceCreate).output(zHrRecurringAllowanceActionResult),
+      update: oc.input(zHrRecurringAllowanceUpdate).output(zHrRecurringAllowanceActionResult),
+      deactivate: oc.input(zHrRecurringAllowanceRef).output(zHrRecurringAllowanceActionResult),
+    },
+    kpiCommissions: {
+      list: oc.input(zHrKpiCommissionList).output(z.array(zHrKpiCommissionView)),
+      create: oc.input(zHrKpiCommissionCreate).output(zHrKpiCommissionActionResult),
+      update: oc.input(zHrKpiCommissionUpdate).output(zHrKpiCommissionActionResult),
+      approve: oc.input(zHrKpiCommissionDecide).output(zHrKpiCommissionActionResult),
+      reject: oc.input(zHrKpiCommissionDecide).output(zHrKpiCommissionActionResult),
+      cancel: oc.input(zHrKpiCommissionRef).output(zHrKpiCommissionActionResult),
+    },
+    raiseSimulator: {
+      simulate: oc.input(zHrRaiseSimulateAsk).output(zHrRaiseSimulateResult),
+      impactSummary: oc.input(zHrRaiseImpactAsk).output(zHrRaiseImpactResult),
+      applyRaise: oc.input(zHrRaiseApplyInput).output(zHrWritten),
     },
     adjustments: {
       list: oc.input(zHrAdjustmentList).output(z.array(zHrAdjustmentItemView)),
