@@ -47,7 +47,15 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_meetings.procedure_notes_erase(uuid)',
+    'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact to erase the notes made from the transcript it redacts',
+    { reason: '#5888 step 1 of 2: its migration 20270410180200 lands with PR #5920; promote to EXEMPT there', expires: '2026-12-20' },
+  ],
+  ['ludy_kernel.calendar_google_disconnect_pending(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)', { reason: 'Refs #5839: Step 2 (#5938) adds calendar_google_disconnect_pending(text)', expires: '2026-12-09' }],
+  ['ludy_kernel.channel_connector_is_owner(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)', { reason: 'Refs #2365: PR #5937 adds channel_connector_is_owner(uuid)', expires: '2026-12-09' }],
+];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
