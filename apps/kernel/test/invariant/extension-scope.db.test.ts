@@ -47,6 +47,10 @@ const REACHABLE = [
   'meetings.meeting.recording_stopped:meetings',
   // The heartbeat (and the end) of a running capture, ADR-0055 slice 1 (#4123, #4335): keeps the one-meeting rule's record alive from the extension; pinned exactly like the rest.
   'meetings.capture.heartbeat:meetings',
+  // Ludy Desktop's confirmed calendar event (#5830, ADR-0055 section 3.1 item 3): the start window reads the member's own near events (agenda scope; refused to a browser extension token in the handler), and the recorder takes a
+  // wrong event off their own open capture (meetings scope, only a meeting this token created). Step 2 of 2: listed pending by #5841 first.
+  'meetings.capture.suggest:agenda',
+  'meetings.capture.detach_event:meetings',
   'notes.note.clip:notes',
   'notes.todo.quick_capture:notes',
   'notes.extension.exchanged:notes',
@@ -55,10 +59,7 @@ const REACHABLE = [
   'kernel.extension.token.revoke_self:null',
 ];
 
-// Step 0 of 2 (#5830, ADR-0055 section 3.1 item 3): the two definitions the confirmed calendar event of a Ludy Desktop capture adds, listed before they exist so the base's copy of this suite accepts the PR that
-// adds them. `meetings.capture.suggest` reads the member's own near events for the start window (agenda scope, refused to a browser extension token); `meetings.capture.detach_event` takes the event off the
-// recorder's own open capture (meetings scope, only a meeting this token created). The second step moves both into REACHABLE and empties this list.
-const PENDING_REACHABLE: readonly string[] = ['meetings.capture.suggest:agenda', 'meetings.capture.detach_event:meetings'];
+const PENDING_REACHABLE: readonly string[] = [];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
