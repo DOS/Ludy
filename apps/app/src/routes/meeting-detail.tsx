@@ -737,9 +737,7 @@ export function MeetingDetailPage() {
         onOpenChange={setDeleteOpen}
         title={meeting.isRecorder ? t('detail.deleteConfirmTitle') : t('detail.ownerDeleteTitle')}
         description={
-          meeting.isRecorder
-            ? t('detail.deleteConfirmBody')
-            : t('detail.ownerDeleteBody')
+          `${meeting.isRecorder ? t('detail.deleteConfirmBody') : t('detail.ownerDeleteBody')} ${t('detail.exportCopyNote')}`
         }
         confirm={meeting.isRecorder ? t('detail.deleteButton') : t('detail.ownerDeleteConfirm')}
         destructive

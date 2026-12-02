@@ -313,6 +313,7 @@ export function RedactionNudge({
               {lastRedacted.cancelledVyRuns > 0 && <p>{t('doneVyCancelled', { count: lastRedacted.cancelledVyRuns })}</p>}
               {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
               {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
+              <p className="text-muted-foreground" data-testid="redaction-export-note">{t('doneExport')}</p>
             </div>
           </Notice>
         </div>

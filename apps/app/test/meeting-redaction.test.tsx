@@ -310,6 +310,16 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(readerHtml).not.toContain('data-testid="redaction-prepublish-nudge"');
   });
 
+  it('tells the recorder in vi and en that an earlier org export still holds the published text until it expires (#6041)', () => {
+    const redacted = { redactedCount: 2, droppedVyResults: 0, cancelledVyRuns: 0, droppedTranslations: 0, droppedQueuedMails: 0 } as unknown as Parameters<typeof RedactionNudge>[0]['lastRedacted'];
+    for (const locale of ['vi', 'en'] as const) {
+      const html = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
+      expect(html).toContain('data-testid="redaction-export-note"');
+      expect(html).toContain('35');
+      expect(html).toContain('90');
+    }
+  });
+
   it('shows draft transcript nudge for recorder when candidates exist and hides for non-recorder', () => {
     const transcript: Transcript = {
       meetingId: UUID_MEETING,
