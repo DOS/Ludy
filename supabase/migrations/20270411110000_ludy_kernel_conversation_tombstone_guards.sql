@@ -144,9 +144,10 @@ BEGIN
        ) THEN
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-    NEW.erased_at := GREATEST(v_now, NEW.erased_at, COALESCE(OLD.erased_at, v_now));
-  ELSIF OLD.erased_at IS DISTINCT FROM NEW.erased_at THEN
-    IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL THEN
+    NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
+  ELSIF OLD.erased_at IS DISTINCT FROM NEW.erased_at
+        OR (v_is_tomb_key AND NEW.erased_at IS NOT NULL AND OLD.erased_at IS NOT NULL AND OLD.external_user_id IS NOT DISTINCT FROM NEW.external_user_id AND (NEW.display_name IS DISTINCT FROM OLD.display_name OR NEW.party_id IS DISTINCT FROM OLD.party_id)) THEN
+    IF NEW.erased_at IS NOT NULL AND (OLD.erased_at IS NULL OR v_is_tomb_key) THEN
       IF (
            v_is_tomb_key
            AND (
@@ -160,7 +161,7 @@ BEGIN
          OR NEW.erased_at > v_now + interval '5 minutes' THEN
         RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
-      NEW.erased_at := v_now;
+      NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
     ELSIF OLD.erased_at IS NOT NULL AND NEW.erased_at IS NULL THEN
       IF v_actor IS DISTINCT FROM 'system'
          OR NEW.display_name IS DISTINCT FROM OLD.display_name

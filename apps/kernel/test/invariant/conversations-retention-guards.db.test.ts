@@ -790,6 +790,29 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
     );
     expect(await readIdentity(legacyPrefixedId)).toMatchObject({ external_user_id: legacyHash, display_name: null, party_id: null });
 
+    // Input erased_at within tolerance cannot push the stored timestamp forward on first erasure, and backdating or setting erased_at on a referenced k1 row fails.
+    const clampId = randomUUID();
+    await runAsSystem("INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id) VALUES ($1, $2, 'sandbox', 'u-clamp')", [o.orgId, clampId]);
+    const clampHash = (
+      await runAsUser(o.owner, "SELECT 'erased:' || ludy_kernel.conversation_identity_hash('sandbox', 'u-clamp') AS k")
+    ).rows[0]?.k as string;
+    await expect(
+      runAsUser(o.admin, "UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() - interval '10 minutes' WHERE org_id = $2 AND id = $3", [
+        clampHash,
+        o.orgId,
+        clampId,
+      ]),
+    ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    await runAsUser(o.admin, "UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() + interval '3 minutes' WHERE org_id = $2 AND id = $3", [
+      clampHash,
+      o.orgId,
+      clampId,
+    ]);
+    const clamped = await readIdentity(clampId);
+    expect(clamped?.erased_at).toBeInstanceOf(Date);
+    expect((clamped?.erased_at as Date).getTime()).toBeLessThan(Date.now() + 30_000);
+    await runAsSystem('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, clampId]);
+
     // System actor can clear erased_at (30-day retention purge) while leaving external_user_id unchanged, then delete the orphan tombstone;
     // un-tombstoning or repopulating PII on that cleared erased:% row remains refused.
     await expect(

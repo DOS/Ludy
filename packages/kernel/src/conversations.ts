@@ -971,9 +971,11 @@ async function ingestEvent(
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
   if (event.edited && provider === 'telegram') return 'ignored';
-  // One customer's intake and erasure take turns: erase_contact holds the same lock while it deletes and writes the tombstone, so a message
-  // that was in flight is checked against the tombstone after the erasure commits, not before it.
-  await customerLock(ctx, provider, event.contact.id);
+  // One customer's intake and erasure take turns: both hash the contact to the same k1 tombstone key before locking so a pre-migration k1
+  // identity row and an incoming platform-id event contend on the exact same advisory lock.
+  const hashed = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${original.contact.id}) AS h`.execute(ctx.trx);
+  const tombstoneKey = `erased:${hashed.rows[0]?.h ?? ''}`;
+  await customerLock(ctx, provider, tombstoneKey);
   // The thread is found again under the lock: a mail of this customer that was in flight at the same time (the first mail, as this one answers it) has
   // committed by now, and the first lookup may have missed it.
   if (original.kind === 'email') event = { ...original, threadId: await emailThreadId(ctx, connectionId, original) };
@@ -981,13 +983,12 @@ async function ingestEvent(
   // A customer erased at the org's request: nothing of theirs dated at or before the erasure comes back (a replayed body, a redelivery,
   // a removal notice). The tombstone is the identity row an erasure leaves, found by the keyed hash of the platform's user id
   // (or an existing plain-key row that already carries erased_at).
-  const hashed = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${event.contact.id}) AS h`.execute(ctx.trx);
   const tomb = await ctx.trx
     .selectFrom('ludy_kernel.conversation_identity')
     .select('erased_at')
     .where('org_id', '=', ctx.orgId)
     .where('provider', '=', provider)
-    .where('external_user_id', 'in', [`erased:${hashed.rows[0]?.h ?? ''}`, event.contact.id])
+    .where('external_user_id', 'in', [tombstoneKey, event.contact.id])
     .where('erased_at', 'is not', null)
     .orderBy('erased_at', 'desc')
     .limit(1)
@@ -3270,6 +3271,25 @@ async function deleteOrphanIdentities(ctx: CommandContext): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
+// Deletes all comment-thread messages authored by one identity and marks any affected active drafts stale in one set-based statement.
+async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityId: string): Promise<number> {
+  const { rows } = await sql<{ count: string }>`
+    WITH gone AS (
+      DELETE FROM ludy_kernel.conversation_message m
+      WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ${authorIdentityId}::uuid
+      RETURNING m.conversation_id
+    ),
+    staled AS (
+      UPDATE ludy_kernel.conversation_draft d
+      SET state = 'stale', body = NULL, decided_at = ${ctx.now}::timestamptz
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.conversation_id IN (SELECT DISTINCT conversation_id FROM gone)
+        AND d.state IN ('requested', 'live')
+    )
+    SELECT pg_catalog.count(*)::text AS count FROM gone`.execute(ctx.trx);
+  return Number(rows[0]?.count ?? 0);
+}
+
 // Erases one customer at the org's request (a data subject asking, or the org's own decision): every thread of the person whose
 // thread this is, with its messages, notes and read marks, and the person's identity. A comment thread that others replied in goes
 // whole, since a reply is stored with its thread, not with its author. Irreversible, so R3 (a fresh second factor), owners and
@@ -3298,81 +3318,101 @@ export const conversationEraseContact = defineCommand({
       if (!m?.author_identity_id) throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin của khách này');
       subject = m.author_identity_id;
     }
-    // The customer's lock first: an intake of theirs in flight finishes before this reads or deletes, and one that starts later sees the tombstone.
+    // The customer's lock first (normalized to the k1 tombstone key): an intake of theirs in flight finishes before this reads or deletes, and one that starts later sees the tombstone.
     const subjectRow = subject
       ? await ctx.trx
           .selectFrom('ludy_kernel.conversation_identity')
-          .select(['provider', 'external_user_id', 'display_name', 'party_id', 'erased_at'])
+          .select(['provider', 'external_user_id', 'erased_at'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', subject)
           .executeTakeFirst()
       : undefined;
-    if (subjectRow) await customerLock(ctx, subjectRow.provider, subjectRow.external_user_id);
+    let tombstoneKey: string | undefined;
+    if (subjectRow) {
+      if (TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)) {
+        tombstoneKey = subjectRow.external_user_id;
+      } else {
+        const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${subjectRow.provider}, ${subjectRow.external_user_id}) AS h`.execute(ctx.trx);
+        tombstoneKey = `erased:${h.rows[0]?.h ?? ''}`;
+      }
+      await customerLock(ctx, subjectRow.provider, tombstoneKey);
+    }
     const filter = subject ? sql`c.identity_id = ${subject}::uuid` : sql`c.id = ${conversation.id}::uuid`;
     const erased = await deleteThreads(ctx, filter);
     if (subject) {
       // What the customer wrote in other people's comment threads goes too, wherever it is (a reply is stored with the thread, not with
-      // its author).
-      const others = await sql<{ conversation_id: string }>`
-        DELETE FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ${subject}::uuid RETURNING m.conversation_id`.execute(ctx.trx);
-      erased.messages += others.rows.length;
+      // its author), and any live drafts on those threads go stale atomically inside PostgreSQL.
+      const othersCount = await deleteAuthoredMessages(ctx, subject);
+      erased.messages += othersCount;
       // What an AI coworker proposed about those comments (a private reply to one, hiding one: E4 #3863) names them by message id, and goes with them: the definer finds what lost its message.
-      await eraseGoneProposals(ctx);
-      // A draft Vy wrote in one of those threads read what the customer wrote: it goes stale with its text.
-      await staleDrafts(ctx, [...new Set(others.rows.map((r) => r.conversation_id))]);
+      if (othersCount > 0) await eraseGoneProposals(ctx);
       // The identity stays as a tombstone: no name, no party, and no platform id, only a keyed hash of it, so the intake still recognises
       // the customer (and refuses anything dated at or before now) while a copy of the database or the export cannot name them.
       const who = subjectRow;
-      if (who) {
+      if (who && tombstoneKey) {
         if (TOMBSTONE_KEY_RE.test(who.external_user_id)) {
-          if (who.display_name !== null || who.party_id !== null || who.erased_at === null) {
-            await ctx.trx
-              .updateTable('ludy_kernel.conversation_identity')
-              .set({
-                display_name: null,
-                party_id: null,
-                ...(who.erased_at === null ? { erased_at: sql<Date>`pg_catalog.clock_timestamp()` } : {}),
-                updated_at: ctx.now,
-              })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', subject)
-              .execute();
-          }
+          // Even if the row already carries a k1 tombstone key (e.g. a pre-migration row or re-erased k1 conversation), clear any residual PII and
+          // advance erased_at to at least now (the DB trigger preserves any later existing watermark via GREATEST).
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_identity')
+            .set({
+              display_name: null,
+              party_id: null,
+              erased_at: sql<Date>`pg_catalog.clock_timestamp()`,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', subject)
+            .execute();
         } else {
-          const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${who.provider}, ${who.external_user_id}) AS h`.execute(ctx.trx);
-          const key = `erased:${h.rows[0]?.h ?? ''}`;
           // A customer erased before, who came back and is erased again within the tombstone's 30 days: scrub any leftover references on the
-          // prior tombstone first, preserve its erased_at watermark if later, and replace it cleanly with this one.
+          // prior tombstone first; when the new row has no erased_at, delete it and refresh the prior tombstone in place so its watermark keeps
+          // full PostgreSQL microsecond precision without tripping the tombstone delete guard.
           const priorTomb = await ctx.trx
             .selectFrom('ludy_kernel.conversation_identity')
             .select(['id', 'erased_at'])
             .where('org_id', '=', ctx.orgId)
             .where('provider', '=', who.provider)
-            .where('external_user_id', '=', key)
+            .where('external_user_id', '=', tombstoneKey)
             .where('id', '<>', subject)
             .executeTakeFirst();
           if (priorTomb) {
             const priorErased = await deleteThreads(ctx, sql`c.identity_id = ${priorTomb.id}::uuid`);
             erased.threads += priorErased.threads;
             erased.messages += priorErased.messages;
-            const priorOthers = await sql<{ conversation_id: string }>`
-              DELETE FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ${priorTomb.id}::uuid RETURNING m.conversation_id`.execute(ctx.trx);
-            erased.messages += priorOthers.rows.length;
-            if (priorOthers.rows.length > 0) {
-              await eraseGoneProposals(ctx);
-              await staleDrafts(ctx, [...new Set(priorOthers.rows.map((r) => r.conversation_id))]);
+            const priorOthersCount = await deleteAuthoredMessages(ctx, priorTomb.id);
+            erased.messages += priorOthersCount;
+            if (priorOthersCount > 0) await eraseGoneProposals(ctx);
+            if (who.erased_at === null) {
+              await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', subject).execute();
+              await ctx.trx
+                .updateTable('ludy_kernel.conversation_identity')
+                .set({
+                  display_name: null,
+                  party_id: null,
+                  erased_at: sql<Date>`pg_catalog.clock_timestamp()`,
+                  updated_at: ctx.now,
+                })
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', priorTomb.id)
+                .execute();
+            } else {
+              await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', priorTomb.id).execute();
+              await ctx.trx
+                .updateTable('ludy_kernel.conversation_identity')
+                .set({ display_name: null, party_id: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', subject)
+                .execute();
             }
-            await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', priorTomb.id).execute();
+          } else {
+            await ctx.trx
+              .updateTable('ludy_kernel.conversation_identity')
+              .set({ display_name: null, party_id: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', subject)
+              .execute();
           }
-          const nextErasedAt = priorTomb?.erased_at
-            ? sql<Date>`GREATEST(pg_catalog.clock_timestamp(), ${priorTomb.erased_at}::timestamptz)`
-            : sql<Date>`pg_catalog.clock_timestamp()`;
-          await ctx.trx
-            .updateTable('ludy_kernel.conversation_identity')
-            .set({ display_name: null, party_id: null, external_user_id: key, erased_at: nextErasedAt, updated_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', subject)
-            .execute();
         }
       }
     }
