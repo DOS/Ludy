@@ -834,14 +834,17 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
 
-    // hide_settled_at separates history-sync staleness from hide_observed_at so a webhook notice queued just
-    // before hide_record('done') committed still updates hidden state, while a pre-settle history sync is ignored.
+    // hide_settled_at separates history-sync staleness from hide_observed_at, and hide_settled_call_started_at
+    // lets webhook notices inside [callStart, settledAt] update hidden state while flagging hideUncertain, whereas a
+    // pre-settle history sync is ignored.
     await admin(async (c) => {
       await c.query("UPDATE ludy_kernel.conversation_message SET hide_observed_at = now() - interval '30 seconds' WHERE org_id = $1 AND id = $2", [o.orgId, m2]);
     });
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
-    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: dupAttempt + 3 })).toBe('done');
-    const betweenObserveAndSettle = new Date(Date.now() - 5_000).toISOString();
+    const settleBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: dupAttempt + 3 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(settleBegin).toMatchObject({ action: 'call' });
+    const betweenObserveAndSettle = (await rows<{ ts: string }>("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS ts"))[0]!.ts;
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: settleBegin.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'hidden' });
     await worker.execute('kernel.conversation.ingest', {
       connectionId: o.connectionId,
       observedAt: betweenObserveAndSettle,
@@ -853,7 +856,13 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       receivedAt: betweenObserveAndSettle,
       events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
-    expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideUncertain: true });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 5_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
 
     // Secondary :2 rejected when :1 had unknown sets hideRejected = true; revoked secondary :2 arriving rejected does
     // not cancel a live :3; secondary :2 left ambiguous is closed by hide_stale.
@@ -1134,5 +1143,41 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect((await detail(o, t3)).messages[0]?.hideUncertain).toBeUndefined();
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m3, callKey: dupLateBegin.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
     expect((await detail(o, t3)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // hide_settled_call_started_at survives a subsequent failed request so pre-settled webhooks stay filtered; and
+    // duplicate 'unknown' delivery on an already-ambiguous superseded call does NOT re-raise hideUncertain.
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-stale-hide-4', 'Spam 4', { messageId: 'm-stale-4' })] }));
+    await intake();
+    const t4 = await threadOf(o, 'c-stale-hide-4');
+    const m4 = (await detail(o, t4)).messages[0]?.id as string;
+    const preSettledTs = (await rows<{ ts: string }>("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS ts"))[0]!.ts;
+    await rt.execute('kernel.conversation.hide', { messageId: m4, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m4, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })).toBe('done');
+    // Subsequent unhide rejected -> must NOT erase hide_settled_call_started_at or hideErrorCode.
+    await rt.execute('kernel.conversation.hide', { messageId: m4, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const rejUnhide = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m4, hideAttempt: 2 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m4, callKey: rejUnhide.callKey as string, result: { kind: 'rejected', error: 'rate_limited', code: 'RATE_LIMITED' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'failed' });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: preSettledTs,
+      events: [event('c-stale-hide-4', 'Spam 4', { messageId: 'm-stale-4', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t4)).messages[0]).toMatchObject({ hidden: true, hideErrorCode: 'RATE_LIMITED' });
+    // Duplicate 'unknown' on superseded ambiguous call does not re-raise hideUncertain, while later 'done' does.
+    await rt.execute('kernel.conversation.hide', { messageId: m4, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const supUnkBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m4, hideAttempt: 3 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await rt.execute('kernel.conversation.hide', { messageId: m4, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m4, callKey: supUnkBegin.callKey as string, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m4, connectionId: o.connectionId, action: 'hide', hideAttempt: 4 })).toBe('done');
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 30_000).toISOString(),
+      events: [event('c-stale-hide-4', 'Spam 4', { messageId: 'm-stale-4', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t4)).messages[0]?.hideUncertain).toBeUndefined();
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m4, callKey: supUnkBegin.callKey as string, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect((await detail(o, t4)).messages[0]?.hideUncertain).toBeUndefined();
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m4, callKey: supUnkBegin.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect((await detail(o, t4)).messages[0]?.hideUncertain).toBe(true);
   });
 });

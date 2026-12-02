@@ -238,11 +238,12 @@ interface MessageRow {
   hide_call_seq: number;
   hide_contradicted: boolean;
   hide_call_started_at: Date | null;
+  hide_settled_call_started_at: Date | null;
   platform_removed_at: Date | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'platform_removed_at',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -915,6 +916,8 @@ interface ObservedHideRow {
   hide_requested_at_iso: string | null;
   hide_call_started_at: Date | null;
   hide_call_started_at_iso: string | null;
+  hide_settled_call_started_at: Date | null;
+  hide_settled_call_started_at_iso: string | null;
   hide_active_calls: string[];
   hide_overlap_attempt: number | null;
 }
@@ -930,11 +933,12 @@ const OBSERVED_HIDE_COLUMNS = [
   'hide_settled_at',
   'hide_requested_at',
   'hide_call_started_at',
+  'hide_settled_call_started_at',
   'hide_active_calls',
   'hide_overlap_attempt',
 ] as const;
 
-function utcIsoExpr(col: 'hide_observed_at' | 'hide_settled_at' | 'hide_uncertain_at' | 'hide_requested_at' | 'hide_call_started_at') {
+function utcIsoExpr(col: 'hide_observed_at' | 'hide_settled_at' | 'hide_uncertain_at' | 'hide_requested_at' | 'hide_call_started_at' | 'hide_settled_call_started_at') {
   return sql<string | null>`CASE WHEN ${sql.ref(col)} IS NOT NULL THEN pg_catalog.to_char(${sql.ref(col)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END`;
 }
 
@@ -955,6 +959,7 @@ const OBSERVED_HIDE_SELECT = [
   utcIsoExpr('hide_uncertain_at').as('hide_uncertain_at_iso'),
   utcIsoExpr('hide_requested_at').as('hide_requested_at_iso'),
   utcIsoExpr('hide_call_started_at').as('hide_call_started_at_iso'),
+  utcIsoExpr('hide_settled_call_started_at').as('hide_settled_call_started_at_iso'),
 ] as const;
 
 const hideCallKey = (messageId: string, attempt: number, seq = 1): string =>
@@ -1057,13 +1062,15 @@ async function syncObservedHideState(
     const hiddenChanged = observedHidden ? row.hidden_at === null : row.hidden_at !== null;
     const storedObservedNanos = rowTsNanos(row.hide_observed_at_iso, row.hide_observed_at);
     // Keep hide_settled_at (local DB commit time of hide_record('done')) for history syncs (observedTs), and keep
-    // hide_call_started_at as the webhook watermark once settled (hide_request === null), so pre-call webhook
-    // notices processed after hide_record('done') cannot revert a just-completed hide/unhide.
+    // hide_settled_call_started_at as the webhook watermark once settled (hide_request === null), so pre-call webhook
+    // notices processed after hide_record('done') cannot revert a just-completed hide/unhide even if later requests fail.
+    const settledAtNanos = rowTsNanos(row.hide_settled_at_iso, row.hide_settled_at);
+    const settledCallStartedNanos = rowTsNanos(row.hide_settled_call_started_at_iso, row.hide_settled_call_started_at);
     const settledNanos =
       observedTs !== null
-        ? rowTsNanos(row.hide_settled_at_iso, row.hide_settled_at)
+        ? settledAtNanos
         : row.hide_request === null
-          ? rowTsNanos(row.hide_call_started_at_iso, row.hide_call_started_at)
+          ? settledCallStartedNanos
           : null;
     const afterObserved =
       storedObservedNanos === null ||
@@ -1073,7 +1080,7 @@ async function syncObservedHideState(
 
     const attemptUpdate = async (
       setHidden: boolean,
-      extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: Date | null; hide_overlap_attempt?: null; hide_active_calls?: string[]; hide_contradicted?: boolean },
+      extraSet: { hide_error_code?: null; hide_uncertain?: boolean; hide_uncertain_at?: Date | ReturnType<typeof dbClockNow> | null; hide_overlap_attempt?: null; hide_active_calls?: string[]; hide_contradicted?: boolean },
       requirePending: ObservedHideRow['hide_request'],
       requireUncertain: boolean | null,
     ): Promise<'done' | 'retry'> => {
@@ -1114,6 +1121,11 @@ async function syncObservedHideState(
             ? eb('hide_call_started_at', 'is', null)
             : eb('hide_call_started_at', '=', sql<Date>`${row.hide_call_started_at_iso}::timestamptz`),
         )
+        .where((eb) =>
+          row.hide_settled_call_started_at_iso === null
+            ? eb('hide_settled_call_started_at', 'is', null)
+            : eb('hide_settled_call_started_at', '=', sql<Date>`${row.hide_settled_call_started_at_iso}::timestamptz`),
+        )
         .where(sql<boolean>`hide_active_calls = ${row.hide_active_calls}::text[]`);
       q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
       if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
@@ -1141,9 +1153,30 @@ async function syncObservedHideState(
 
     if (!row.hide_uncertain) {
       // Advance hide_observed_at on newer timestamped observations (history sync or webhook notice), even when
-      // hidden_at already matches, so a delayed older history sync cannot overwrite current state.
+      // hidden_at already matches, so a delayed older history sync cannot overwrite current state. If a
+      // contradicting webhook arrived between the completed call's start and settlement, flag hide_uncertain.
       if (isNewerObservation && (hiddenChanged || hasTimestamp)) {
-        return attemptUpdate(hiddenChanged, hiddenChanged ? { hide_error_code: null } : {}, null, false);
+        const inCallWindow =
+          observedTs === null &&
+          hiddenChanged &&
+          settledCallStartedNanos !== null &&
+          settledAtNanos !== null &&
+          incomingTs.nanos > settledCallStartedNanos &&
+          incomingTs.nanos <= settledAtNanos;
+        return attemptUpdate(
+          hiddenChanged,
+          inCallWindow
+            ? {
+                hide_error_code: null,
+                hide_uncertain: true,
+                hide_uncertain_at: sql<Date>`GREATEST(pg_catalog.clock_timestamp(), ${incomingTs.iso}::timestamptz)`,
+              }
+            : hiddenChanged
+              ? { hide_error_code: null }
+              : {},
+          null,
+          false,
+        );
       }
       return 'done';
     }
@@ -3139,6 +3172,7 @@ export const conversationHideRecord = defineCommand({
       const wasActive = callIsOpen;
       const wasRevokedStarted = callRow !== undefined && callRow.state === 'failed' && callRow.external_ref === 'worker_lost';
       let firstLateOutcome = false;
+      let transitionedOpenCall = false;
       if (wasActive && callRow) {
         const updatedCall = await ctx.trx
           .updateTable('ludy_kernel.external_call')
@@ -3151,9 +3185,10 @@ export const conversationHideRecord = defineCommand({
           )
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', callRow.id)
-          .where('state', 'in', ['started', 'ambiguous'])
+          .where('state', 'in', result.kind === 'unknown' ? ['started'] : ['started', 'ambiguous'])
           .returning('state')
           .executeTakeFirst();
+        transitionedOpenCall = updatedCall !== undefined;
         if (updatedCall && result.kind === 'done') {
           await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
         }
@@ -3201,7 +3236,7 @@ export const conversationHideRecord = defineCommand({
       }
       const nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
       const activeChanged = nextActive.length !== message.hide_active_calls.length;
-      const raiseUncertain = (wasActive || (wasRevokedStarted && firstLateOutcome)) && result.kind !== 'rejected';
+      const raiseUncertain = ((wasActive && transitionedOpenCall) || (wasRevokedStarted && firstLateOutcome)) && result.kind !== 'rejected';
       const currentAttemptActive =
         message.hide_request !== null &&
         message.hide_active_calls.some((k) => k !== input.callKey && callKeyAttempt(message.id, k) === message.hide_attempt);
@@ -3254,7 +3289,8 @@ export const conversationHideRecord = defineCommand({
           hide_error_code: null,
           hide_rejected: false,
           hide_contradicted: false,
-          hide_call_started_at: message.hide_call_started_at ?? callRow?.updated_at ?? dbClockNow(),
+          hide_call_started_at: null,
+          hide_settled_call_started_at: callRow ? sql<Date>`COALESCE(hide_call_started_at, ${callRow.updated_at.toISOString()}::timestamptz)` : sql<Date>`COALESCE(hide_call_started_at, pg_catalog.clock_timestamp())`,
           hide_active_calls: remainingActive,
           ...(keepUncertain
             ? {
