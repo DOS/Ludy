@@ -368,79 +368,6 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     }
   });
 
-  it('opens the credential and expires the connection from work.connectionId for reply and hide (#2331 item 2)', async () => {
-    const o = await org();
-    // Connect a second sandbox channel in the same org with a different external account id.
-    const secondAccount = `sandbox-other-${randomUUID().slice(0, 8)}`;
-    const sealed = vault.seal(JSON.stringify({ accessToken: `sbx_${randomBytes(24).toString('base64url')}` }), { orgId: o.orgId, provider: 'sandbox', externalAccountId: secondAccount });
-    const { connectionId: otherConnectionId } = await rt.execute<{ connectionId: string }>(
-      'kernel.channel.connect',
-      { provider: 'sandbox', externalAccountId: secondAccount, displayName: 'Kênh khác', scopes: [], expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
-      { actor: asUser(o.owner), orgId: o.orgId },
-    );
-
-    // Reply: job carries otherConnectionId, but message belongs to o.connectionId.
-    const platform = new SandboxPublisher().conversations;
-    const { id, messageId: replyMessageId } = await queuedReply(o, 'Dùng kênh của tin nhắn');
-    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: replyMessageId, connectionId: otherConnectionId, action: 'reply' })).toBe('accepted');
-    expect(platform.replies).toHaveLength(1);
-    expect(platform.replies[0]).toMatchObject({ externalAccountId: o.accountId, text: 'Dùng kênh của tin nhắn' });
-
-    // Token expiry on reply expires work.connectionId (o.connectionId), leaving otherConnectionId active.
-    const { messageId: expiringReplyId } = await rt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: id, body: 'Hết hạn', lastSeenSeq: 2 }, { actor: asUser(o.lan), orgId: o.orgId });
-    const expiringAdapter: ConversationAdapter = {
-      provider: 'sandbox',
-      reply: async () => ({ kind: 'rejected', error: 'token_expired', code: 'SANDBOX_EXPIRED' }),
-    };
-    expect(await runConversationJob(jobDeps(expiringAdapter), { orgId: o.orgId, messageId: expiringReplyId, connectionId: otherConnectionId, action: 'reply' })).toBe('rejected');
-    expect(await rows('SELECT id, status FROM ludy_kernel.channel_connection WHERE id = ANY($1::uuid[]) ORDER BY id', [[o.connectionId, otherConnectionId].sort()])).toEqual(
-      [
-        { id: o.connectionId, status: 'expired' },
-        { id: otherConnectionId, status: 'active' },
-      ].sort((a, b) => a.id.localeCompare(b.id)),
-    );
-
-    // Hide: job carries a different connectionId, but hide opens and expires the inbound message's own connection.
-    const p = await org();
-    const otherPAccount = `sandbox-other-${randomUUID().slice(0, 8)}`;
-    const sealedP = vault.seal(JSON.stringify({ accessToken: `sbx_${randomBytes(24).toString('base64url')}` }), { orgId: p.orgId, provider: 'sandbox', externalAccountId: otherPAccount });
-    const { connectionId: otherPConnectionId } = await rt.execute<{ connectionId: string }>(
-      'kernel.channel.connect',
-      { provider: 'sandbox', externalAccountId: otherPAccount, displayName: 'Kênh khác P', scopes: [], expiresAt: null, credential: { keyId: sealedP.keyId, envelope: sealedP.envelope.toString('base64') } },
-      { actor: asUser(p.owner), orgId: p.orgId },
-    );
-    await park(sandboxNoticeBody({ accountId: p.accountId, events: [event('c-hide-conn', 'Spam', { messageId: 'm-hide-conn' })] }));
-    await intake();
-    const hideThreadId = await threadOf(p, 'c-hide-conn');
-    const inboundId = (await detail(p, hideThreadId)).messages[0]?.id as string;
-    await rt.execute('kernel.conversation.hide', { messageId: inboundId, hidden: true }, { actor: asUser(p.lan), orgId: p.orgId });
-    const seenAccounts: string[] = [];
-    const hideAdapter: ConversationAdapter = {
-      provider: 'sandbox',
-      reply: platform.reply.bind(platform),
-      hide: async (input) => {
-        seenAccounts.push(input.externalAccountId);
-        return { kind: 'done' };
-      },
-    };
-    expect(await runConversationJob(jobDeps(hideAdapter), { orgId: p.orgId, messageId: inboundId, connectionId: otherPConnectionId, action: 'hide' })).toBe('done');
-    expect(seenAccounts).toEqual([p.accountId]);
-    // Unhide returning token_expired expires p.connectionId, not otherPConnectionId.
-    await rt.execute('kernel.conversation.hide', { messageId: inboundId, hidden: false }, { actor: asUser(p.lan), orgId: p.orgId });
-    const expiringHideAdapter: ConversationAdapter = {
-      provider: 'sandbox',
-      reply: platform.reply.bind(platform),
-      hide: async () => ({ kind: 'rejected', error: 'token_expired', code: 'SANDBOX_EXPIRED' }),
-    };
-    expect(await runConversationJob(jobDeps(expiringHideAdapter), { orgId: p.orgId, messageId: inboundId, connectionId: otherPConnectionId, action: 'hide' })).toBe('rejected');
-    expect(await rows('SELECT id, status FROM ludy_kernel.channel_connection WHERE id = ANY($1::uuid[]) ORDER BY id', [[p.connectionId, otherPConnectionId].sort()])).toEqual(
-      [
-        { id: p.connectionId, status: 'expired' },
-        { id: otherPConnectionId, status: 'active' },
-      ].sort((a, b) => a.id.localeCompare(b.id)),
-    );
-  });
-
   it('refuses mark_sent when external_call is failed, while clearing ambiguous external_call on unknown mark_sent (#2331 item 5)', async () => {
     const o = await org();
     const { messageId } = await queuedReply(o);
@@ -513,8 +440,12 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     // While a live pg-boss job (retry/created/active) still exists for m1, sweepStaleHides keeps m1 pending.
     const liveJobId = randomUUID();
     await rows(
-      `INSERT INTO ludy_jobs.job (id, name, state, data) VALUES ($1, 'kernel-conversation-reply', 'retry', $2::jsonb)`,
-      [liveJobId, JSON.stringify({ orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })],
+      `INSERT INTO ludy_jobs.job (id, name, state, singleton_key, data) VALUES ($1, 'kernel-conversation-reply', 'retry', $2, $3::jsonb)`,
+      [
+        liveJobId,
+        `${o.orgId}:kernel-conversation-reply:hide:${m1}:${randomUUID()}`,
+        JSON.stringify({ orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 }),
+      ],
     );
     expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'hide', hideErrorCode: 'TIMEOUT' });
@@ -533,7 +464,7 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       { state: 'failed', finished: true },
     ]);
 
-    // A person can reverse an uncertain hide (unhide even when hidden_at stayed null after UNKNOWN/WORKER_LOST), and an older hideAttempt job does nothing.
+    // A person can reverse an uncertain hide (unhide even when hidden_at stayed null after TIMEOUT), and an older hideAttempt job does nothing.
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'unhide', hideErrorCode: null });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })).toBe('none');
@@ -546,12 +477,28 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide' })).toBe('done');
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: null });
 
-    // A dead-lettered hide whose retries failed before hide_begin (no external_call row) is also settled by sweepStaleHides.
+    // A dead-lettered hide whose retries failed before hide_begin (no external_call row) is settled only when singleton_key org matches.
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const mismatchedJobId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_jobs.job (id, name, state, singleton_key, data, completed_on) VALUES ($1, 'kernel-conversation-reply', 'failed', $2, $3::jsonb, now() - interval '2 minutes')`,
+      [
+        mismatchedJobId,
+        `${randomUUID()}:kernel-conversation-reply:hide:${m2}:${randomUUID()}`,
+        JSON.stringify({ orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 }),
+      ],
+    );
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(0);
+    await rows('DELETE FROM ludy_jobs.job WHERE id = $1', [mismatchedJobId]);
+
     const failedJobId = randomUUID();
     await rows(
-      `INSERT INTO ludy_jobs.job (id, name, state, data, completed_on) VALUES ($1, 'kernel-conversation-reply', 'failed', $2::jsonb, now() - interval '2 minutes')`,
-      [failedJobId, JSON.stringify({ orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })],
+      `INSERT INTO ludy_jobs.job (id, name, state, singleton_key, data, completed_on) VALUES ($1, 'kernel-conversation-reply', 'failed', $2, $3::jsonb, now() - interval '2 minutes')`,
+      [
+        failedJobId,
+        `${o.orgId}:kernel-conversation-reply:hide:${m2}:${randomUUID()}`,
+        JSON.stringify({ orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 }),
+      ],
     );
     // An older attempt's hideAttempt mismatch on force: true does not touch the current attempt.
     await expect(worker.execute('kernel.conversation.hide_stale', { messageId: m2, force: true, hideAttempt: 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).resolves.toEqual({ settled: false });

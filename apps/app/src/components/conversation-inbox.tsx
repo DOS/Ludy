@@ -1261,6 +1261,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               {m.hidden ? t('unhide') : t('hide')}
             </Button>
           )}
+          {canHide && !m.hideRequest && m.hideErrorCode && (
+            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={hide.isPending} data-testid="conversation-hide-reverse" onClick={() => hide.mutate(m.hidden)}>
+              {m.hidden ? t('hide') : t('unhide')}
+            </Button>
+          )}
           {supportsPrivateReply && m.privateReplyConversationId && (
             onOpenConversation ? (
               <Button ref={privateViewRef} type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" data-testid="conversation-private-reply-open" onClick={() => onOpenConversation(m.privateReplyConversationId as string)}>
