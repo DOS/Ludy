@@ -3055,6 +3055,9 @@ export const vi = {
       selectAll: 'Chọn tất cả',
       exportButton: 'Tạo và tải tệp xuất',
       exportDone: 'Đã tạo tệp xuất gồm {count} nhân viên.',
+      exportTruncatedTitle: 'Tệp xuất đã chạm giới hạn dòng tối đa',
+      exportTruncatedWarning:
+        'Chỉ xuất {exported} nhân viên đầu tiên (mỗi lần xuất giới hạn tối đa {limit} dòng). Bạn có thể thu hẹp phạm vi theo pháp nhân hoặc trạng thái làm việc nếu nhóm cần tải nhỏ hơn giới hạn này.',
       fileTooLarge: 'Tệp vượt quá giới hạn 5 MB.',
       unsupportedFile: 'Chỉ hỗ trợ tệp .xlsx hoặc .csv.',
       emptyRows: 'Không tìm thấy dòng dữ liệu nhân viên nào trong tệp.',
