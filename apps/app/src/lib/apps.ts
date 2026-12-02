@@ -183,11 +183,11 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   // Việc (lean nav F4, #4794): the team's tasks, then the member's own to-dos. The menu item is the tasks screen, which every org has and the first tab; My work belongs to the notes module, so the strip shows only where
   // that module runs.
   { menu: 'tasks', tabs: [{ path: 'tasks', label: 'tasksTab' }, { path: 'my-work', label: 'myWorkTab' }] },
-  // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
   // Liên hệ (lean nav F5, #4795): the people, then the companies they work at (the same parties, two kinds).
   { menu: 'contacts', tabs: [{ path: 'contacts', label: 'contacts' }, { path: 'companies', label: 'companies' }] },
   // Bài đăng (lean nav F5, #4795): the posts, then their updates.
   { menu: 'social', tabs: [{ path: 'social', label: 'socialPosts' }, { path: 'social/notifications', label: 'socialNotifications' }] },
+  // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
   { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }] },
   // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.
   { menu: 'sales-invoices', tabs: [{ path: 'sales-invoices', label: 'salesInvoices' }, { path: 'customers', label: 'customers' }, { path: 'payment-reminders', label: 'paymentReminders' }] },

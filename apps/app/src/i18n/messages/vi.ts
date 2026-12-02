@@ -145,8 +145,9 @@ export const vi = {
     // The names the Tài chính menu gives its jobs (lean nav F2, #4792): Bán hàng opens the sales invoices, Mua hàng the vendors; the screens keep their own names for tabs and Ctrl K.
     sellMenu: 'Bán hàng',
     buyMenu: 'Mua hàng',
-    // Cộng tác (lean nav F4, #4794): the menu item that holds the tasks and its two tabs.
+    // Engage (lean nav F5, #4795): the menu item that holds the people and the companies.
     contactsMenu: 'Liên hệ',
+    // Cộng tác (lean nav F4, #4794): the menu item that holds the tasks and its two tabs.
     tasksMenu: 'Việc',
     myWorkTab: 'Của tôi',
     tasksTab: 'Cả nhóm',

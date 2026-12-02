@@ -149,7 +149,7 @@ export function ShellNav({
         return {
           id: group.id,
           heading,
-          ...(heading && group.id !== MORE_GROUP ? {} : { ariaLabel: group.id === 'reports' ? t('reports') : t(`appNames.${current.id}`) }),
+          ...(heading && group.id !== MORE_GROUP ? {} : { ariaLabel: t(`appNames.${current.id}`) }),
           items: group.items,
         };
       })
