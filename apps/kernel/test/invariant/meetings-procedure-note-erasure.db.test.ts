@@ -25,15 +25,13 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const ISSUER = 'meetings-procedure-note-inv';
 const suite = ADMIN ? describe : describe.skip;
 
-// A probe that calls the recorder-only erase function the way the redaction command does, from a context the test picks (the login roles may not enter a context in raw SQL).
+// A probe that calls the recorder-only erase function the way the redaction command does (no declared writes, as there), from a context the test picks (the login roles may not enter a context in raw SQL).
 const eraseProbe = defineCommand({
-  sideEffect: 'none',
+  sideEffect: 'internal',
   name: 't5888.procedure_notes_erase',
   input: z.object({ meetingId: z.string().uuid() }),
-  risk: 'R0',
+  risk: 'R1',
   access: ['owner', 'admin', 'member'],
-  agent: { roles: 'any' },
-  writes: [],
   handler: async (ctx, input) => {
     await sql`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid)`.execute(ctx.trx);
     return { ok: true };
