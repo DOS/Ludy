@@ -763,6 +763,15 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     expect((await plan(o, c.connectionId, later)).map((a) => a.eventId)).toEqual([e1, e2, e3, e4]);
     // Clear active events and verify backed-off old cancelled deletes do not block eligible owed deletes.
     for (const id of [e1, e2, e3, e4]) await record(o, c.connectionId, planned.find((a) => a.eventId === id) as WriteBackAction, 'written');
+    // A conference-pending event on the elected connection skips backoff so its Meet link can still be settled.
+    const meetEvent = await bookingEvent(o, o.member, day, 750, 770);
+    await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_event SET conference = true WHERE org_id = $1 AND id = $2', [o.orgId, meetEvent]));
+    const [meetAction] = await plan(o, c.connectionId);
+    expect(meetAction?.eventId).toBe(meetEvent);
+    await record(o, c.connectionId, meetAction as WriteBackAction, 'error', 'backendError');
+    expect((await plan(o, c.connectionId)).map((a) => a.eventId)).toEqual([meetEvent]);
+    await record(o, c.connectionId, meetAction as WriteBackAction, 'written');
+    await admin((cl) => cl.query('UPDATE ludy_kernel.calendar_event SET conference = false WHERE org_id = $1 AND id = $2', [o.orgId, meetEvent]));
     const owedBackedOff = await bookingEvent(o, o.member, day, 780, 810);
     const owedReady = await bookingEvent(o, o.member, day, 840, 870);
     for (const act of await plan(o, c.connectionId)) await record(o, c.connectionId, act, 'written');

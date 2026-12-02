@@ -400,8 +400,10 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     forbiddenRun = 0;
     // A booking that asked for a Google Meet (C7, #1375): the event is written, so the booking learns the outcome now, the join link or that there is none. Before
     // the record below: a crash between the two repeats the write (it makes no second Meet), and the settle of a booking that is no longer pending does nothing.
-    // A settle that fails must not stall the write-back (the error is named in the log, never quoted, the event is recorded as written below, and the booking learns its
-    // outcome from the delayed crm-booking-meet job within minutes). The settle is the crm module's command: with crm off there is no booking to tell.
+    // A settle that fails must not stall the write-back (the event is written, and an event that still asks for a conference skips the
+    // link's attempt cap and backoff while its Meet is pending): the error is named in the log, never quoted, the event is recorded as
+    // written below, and the booking learns its outcome from the delayed crm-booking-meet job within minutes. The settle is the crm module's
+    // command: with crm off there is no booking to tell.
     if (a.kind === 'upsert' && a.conference && 'ok' in result && b.runtime.installed('crm')) {
       try {
         await b.runtime.execute('crm.booking.meeting_settle', { calendarEventId: a.eventId, url: result.meetUrl ?? null }, b.options);

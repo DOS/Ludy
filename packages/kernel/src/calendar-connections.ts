@@ -911,8 +911,7 @@ export const calendarWriteBackPlan = defineQuery({
         // the event without (the first one went away), or Google had not finished the Meet. The request names the event, so a repeat makes no second Meet, and the settle clears the
         // flag (a settled booking is never asked again).
         const wantsMeet = e.conference && asksForMeet;
-        if (unchanged && link.state === 'error' && (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS || inBackoff(link))) continue;
-        if (unchanged && !wantsMeet && (link.state === 'written' || link.state === 'removed')) continue;
+        if (unchanged && !wantsMeet && (link.state === 'written' || link.state === 'removed' || (link.state === 'error' && (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS || inBackoff(link))))) continue;
         actions.push({ eventId: e.id, externalId, kind: 'upsert', summary: e.title ?? 'Lịch hẹn', startsAt: new Date(e.starts_at).toISOString(), endsAt: new Date(e.ends_at).toISOString(), conference: e.conference && asksForMeet, hash });
       }
     };
