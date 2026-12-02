@@ -138,14 +138,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     },
   ],
   [
-    'ludy_sign.search_vault_page_ids(text,text,integer)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    {
-      reason: 'Two-step pre-registration for #6023 (Slice 7c-4 Vault full-text search index helper)',
-      expires: '2026-12-31',
-    },
-  ],
-  [
     'ludy_email.dkim_key_put(uuid,text,bytea)',
     'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
     {
@@ -616,6 +608,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.public_mail_token_issue(uuid,uuid,uuid,timestamp with time zone,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.public_otp_issue(uuid,timestamp with time zone,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.revoke_envelope_tokens(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.search_vault_page_ids(text,text,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.template_direct_link_enabled(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.template_direct_link_revoke_for_template(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.template_direct_link_rotate(uuid,text,boolean)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],

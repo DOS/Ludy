@@ -180,6 +180,36 @@ async function inspectPdfTarget(
     throw new Error(`crove-extract pdf_inspect ${res.code}: ${res.message}`);
   }
 
+  const rawPages = Array.isArray(res.pages) ? res.pages : [];
+  let inspectPages: Array<{ page: number; text: string }> | undefined =
+    rawPages.length > 0 && rawPages.every((p) => typeof p.text === 'string')
+      ? rawPages.map((p) => ({
+          page: p.page,
+          text: p.text,
+        }))
+      : undefined;
+  if (completeCommand === 'sign.envelope.inspect_complete' && inspectPages) {
+    const inspectTextBytes = inspectPages.reduce(
+      (sum, entry) => sum + Buffer.byteLength(entry.text, 'utf8'),
+      0,
+    );
+    if (inspectTextBytes >= EXTRACT_LIMITS.maxPdfInspectTextBytes - 256) {
+      const fullTextRes = await deps.extract.extract('pdf_pages_text', pdfBytes).catch(() => null);
+      if (
+        fullTextRes &&
+        fullTextRes.ok &&
+        fullTextRes.kind === 'pdf_pages_text' &&
+        fullTextRes.pages.length > 0 &&
+        fullTextRes.pages.every((p) => typeof p.text === 'string')
+      ) {
+        inspectPages = fullTextRes.pages;
+      } else {
+        // Leave vault indexing unset so background backfill retries full-text extraction instead of storing a truncated preview.
+        inspectPages = undefined;
+      }
+    }
+  }
+
   await deps.runtime.execute(
     completeCommand,
     {
@@ -193,6 +223,9 @@ async function inspectPdfTarget(
         rotation: p.rotation,
       })),
       detectedTags: res.detectedTags ?? [],
+      ...(completeCommand === 'sign.envelope.inspect_complete' && inspectPages
+        ? { pages: inspectPages }
+        : {}),
     },
     options,
   );
