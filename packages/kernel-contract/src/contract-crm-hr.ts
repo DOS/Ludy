@@ -82,6 +82,7 @@ import {
   zBoardQuery,
   zDeal,
   zDealCreate,
+  zDealDelete,
   zDealDeleted,
   zDealListQuery,
   zDealMove,
@@ -561,7 +562,7 @@ export const crmContract = {
     create: oc.input(zDealCreate).output(zDeal),
     update: oc.input(zDealUpdate).output(zDeal),
     move: oc.input(zDealMove).output(zDeal),
-    delete: oc.input(zDealRef).output(zDealDeleted),
+    delete: oc.input(zDealDelete).output(zDealDeleted),
   },
   // The next steps the stale-deal rule raises for open deals (#2381, docs/plan/crm.md): everyone reads, owners, admins and members mark them done
   // or snooze them (up to 20 at once); the rule itself runs in the worker.

@@ -4,7 +4,7 @@
 // stage's kind.
 import { z } from 'zod';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
-import { zId } from './schemas.ts';
+import { zId, zLocalDate } from './schemas.ts';
 
 export const DEAL_STAGE_KINDS = ['open', 'won', 'lost'] as const;
 export type DealStageKind = (typeof DEAL_STAGE_KINDS)[number];
@@ -28,7 +28,6 @@ export const DEFAULT_PIPELINE_STAGES: readonly { name: string; kind: DealStageKi
 
 // A VND amount with at most two decimals (the column is numeric(20,2)).
 export const zDealAmount = z.string().regex(/^\d{1,18}(\.\d{1,2})?$/, 'decimal string, at most two decimals');
-const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const zTitle = z.string().trim().min(1).max(DEAL_TITLE_MAX);
 
 export interface PipelineStage {
@@ -104,14 +103,14 @@ export interface DealPage {
 
 // `value` is the last deal's value of the view's sort field as the page was served (null for a deal with no value, text
 // otherwise): the next page starts past that value, so a deal edited or deleted meanwhile cannot repeat or skip rows.
-export const zDealCursor = z.strictObject({ createdAt: z.string(), id: zId, value: z.string().max(400).nullable().optional() });
+export const zDealCursor = z.strictObject({ createdAt: z.iso.datetime({ offset: true }), id: zId, value: z.string().max(400).nullable().optional() });
 export type DealCursor = z.infer<typeof zDealCursor>;
 
 export const zDealCreate = z.strictObject({
   partyId: zId,
   title: zTitle,
   amount: zDealAmount,
-  expectedClose: zDate.nullable(),
+  expectedClose: zLocalDate.nullable(),
   // Defaults to the member who creates it.
   ownerUserId: zId.nullable().optional(),
   // Defaults to the first open stage.
@@ -126,7 +125,7 @@ export const zDealUpdate = z.strictObject({
   partyId: zId,
   title: zTitle,
   amount: zDealAmount,
-  expectedClose: zDate.nullable(),
+  expectedClose: zLocalDate.nullable(),
   ownerUserId: zId.nullable(),
 });
 export type DealUpdate = z.infer<typeof zDealUpdate>;
@@ -146,6 +145,8 @@ export const zDealMove = z
 export type DealMove = z.infer<typeof zDealMove>;
 
 export const zDealRef = z.strictObject({ dealId: zId });
+export const zDealDelete = z.strictObject({ dealId: zId, version: z.number().int().min(1) });
+export type DealDelete = z.infer<typeof zDealDelete>;
 export const zDealDeleted = z.object({ dealId: zId, deleted: z.literal(true) });
 
 export const zDealListQuery = z.strictObject({
@@ -261,7 +262,7 @@ export interface NextStepPage {
   // How many open, unsnoozed next steps there are in each scope, whatever page this is.
   counts: { mine: number; all: number };
 }
-export const zNextStepCursor = z.strictObject({ sinceOn: zDate, id: zId });
+export const zNextStepCursor = z.strictObject({ sinceOn: zLocalDate, id: zId });
 export const zNextStepListQuery = z.strictObject({
   scope: z.enum(NEXT_STEP_SCOPES).optional(),
   cursor: zNextStepCursor.nullable().optional(),
