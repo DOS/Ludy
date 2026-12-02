@@ -70,6 +70,7 @@ import {
   WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   assertSignSourceFileConfidentiality,
   assertValidEnvelopeExpiry,
+  parseFieldFormula,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
   sanitizeSharedSummaryForWrite,
@@ -84,7 +85,7 @@ import { signDepositCommands } from './deposit.ts';
 import { signCaCommands } from './ca.ts';
 import { signCommentCommands } from './comments.ts';
 import { signKycCommands } from './kyc.ts';
-import { signObligationCommands } from './obligations.ts';
+import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
 import { signPlaybookCommands } from './playbook.ts';
 import { signProfileCommands } from './profiles.ts';
 import { signTemplateCommands } from './templates.ts';
@@ -2124,9 +2125,16 @@ export const envelopeSealComplete = defineCommand({
       'updated_at',
     ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'envelope_obligation', [
+      'org_id',
+      'envelope_id',
+      'contract_value',
+      'currency',
+      'obligations_json',
+      'status',
+      'created_at',
+      'updated_at',
       'superseded_by_envelope_id',
       'superseded_at',
-      'updated_at',
     ]),
     SIGNING_EVENT_WRITE,
     MAIL_MESSAGE_WRITE,
@@ -2241,6 +2249,78 @@ export const envelopeSealComplete = defineCommand({
         .where('envelope_id', '=', row.parent_envelope_id)
         .where('superseded_by_envelope_id', 'is', null)
         .execute();
+    }
+
+    if (row.source_kind !== 'meeting_minutes') {
+      const [depositHint, numericFields] = await Promise.all([
+        row.source_kind === 'hr_contract'
+          ? Promise.resolve(undefined)
+          : ctx.trx
+              .selectFrom('ludy_sign.envelope_deposit')
+              .select(['formula_field_key'])
+              .where('org_id', '=', ctx.orgId)
+              .where('envelope_id', '=', row.id)
+              .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_sign.field')
+          .select(['field_key', 'field_type', 'label', 'formula_json', 'value_text', 'filled_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', row.id)
+          .where('field_type', 'in', ['formula', 'number'])
+          .orderBy('page_number', 'asc')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute(),
+      ]);
+
+      const proposedValue = resolveSealedContractValueFromFields(
+        numericFields.map((f) => ({
+          fieldKey: f.field_key ?? null,
+          fieldType: f.field_type,
+          label: f.label ?? null,
+          formulaCurrency: parseFieldFormula(f.formula_json)?.currency ?? null,
+          valueText: f.value_text ?? null,
+          filledAt: f.filled_at ?? null,
+        })),
+        depositHint?.formula_field_key ?? null,
+      );
+
+      if (proposedValue) {
+        const existingObligation = await ctx.trx
+          .selectFrom('ludy_sign.envelope_obligation')
+          .select(['id', 'status', 'currency'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', row.id)
+          .forUpdate()
+          .executeTakeFirst();
+
+        if (!existingObligation) {
+          await ctx.trx
+            .insertInto('ludy_sign.envelope_obligation')
+            .values({
+              org_id: ctx.orgId,
+              envelope_id: row.id,
+              contract_value: proposedValue.contractValue,
+              currency: proposedValue.currency,
+              obligations_json: '[]',
+              status: 'proposed',
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .execute();
+        } else if (existingObligation.status !== 'confirmed') {
+          await ctx.trx
+            .updateTable('ludy_sign.envelope_obligation')
+            .set({
+              contract_value: proposedValue.contractValue,
+              currency: proposedValue.currency,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existingObligation.id)
+            .execute();
+        }
+      }
     }
 
     await appendSigningEvent(ctx.trx, {

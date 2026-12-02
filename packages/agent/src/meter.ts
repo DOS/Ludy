@@ -251,6 +251,8 @@ export const AI_FEATURES = {
   'sign.addendum_draft': 'sign',
   // Vy (the general manager) suggesting conditional visibility rules and decimal.js pricing/VAT formulas for placed draft fields (#5695, Slice 7b-2).
   'sign.logic_suggest': 'sign',
+  // Vy (the general manager) drafting a post-seal invoice description and cash-bridge handoff note on sealed non-confidential envelopes (#5964, Slice 7c-1): zero tools, <<< >>> fenced data, 100% deterministic fallback when AI is off.
+  'sign.post_seal_draft': 'sign',
   // Vy (the general manager) summarizing pre-export tax/audit readiness across caller-permitted envelopes (#5965, Slice 7c-5): zero tools, <<< >>> fenced data, grounded strictly to returned candidate IDs and deterministic counts.
   'sign.audit_readiness': 'sign',
   // Vy (the general manager) drafting a polite, grounded reply to an external signer's clause question (#6022, Slice 7c-2): zero tools, <<< >>> fenced signer comment, PDF text, and playbook rules; human edits and approves before sending.

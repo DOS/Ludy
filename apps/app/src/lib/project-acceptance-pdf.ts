@@ -18,10 +18,22 @@ export interface ProjectAcceptancePdfInput {
 export interface SalesInvoiceHandoffSearch {
   description?: string;
   reference?: string;
+  unitPrice?: string;
+  vatRate?: string;
+  buyerName?: string;
+  buyerTaxCode?: string;
+  sourceKind?: string;
 }
 
 export const ACCEPTANCE_SEARCH_DESCRIPTION_MAX = 300;
 export const ACCEPTANCE_SEARCH_REFERENCE_MAX = 120;
+export const SALES_INVOICE_SEARCH_BUYER_NAME_MAX = 400;
+export const SALES_INVOICE_SEARCH_TAX_CODE_MAX = 20;
+export const SALES_INVOICE_SEARCH_SOURCE_KIND_MAX = 40;
+const SALES_INVOICE_SEARCH_VAT_RATES = new Set(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
+const SALES_INVOICE_SEARCH_PRICE_RE = /^\d+(?:\.\d{1,4})?$/;
+const SALES_INVOICE_SEARCH_TAX_CODE_RE = /^[0-9]{10}(?:-[0-9]{3})?$/;
+const SALES_INVOICE_SEARCH_SOURCE_KIND_RE = /^[a-z][a-z0-9_]{0,39}$/;
 
 function stripUnsafeSearchChars(raw: string): string {
   let wellFormed = '';
@@ -63,12 +75,82 @@ function sliceCodePoints(value: string, maxPoints: number): string {
 export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>): SalesInvoiceHandoffSearch {
   const rawDescription = typeof search.description === 'string' ? stripUnsafeSearchChars(search.description) : '';
   const rawReference = typeof search.reference === 'string' ? stripUnsafeSearchChars(search.reference) : '';
+  const rawUnitPrice = typeof search.unitPrice === 'string' ? stripUnsafeSearchChars(search.unitPrice) : '';
+  const rawVatRate = typeof search.vatRate === 'string' ? stripUnsafeSearchChars(search.vatRate) : '';
+  const rawBuyerName = typeof search.buyerName === 'string' ? stripUnsafeSearchChars(search.buyerName) : '';
+  const rawBuyerTaxCode = typeof search.buyerTaxCode === 'string' ? stripUnsafeSearchChars(search.buyerTaxCode) : '';
+  const rawSourceKind = typeof search.sourceKind === 'string' ? stripUnsafeSearchChars(search.sourceKind) : '';
+
   const description = rawDescription ? sliceCodePoints(rawDescription, ACCEPTANCE_SEARCH_DESCRIPTION_MAX) : undefined;
   const reference = rawReference ? sliceCodePoints(rawReference, ACCEPTANCE_SEARCH_REFERENCE_MAX) : undefined;
+  const unitPrice =
+    rawUnitPrice &&
+    SALES_INVOICE_SEARCH_PRICE_RE.test(rawUnitPrice) &&
+    rawUnitPrice.length <= 21 &&
+    !/^0+(?:\.0+)?$/.test(rawUnitPrice)
+      ? rawUnitPrice
+      : undefined;
+  const vatRate = SALES_INVOICE_SEARCH_VAT_RATES.has(rawVatRate) ? rawVatRate : undefined;
+  const buyerName = rawBuyerName ? sliceCodePoints(rawBuyerName, SALES_INVOICE_SEARCH_BUYER_NAME_MAX) : undefined;
+  const buyerTaxCode =
+    rawBuyerTaxCode &&
+    rawBuyerTaxCode.length <= SALES_INVOICE_SEARCH_TAX_CODE_MAX &&
+    SALES_INVOICE_SEARCH_TAX_CODE_RE.test(rawBuyerTaxCode)
+      ? rawBuyerTaxCode
+      : undefined;
+  const sourceKind =
+    rawSourceKind &&
+    rawSourceKind.length <= SALES_INVOICE_SEARCH_SOURCE_KIND_MAX &&
+    SALES_INVOICE_SEARCH_SOURCE_KIND_RE.test(rawSourceKind)
+      ? rawSourceKind
+      : undefined;
+
   return {
     ...(description ? { description } : {}),
     ...(reference ? { reference } : {}),
+    ...(unitPrice ? { unitPrice } : {}),
+    ...(vatRate ? { vatRate } : {}),
+    ...(buyerName ? { buyerName } : {}),
+    ...(buyerTaxCode ? { buyerTaxCode } : {}),
+    ...(sourceKind ? { sourceKind } : {}),
   };
+}
+
+/** Builds safe browser-carried URL search parameters linking a sealed contract envelope to Ludy Ke toan. */
+export function buildSalesInvoiceEnvelopeSearch(input: {
+  title: string;
+  envelopeId: string;
+  certificateCode?: string | null;
+  depositMemoToken?: string | null;
+  amount?: string | null;
+  vatRate?: string | null;
+  buyerName?: string | null;
+  buyerTaxCode?: string | null;
+  sourceKind?: string | null;
+  descriptionOverride?: string | null;
+}): SalesInvoiceHandoffSearch {
+  const cleanCert = input.certificateCode ? stripUnsafeSearchChars(input.certificateCode) : '';
+  const cleanMemo = input.depositMemoToken ? stripUnsafeSearchChars(input.depositMemoToken) : '';
+  const fallbackRef = stripUnsafeSearchChars(input.envelopeId).slice(0, 8) || 'esign';
+  const refParts = [cleanCert || fallbackRef, cleanMemo ? `Coc ${cleanMemo}` : ''].filter(Boolean);
+  const reference = sliceCodePoints(refParts.join(' · '), ACCEPTANCE_SEARCH_REFERENCE_MAX);
+
+  const cleanTitle = sliceCodePoints(stripUnsafeSearchChars(input.title) || 'Hop dong da ky', 220);
+  const rawDesc = input.descriptionOverride?.trim()
+    ? stripUnsafeSearchChars(input.descriptionOverride)
+    : `Thanh toan theo hop dong: ${cleanTitle}`;
+  const description = sliceCodePoints(rawDesc, ACCEPTANCE_SEARCH_DESCRIPTION_MAX);
+
+  const candidate: Record<string, unknown> = {
+    description,
+    reference,
+    ...(input.amount ? { unitPrice: input.amount } : {}),
+    ...(input.vatRate ? { vatRate: input.vatRate } : {}),
+    ...(input.buyerName ? { buyerName: input.buyerName } : {}),
+    ...(input.buyerTaxCode ? { buyerTaxCode: input.buyerTaxCode } : {}),
+    ...(input.sourceKind ? { sourceKind: input.sourceKind } : {}),
+  };
+  return parseSalesInvoiceHandoffSearch(candidate);
 }
 
 /** Builds safe browser-carried URL search parameters linking a sealed acceptance envelope to Ludy Ke toan. */
@@ -149,7 +231,7 @@ function escapePdfLiteral(ascii: string): string {
   return ascii.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 }
 
-function wrapTextLines(raw: string, maxChars: number): string[] {
+export function wrapPdfTextLines(raw: string, maxChars: number): string[] {
   const clean = neutralizePdfTagBraces(toAcceptancePdfAsciiText(raw))
     .replace(/\s+/g, ' ')
     .trim();
@@ -182,7 +264,7 @@ function wrapTextLines(raw: string, maxChars: number): string[] {
   return lines;
 }
 
-interface PdfTextDraw {
+export interface PdfTextDraw {
   x: number;
   y: number;
   size: number;
@@ -190,19 +272,19 @@ interface PdfTextDraw {
   text: string;
 }
 
-const PAGE_TOP_Y = 790;
-const PAGE_BOTTOM_Y = 62;
+export const PDF_PAGE_TOP_Y = 790;
+export const PDF_PAGE_BOTTOM_Y = 62;
 const SIGNATURE_COLUMN_MAX_CHARS = 36;
 
-export function buildProjectAcceptancePdfBytes(input: ProjectAcceptancePdfInput): Uint8Array {
+export function createPdfLineComposer() {
   const pages: PdfTextDraw[][] = [[]];
   let currentPage = pages[0]!;
-  let y = PAGE_TOP_Y;
+  let y = PDF_PAGE_TOP_Y;
 
   const startNewPage = () => {
     currentPage = [];
     pages.push(currentPage);
-    y = PAGE_TOP_Y;
+    y = PDF_PAGE_TOP_Y;
   };
 
   const addLine = (
@@ -212,9 +294,9 @@ export function buildProjectAcceptancePdfBytes(input: ProjectAcceptancePdfInput)
     const x = opts.x ?? 52;
     const size = opts.size ?? 10;
     const maxChars = opts.maxChars ?? 84;
-    const wrapped = wrapTextLines(text, maxChars);
+    const wrapped = wrapPdfTextLines(text, maxChars);
     for (const segment of wrapped) {
-      if (y < PAGE_BOTTOM_Y + size) {
+      if (y < PDF_PAGE_BOTTOM_Y + size) {
         startNewPage();
       }
       currentPage.push({ x, y, size, ...(opts.bold ? { bold: true } : {}), text: segment });
@@ -225,81 +307,19 @@ export function buildProjectAcceptancePdfBytes(input: ProjectAcceptancePdfInput)
     }
   };
 
-  addLine('CONG HOA XA HOI CHU NGHIA VIET NAM', { x: 185, size: 11, bold: true });
-  addLine('Doc lap - Tu do - Hanh phuc', { x: 222, size: 10, gapAfter: 12 });
-  addLine('BIEN BAN NGHIEM THU VA BAN GIAO DU AN', { x: 145, size: 13.5, bold: true });
-  addLine('PROJECT ACCEPTANCE & HANDOVER MINUTES', { x: 158, size: 10.5, bold: true, gapAfter: 10 });
+  return {
+    pages,
+    getCurrentPage: () => currentPage,
+    getY: () => y,
+    adjustY: (delta: number) => {
+      y += delta;
+    },
+    startNewPage,
+    addLine,
+  };
+}
 
-  const safeDate = sanitizeAcceptancePdfUserText(input.acceptanceDate, 'N/A');
-  const safeProject = sanitizeAcceptancePdfUserText(input.projectName, 'Project');
-  const safeProvider = sanitizeAcceptancePdfUserText(input.providerName, 'Provider');
-  const safeRecipient = sanitizeAcceptancePdfUserText(input.recipientName, 'Client');
-  const safeEmail = input.recipientEmail?.trim()
-    ? sanitizeAcceptancePdfUserText(input.recipientEmail.trim())
-    : '';
-
-  addLine(`Ngay lap / Acceptance date: ${safeDate}`, { gapAfter: 6 });
-
-  addLine('1. THONG TIN DU AN VA CAC BEN (PROJECT & PARTIES)', { size: 11, bold: true, gapAfter: 2 });
-  addLine(`Du an / Project: ${safeProject}`, { bold: true });
-  addLine(`Ben giao (Ben A - Provider): ${safeProvider}`);
-  addLine(`Ben nhan (Ben B - Client): ${safeRecipient}`);
-  if (safeEmail) {
-    addLine(`Email lien he Ben B / Client email: ${safeEmail}`);
-  }
-  y -= 6;
-
-  addLine('2. HANG MUC BAN GIAO VA NGHIEM THU (DELIVERABLES)', { size: 11, bold: true, gapAfter: 4 });
-  const cleanDeliverables = input.deliverables
-    .map((item) => sanitizeAcceptancePdfUserText(item.trim()))
-    .filter((item) => item.length > 0);
-  if (cleanDeliverables.length === 0) {
-    addLine('1. Hoan thanh va ban giao cac hang muc theo thoa thuan du an.');
-  } else {
-    cleanDeliverables.forEach((item, idx) => {
-      addLine(`${idx + 1}. ${item}`, { x: 58, maxChars: 80, gapAfter: 2 });
-    });
-  }
-
-  const safeNote = input.note?.trim() ? sanitizeAcceptancePdfUserText(input.note.trim()) : '';
-  if (safeNote) {
-    y -= 4;
-    addLine('3. GHI CHU NGHIEM THU (ACCEPTANCE NOTES)', { size: 11, bold: true, gapAfter: 2 });
-    addLine(safeNote, { maxChars: 82 });
-  }
-
-  y -= 8;
-  addLine(
-    'Hai ben xac nhan cac hang muc tren da hoan thanh dung yeu cau va dong y nghiem thu ban giao.',
-    { size: 9.5, gapAfter: 16 },
-  );
-
-  const clientSigLines = wrapTextLines(safeRecipient, SIGNATURE_COLUMN_MAX_CHARS);
-  const providerSigLines = wrapTextLines(safeProvider, SIGNATURE_COLUMN_MAX_CHARS);
-  const maxCaptionLines = Math.max(clientSigLines.length, providerSigLines.length);
-  const requiredSigHeight = 110 + maxCaptionLines * 13;
-
-  // Break onto a fresh page whenever remaining space cannot hold the full signature block cleanly.
-  if (y - 10 - requiredSigHeight < PAGE_BOTTOM_Y) {
-    startNewPage();
-  }
-  const sigTopY = y - 10;
-
-  currentPage.push({ x: 72, y: sigTopY, size: 10.5, bold: true, text: 'DAI DIEN BEN B (CLIENT)' });
-  currentPage.push({ x: 72, y: sigTopY - 14, size: 9, text: '(Ky xac nhan nghiem thu / Sign below)' });
-  currentPage.push({ x: 72, y: sigTopY - 52, size: 9, text: '{{signature, r1}}' });
-  currentPage.push({ x: 72, y: sigTopY - 82, size: 8.5, text: '{{date, r1}}' });
-  clientSigLines.forEach((line, idx) => {
-    currentPage.push({ x: 72, y: sigTopY - 104 - idx * 13, size: 9.5, text: line });
-  });
-
-  currentPage.push({ x: 335, y: sigTopY, size: 10.5, bold: true, text: 'DAI DIEN BEN A (PROVIDER)' });
-  currentPage.push({ x: 335, y: sigTopY - 14, size: 9, text: '(Dai dien don vi ban giao / Authorized)' });
-  currentPage.push({ x: 335, y: sigTopY - 52, size: 9, text: '{{signature, r2}}' });
-  providerSigLines.forEach((line, idx) => {
-    currentPage.push({ x: 335, y: sigTopY - 104 - idx * 13, size: 9.5, text: line });
-  });
-
+export function assembleSimplePdfBytes(pages: readonly (readonly PdfTextDraw[])[]): Uint8Array {
   const encoder = new TextEncoder();
   const pageObjIds = pages.map((_, idx) => 5 + idx * 2);
   const objects: string[] = [
@@ -360,4 +380,87 @@ export function buildProjectAcceptancePdfBytes(input: ProjectAcceptancePdfInput)
     cursor += chunk.byteLength;
   }
   return out;
+}
+
+export function buildProjectAcceptancePdfBytes(input: ProjectAcceptancePdfInput): Uint8Array {
+  const composer = createPdfLineComposer();
+  const { pages, startNewPage, addLine } = composer;
+
+  addLine('CONG HOA XA HOI CHU NGHIA VIET NAM', { x: 185, size: 11, bold: true });
+  addLine('Doc lap - Tu do - Hanh phuc', { x: 222, size: 10, gapAfter: 12 });
+  addLine('BIEN BAN NGHIEM THU VA BAN GIAO DU AN', { x: 145, size: 13.5, bold: true });
+  addLine('PROJECT ACCEPTANCE & HANDOVER MINUTES', { x: 158, size: 10.5, bold: true, gapAfter: 10 });
+
+  const safeDate = sanitizeAcceptancePdfUserText(input.acceptanceDate, 'N/A');
+  const safeProject = sanitizeAcceptancePdfUserText(input.projectName, 'Project');
+  const safeProvider = sanitizeAcceptancePdfUserText(input.providerName, 'Provider');
+  const safeRecipient = sanitizeAcceptancePdfUserText(input.recipientName, 'Client');
+  const safeEmail = input.recipientEmail?.trim()
+    ? sanitizeAcceptancePdfUserText(input.recipientEmail.trim())
+    : '';
+
+  addLine(`Ngay lap / Acceptance date: ${safeDate}`, { gapAfter: 6 });
+
+  addLine('1. THONG TIN DU AN VA CAC BEN (PROJECT & PARTIES)', { size: 11, bold: true, gapAfter: 2 });
+  addLine(`Du an / Project: ${safeProject}`, { bold: true });
+  addLine(`Ben giao (Ben A - Provider): ${safeProvider}`);
+  addLine(`Ben nhan (Ben B - Client): ${safeRecipient}`);
+  if (safeEmail) {
+    addLine(`Email lien he Ben B / Client email: ${safeEmail}`);
+  }
+  composer.adjustY(-6);
+
+  addLine('2. HANG MUC BAN GIAO VA NGHIEM THU (DELIVERABLES)', { size: 11, bold: true, gapAfter: 4 });
+  const cleanDeliverables = input.deliverables
+    .map((item) => sanitizeAcceptancePdfUserText(item.trim()))
+    .filter((item) => item.length > 0);
+  if (cleanDeliverables.length === 0) {
+    addLine('1. Hoan thanh va ban giao cac hang muc theo thoa thuan du an.');
+  } else {
+    cleanDeliverables.forEach((item, idx) => {
+      addLine(`${idx + 1}. ${item}`, { x: 58, maxChars: 80, gapAfter: 2 });
+    });
+  }
+
+  const safeNote = input.note?.trim() ? sanitizeAcceptancePdfUserText(input.note.trim()) : '';
+  if (safeNote) {
+    composer.adjustY(-4);
+    addLine('3. GHI CHU NGHIEM THU (ACCEPTANCE NOTES)', { size: 11, bold: true, gapAfter: 2 });
+    addLine(safeNote, { maxChars: 82 });
+  }
+
+  composer.adjustY(-8);
+  addLine(
+    'Hai ben xac nhan cac hang muc tren da hoan thanh dung yeu cau va dong y nghiem thu ban giao.',
+    { size: 9.5, gapAfter: 16 },
+  );
+
+  const clientSigLines = wrapPdfTextLines(safeRecipient, SIGNATURE_COLUMN_MAX_CHARS);
+  const providerSigLines = wrapPdfTextLines(safeProvider, SIGNATURE_COLUMN_MAX_CHARS);
+  const maxCaptionLines = Math.max(clientSigLines.length, providerSigLines.length);
+  const requiredSigHeight = 110 + maxCaptionLines * 13;
+
+  // Break onto a fresh page whenever remaining space cannot hold the full signature block cleanly.
+  if (composer.getY() - 10 - requiredSigHeight < PDF_PAGE_BOTTOM_Y) {
+    startNewPage();
+  }
+  const currentPage = composer.getCurrentPage();
+  const sigTopY = composer.getY() - 10;
+
+  currentPage.push({ x: 72, y: sigTopY, size: 10.5, bold: true, text: 'DAI DIEN BEN B (CLIENT)' });
+  currentPage.push({ x: 72, y: sigTopY - 14, size: 9, text: '(Ky xac nhan nghiem thu / Sign below)' });
+  currentPage.push({ x: 72, y: sigTopY - 52, size: 9, text: '{{signature, r1}}' });
+  currentPage.push({ x: 72, y: sigTopY - 82, size: 8.5, text: '{{date, r1}}' });
+  clientSigLines.forEach((line, idx) => {
+    currentPage.push({ x: 72, y: sigTopY - 104 - idx * 13, size: 9.5, text: line });
+  });
+
+  currentPage.push({ x: 335, y: sigTopY, size: 10.5, bold: true, text: 'DAI DIEN BEN A (PROVIDER)' });
+  currentPage.push({ x: 335, y: sigTopY - 14, size: 9, text: '(Dai dien don vi ban giao / Authorized)' });
+  currentPage.push({ x: 335, y: sigTopY - 52, size: 9, text: '{{signature, r2}}' });
+  providerSigLines.forEach((line, idx) => {
+    currentPage.push({ x: 335, y: sigTopY - 104 - idx * 13, size: 9.5, text: line });
+  });
+
+  return assembleSimplePdfBytes(pages);
 }

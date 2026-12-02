@@ -5201,7 +5201,7 @@ export interface SignEnvelopeDepositTable {
   org_id: string;
   id: Generated<string>;
   envelope_id: string;
-  amount: string;
+  amount: string | null;
   currency: Generated<string>;
   memo_token: string;
   due_days: number | null;
@@ -5228,6 +5228,9 @@ export interface SignEnvelopeDepositTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  amount_mode: Generated<string>;
+  formula_field_key: string | null;
+  deposit_percent: number | null;
 }
 
 /** ludy_sign.envelope_document */

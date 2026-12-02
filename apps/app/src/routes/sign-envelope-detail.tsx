@@ -44,6 +44,7 @@ import { RevisionEnvelopeDialog } from '../components/sign/revision-envelope-dia
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
+import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-panel.tsx';
@@ -2325,8 +2326,21 @@ export function SignEnvelopeDetailPage() {
             sourceKind={envelope.sourceKind}
             canEditDraft={canEditDraft}
             deposit={detailQuery.data?.deposit ?? null}
+            fields={draftFields}
             onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
           />
+
+          {envelope.status === 'completed' &&
+          envelope.sealStatus === 'sealed' &&
+          envelope.sourceKind !== 'hr_contract' &&
+          envelope.sourceKind !== 'meeting_minutes' ? (
+            <PostSealBridgeCard
+              slug={slug}
+              envelope={envelope}
+              deposit={detailQuery.data?.deposit ?? null}
+              canEdit={Boolean(roleHere && roleHere !== 'viewer')}
+            />
+          ) : null}
 
           {envelope.status === 'completed' ? (
             <EnvelopeObligationsCard

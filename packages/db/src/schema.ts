@@ -2068,6 +2068,8 @@ export const SIGN_COMMENT_AUTHOR_TYPES = ['signer', 'member'] as const;
 export type SignCommentAuthorType = (typeof SIGN_COMMENT_AUTHOR_TYPES)[number];
 export const SIGN_COMMENT_STATUSES = ['open', 'answered', 'resolved'] as const;
 export type SignCommentStatus = (typeof SIGN_COMMENT_STATUSES)[number];
+export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
+export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
 
 export type SignEnvelopeTable = Refine<
   G.SignEnvelopeTable,
@@ -2138,7 +2140,7 @@ export type SignCaSigningRequestTable = Refine<
 >;
 export type SignEnvelopeDepositTable = Refine<
   G.SignEnvelopeDepositTable,
-  { currency: Generated<SignDepositCurrency> }
+  { currency: Generated<SignDepositCurrency>; amount_mode: Generated<SignDepositAmountMode> }
 >;
 export type SignEnvelopeCommentTable = Refine<
   G.SignEnvelopeCommentTable,

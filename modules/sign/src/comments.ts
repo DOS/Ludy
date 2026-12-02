@@ -1257,12 +1257,16 @@ export const envelopeCreateRevision = defineCommand({
           validProfileId = profile?.id ?? null;
         }
         const freshMemoToken = await generateUniqueMemoToken(ctx);
+        const isFormulaDeposit = parentDeposit.amount_mode === 'formula';
         await ctx.trx
           .insertInto('ludy_sign.envelope_deposit')
           .values({
             org_id: ctx.orgId,
             envelope_id: child.id,
-            amount: String(parentDeposit.amount),
+            amount: isFormulaDeposit ? null : (parentDeposit.amount !== null ? String(parentDeposit.amount) : null),
+            amount_mode: parentDeposit.amount_mode,
+            formula_field_key: isFormulaDeposit ? parentDeposit.formula_field_key : null,
+            deposit_percent: isFormulaDeposit ? parentDeposit.deposit_percent : null,
             currency: parentDeposit.currency,
             memo_token: freshMemoToken,
             due_days: parentDeposit.due_days,

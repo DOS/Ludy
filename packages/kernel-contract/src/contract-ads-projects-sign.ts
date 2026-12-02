@@ -295,6 +295,8 @@ import {
   zSignAiAnalyzeResult,
   zSignAiSuggestLogicInput,
   zSignAiSuggestLogicResult,
+  zSignPostSealDraftInput,
+  zSignPostSealDraftResult,
   zSignCaConnectionDisableInput,
   zSignCaConnectionRecord,
   zSignCaConnectionSaveInput,
@@ -842,6 +844,7 @@ export const signContract = {
     analyze: oc.input(zSignAiAnalyzeInput).output(zSignAiAnalyzeResult),
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignAiAnalysisRecord.nullable()),
     suggest_logic: oc.input(zSignAiSuggestLogicInput).output(zSignAiSuggestLogicResult),
+    post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
