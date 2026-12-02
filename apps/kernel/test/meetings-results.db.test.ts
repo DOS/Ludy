@@ -67,6 +67,14 @@ suite('the summary and the action items of a meeting (#2580)', () => {
     return id;
   }
   // A member of its own, so a test's seats do not leak into another's.
+  // Whether some statement is waiting on a lock held by the backend `holdPid`, polled for a few seconds.
+  async function waitBlockedOn(holdPid: number): Promise<boolean> {
+    for (let i = 0; i < 400; i += 1) {
+      if ((await sqlAdmin<{ pid: number }>('SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))', [holdPid])).rows.length > 0) return true;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    return false;
+  }
   async function newMember(key: string): Promise<void> {
     users[key] = await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 'results', subject: key, email: `${key}@results.test`, name: null });
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users[key]]);
@@ -289,12 +297,7 @@ suite('the summary and the action items of a meeting (#2580)', () => {
       await hold.query('UPDATE ludy_meetings.action_item SET title = $3, updated_at = pg_catalog.now() WHERE org_id = $1 AND id = $2', [orgId, itemId, 'Gửi báo giá cho [đã che]']);
       // The accept reads the old title, passes its check, makes its task and then waits for the row.
       const accepting = refuses(exec('recorder', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Gửi báo giá cho khách', due: null, positionId: seat }));
-      let blocked = false;
-      for (let i = 0; i < 400 && !blocked; i += 1) {
-        blocked = (await sqlAdmin<{ pid: number }>('SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))', [holdPid])).rows.length > 0;
-        if (!blocked) await new Promise((r) => setTimeout(r, 15));
-      }
-      expect(blocked).toBe(true);
+      expect(await waitBlockedOn(holdPid)).toBe(true);
       await hold.query('COMMIT');
       expect(await accepting).toBe('DRAFT_STALE');
     } finally {
@@ -340,6 +343,37 @@ suite('the summary and the action items of a meeting (#2580)', () => {
     expect(done.accepted).toBe(1);
     expect((await results('rec2', meetingId)).items.find((i) => i.id === clean.itemId)).toMatchObject({ status: 'accepted', taskId: done.taskIds[0] });
     expect(await refuses(exec('rec2', 'meetings.action_item.accept_clean', { meetingId, confirmed: true }))).toBe('NO_CLEAN_ITEMS');
+  });
+
+  it('accept_clean leaves an item that changed while it was accepting, and still accepts the others (#6000)', async () => {
+    await newMember('rec4');
+    await newMember('one4');
+    const meetingId = await seedMeeting('rec4', ['one4']);
+    await seedPosition('one4', 'Bán hàng');
+    const stale = await exec<{ itemId: string }>('rec4', 'meetings.action_item.create', item(meetingId, { title: 'Gửi báo giá bản cũ', whoUserId: users.one4 }));
+    const other = await exec<{ itemId: string }>('rec4', 'meetings.action_item.create', item(meetingId, { title: 'Gửi hợp đồng', whoUserId: users.one4 }));
+    const hold = new pg.Client({ connectionString: adminUrl });
+    await hold.connect();
+    let done: { accepted: number; taskIds: string[] } | undefined;
+    try {
+      const holdPid = Number((await hold.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid);
+      // A redaction holds the first item's row with a new title, not yet committed.
+      await hold.query('BEGIN');
+      await hold.query('UPDATE ludy_meetings.action_item SET title = $3, updated_at = pg_catalog.now() WHERE org_id = $1 AND id = $2', [orgId, stale.itemId, 'Gửi báo giá [đã che]']);
+      const batch = exec<{ accepted: number; taskIds: string[] }>('rec4', 'meetings.action_item.accept_clean', { meetingId, confirmed: true });
+      expect(await waitBlockedOn(holdPid)).toBe(true);
+      await hold.query('COMMIT');
+      done = await batch;
+    } finally {
+      await hold.end();
+    }
+    // The changed item is left open with its new title and no task; the other one is accepted.
+    expect(done?.accepted).toBe(1);
+    const after = (await results('rec4', meetingId)).items;
+    expect(after.find((i) => i.id === stale.itemId)).toMatchObject({ status: 'suggested', title: 'Gửi báo giá [đã che]' });
+    expect(after.find((i) => i.id === other.itemId)).toMatchObject({ status: 'accepted', taskId: done?.taskIds[0] });
+    const made = await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND source_ref ->> 'id' = $2`, [orgId, stale.itemId]);
+    expect(Number(made.rows[0]?.n)).toBe(0);
   });
 
   it('lets accept_clean and a reader accept the same item at once: one task, no server error', async () => {

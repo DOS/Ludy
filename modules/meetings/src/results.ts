@@ -472,7 +472,8 @@ async function acceptItem(ctx: CommandContext, itemId: string, choice: { title: 
     title: choice.title,
     positionId: choice.positionId,
     due: choice.due === null ? null : vnDayStart(choice.due),
-    tainted: item.tainted && choice.title === item.title,
+    // The title is compared as the screen sends it (trimmed), so a stored title with a stray space is not taken for an edit.
+    tainted: item.tainted && choice.title === item.title.trim(),
   });
   try {
     await sql`SELECT ludy_meetings.action_item_accept(${ctx.orgId}::uuid, ${itemId}::uuid, ${created.taskId}::uuid)`.execute(ctx.trx);
