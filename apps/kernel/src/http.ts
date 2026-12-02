@@ -192,7 +192,7 @@ import {
   isGithubHookKey,
   type GithubAppWebhookConfig,
 } from './projects-github-webhook.ts';
-import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback } from './misa-amis-callback.ts';
+import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
 import { ZALO_SIGNATURE_HEADER, ZALO_WEBHOOK_PATH, ZaloReplayCache, acceptZaloWebhook, type ZaloWebhookConfig } from './zalo-webhook.ts';
@@ -427,6 +427,7 @@ export interface HttpDeps {
   // The HMAC keys of the callback's signature: one ClientID (MISA AMIS's), or one per product the deployment holds (MISA AMIS and MISA ASP, #4103), tried all, never told apart.
   misaAmisCallback?: { clientId: string } | { keys: readonly AmisCallbackKey[] };
   misaAmisCallbackLimit?: RateLimiter;
+  misaAmisCallbackUnsignedLimit?: RateLimiter;
   // Zalo OA's webhook for the conversation core (#2304): the app id and the OA secret key that sign its notices. Unset: the route does
   // not exist.
   zaloWebhook?: ZaloWebhookConfig;
@@ -460,15 +461,22 @@ export interface HttpDeps {
   whatsappWebhookLimit?: RateLimiter;
   // The events that route has parked lately (replay guard); unset: its own, one per process.
   whatsappReplays?: WhatsAppReplayCache;
-  // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret that signs the request. Unset
+  // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret (and previous secret, #2776) that signs the request. Unset
   // (no Meta ads app configured): the route does not exist. With ads installed only.
-  adsDeletion?: { appSecret: string };
+  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined };
   // The app that runs ads (the write connection's), when it is set (#2366): the same callback also verifies a request signed by it, and a
-  // person's write grant is found by the hash keyed with its secret. With ads installed only.
-  adsWriteDeletion?: { appSecret: string };
+  // person's write grant is found by the hash keyed with its secret (and previous secret, #2776). With ads installed only.
+  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined };
   // The Pages app's secret for the conversations of the Facebook Pages and Instagram accounts, answered by the same callback (CV6, #2305).
   // The Threads app's secret rides along (#3138): a Threads-only deployment has no Pages secret, so appSecret is optional.
-  conversationsDeletion?: { appSecret?: string; instagramAppSecret?: string; threadsAppSecret?: string };
+  conversationsDeletion?: {
+    appSecret?: string | undefined;
+    appSecretPrevious?: string | undefined;
+    instagramAppSecret?: string | undefined;
+    instagramAppSecretPrevious?: string | undefined;
+    threadsAppSecret?: string | undefined;
+    threadsAppSecretPrevious?: string | undefined;
+  };
   // Requests per minute per client address for that callback and its status page.
   adsDeletionLimit?: RateLimiter;
   // Per-client budget for Supabase Auth's emails (#190). Unset: the database limiter on `pool`.
@@ -1702,14 +1710,18 @@ export function createHttpApp(deps: HttpDeps) {
     }
   }
 
-  // MISA AMIS's callback with the result of a save (#3903, S4 of #3854; MISA ASP posts to it too, #4103): public, checked by the HMAC of its signed `data` before anything else is read, capped in size and rate limited per client
-  // address before the body is read. The signature proves MISA sent it, not for which organisation (one key per product the deployment holds): the organisation is found from our own stored push row, never from the
+  // MISA AMIS's callback with the result of a save (#3903, S4 of #3854; MISA ASP posts to it too, #4103): public, checked by the HMAC of its signed `data` before anything else is read. Order before reading the body:
+  // callbackLimit (per-IP 429) -> unsignedLimit (per-runtime global 503 with cooldown-throttled warn logging) -> bodyLimit -> c.req.text() -> acceptMisaAmisCallback (which refunds the global token once the signature verifies).
+  // The signature proves MISA sent it, not for which organisation (one key per product the deployment holds): the organisation is found from our own stored push row, never from the
   // envelope (misa-amis-callback.ts). A verified message is always answered 200, so the answer says nothing about an org_refid; a refusal is a fixed code, and nothing of the body, the signature,
   // MISA's text or the ClientID is logged or kept. Without the ClientID the route is not registered: a POST to the path falls through to the session check of /api/* (401) and reaches nothing.
   const misaAmisCallback = deps.misaAmisCallback;
   if (misaAmisCallback && runtime.installed('finance')) {
     const callbackLimit = deps.misaAmisCallbackLimit ?? new RateLimiter({ perMinute: BANK_FEED_WEBHOOKS_PER_MINUTE });
-    // The limit is its own middleware, ahead of the body cap: a chunked body (no Content-Length) is read up to the cap before the cap's own check passes, and that read must not be free for a flooder.
+    const getUnsignedLimit = () => deps.misaAmisCallbackUnsignedLimit ?? unsignedMisaAmisLimiterFor(runtime);
+    const MISA_AMIS_SHED_LOG_COOLDOWN_MS = 60_000;
+    let lastUnsignedShedLogAt = -Infinity;
+    // Both limiters sit in one middleware ahead of bodyLimit: a chunked body (no Content-Length) is read up to the cap before bodyLimit passes, so a per-IP flood or global unsigned overload is shed before any body read.
     app.post(
       '/api/webhooks/misa-amis',
       async (c, next) => {
@@ -1719,12 +1731,25 @@ export function createHttpApp(deps: HttpDeps) {
           c.header('retry-after', String(decision.retryAfterSeconds));
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
+        if (!getUnsignedLimit().take('global').allowed) {
+          const now = Date.now();
+          if (now - lastUnsignedShedLogAt >= MISA_AMIS_SHED_LOG_COOLDOWN_MS) {
+            lastUnsignedShedLogAt = now;
+            console.warn('[misa-amis-callback] unsigned budget exhausted: CALLBACK_UNAVAILABLE');
+          }
+          return c.json({ code: 'CALLBACK_UNAVAILABLE' }, 503);
+        }
         await next();
       },
       bodyLimit({ maxSize: MAX_MISA_AMIS_CALLBACK_BYTES }),
       async (c) => {
         try {
-          const outcome = await acceptMisaAmisCallback(runtime, 'keys' in misaAmisCallback ? misaAmisCallback.keys : [{ product: 'amis' as const, clientId: misaAmisCallback.clientId }], await c.req.text());
+          const outcome = await acceptMisaAmisCallback(
+            runtime,
+            'keys' in misaAmisCallback ? misaAmisCallback.keys : [{ product: 'amis' as const, clientId: misaAmisCallback.clientId }],
+            await c.req.text(),
+            { unsignedLimit: getUnsignedLimit(), unsignedTaken: true },
+          );
           if (outcome.status === 401 || outcome.status === 400) return c.json({ code: outcome.code }, outcome.status);
           return c.json({ ok: true }, 200);
         } catch {
@@ -1946,7 +1971,22 @@ export function createHttpApp(deps: HttpDeps) {
       const limited = take(c);
       if (limited) return limited;
       try {
-        const outcome = await acceptMetaDeletion(runtime, { ads: adsDeletion?.appSecret, adsWrite: adsWriteDeletion?.appSecret, conversations: conversationsDeletion?.appSecret, instagram: conversationsDeletion?.instagramAppSecret, threads: conversationsDeletion?.threadsAppSecret }, await c.req.text());
+        const outcome = await acceptMetaDeletion(
+          runtime,
+          {
+            ads: adsDeletion?.appSecret,
+            adsPrevious: adsDeletion?.appSecretPrevious,
+            adsWrite: adsWriteDeletion?.appSecret,
+            adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
+            conversations: conversationsDeletion?.appSecret,
+            conversationsPrevious: conversationsDeletion?.appSecretPrevious,
+            instagram: conversationsDeletion?.instagramAppSecret,
+            instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
+            threads: conversationsDeletion?.threadsAppSecret,
+            threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
+          },
+          await c.req.text(),
+        );
         if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
         // What Meta asks for: where the person can see the request's status, and the code that names it.
         return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });

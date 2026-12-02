@@ -8,6 +8,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { AD_PROVIDERS } from '@ludy/kernel-contract';
 import { kernelCommands, kernelQueries, type SealedChannelCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { ConnectorError, type ConnectedAccount, type OAuthConnector } from '@ludy/channel';
@@ -378,5 +379,32 @@ suite('channel connections through the API (ADR-0025)', () => {
       const off = await rpc('channels/oauthStart', await tokenFor(owner), { provider: 'facebook_page' }, { app: 'sandboxOff' });
       expect(off).toMatchObject({ status: 404, body: { code: 'CHANNEL_PROVIDER_DISABLED' } });
     });
+  });
+
+  it('keeps a Social provider ending in _ads visible in channels/list while excluding AD_PROVIDERS (#2249)', async () => {
+    const inserted: string[] = [];
+    try {
+      const socialIds = ['social_ads', 'threads_social_ads'] as const;
+      await admin(async (c) => {
+        for (const provider of [...socialIds, ...AD_PROVIDERS]) {
+          const id = randomUUID();
+          inserted.push(id);
+          await c.query(
+            `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+            [org.orgId, id, provider, `acct-${id.slice(0, 8)}`, `Channel ${provider}`, owner.userId],
+          );
+        }
+      });
+      const listed = await rpc('channels/list', await tokenFor(owner), {});
+      expect(listed.status).toBe(200);
+      const providers = (listed.body as Array<{ provider: string }>).map((c) => c.provider);
+      for (const socialProvider of socialIds) expect(providers).toContain(socialProvider);
+      for (const adProvider of AD_PROVIDERS) expect(providers).not.toContain(adProvider);
+    } finally {
+      if (inserted.length > 0) {
+        await admin((c) => c.query('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = ANY ($2::uuid[])', [org.orgId, inserted]));
+      }
+    }
   });
 });

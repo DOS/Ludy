@@ -291,7 +291,8 @@ export const briefStoreLines = defineCommand({
       if (msg.includes('BRIEF_LINES_NOT_ELIGIBLE')) {
         throw new DomainError('BRIEF_LINES_NOT_ELIGIBLE', 403, 'Thành viên không còn đủ điều kiện nhận gợi ý buổi sáng');
       }
-      if (msg.includes('BRIEF_LINES_MEETING_MISSING')) {
+      // A meeting the member cannot read (#5799) answers like one that is missing: no word says which.
+      if (msg.includes('BRIEF_LINES_MEETING_MISSING') || msg.includes('BRIEF_LINES_MEETING_NOT_READABLE')) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp');
       }
       if (msg.includes('BRIEF_LINES_INVALID') || msg.includes('BRIEF_LINES_EXPIRY_INVALID')) {

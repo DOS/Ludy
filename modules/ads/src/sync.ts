@@ -7,6 +7,12 @@
 // - ads.sync.record_failure: a run that failed, and when to try again.
 // The platform's rows are external data: the command checks every one again (the day inside the window, a decimal spend,
 // whole counts, one row per object and day), and refuses the whole window rather than store part of it.
+//
+// Sole-writer invariant for `ludy_ads.ad_spend_day` (migrated in 20261115120000_crove_ads_core.sql, left untouched
+// because it is already applied): `access: 'system'` commands (`ads.sync.record`, enforced by `Runtime.execute()` and
+// `assertSystem`), not SQL role grants, keep the worker sole writer of `ludy_ads.ad_spend_day`. Like bank feeds,
+// `ludy_tenant` keeps INSERT/DELETE and column-scoped UPDATE on `ad_spend_day` because commands execute as `ludy_tenant`
+// inside `Runtime.execute()`.
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { ADS_BACKFILL_MONTHS, isAdProviderId, zAdsSyncFailure, zAdsSyncRecord, zId, type AdDailyRowInput } from '@ludy/kernel-contract';

@@ -611,6 +611,9 @@ export const KERNEL_ERROR_CODES = [
   'LINK_NOT_FOUND',
   'LINK_TARGET_NOT_FOUND',
   'DEAL_LINK_UNAVAILABLE',
+  // A meeting linked to a project (#5887).
+  'MEETING_HAS_PROJECT',
+  'PROJECT_LINK_UNAVAILABLE',
   'TRANSCRIPT_SEGMENT_NOT_FOUND',
   // The follow-up email of a meeting (L3, #2590, #4292).
   'NO_PUBLISHED_SUMMARY',
@@ -742,6 +745,9 @@ export const KERNEL_ERROR_CODES = [
   'DRAFT_EXISTS',
   'DRAFT_CHANGED',
   'NOTES_MINUTES_PUBLISHED',
+  'NOTES_MINUTES_STALE',
+  'NOTES_MINUTES_RESULT_GONE',
+  'NOTES_MINUTES_RESULT_INVALID',
   // Sales call insights (#4920).
   'SALES_INSIGHT_BUSY',
   'MEETING_TITLE_EMPTY',
@@ -806,6 +812,8 @@ export const KERNEL_ERROR_CODES = [
   'CONSENT_METHOD_NOT_ALLOWED',
   // A second capture of a call that is already being recorded (ADR-0055 slice 1, #4123); the recorder words it with the kind and time in its details.
   'CAPTURE_ALREADY_RUNNING',
+  // Ludy Desktop named a calendar event that is not one of the recorder's near events (#5830).
+  'CAPTURE_EVENT_NOT_NEAR',
   // A member's own to-dos (#1673, #3558).
   'TODO_NOT_FOUND',
   'TODO_IN_TRASH',
@@ -1100,6 +1108,7 @@ export const KERNEL_ERROR_CODES = [
   'ADS_CAP_NOT_LOWER',
   'ADS_CAP_CHANGED',
   'ADS_BLOCK_CHANGED',
+  'ADS_SWITCH_CHANGED',
   // Campaign drafts (W1, #2295).
   'ADS_DRAFT_NOT_FOUND',
   'ADS_DRAFT_ACCOUNT',
@@ -1117,6 +1126,7 @@ export const KERNEL_ERROR_CODES = [
   'ADS_LAUNCH_NOT_RUNNING',
   'ADS_LAUNCH_NOT_RETRYABLE',
   'ADS_LAUNCH_NOT_WOUND_DOWN',
+  'ADS_LAUNCH_COMMITTED',
   // Boost a published post (W3, #3834).
   'ADS_BOOST_OFF',
   'ADS_BOOST_ACCOUNT_OFF',
@@ -1974,6 +1984,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'MEDIA_EXTRACT_TIMEOUT',
   'HR_CONTRACT_INVALID',
   'CAPTURE_ALREADY_RUNNING',
+  'CAPTURE_EVENT_NOT_NEAR',
   'SIGN_MINUTES_NOT_SHARED',
   'SIGN_MINUTES_SIGNING_OFF',
   'SIGN_MINUTES_CHANGED',

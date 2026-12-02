@@ -5,10 +5,21 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { assignShards, dbTestFiles, DB_TEST_GLOBS, HEAVY_FILES, loadTimes, plan } from '../ci/db-shards.mjs';
+import {
+  assignShards,
+  dbTestFiles,
+  DB_SHARD_COUNT,
+  DB_TEST_GLOBS,
+  HEAVY_FILES,
+  loadTimes,
+  mergeTimes,
+  parseVitestTimes,
+  plan,
+  PER_FILE_OVERHEAD_S,
+} from '../ci/db-shards.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const COUNT = 8;
+const COUNT: number = DB_SHARD_COUNT;
 
 type Shard = { files: string[]; seconds: number };
 
@@ -43,6 +54,47 @@ describe('database test shards', () => {
     const placed: Shard[] = assignShards(files, times, COUNT);
     expect(placed.flatMap((s) => s.files)).toContain('apps/kernel/test/brand-new.db.test.ts');
     expect(placed.flatMap((s) => s.files)).toHaveLength(files.length);
+  });
+
+  it('counts a file with no measured time as the mean of the measured ones, and every file with its import overhead', () => {
+    const placed: Shard[] = assignShards(['a', 'b', 'c'], { a: 10, b: 20 }, 1, { fallback: 15, overhead: PER_FILE_OVERHEAD_S });
+    expect(placed[0]?.seconds).toBeCloseTo(10 + 20 + 15 + 3 * PER_FILE_OVERHEAD_S, 5);
+    // The default stays as the end-to-end shards use it: the median, and no overhead.
+    expect(assignShards(['a', 'b', 'c'], { a: 1, b: 5, d: 9 }, 1)[0]?.seconds).toBe(1 + 5 + 5);
+  });
+
+  it('matches the matrix of ci.yml: one entry per shard, named "shard N of <count>", no shard count written elsewhere', () => {
+    const yml = readFileSync(`${ROOT}.github/workflows/ci.yml`, 'utf8');
+    const db = yml.slice(yml.indexOf('\n  db:\n'), yml.indexOf('\n  shared-mode-invariants:'));
+    expect(db.length).toBeGreaterThan(0);
+    const names = [...db.matchAll(/- name: shard (\d+) of (\d+)\n\s+shard: '(\d+)'/g)];
+    expect(names.map((m) => [Number(m[1]), Number(m[2]), Number(m[3])])).toEqual(Array.from({ length: COUNT }, (_, i) => [i + 1, COUNT, i + 1]));
+    expect(db).not.toMatch(/db-shards\.mjs "\$PART_SHARD" \d/);
+    expect(db).not.toMatch(/db-shards\.mjs --plan \d/);
+  });
+
+  it('reads the per-file times from the vitest output of a job, with or without a log prefix and colours', () => {
+    const log = [
+      '2026-12-02T03:35:48.3960955Z  ✓  db  apps/kernel/test/meetings.db.test.ts (49 tests) 16845ms',
+      'Database tests (shard 1 of 10)\tRun\t2026-12-02T03:36:00.0Z \u001b[32m ✓ \u001b[39m db  packages/db/test/a.db.test.ts (3 tests) 1250ms',
+      '2026-12-02T03:59:17.0978658Z  ↓  db  packages/db/test/supabase.db.test.ts (3 tests | 3 skipped)',
+      '2026-12-02T03:59:18.0Z  ✗  db  packages/db/test/failed.db.test.ts (2 tests | 1 failed) 900ms',
+      '2026-12-02T03:59:19.0Z  ✓  unit  packages/db/test/other.test.ts (4 tests) 20ms',
+      // `gh run view --log` prefixes each line with its job: only the database shard jobs are the full runs of their files.
+      'Database tests (heavy files)\tRun\t2026-12-02T03:36:00.0Z  ✓  db  apps/kernel/test/archive.db.test.ts (4 tests) 150000ms',
+      'Shared-mode invariants\tRun\t2026-12-02T03:36:00.0Z  ✓  db  apps/kernel/test/archive.db.test.ts (1 test | 3 skipped) 40ms',
+    ].join('\n');
+    expect(parseVitestTimes(log)).toEqual({
+      'apps/kernel/test/meetings.db.test.ts': 16.8,
+      'packages/db/test/a.db.test.ts': 1.3,
+      'apps/kernel/test/archive.db.test.ts': 150,
+    });
+  });
+
+  it('merges fresh times over old ones, keeps an untimed file that still exists and drops one that is gone', () => {
+    const merged: Record<string, number> = mergeTimes({ a: 1, b: 2, gone: 3 }, { a: 5, c: 7 }, ['a', 'b', 'c', 'd']);
+    expect(merged).toEqual({ a: 5, b: 2, c: 7 });
+    expect(Object.keys(merged)).toEqual(['a', 'b', 'c']);
   });
 
   it('refuses a shard count that is not a positive whole number', () => {

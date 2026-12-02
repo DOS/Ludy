@@ -319,4 +319,30 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET summary = 'Đã sửa tóm tắt', updated_at = now() + interval '1 second' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [orgId, meetingId]);
     expect(await refuses(confirm(meetingId, deal.id, key))).toBe('STALE_DEAL_UPDATE');
   });
+
+  it('refuses a proposal made for a deal that was renamed or moved since: the key covers the deal\'s version, title and stage, not only the minutes (#5928)', async () => {
+    const partyId = await party('Khách G');
+    const deal = await makeDeal(partyId, 'Hợp đồng G');
+    const meetingId = await seedMeeting();
+    await link(meetingId, deal.id);
+    const first = (await status(meetingId)).minutesKey as string;
+    // Read again, nothing changed: the same key.
+    expect((await status(meetingId)).minutesKey).toBe(first);
+    // A rename (the title fed the model): the proposal shown for the old title is stale, and a new one has a new key.
+    const renamed = await exec<Deal>('recorder', 'crm.deal.update', { dealId: deal.id, version: deal.version, partyId, title: 'Hợp đồng G, đổi tên', amount: '5000000', expectedClose: '2026-12-31', ownerUserId: null });
+    const second = (await status(meetingId)).minutesKey as string;
+    expect(second).not.toBe(first);
+    expect(await refuses(confirm(meetingId, deal.id, first))).toBe('STALE_DEAL_UPDATE');
+    // A move to another open stage (the stage fed the model too): stale again.
+    const stages = await runtime.query<PipelineStage[]>('crm.stage.list', {}, { actor: asUser('recorder'), orgId });
+    const target = stages.find((s) => s.kind === 'open' && s.id !== renamed.stageId);
+    expect(target).toBeDefined();
+    await exec('recorder', 'crm.deal.move', { dealId: deal.id, version: renamed.version, stageId: (target as PipelineStage).id });
+    const third = (await status(meetingId)).minutesKey as string;
+    expect(third).not.toBe(second);
+    expect(await refuses(confirm(meetingId, deal.id, second))).toBe('STALE_DEAL_UPDATE');
+    // The proposal made for the deal as it is now is confirmed.
+    const now = (await status(meetingId)).minutesKey as string;
+    expect(await confirm(meetingId, deal.id, now, { nextStep: null, note: NOTE })).toMatchObject({ noteSaved: true });
+  });
 });
