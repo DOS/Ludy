@@ -737,11 +737,12 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
       expect(serializedAgg).not.toContain(sensitiveId);
     }
 
-    const pulseAuditRows = await adminPool.query<{ detail: Record<string, unknown> }>(
-      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'hr.self.pulse.submit'`,
+    const pulseAuditRows = await adminPool.query<{ outcome: string; detail: Record<string, unknown> }>(
+      `SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'hr.self.pulse.submit'`,
       [o1.orgId],
     );
-    expect(pulseAuditRows.rowCount).toBe(5);
+    expect(pulseAuditRows.rows.filter((r) => r.outcome === 'ok')).toHaveLength(5);
+    expect(pulseAuditRows.rowCount).toBe(8);
     for (const r of pulseAuditRows.rows) {
       expect(JSON.stringify(r.detail)).not.toContain('score');
       expect(JSON.stringify(r.detail)).not.toContain('comment');
