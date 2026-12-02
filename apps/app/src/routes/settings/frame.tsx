@@ -83,9 +83,18 @@ export function SettingsSection({ id, title, cards, defaultOpen = false, childre
   const target = decodeURIComponent(hash.replace(/^#/, ''));
   const holdsTarget = target !== '' && cards.includes(target);
   const [open, setOpen] = useState(defaultOpen || holdsTarget);
-  // An address that names a card of this section opens it, also when the person had closed it or arrives from another section of the same page.
+  // The cards of a section are built the first time it opens and kept after (closing it must not lose what is typed): a closed section runs none of its cards' reads, and a card that sets something up when it shows
+  // (the sales process creates the default stages) does so only when the person asks for that section.
+  const [built, setBuilt] = useState(open);
   useEffect(() => {
-    if (holdsTarget) setOpen(true);
+    if (open) setBuilt(true);
+  }, [open]);
+  // An address that names a card of this section opens it, also when the person had closed it or arrives from another section of the same page, and brings the card into view once it is built.
+  useEffect(() => {
+    if (!holdsTarget) return;
+    setOpen(true);
+    const frame = requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView({ block: 'start' }));
+    return () => cancelAnimationFrame(frame);
   }, [holdsTarget, target]);
   return (
     <details
@@ -98,7 +107,7 @@ export function SettingsSection({ id, title, cards, defaultOpen = false, childre
         <span>{title}</span>
         <NavIcon name="expand" className="shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
       </summary>
-      <div className="grid gap-6 border-t p-4">{children}</div>
+      <div className="grid gap-6 border-t p-4">{built ? children : null}</div>
     </details>
   );
 }

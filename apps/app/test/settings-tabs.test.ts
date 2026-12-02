@@ -75,7 +75,8 @@ describe('the sidebar menu of Settings (#4499)', () => {
     // ALL_NAV keeps all installed Settings routes discoverable in Ctrl K.
     const paletteFor = (modules: string[]) => installedItems(modules, ALL_NAV).filter((item) => item.to.startsWith('/o/$slug/settings')).map((item) => item.to.replace('/o/$slug/', ''));
     // The three merged pages keep their addresses and their names in Ctrl K (they redirect to the page that holds their cards).
-    expect(paletteFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/bookings', 'settings/sales', 'settings/quotes', 'settings/notifications', 'settings/security', 'settings/data']);
+    expect(paletteFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/bookings', 'settings/sales', 'settings/notifications', 'settings/security', 'settings/data']);
+    expect(paletteFor(['kernel', 'crm'])).toContain('settings/quotes');
   });
 
   it('still draws ScreenTabs for app tab groups so a phone scrolls them sideways', () => {
@@ -145,9 +146,12 @@ describe('an old link to the single Settings page', () => {
 
   // The pages merged in lean nav F9 (#4799) keep their addresses: each lands on the page that holds its cards, with the fragment of the link or of the card it held, and the search, in any org.
   it('sends the addresses of the merged pages to the page that holds their cards, with their fragment and search', async () => {
+    // The quote card is crm's: without crm its address, as before, goes to the overview.
+    session.modules = ['kernel'];
+    expect(await lands('/o/acme/settings/quotes')).toBe('/o/acme/overview');
     for (const modules of [['kernel'], ['kernel', 'finance', 'social', 'crm', 'meetings']]) {
       session.modules = modules;
-      expect(await lands('/o/acme/settings/quotes'), modules.join()).toBe('/o/acme/settings/sales#quote-settings');
+      if (modules.includes('crm')) expect(await lands('/o/acme/settings/quotes'), modules.join()).toBe('/o/acme/settings/sales#quote-settings');
       expect(await lands('/o/acme/settings/bookings'), modules.join()).toBe('/o/acme/settings/sales#booking-settings');
       expect(await lands('/o/acme/settings/bookings#booking-event-types'), modules.join()).toBe('/o/acme/settings/sales#booking-event-types');
       expect(await lands('/o/acme/settings/notifications'), modules.join()).toBe('/o/acme/settings/security#notification-settings');

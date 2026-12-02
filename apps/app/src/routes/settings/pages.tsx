@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Link, useSearch } from '@tanstack/react-router';
+import { Link, useLocation, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -145,25 +145,33 @@ export function SettingsAppsPage() {
 
 // Bán hàng (lean nav F9, #4799): the pages Bán hàng, Báo giá and Lịch hẹn in one, as three collapsible sections. The first the person can open starts open; a link to a card (#fragment) opens the section that holds it. The sales
 // process and the quotes are owners' and admins', with the crm module (the wake rules also with social); the member's own working hours and the booking pages' event types (crm) are everyone's.
+const SALES_SECTION_CARDS = {
+  sales: [SETTINGS_CARD.salesProcess],
+  quotes: [SETTINGS_CARD.quoteSettings],
+  bookings: [SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes],
+} as const;
+// The section a #fragment names, of the sections the page shows; null when it names none of them.
+const namedSection = <K extends string>(cards: Record<K, readonly string[]>, hash: string, shown: readonly K[]): K | null => {
+  const target = decodeURIComponent(hash.replace(/^#/, ''));
+  return shown.find((key) => cards[key].includes(target)) ?? null;
+};
+
 export function SettingsSalesPage() {
-  const t = useTranslations('settings');
   const root = useTranslations();
+  const { hash } = useLocation();
   return (
     <SettingsFrame>
       {({ org, me, canManage, modules }) => {
         const crm = modules.includes('crm');
         const showSales = canManage && (crm || modules.includes('social'));
         const showQuotes = canManage && crm;
-        const first = showSales ? 'sales' : showQuotes ? 'quotes' : 'bookings';
+        const shown = [...(showSales ? (['sales'] as const) : []), ...(showQuotes ? (['quotes'] as const) : []), 'bookings' as const];
+        // The section a link names opens instead of the first: opening a booking card does not build the sales process, which sets up the default stages when it shows.
+        const first = namedSection(SALES_SECTION_CARDS, hash, shown) ?? shown[0];
         return (
           <>
-            {crm && !canManage && (
-              <Card className="block p-4">
-                <p className="text-sm text-muted-foreground">{t('adminOnlyTab')}</p>
-              </Card>
-            )}
             {showSales && (
-              <SettingsSection id="sales" title={root('nav.settingsSales')} cards={[SETTINGS_CARD.salesProcess]} defaultOpen={first === 'sales'}>
+              <SettingsSection id="sales" title={root('nav.settingsSales')} cards={SALES_SECTION_CARDS.sales} defaultOpen={first === 'sales'}>
                 {/* The deal board's stages and the reminder for forgotten deals (#3647), with the crm module; owners and admins. */}
                 {crm && <SalesProcessCard key={`sales-process:${org.slug}`} />}
                 {/* When the inbox and the CRM raise work (Engage's wake rules, #3862): the hours and days after which Home and an AI coworker are told; owners and admins. Here, with the other follow-up rules, not on the crowded Apps tab. */}
@@ -171,12 +179,12 @@ export function SettingsSalesPage() {
               </SettingsSection>
             )}
             {showQuotes && (
-              <SettingsSection id="quotes" title={root('nav.settingsQuotes')} cards={[SETTINGS_CARD.quoteSettings]} defaultOpen={first === 'quotes'}>
+              <SettingsSection id="quotes" title={root('nav.settingsQuotes')} cards={SALES_SECTION_CARDS.quotes} defaultOpen={first === 'quotes'}>
                 {/* The letterhead, bank note, defaults and logo of the org's quotes (#3645), with the crm module; owners and admins. */}
                 <QuoteSettingsCard key={`quote-settings:${org.slug}`} />
               </SettingsSection>
             )}
-            <SettingsSection id="bookings" title={root('nav.settingsBookings')} cards={[SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes]} defaultOpen={first === 'bookings'}>
+            <SettingsSection id="bookings" title={root('nav.settingsBookings')} cards={SALES_SECTION_CARDS.bookings} defaultOpen={first === 'bookings'}>
               {/* The member's own working hours and days off (#1313). */}
               <WorkingHoursCard key={`working-hours:${org.slug}`} canEdit={org.role !== 'viewer'} />
               {/* The booking pages' event types (#1314), with the crm module. */}
@@ -289,14 +297,21 @@ export function SettingsConnectionsPage() {
 // Tài khoản của tôi (lean nav F9, #4799): the person's own account in two collapsible sections, the security of the account (second factor, devices, meeting platform connections; the team's extension devices for owners and
 // admins) and the notice preferences (NT-1, #3592: which notices the member gets and the daily brief by email, theirs alone). The security section starts open; a link to a notification card (#fragment, the daily brief mail's
 // turn-off link) opens the other.
+const ACCOUNT_SECTION_CARDS = {
+  security: [SETTINGS_CARD.twoFactor, SETTINGS_CARD.sessions, SETTINGS_CARD.meetingPlatforms],
+  notifications: [SETTINGS_CARD.notifications, SETTINGS_CARD.todayMail],
+} as const;
+
 export function SettingsSecurityPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
+  const { hash } = useLocation();
+  const first = namedSection(ACCOUNT_SECTION_CARDS, hash, ['security', 'notifications']) ?? 'security';
   return (
     <SettingsFrame>
       {({ org, me, canManage, modules }) => (
         <>
-          <SettingsSection id="security" title={t('accountSecurity')} cards={[SETTINGS_CARD.twoFactor, SETTINGS_CARD.sessions, SETTINGS_CARD.meetingPlatforms]} defaultOpen>
+          <SettingsSection id="security" title={t('accountSecurity')} cards={ACCOUNT_SECTION_CARDS.security} defaultOpen={first === 'security'}>
             <Anchor id={SETTINGS_CARD.twoFactor}>
               <TwoFactorCard />
             </Anchor>
@@ -318,7 +333,7 @@ export function SettingsSecurityPage() {
               <OrgExtensionDevices key={`org-extension-devices:${org.slug}`} members={org.members} viewerRole={org.role} me={me.userId} />
             )}
           </SettingsSection>
-          <SettingsSection id="notifications" title={root('nav.settingsNotifications')} cards={[SETTINGS_CARD.notifications, SETTINGS_CARD.todayMail]}>
+          <SettingsSection id="notifications" title={root('nav.settingsNotifications')} cards={ACCOUNT_SECTION_CARDS.notifications} defaultOpen={first === 'notifications'}>
             <NotificationPreferences key={`notification-preferences:${org.slug}`} />
           </SettingsSection>
         </>

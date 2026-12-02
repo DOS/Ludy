@@ -43,8 +43,10 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
   // One column: the cards of a section of the merged Bán hàng page sit under each other, not beside.
   await openSettingsTab(page, 'sales');
   await openSettingsSection(page, 'bookings');
-  const boxes = await page.getByRole('main').locator('div.grid.max-w-4xl > *').evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().left));
-  expect(new Set(boxes.map((x) => Math.round(x))).size).toBe(1);
+  const hours = await page.locator('#booking-settings').boundingBox();
+  const eventTypes = await page.locator('#booking-event-types').boundingBox();
+  expect(Math.round(eventTypes?.x ?? -1)).toBe(Math.round(hours?.x ?? -2));
+  expect(eventTypes?.y ?? 0).toBeGreaterThan((hours?.y ?? 0) + (hours?.height ?? 0) - 1);
 });
 
 test('an old link to a card of the single Settings page lands on the sub-page that holds it, with its fragment', async ({ page }) => {
@@ -72,6 +74,7 @@ test('the old addresses of the merged pages land on their card, with the section
   await page.goto(`/o/${slug}/settings/bookings`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#booking-settings$`));
   await expect(page.getByTestId('settings-section-bookings')).toHaveAttribute('open', '');
+  await expect(page.getByTestId('settings-section-sales')).not.toHaveAttribute('open', '');
   await expect(page.getByLabel('Giờ bắt đầu Thứ Hai')).toBeVisible();
 
   await page.goto(`/o/${slug}/settings/quotes`);
@@ -81,8 +84,9 @@ test('the old addresses of the merged pages land on their card, with the section
 
   await page.goto(`/o/${slug}/settings/notifications?todayMail=off`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/security\\?todayMail=off#notification-settings$`));
+  // The section the address names opens instead of the first one, which stays closed.
   await expect(page.getByTestId('settings-section-notifications')).toHaveAttribute('open', '');
-  await expect(page.getByTestId('settings-section-security')).toHaveAttribute('open', '');
+  await expect(page.getByTestId('settings-section-security')).not.toHaveAttribute('open', '');
 });
 
 test('a section of a merged page opens and closes from the keyboard, and keeps the focus on its summary', async ({ page }) => {
