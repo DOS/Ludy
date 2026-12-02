@@ -245,6 +245,7 @@ export function HrTeamDirectoryWorkspace({
   const panelId = (id: HrTeamTab) => `hr-team-tabpanel-${mode}-${id}`;
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: HrTeamTab) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const next = nextHrTeamTab(current, event.key);
     if (!next) return;
     event.preventDefault();
@@ -424,7 +425,8 @@ export function HrTeamDirectoryWorkspace({
           id={panelId('orgChart')}
           role="tabpanel"
           aria-labelledby={tabId('orgChart')}
-          className="space-y-4"
+          tabIndex={0}
+          className="space-y-4 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="hr-team-panel-org-chart"
         >
           {orgChartQ.isPending ? (

@@ -243,6 +243,9 @@ describe('HR Stage 7B Team Directory, Org Chart & Absence Calendar UI (#5379)', 
         expect(panelMatch?.[0]).toBeTruthy();
         expect(panelMatch?.[0]).toContain('role="tabpanel"');
         expect(panelMatch?.[0]).toContain(`aria-labelledby="${activeTabId}"`);
+        if (activeTab === 'orgChart') {
+          expect(panelMatch?.[0]).toContain('tabindex="0"');
+        }
 
         for (const otherTab of HR_TEAM_TABS) {
           if (otherTab === activeTab) continue;

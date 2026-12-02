@@ -735,7 +735,34 @@ suite('HR Stage 7B team absence calendar, org chart, RBAC directory, celebration
     });
     expect(absencesWildcardBranch.items.map((i) => i.requestId)).toEqual([leaveBranchApproved.requestId]);
 
-    // Cross-org foreign legalEntityId returns empty (no tenant bleed)
+    // Cross-org foreign legalEntityId returns empty even when an active employee exists in o2
+    const { employeeId: o2EmpId } = await o2.exec<HrWritten>(
+      o2.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Nhân Viên Tổ Chức Khác',
+        legalEntityId: o2.defaultEntityId,
+        jobTitle: 'External Staff',
+        birthDate: '1993-04-10',
+        address: '789 Other Org Street',
+        identityNumber: '001093009999',
+        bankCode: 'VCB',
+        accountNumber: '000099009999',
+        taxCode: '0100009999',
+        employment: {
+          effectiveFrom: '2025-01-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '25000000',
+        },
+      },
+      asMfa(o2.owner),
+    );
+    const o2OwnDir = await o2.query<HrTeamDirectoryResult>(o2.owner, 'hr.team.directory', {
+      legalEntityId: o2.defaultEntityId,
+    });
+    expect(o2OwnDir.items.map((i) => i.id)).toEqual([o2EmpId]);
+
     const dirForeignLe = await o.query<HrTeamDirectoryResult>(o.staffA, 'hr.team.directory', {
       legalEntityId: o2.defaultEntityId,
     });
