@@ -21850,6 +21850,7 @@ export const en = {
           set: 'Turn reading the names and times of meetings in your calendar on or off',
         },
         refresh: 'Renew access to an outside calendar',
+        reseal: "Re-encrypt an outside calendar's credential",
         write_back: {
           set: 'Turn writing appointments to an outside calendar on or off',
         },
