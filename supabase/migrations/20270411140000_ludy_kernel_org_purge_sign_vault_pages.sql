@@ -2,7 +2,7 @@
 -- eSign Slice 7c-4 (#6023): restate ludy_kernel.org_purge from
 -- 20270410020000_ludy_kernel_org_purge_stage8d_offboarding_pulse.sql adding
 -- ludy_sign.envelope_page_text in FK-safe child-before-parent order.
--- Shared-core companion migration for 20270411100000_ludy_sign_envelope_page_text.sql.
+-- Shared-core companion migration for 20270411130000_ludy_sign_envelope_page_text.sql.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)

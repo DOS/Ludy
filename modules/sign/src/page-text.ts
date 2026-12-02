@@ -29,16 +29,6 @@ export const ENVELOPE_PAGE_TEXT_WRITE_COLS = [
   'updated_at',
 ] as const;
 
-export const ENVELOPE_PAGE_TEXT_TABLE_NAME = 'ludy_sign.envelope_page_text' as const;
-
-// Helper exported so command `writes` stay aligned with manifest columns.
-export const ENVELOPE_PAGE_TEXT_WRITE_SPEC = {
-  tables: signManifest.tables,
-  schema: 'ludy_sign' as const,
-  table: 'envelope_page_text' as const,
-  cols: ENVELOPE_PAGE_TEXT_WRITE_COLS,
-};
-
 export interface ExtractedPageTextInput {
   page: number;
   text: string;

@@ -1058,6 +1058,29 @@ describe('kernel sign-ai orchestration', () => {
     expect(portfolioOnlyOut.summary?.answer).toContain('24000000.00 VND');
     expect(vaultCalls).toHaveLength(0);
 
+    // 2c. Portfolio rollup question with AI off or aiStopped returns ai: 'off' (never ai: 'used' / proposedByAi: true).
+    const portfolioOffOut = await askSignVault({
+      ai: signAi(null, new DraftBudget()),
+      runtime: vaultRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: { question: 'Danh mục có bao nhiêu hợp đồng?', limit: 12 },
+      meter: noopMeter,
+    });
+    expect(portfolioOffOut).toEqual({ ai: 'off', items: [], summary: null });
+
+    aiStopped = true;
+    const portfolioStoppedOut = await askSignVault({
+      ai: signAi(vaultReader, new DraftBudget()),
+      runtime: vaultRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: { question: 'Danh mục có bao nhiêu hợp đồng?', limit: 12 },
+      meter: noopMeter,
+    });
+    expect(portfolioStoppedOut).toEqual({ ai: 'off', items: [], summary: null });
+    aiStopped = false;
+
     // 3. AI on returns verified citations + proposedByAi: true.
     vaultItems = sampleItems;
     const usedOut = await askSignVault({

@@ -890,8 +890,9 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
   );
 
   const items = searchRes.items;
+  const aiEnabled = Boolean(ai.reader?.answerVaultQuestion) && !aiSource.aiStopped;
   if (items.length === 0) {
-    if (input.status === undefined && PORTFOLIO_SUMMARY_QUESTION_RE.test(input.question)) {
+    if (aiEnabled && input.status === undefined && PORTFOLIO_SUMMARY_QUESTION_RE.test(input.question)) {
       const fallbackSummary = await runtime.query<SignVaultPortfolioSummaryResult>(
         'sign.vault.portfolio_summary',
         {},
@@ -909,10 +910,10 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
         };
       }
     }
-    return { ai: 'no_matches', items: [], summary: null };
+    return { ai: aiEnabled ? 'no_matches' : 'off', items: [], summary: null };
   }
 
-  if (!ai.reader?.answerVaultQuestion || aiSource.aiStopped) {
+  if (!aiEnabled) {
     return { ai: 'off', items, summary: null };
   }
 
