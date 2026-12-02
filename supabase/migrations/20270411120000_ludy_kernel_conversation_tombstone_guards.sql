@@ -209,6 +209,7 @@ DECLARE
   v_ctx jsonb := ludy_kernel.ctx_verified();
   v_pid int := pg_catalog.pg_backend_pid();
   v_actor text;
+  v_target_key text;
 BEGIN
   IF v_ctx IS NULL THEN
     IF nullif(pg_catalog.current_setting('ludy.org_id', true), '') IS NOT NULL
@@ -235,17 +236,17 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  IF OLD.external_user_id ~ '^erased:k1:[0-9a-f]{64}$' THEN
+    v_target_key := OLD.external_user_id;
+  ELSE
+    v_target_key := 'erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id);
+  END IF;
+
   IF NOT EXISTS (
        SELECT 1 FROM ludy_kernel.conversation_identity i
        WHERE i.org_id = OLD.org_id
          AND i.provider = OLD.provider
-         AND (
-           (OLD.external_user_id ~ '^erased:k1:[0-9a-f]{64}$' AND i.external_user_id = OLD.external_user_id)
-           OR (
-             OLD.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
-             AND i.external_user_id = ('erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id))
-           )
-         )
+         AND i.external_user_id = v_target_key
          AND i.erased_at IS NOT NULL
          AND i.erased_at >= OLD.erased_at
      ) THEN
