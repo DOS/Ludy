@@ -28,7 +28,7 @@ import { itemFlags } from './results.ts';
 import { matchAttendee, parseWhen } from './summary.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, lockMeeting, userOf } from './transcript.ts';
-import { LIVE_NOTES_FEATURE, LIVE_SUMMARY_FEATURE, lastLineSeq, latestWindow, lockLive, openLiveMeeting, recordingEnded, startWindow } from './live-run.ts';
+import { LIVE_NOTES_FEATURE, LIVE_SUMMARY_FEATURE, currentLiveSourceKey, lastLineSeq, latestWindow, lockLive, openLiveMeeting, recordingEnded, startWindow } from './live-run.ts';
 
 export const liveTick = defineCommand({
   name: 'meetings.live.tick',
@@ -264,6 +264,11 @@ export const liveNotesCopy = defineCommand({
       notes = zSummaryResult.parse(JSON.parse(result.body));
     } catch {
       throw new DomainError('LIVE_RESULT_INVALID', 422, 'The live notes result cannot be read');
+    }
+    // The notes are copied only while the text they were made from is the text there is now (#5932): the route stored a key of the previous notes and the lines it read, and the key is computed again here under
+    // the meeting and live locks, so a line or a note an erase has changed since is never copied back into the draft. A result stored before the key existed has none and is read as before (it lives 30 minutes).
+    if (notes.sourceKey !== undefined && notes.sourceThrough !== undefined && (await currentLiveSourceKey(ctx, input.meetingId, notes.sourceThrough)) !== notes.sourceKey) {
+      throw new DomainError('LIVE_NOTES_STALE', 409, 'The live lines changed since Vy wrote these notes; ask Vy again');
     }
     // One copy of a run: the rows carry the run they came from (source_run_id) and the taint, so a second click is not a second copy.
     const alreadyResult = await ctx.trx

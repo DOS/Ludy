@@ -547,6 +547,36 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [meetingId])).toBe(0);
     });
 
+    it('copies finished notes only while the lines they were made from are unchanged: a line written meanwhile is fine, a line an erase changed is not (#5932)', async () => {
+      const as = { actor: asUser('recorder'), orgId };
+      // What the route does: start, read the input (with its key), store the answer with the key, copy.
+      const finished = async (meetingId: string) => {
+        const started = await app.execute<{ runId: string | null }>('meetings.live.notes_start', { meetingId }, as);
+        const runId = started.runId as string;
+        const input = await app.query<{ sourceKey?: string; sourceThrough?: number }>('meetings.live.notes_input', { meetingId }, as);
+        expect(input.sourceKey).toMatch(/^[0-9a-f]{64}$/);
+        const body = JSON.stringify({ ...JSON.parse(answer), sourceKey: input.sourceKey, sourceThrough: input.sourceThrough });
+        await app.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
+        return { runId, input };
+      };
+      // A new line written while the model was working leaves the key alone: the copy keys the lines the run read.
+      const calm = await seedMeeting('recorder', { pieces: 0 });
+      await seedLines(calm, [[0, 0, OLD_LINE], [1, 10, NEW_LINE]]);
+      const first = await finished(calm);
+      expect(first.input.sourceThrough).toBe(1);
+      await seedLines(calm, [[2, 20, 'Một dòng viết trong lúc mô hình đang chạy']]);
+      await app.execute('meetings.live.notes_copy', { meetingId: calm, runId: first.runId }, as);
+      expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [calm])).toBe(1);
+      // An erase changes the words of a line the run read: the copy is refused and no draft is written.
+      const erased = await seedMeeting('recorder', { pieces: 0 });
+      await seedLines(erased, [[0, 0, OLD_LINE], [1, 10, NEW_LINE]]);
+      const second = await finished(erased);
+      await sql(`UPDATE ludy_meetings.live_line SET text = '[đã xóa]' WHERE org_id = $1 AND meeting_id = $2 AND seq = 1`, [orgId, erased]);
+      expect(await refuses(app.execute('meetings.live.notes_copy', { meetingId: erased, runId: second.runId }, as))).toBe('LIVE_NOTES_STALE');
+      expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [erased])).toBe(0);
+      expect(await count('SELECT 1 FROM ludy_meetings.action_item WHERE meeting_id = $1', [erased])).toBe(0);
+    });
+
     it('two tabs ticking and copying one meeting at once end whole, with one copy of a window and no deadlock', async () => {
       const meetingId = await seedMeeting('recorder', { pieces: 3 });
       const { runId } = await start('recorder', meetingId);
