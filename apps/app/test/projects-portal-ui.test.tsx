@@ -268,6 +268,32 @@ describe('Projects Client Portal public & internal UI (#5893)', () => {
     expect(htmlViewer).not.toContain('portal-create-link-btn');
     expect(htmlViewer).not.toContain('portal-rotate-btn');
     expect(htmlViewer).not.toContain('portal-revoke-btn');
+
+    const nonManagerWriterData: ProjectPortalLinkListResult = {
+      ...listData,
+      canWrite: true,
+      canManage: false,
+      links: listData.links.map((l) => ({ ...l, canManage: false })),
+    };
+    const htmlNonManagerWriter = renderWithIntl(
+      'vi',
+      <ProjectPortalPanelView
+        projectId={PROJECT_1}
+        projectStatus="active"
+        data={nonManagerWriterData}
+        isPending={false}
+        error={null}
+        tasks={tasks}
+      />,
+    );
+    expect(htmlNonManagerWriter).toContain('portal-create-link-btn');
+    expect(htmlNonManagerWriter).not.toContain('portal-rotate-btn');
+    expect(htmlNonManagerWriter).not.toContain('portal-revoke-btn');
+    expect(htmlNonManagerWriter).not.toContain('portal-add-task-btn');
+    expect(htmlNonManagerWriter).not.toContain(`portal-task-edit-${PTASK_1}`);
+    expect(htmlNonManagerWriter).not.toContain(`portal-task-remove-${PTASK_1}`);
+    expect(htmlNonManagerWriter).not.toContain(`portal-task-up-${PTASK_1}`);
+    expect(htmlNonManagerWriter).not.toContain(`portal-task-down-${PTASK_1}`);
   });
 
   it('sends capability token strictly in POST body with no-referrer and handles 404/429 uniformly', async () => {

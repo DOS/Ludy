@@ -404,12 +404,19 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(noDue.tasks.every((t) => t.due === null)).toBe(true);
 
     // Rotate token -> old token immediately returns null, new token preserves curated tasks.
-    const rotated = await rotateLink('member', {
+    const rotatedFirst = await rotateLink('member', {
       portalLinkId: created.link.id,
       expiresInDays: 15,
     });
-    expect(rotated.token).not.toBe(created.token);
+    expect(rotatedFirst.token).not.toBe(created.token);
     expect(await portalView(runtime, { token: created.token })).toBeNull();
+    // Rotating without `expiresInDays` preserves the configured live expiry window.
+    const rotated = await rotateLink('member', {
+      portalLinkId: created.link.id,
+    });
+    expect(rotated.token).not.toBe(rotatedFirst.token);
+    expect(rotated.link.expiresAt).toBe(rotatedFirst.link.expiresAt);
+    expect(await portalView(runtime, { token: rotatedFirst.token })).toBeNull();
     const afterRotate = (await portalView(runtime, { token: rotated.token })) as Extract<
       ProjectPortalPublicView,
       { requiresEmailOtp: false }

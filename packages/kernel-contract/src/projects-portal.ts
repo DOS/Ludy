@@ -183,7 +183,7 @@ export type ProjectPortalLinkMutateResult = z.infer<typeof zProjectPortalLinkMut
 
 export const zProjectPortalLinkRotateInput = z.strictObject({
   portalLinkId: zId,
-  expiresInDays: zProjectPortalExpiryDays.default(PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT),
+  expiresInDays: zProjectPortalExpiryDays.optional(),
 });
 export type ProjectPortalLinkRotateInput = z.input<typeof zProjectPortalLinkRotateInput>;
 

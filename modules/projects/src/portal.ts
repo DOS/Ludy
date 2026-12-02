@@ -5,6 +5,8 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  PROJECT_PORTAL_EXPIRY_DAYS_MAX,
+  PROJECT_PORTAL_EXPIRY_DAYS_MIN,
   PROJECT_PORTAL_LINKS_MAX,
   PROJECT_PORTAL_TASKS_MAX,
   auditValue,
@@ -42,6 +44,7 @@ import {
   memberProfilesMap,
   taskNotFound,
   userOf,
+  type ProjectRow,
   type Trx,
 } from './shared.ts';
 
@@ -138,6 +141,7 @@ async function loadPortalTasksForLinks(
     task_title: string | null;
     task_status: PortalTaskStatus | null;
     task_due: Date | string | null;
+    visible_task_id: string | null;
   }>`
     SELECT
       pt.id,
@@ -150,6 +154,7 @@ async function loadPortalTasksForLinks(
       pt.added_by,
       pt.created_at,
       pt.updated_at,
+      t.id AS visible_task_id,
       t.title AS task_title,
       t.status AS task_status,
       t.due AS task_due
@@ -175,7 +180,7 @@ async function loadPortalTasksForLinks(
       taskTitle: r.task_title,
       taskStatus: r.task_status,
       taskDue: r.task_due ? toIso(r.task_due) : null,
-      hiddenByLegalEntity: r.task_title === null,
+      hiddenByLegalEntity: r.visible_task_id === null,
       createdAt: toIso(r.created_at),
       updatedAt: toIso(r.updated_at),
     });
@@ -210,24 +215,52 @@ function mapPortalLink(
   };
 }
 
-function canManageLink(
+async function hasProjectWriteMembership(
+  trx: Trx,
+  orgId: string,
+  project: ProjectRow,
   role: Parameters<typeof canManageProject>[0],
   userId: string,
-  projectOwnerUserId: string | null,
+): Promise<boolean> {
+  if (role === null || role === 'viewer') return false;
+  if (role === 'owner' || role === 'admin') return true;
+  if (project.visibility !== 'private') return true;
+  const member = await trx
+    .selectFrom('ludy_projects.project_member')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', project.id)
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+  return Boolean(member);
+}
+
+function canManageLink(
+  role: Parameters<typeof canManageProject>[0],
+  project: ProjectRow,
+  userId: string,
+  hasWriteMembership: boolean,
   linkCreatedBy: string,
+  allowArchived = false,
 ): boolean {
-  if (canManageProject(role, userId, projectOwnerUserId)) return true;
+  if (!hasWriteMembership) return false;
+  if (!allowArchived && !canWriteProject(role, project.status)) return false;
+  if (canManageProject(role, userId, project.owner_user_id)) return true;
   return role !== null && role !== 'viewer' && linkCreatedBy === userId;
 }
 
-function assertCanManageLink(
+async function assertCanManageLink(
+  trx: Trx,
+  orgId: string,
   role: Parameters<typeof canManageProject>[0],
+  project: ProjectRow,
   userId: string,
-  projectOwnerUserId: string | null,
   linkCreatedBy: string,
   action: string,
-): void {
-  if (!canManageLink(role, userId, projectOwnerUserId, linkCreatedBy)) {
+  allowArchived = false,
+): Promise<void> {
+  const hasMembership = await hasProjectWriteMembership(trx, orgId, project, role, userId);
+  if (!canManageLink(role, project, userId, hasMembership, linkCreatedBy, allowArchived)) {
     throw new DomainError(
       'FORBIDDEN',
       403,
@@ -267,13 +300,14 @@ export const projectPortalLinkList = defineQuery({
       .execute();
 
     const creatorIds = rows.map((r) => r.created_by);
-    const [profiles, tasksByLink] = await Promise.all([
+    const [profiles, tasksByLink, hasMembership] = await Promise.all([
       memberProfilesMap(ctx.trx, creatorIds),
       loadPortalTasksForLinks(
         ctx.trx,
         ctx.orgId,
         rows.map((r) => r.id),
       ),
+      hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId),
     ]);
 
     const canManageProj = canManageProject(ctx.role, userId, project.owner_user_id);
@@ -285,7 +319,7 @@ export const projectPortalLinkList = defineQuery({
         r,
         tasksByLink.get(r.id) ?? [],
         createdByName,
-        canManageLink(ctx.role, userId, project.owner_user_id, r.created_by),
+        canManageLink(ctx.role, project, userId, hasMembership, r.created_by, true),
         now,
       );
     });
@@ -419,7 +453,7 @@ export const projectPortalLinkUpdate = defineCommand({
     const existing = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
     assertNotArchived(project);
-    assertCanManageLink(ctx.role, userId, project.owner_user_id, existing.created_by, 'cập nhật liên kết');
+    await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, existing.created_by, 'cập nhật liên kết');
     if (existing.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
@@ -500,12 +534,25 @@ export const projectPortalLinkRotate = defineCommand({
     const existing = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
     assertNotArchived(project);
-    assertCanManageLink(ctx.role, userId, project.owner_user_id, existing.created_by, 'xoay vòng mã liên kết');
+    await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, existing.created_by, 'xoay vòng mã liên kết');
     if (existing.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
 
-    const expiresAt = new Date(ctx.now.getTime() + input.expiresInDays * 86_400_000);
+    const existingExpiresAt = new Date(existing.expires_at);
+    const existingDurationDays = Math.max(
+      PROJECT_PORTAL_EXPIRY_DAYS_MIN,
+      Math.min(
+        PROJECT_PORTAL_EXPIRY_DAYS_MAX,
+        Math.round((existingExpiresAt.getTime() - new Date(existing.created_at).getTime()) / 86_400_000),
+      ),
+    );
+    const expiresAt =
+      input.expiresInDays !== undefined
+        ? new Date(ctx.now.getTime() + input.expiresInDays * 86_400_000)
+        : existingExpiresAt.getTime() > ctx.now.getTime()
+          ? existingExpiresAt
+          : new Date(ctx.now.getTime() + existingDurationDays * 86_400_000);
 
     const updated = await ctx.trx
       .updateTable('ludy_projects.portal_link')
@@ -564,7 +611,7 @@ export const projectPortalLinkRevoke = defineCommand({
     const userId = userOf(ctx.actor);
     const existing = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
-    assertCanManageLink(ctx.role, userId, project.owner_user_id, existing.created_by, 'thu hồi liên kết');
+    await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, existing.created_by, 'thu hồi liên kết', true);
 
     const updated =
       existing.revoked_at !== null
@@ -641,10 +688,12 @@ export const projectPortalTaskAdd = defineCommand({
     const link = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
     assertNotArchived(project);
-    assertCanManageLink(
+    await assertCanManageLink(
+      ctx.trx,
+      ctx.orgId,
       ctx.role,
+      project,
       userId,
-      project.owner_user_id,
       link.created_by,
       'chỉnh sửa danh sách công việc của liên kết',
     );
@@ -771,10 +820,12 @@ export const projectPortalTaskUpdate = defineCommand({
     const link = await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, true);
     const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
     assertNotArchived(project);
-    assertCanManageLink(
+    await assertCanManageLink(
+      ctx.trx,
+      ctx.orgId,
       ctx.role,
+      project,
       userId,
-      project.owner_user_id,
       link.created_by,
       'cập nhật nội dung công việc trên liên kết',
     );
@@ -882,10 +933,12 @@ export const projectPortalTaskRemove = defineCommand({
     const link = await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, true);
     const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
     assertNotArchived(project);
-    assertCanManageLink(
+    await assertCanManageLink(
+      ctx.trx,
+      ctx.orgId,
       ctx.role,
+      project,
       userId,
-      project.owner_user_id,
       link.created_by,
       'gỡ công việc khỏi liên kết',
     );
@@ -930,10 +983,12 @@ export const projectPortalTaskReorder = defineCommand({
     const link = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
     assertNotArchived(project);
-    assertCanManageLink(
+    await assertCanManageLink(
+      ctx.trx,
+      ctx.orgId,
       ctx.role,
+      project,
       userId,
-      project.owner_user_id,
       link.created_by,
       'sắp xếp công việc của liên kết',
     );

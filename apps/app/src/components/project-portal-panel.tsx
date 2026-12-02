@@ -415,7 +415,7 @@ export function ProjectPortalPanelView({
                   <CardDescription className="text-xs">{t('allowlistHint')}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {canWrite && activeLink.state !== 'revoked' && (
+                  {canWrite && activeLink.canManage && activeLink.state !== 'revoked' && (
                     <form onSubmit={handleAddTaskSubmit} className="space-y-3 rounded-lg border border-border bg-muted/25 p-3">
                       <div className="space-y-1.5">
                         <Label htmlFor="portal-add-task-select">{t('selectTaskLabel')}</Label>
@@ -511,7 +511,7 @@ export function ProjectPortalPanelView({
                             )}
                           </div>
 
-                          {canWrite && activeLink.state !== 'revoked' && (
+                          {canWrite && activeLink.canManage && activeLink.state !== 'revoked' && (
                             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                               <Button
                                 type="button"
@@ -741,7 +741,6 @@ export function ProjectPortalPanelView({
           if (!rotateTarget) return;
           rotateLink.mutate({
             portalLinkId: rotateTarget.id,
-            expiresInDays: PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT,
           });
         }}
       />
