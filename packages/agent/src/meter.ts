@@ -336,15 +336,25 @@ function tokens(usage: { inputTokens: number | undefined; outputTokens: number |
   return used;
 }
 
+// An abort or a deadline that cut the call off while the request was out (the fetch's AbortError, the timeout signal's TimeoutError): the provider has the whole input and may have
+// started the answer, so the call was paid for even though no usage came back (#5816).
+function isCutOff(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+}
+
 // The one door to the model: `call` is the generateText call, made only once the meter admitted it. The caller's own
 // sink (onUsage) sees the same tokens. Counts what the call used even when the answer was unusable (the model was paid
-// for it); a call that failed before an answer releases any admission hold and counts nothing. `expected` is what the
-// caller knows the call will use before it is made; the meter reserves against it in admit().
+// for it); a call that failed before an answer releases any admission hold and counts nothing, except a call that an abort
+// or a deadline cut off, which is counted at `cutOff` (what the caller knows the provider already holds, such as the input it
+// sent) or else at `expected`: the hold is settled as a spend, never released to zero, so a timeout cannot be repeated for
+// free. With neither, there is nothing to settle at and the hold is released as before.
+// `expected` is what the caller knows the call will use before it is made; the meter reserves against it in admit().
 export async function metered<R extends { usage: { inputTokens: number | undefined; outputTokens: number | undefined; audioSeconds?: number | undefined } }>(
   feature: AiFeature,
   call: () => Promise<R>,
   onUsage?: AiUsageSink,
   expected?: AiUsage,
+  cutOff?: AiUsage,
 ): Promise<R> {
   const scope = scopes.getStore();
   if (!scope) throw new AiMeterMissingError(feature);
@@ -379,8 +389,11 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
   try {
     result = await call();
   } catch (error: unknown) {
+    const cutOffUsage = isCutOff(error) ? (cutOff ?? expected) : undefined;
     if (NoObjectGeneratedError.isInstance(error) && error.usage) {
       await settle(tokens(error.usage));
+    } else if (cutOffUsage) {
+      await settle(cutOffUsage);
     } else {
       await release();
     }

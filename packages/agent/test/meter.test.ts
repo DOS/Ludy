@@ -112,6 +112,42 @@ describe('metered', () => {
     await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.ideas', async () => answer))).resolves.toBe(answer);
   });
 
+  it('settles a call that an abort or a deadline cut off at the caller\'s cut-off usage, else at the expected usage, instead of releasing it (#5816)', async () => {
+    const events: string[] = [];
+    const used: AiUsage[] = [];
+    const meter: AiMeter = {
+      admit: async () => 'res-cut',
+      record: async (_call, usage, reservationId) => {
+        events.push(`record:${reservationId ?? 'none'}`);
+        used.push(usage);
+      },
+      release: async (_call, reservationId) => {
+        events.push(`release:${reservationId}`);
+      },
+    };
+    const timeout = () => new DOMException('The operation timed out.', 'TimeoutError');
+    const abort = () => Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+    const expected = { inputTokens: 1800, outputTokens: 350 };
+    const cutOff = { inputTokens: 900, outputTokens: 0 };
+
+    // Cut off, the caller says what the provider already holds: counted at that.
+    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw timeout(); }, undefined, expected, cutOff))).rejects.toHaveProperty('name', 'TimeoutError');
+    // Cut off, only `expected` known: counted at it.
+    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw abort(); }, undefined, expected))).rejects.toHaveProperty('name', 'AbortError');
+    expect(events).toEqual(['record:res-cut', 'record:res-cut']);
+    expect(used).toEqual([cutOff, expected]);
+
+    // Cut off with nothing to settle at: the hold is released, as before.
+    events.length = 0;
+    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw timeout(); }))).rejects.toHaveProperty('name', 'TimeoutError');
+    expect(events).toEqual(['release:res-cut']);
+
+    // A provider failure that is not a cut-off still counts nothing, even with an expected usage (the provider refused or never took the call).
+    events.length = 0;
+    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw new Error('provider 503'); }, undefined, expected, cutOff))).rejects.toThrow('provider 503');
+    expect(events).toEqual(['release:res-cut']);
+  });
+
   it('keeps the scopes of two orgs apart when their calls run at the same time', async () => {
     const a = recorder();
     const b = recorder();

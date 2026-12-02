@@ -40,8 +40,15 @@ export async function generateMeetingSummaryText(
   }
   const abortSignal = controller ? controller.signal : AbortSignal.timeout(timeoutMs);
   try {
-    const { text, usage } = await metered('meetings.summary', () =>
-      generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal, maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS }),
+    // A call cut off at its deadline is still paid for: the provider holds the whole prompt. It is counted at an estimate of that input (about 3 characters a token, Vietnamese included) and no
+    // output, so a timeout never costs the meter nothing (#5816).
+    const cutOff = { inputTokens: Math.ceil((prompt.system.length + prompt.user.length) / 3), outputTokens: 0 };
+    const { text, usage } = await metered(
+      'meetings.summary',
+      () => generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal, maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS }),
+      undefined,
+      undefined,
+      cutOff,
     );
     return { text, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
   } catch (error: unknown) {
