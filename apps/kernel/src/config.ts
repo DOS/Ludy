@@ -534,6 +534,10 @@ const schema = z.object({
   // The verify token Meta sends on GET /api/channels/facebook/webhook when subscribing the app's Page webhook (conversation core CV2, #2307).
   // Set alongside CHANNEL_META_APP_ID and CHANNEL_META_APP_SECRET, the route /api/channels/facebook/webhook exists and Page comment notices are taken in.
   CHANNEL_META_WEBHOOK_VERIFY_TOKEN: optional,
+  // Whether Meta *_PREVIOUS secrets are accepted when verifying webhook HMACs (Pages, Instagram, Threads, WhatsApp) and data deletion signed_request
+  // signatures during a rotation overlap window (#5969). Unset or true keeps accepting *_PREVIOUS signatures; false restricts signature checks to
+  // current secrets while keeping *_PREVIOUS active for platformUserHash data deletion matching.
+  CHANNEL_META_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).default('true')),
   // Reconcile recent comments on connected Facebook Pages that granted pages_read_user_content (conversation core CV2, #2307).
   CHANNEL_FACEBOOK_HISTORY: z.enum(['true', 'false']).default('true'),
   // Reconcile the replies under recent posts of connected Threads profiles that opted in to reading replies (#3133). Nothing is read for a

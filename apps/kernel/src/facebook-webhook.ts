@@ -41,6 +41,8 @@ export interface FacebookWebhookConfig {
   threadsAppSecretPrevious?: string | undefined;
   // Shared token configured in Meta App Dashboard -> Webhooks (`CHANNEL_META_WEBHOOK_VERIFY_TOKEN`).
   verifyToken: string;
+  // Whether *_PREVIOUS secrets are accepted for X-Hub-Signature-256 verification during a rotation overlap window (#5969; defaults to true).
+  verifyPreviousSignatures?: boolean | undefined;
   // Clock for notice age checks; defaults to `Date.now`.
   now?: (() => number) | undefined;
 }
@@ -121,17 +123,34 @@ function eventReplayKey(accountId: string, event: InboundConversationEvent): str
 
 export async function acceptFacebookWebhook(
   runtime: Runtime,
-  config: Pick<FacebookWebhookConfig, 'appSecret' | 'appSecretPrevious' | 'instagramAppSecret' | 'instagramAppSecretPrevious' | 'threadsAppSecret' | 'threadsAppSecretPrevious' | 'now'>,
+  config: Pick<
+    FacebookWebhookConfig,
+    'appSecret' | 'appSecretPrevious' | 'instagramAppSecret' | 'instagramAppSecretPrevious' | 'threadsAppSecret' | 'threadsAppSecretPrevious' | 'verifyPreviousSignatures' | 'now'
+  >,
   request: { signature: string | undefined; body: Uint8Array },
   replays?: FacebookReplayCache,
 ): Promise<FacebookWebhookOutcome> {
   // A notice is signed by the app it was subscribed on: the Pages app's secret (or the one it replaces), the Instagram app's, or the Threads app's.
   // A Threads app's reply notice is taken in only when the Threads secret verified it, and a Page or Instagram one only when theirs did (when
   // one Meta app holds both products its secret is all of them).
+  const allowPrevious = config.verifyPreviousSignatures !== false;
   const metaSigned =
-    metaSignatureOk({ body: request.body, header: request.signature, appSecret: config.appSecret, appSecretPrevious: config.appSecretPrevious }) ||
-    (config.instagramAppSecret !== undefined && metaSignatureOk({ body: request.body, header: request.signature, appSecret: config.instagramAppSecret, appSecretPrevious: config.instagramAppSecretPrevious }));
-  const threadsSigned = config.threadsAppSecret !== undefined && threadsSignatureOk({ body: request.body, header: request.signature, appSecret: config.threadsAppSecret, appSecretPrevious: config.threadsAppSecretPrevious });
+    metaSignatureOk({ body: request.body, header: request.signature, appSecret: config.appSecret, appSecretPrevious: allowPrevious ? config.appSecretPrevious : undefined }) ||
+    (config.instagramAppSecret !== undefined &&
+      metaSignatureOk({
+        body: request.body,
+        header: request.signature,
+        appSecret: config.instagramAppSecret,
+        appSecretPrevious: allowPrevious ? config.instagramAppSecretPrevious : undefined,
+      }));
+  const threadsSigned =
+    config.threadsAppSecret !== undefined &&
+    threadsSignatureOk({
+      body: request.body,
+      header: request.signature,
+      appSecret: config.threadsAppSecret,
+      appSecretPrevious: allowPrevious ? config.threadsAppSecretPrevious : undefined,
+    });
   if (!metaSigned && !threadsSigned) return { status: 401, code: 'WEBHOOK_SIGNATURE' };
   const now = (config.now ?? Date.now)();
   let pageNotices: ReturnType<typeof parseFacebookNotices> = [];

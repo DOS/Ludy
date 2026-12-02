@@ -599,8 +599,11 @@ export function checkEnv(env: Env): CheckResult[] {
           },
         ]
       : []),
-    // A rotation of one or more Meta app secrets under way: the previous secret is still accepted for webhook signatures (Pages/Instagram/Threads) and pre-rotation data deletion matching (#2307, #2776).
+    // A rotation of one or more Meta app secrets under way: the previous secret is still accepted for webhook/deletion signatures (unless cut over) and pre-rotation data deletion matching (#2307, #2776, #5969).
     ...(() => {
+      const metaPrevSigRaw = value(env, 'CHANNEL_META_PREVIOUS_SIGNATURES');
+      const metaPrevSigValid = metaPrevSigRaw === undefined || metaPrevSigRaw === 'true' || metaPrevSigRaw === 'false';
+      const metaPrevCutover = metaPrevSigRaw === 'false';
       const metaPrev = [
         'CHANNEL_META_APP_SECRET_PREVIOUS',
         'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS',
@@ -608,28 +611,35 @@ export function checkEnv(env: Env): CheckResult[] {
         'CHANNEL_META_ADS_APP_SECRET_PREVIOUS',
         'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS',
       ].filter((name) => value(env, name) !== undefined);
-      return metaPrev.length > 0
-        ? [
-            {
-              item: 'Meta app secret rotation',
-              status: 'manual' as const,
-              message:
-                `${metaPrev.join(', ')} ${metaPrev.length === 1 ? 'is' : 'are'} set, so pre-rotation data deletion hashes (and webhook signatures for Pages/Instagram/Threads) are still matched: keep until every pre-rotation connection is reconnected or erased, then remove and restart; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`,
-            },
-          ]
-        : [];
+      const items: Array<{ item: string; status: 'fail' | 'manual'; message: string }> = [];
+      if (!metaPrevSigValid) {
+        items.push({
+          item: 'Meta app secret rotation',
+          status: 'fail',
+          message: 'CHANNEL_META_PREVIOUS_SIGNATURES has an invalid value (expected true, false, or unset): loadConfig refuses to start',
+        });
+      }
+      if (metaPrev.length > 0) {
+        items.push({
+          item: 'Meta app secret rotation',
+          status: 'manual',
+          message: metaPrevCutover
+            ? `${metaPrev.join(', ')} ${metaPrev.length === 1 ? 'is' : 'are'} set for pre-rotation data deletion hashes only (CHANNEL_META_PREVIOUS_SIGNATURES=false stopped previous-secret webhook and deletion signature verification): keep until every pre-rotation connection is reconnected or erased, then remove and restart; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`
+            : `${metaPrev.join(', ')} ${metaPrev.length === 1 ? 'is' : 'are'} set, so pre-rotation data deletion hashes (and webhook/deletion signatures for Pages/Instagram/Threads/Ads) are still matched: set CHANNEL_META_PREVIOUS_SIGNATURES=false once the signature cutover window closes, then remove *_PREVIOUS and restart once every pre-rotation connection is reconnected or erased; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`,
+        });
+      }
+      // A rotation of the WhatsApp app secret left half done: the previous secret is still accepted for webhook signatures unless cut over (#3131, #5969).
+      if (value(env, 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS')) {
+        items.push({
+          item: 'WhatsApp app secret rotation',
+          status: 'manual',
+          message: metaPrevCutover
+            ? 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set while CHANNEL_META_PREVIOUS_SIGNATURES=false (previous-secret WhatsApp signatures are already rejected): remove CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS and restart; never put a leaked secret there (docs/runbooks/whatsapp-conversations-live-check.md)'
+            : 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set, so WhatsApp notices signed with the old secret are still accepted: remove it and restart once the rotation is done; never put a leaked secret there (docs/runbooks/whatsapp-conversations-live-check.md)',
+        });
+      }
+      return items;
     })(),
-    // A rotation of the WhatsApp app secret left half done: the previous secret is still accepted for webhook signatures (#3131).
-    ...(value(env, 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS')
-      ? [
-          {
-            item: 'WhatsApp app secret rotation',
-            status: 'manual' as const,
-            message:
-              'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set, so WhatsApp notices signed with the old secret are still accepted: remove it and restart once the rotation is done; never put a leaked secret there (docs/runbooks/whatsapp-conversations-live-check.md)',
-          },
-        ]
-      : []),
     // Envelopes under a key the worker cannot open (#1888): only the worker sees the database's key ids, so it logs them.
     {
       item: 'Credential key',
