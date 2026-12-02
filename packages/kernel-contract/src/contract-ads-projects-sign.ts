@@ -140,6 +140,23 @@ import {
   zProjectWeeklyStatusShareNoteInput,
 } from './projects.ts';
 import {
+  zProjectPortalLinkCreateInput,
+  zProjectPortalLinkCreateResult,
+  zProjectPortalLinkListInput,
+  zProjectPortalLinkListResult,
+  zProjectPortalLinkMutateResult,
+  zProjectPortalLinkRevokeInput,
+  zProjectPortalLinkRotateInput,
+  zProjectPortalLinkUpdateInput,
+  zProjectPortalTaskAddInput,
+  zProjectPortalTaskMutateResult,
+  zProjectPortalTaskRemoveInput,
+  zProjectPortalTaskRemoveResult,
+  zProjectPortalTaskReorderInput,
+  zProjectPortalTaskReorderResult,
+  zProjectPortalTaskUpdateInput,
+} from './projects-portal.ts';
+import {
   zRoadmapAdminItem,
   zRoadmapAnnouncement,
   zRoadmapAnnouncementCreateInput,
@@ -743,6 +760,33 @@ export const projectsContract = {
     syncLog: oc.input(zGithubSyncLogQueryInput).output(zGithubSyncLogQueryResult),
     aiPrSummary: oc.input(zGithubPrSummaryRpcInput).output(zGithubPrSummaryRpcResult),
     aiIssueMatch: oc.input(zGithubIssueMatchRpcInput).output(zGithubIssueMatchRpcResult),
+  },
+  portal: {
+    linkList: oc.input(zProjectPortalLinkListInput).output(zProjectPortalLinkListResult),
+    linkCreate: oc
+      .input(zProjectPortalLinkCreateInput)
+      .output(zProjectPortalLinkCreateResult),
+    linkUpdate: oc
+      .input(zProjectPortalLinkUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalLinkMutateResult),
+    linkRotate: oc
+      .input(zProjectPortalLinkRotateInput)
+      .output(zProjectPortalLinkCreateResult),
+    linkRevoke: oc
+      .input(zProjectPortalLinkRevokeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalLinkMutateResult),
+    taskAdd: oc
+      .input(zProjectPortalTaskAddInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalTaskMutateResult),
+    taskUpdate: oc
+      .input(zProjectPortalTaskUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalTaskMutateResult),
+    taskRemove: oc
+      .input(zProjectPortalTaskRemoveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalTaskRemoveResult),
+    taskReorder: oc
+      .input(zProjectPortalTaskReorderInput.extend({ idempotencyKey: zId }))
+      .output(zProjectPortalTaskReorderResult),
   },
 };
 
