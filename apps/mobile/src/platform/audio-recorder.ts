@@ -38,12 +38,14 @@ export interface AudioRecorderStatus {
 
 export interface LocalAudioFileEntry {
   uri: string;
+  // When the file last changed, or null when the platform does not say (such a file is never judged by age).
   modifiedMs: number | null;
 }
 
 export interface LocalAudioFilePort {
   getSizeBytes?(uri: string): Promise<number | null>;
   deleteFile?(uri: string): Promise<void>;
+  // The recordings the recorder left in its own folder, and nothing outside it: the sweep of files no queue entry names (#5867).
   listFiles?(): Promise<LocalAudioFileEntry[]>;
 }
 
