@@ -116,7 +116,7 @@ suite('the meeting bot session and its capture grant (L4b-2, #6080)', () => {
     expect((await sqlAdmin<{ kind: string }>('SELECT kind FROM ludy_meetings.capture_session WHERE meeting_id = $1 AND ended_at IS NULL', [meetingId])).rows).toEqual([{ kind: 'bot' }]);
     // The grant is in no table and no audit row, and the audit row names the session.
     const everywhere = await sqlAdmin<{ hit: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM ludy_kernel.audit_event e WHERE e.org_id = $1 AND e.audit_event::text LIKE '%' || $2 || '%') AS hit`,
+      `SELECT EXISTS (SELECT 1 FROM ludy_kernel.audit_event e WHERE e.org_id = $1 AND e::text LIKE '%' || $2 || '%') AS hit`,
       [orgId, started.grant],
     );
     expect(everywhere.rows[0]?.hit).toBe(false);
