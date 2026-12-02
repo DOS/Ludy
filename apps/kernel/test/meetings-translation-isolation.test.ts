@@ -180,6 +180,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage8a_trip_expense.sql',
       // #5461 (Projects Team Workload Slice 1): org_purge restates the full table list with ludy_projects.member_capacity added.
       'ludy_projects_workload_capacity.sql',
+      // #5424 (HR Stage 8C): org_purge restates the full table list with ludy_hr.kpi_commission_entry and ludy_hr.recurring_allowance added.
+      'ludy_kernel_org_purge_stage8c_allowances_commissions.sql',
       // #5383 (HR Stage 7F): org_purge restates the full table list with ludy_hr.interview_scorecard and ludy_hr.job_offer added.
       'ludy_kernel_org_purge_stage7f_careers_offers.sql',
     ]);

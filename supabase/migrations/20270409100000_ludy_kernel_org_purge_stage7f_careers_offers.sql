@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Issue #5383 (HR Stage 7F):
--- 1) Restate ludy_kernel.org_purge from 20270409060000_ludy_projects_workload_capacity.sql, deleting
+-- 1) Restate ludy_kernel.org_purge from 20270409130000_ludy_kernel_org_purge_stage8c_allowances_commissions.sql, deleting
 --    ludy_hr.interview_scorecard and ludy_hr.job_offer before ludy_hr.candidate and collecting
 --    unreferenced candidate.cv_storage_key blobs into blob_keys.
 -- 2) Restate ludy_kernel.org_referenced_blobs from 20270405010000_ludy_kernel_org_blob_gc.sql so
@@ -140,6 +140,12 @@ BEGIN
   DELETE FROM ludy_hr.business_trip_expense bte WHERE bte.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_expense', v_n);
+  DELETE FROM ludy_hr.kpi_commission_entry kce WHERE kce.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.kpi_commission_entry', v_n);
+  DELETE FROM ludy_hr.recurring_allowance ra WHERE ra.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.recurring_allowance', v_n);
   DELETE FROM ludy_hr.business_trip_request b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_request', v_n);

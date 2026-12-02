@@ -113,8 +113,14 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.booking.email': { kind: 'email', handling: 'erase', reason: 'The address a visitor gave when booking a meeting' },
   'ludy_crm.booking.phone': { kind: 'phone', handling: 'erase', reason: 'The number a visitor gave when booking a meeting' },
   'ludy_crm.booking.note': { kind: 'other', handling: 'erase', reason: 'Free text a visitor wrote when booking a meeting, which may name or describe them' },
-  // Rows of a contact import waiting for the member's go-ahead (#2229): the contact as read from the file. They are deleted
-  // on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep); the erasure deletes the rows that name the person sooner.
+  // Rows and filename of a contact import waiting for the member's go-ahead (#2229, #2256): the contact as read from the file.
+  // Rows are deleted and the batch filename is cleared on commit, on cancel and once the batch is 7 days old (on the next import
+  // command of the org, or by the daily sweep); the erasure removes matching staged rows and clears matching filenames sooner.
+  'ludy_crm.import_batch.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'The filename of a staged contact import, which may name a person or carry an address or number; cleared on commit, on cancel, once the batch is 7 days old, and on matching erasure',
+  },
   'ludy_crm.import_row.email': { kind: 'email', handling: 'erase', reason: 'The address as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
   'ludy_crm.import_row.phone': { kind: 'phone', handling: 'erase', reason: 'The number as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
   'ludy_crm.import_row.tax_code': { kind: 'tax_code', handling: 'erase', reason: 'The tax code as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
@@ -690,6 +696,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.shift_swap_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.payslip_receipt.dispute_reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text payslip dispute note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.payslip_receipt.resolution_note': { kind: 'other', handling: 'erase', reason: "An HR or admin resolution note on a payslip dispute; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.recurring_allowance.label': { kind: 'other', handling: 'erase', reason: "Recurring contract allowance label; hr.payroll.employee.erase redacts custom labels to 'Phụ cấp' once the retention after the last day of work has passed" },
+  'ludy_hr.recurring_allowance.note': { kind: 'other', handling: 'erase', reason: "Optional manager note on an employee's recurring allowance; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.kpi_commission_entry.title': { kind: 'other', handling: 'erase', reason: "Optional title on an employee's KPI bonus or sales commission entry; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.kpi_commission_entry.note': { kind: 'other', handling: 'erase', reason: "Optional note on an employee's KPI bonus or sales commission entry; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.kpi_commission_entry.decision_note': { kind: 'other', handling: 'erase', reason: "Approver's decision note on an employee's KPI bonus or sales commission entry; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.candidate.display_name': { kind: 'name', handling: 'erase', reason: 'A job applicant name; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.email': { kind: 'email', handling: 'erase', reason: 'A job applicant email; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.phone': { kind: 'phone', handling: 'erase', reason: 'A job applicant phone number; erased by personal-data erasure or hr.recruiting.candidate.erase' },
@@ -2017,6 +2028,15 @@ export const personalDataErase = defineCommand({
 
     // Rows of a contact import not yet committed (#2229), matched by email, phone or tax code: deleted whole, for the row
     // holds the person's name and details as read from the file. The batch keeps its counts.
+    // Lock staged batches first in id order (using import_batch_status_idx), matching importCommit/Cancel/Expire so
+    // concurrent import commands and erasure never deadlock.
+    await sql`
+      SELECT b.id
+        FROM ludy_crm.import_batch b
+       WHERE b.org_id = ${ctx.orgId}::uuid
+         AND b.status = 'staged'
+       ORDER BY b.id
+       FOR UPDATE`.execute(ctx.trx);
     const importMatch = sql<boolean>`(${match('email', 'r.email') ?? never} OR ${match('phone', 'r.phone') ?? never} OR ${match('tax_code', 'r.tax_code') ?? never})`;
     const { rows: staged } = await sql<{ batch_id: string; email: boolean; phone: boolean; tax_code: boolean; address: boolean }>`
       DELETE FROM ludy_crm.import_row r
@@ -2043,6 +2063,19 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.import_row.tax_code', Number(r.tax_code));
       add('ludy_crm.import_row.address', Number(r.address));
     }
+    // Staged contact import batch filenames (#2256): decided batches always have filename = NULL (enforced by
+    // import_batch_decided_filename_null_ck), so filtering on status = 'staged' uses import_batch_status_idx.
+    const { rows: clearedImportFilenames } = await sql<{ id: string }>`
+      UPDATE ludy_crm.import_batch b
+         SET filename = NULL
+       WHERE b.org_id = ${ctx.orgId}::uuid
+         AND b.status = 'staged'
+         AND b.filename IS NOT NULL
+         AND (${freeTextMatch(probe, sql.ref('b.filename'))}
+              OR (b.id = ANY(${touched}::uuid[])
+                  AND NOT EXISTS (SELECT 1 FROM ludy_crm.import_row r WHERE r.org_id = b.org_id AND r.batch_id = b.id)))
+       RETURNING b.id`.execute(ctx.trx);
+    add('ludy_crm.import_batch.filename', clearedImportFilenames.length);
 
     // The stored results of a MISA catalogue check (#4112), keyed by the party's tax code: the rows of a party matching the probe are deleted whole (an item row's key is an item code, so only party rows are looked at).
     // Through the command's own transaction: the delete policy of the table lets an owner's context delete. A short tax code (fewer than 10 digits) is never matched here, as the stored keys are 10 or 13 digits.

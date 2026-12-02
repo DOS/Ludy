@@ -832,6 +832,8 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_swap_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'recurring_allowance', ['active', 'label', 'note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['status', 'title', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['referred_by_employee_id', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
@@ -918,6 +920,21 @@ export const employeeErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where((eb) => eb.or([eb('requester_employee_id', '=', input.employeeId), eb('target_employee_id', '=', input.employeeId)]))
       .where('status', '=', 'pending')
+      .returning('id')
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.recurring_allowance')
+      .set({ active: false, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('active', '=', true)
+      .execute();
+    const cancelledKpiCommissions = await ctx.trx
+      .updateTable('ludy_hr.kpi_commission_entry')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', '=', 'draft')
       .returning('id')
       .execute();
     await ctx.trx
@@ -1136,6 +1153,22 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    const erasedRecurringAllowances = await ctx.trx
+      .updateTable('ludy_hr.recurring_allowance')
+      .set({ label: 'Phụ cấp', note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) => eb.or([eb('note', 'is not', null), eb('label', '!=', 'Phụ cấp')]))
+      .returning('id')
+      .execute();
+    const erasedKpiCommissions = await ctx.trx
+      .updateTable('ludy_hr.kpi_commission_entry')
+      .set({ title: null, note: null, decision_note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) => eb.or([eb('title', 'is not', null), eb('note', 'is not', null), eb('decision_note', 'is not', null)]))
+      .returning('id')
+      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
@@ -1150,6 +1183,7 @@ export const employeeErase = defineCommand({
       cancelledBusinessTrips: cancelledTrips.length,
       cancelledBusinessTripExpenses: cancelledTripExpenses.length,
       cancelledShiftSwaps: cancelledShiftSwaps.length,
+      cancelledKpiCommissions: cancelledKpiCommissions.length,
       erasedOnboardingSubmissions: erasedOnboarding.length,
       erasedProbationReviews: erasedProbation.length,
       erasedAddendums: erasedAddendums.length,
@@ -1160,6 +1194,8 @@ export const employeeErase = defineCommand({
       erasedShiftSwaps: erasedShiftSwaps.length,
       erasedPayslipReceipts: erasedPayslipReceipts.length,
       erasedBusinessTripExpenses: erasedTripExpenses.length,
+      erasedRecurringAllowances: erasedRecurringAllowances.length,
+      erasedKpiCommissions: erasedKpiCommissions.length,
       retentionEnded: until,
     });
     return {
@@ -1188,6 +1224,8 @@ export const employeeErase = defineCommand({
         'okr individual objective titles, ownership and check-in notes',
         'shift assignment notes and swap notes',
         'payslip dispute and resolution notes',
+        'recurring allowance labels and notes',
+        'kpi and commission titles and notes',
       ],
       kept: [
         { what: 'the identity number, the account number, the tax code, the insurance number and the work permit number', reason: 'They stay in their row, but the key that opens them is deleted: nobody can read them again' },

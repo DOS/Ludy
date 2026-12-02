@@ -134,15 +134,13 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'ludy_email.dkim_key',
   'ludy_email.sender_domain',
-  // Stage 8 Group B (#5424, #5425): recurring allowances, KPI commissions, offboarding tasks, 1:1 notes, pulse surveys, and definer-only pulse participation, response, and secret machinery.
-  'ludy_hr.kpi_commission_entry',
+  // Stage 8D (#5425): offboarding tasks, 1:1 notes, pulse surveys, and definer-only pulse participation, response, and secret machinery.
   'ludy_hr.offboarding_task',
   'ludy_hr.one_on_one_note',
   'ludy_hr.pulse_participation',
   'ludy_hr.pulse_response',
   'ludy_hr.pulse_survey',
   'ludy_hr.pulse_survey_secret',
-  'ludy_hr.recurring_allowance',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
 ]);

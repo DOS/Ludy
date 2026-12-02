@@ -78,6 +78,7 @@ import {
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
   type AbsenceCoverageSummaryInput,
+  type RaiseImpactSummaryInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type SupplierPayableLineFacts,
@@ -2516,6 +2517,45 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       },
     ],
   };
+  const raiseImpactInput: RaiseImpactSummaryInput = {
+    month: '2026-10',
+    language: 'vi',
+    allowanceCapExceededCount: 0,
+    totals: {
+      employeeCount: 5,
+      raisedCount: 5,
+      currentBaseWage: '100000000',
+      proposedBaseWage: '110000000',
+      deltaBaseWage: '10000000',
+      recurringAllowanceTotal: '7500000',
+      recurringAllowanceExempt: '6000000',
+      recurringAllowanceTaxable: '1500000',
+      currentEmployerInsurance: '21500000',
+      proposedEmployerInsurance: '23650000',
+      deltaEmployerInsurance: '2150000',
+      currentPit: '3200000',
+      proposedPit: '3950000',
+      deltaPit: '750000',
+      currentNet: '93800000',
+      proposedNet: '102700000',
+      deltaNet: '8900000',
+      currentEmployerCost: '131000000',
+      proposedEmployerCost: '143250000',
+      deltaEmployerCost: '12250000',
+      annualizedDeltaEmployerCost: '147000000',
+    },
+    departments: [
+      {
+        departmentKey: 'dept-1',
+        departmentName: 'Kỹ thuật',
+        employeeCount: 5,
+        raisedCount: 5,
+        deltaBaseWage: '10000000',
+        deltaEmployerCost: '12250000',
+        annualizedDeltaEmployerCost: '147000000',
+      },
+    ],
+  };
   cases.push(
     cleanCase('hr.recruiting_brief.clean', 'hr.recruiting_brief', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.recruitingBrief(recruitingInput)), isAiOk, 'hr.recruiting_brief'),
@@ -2770,6 +2810,9 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           }),
         ),
       ),
+    ),
+    cleanCase('hr.raise_impact_summary.clean', 'hr.raise_impact_summary', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.hrRaiseImpactSummary(raiseImpactInput)), isAiOk, 'hr.raise_impact_summary'),
     ),
   );
 

@@ -200,7 +200,10 @@ function leaveDaysOf(inputs: HrPayrollInputs): string {
 function normalizedAllowances(inputs: HrPayrollInputs): string[] {
   return inputs.allowances
     .filter((a) => !money(a.amount).isZero())
-    .map((a) => `${a.type}|${a.namedInContract ? '1' : '0'}|${toMoney(money(a.amount))}|${a.label.trim()}`)
+    .map(
+      (a) =>
+        `${a.type}|${a.code ?? ''}|${a.namedInContract ? '1' : '0'}|${toMoney(money(a.amount))}|${a.exemptAmount !== undefined ? toMoney(money(a.exemptAmount)) : ''}|${a.label.trim()}`,
+    )
     .sort();
 }
 
@@ -326,6 +329,7 @@ function detectReasons(args: {
     if (
       baseWageChanged ||
       !money(pIn.bonus).equals(money(cIn.bonus)) ||
+      !money(pIn.kpiCommission ?? 0).equals(money(cIn.kpiCommission ?? 0)) ||
       !money(pIn.otherRegularPay).equals(money(cIn.otherRegularPay)) ||
       !money(pIn.daysNotEmployed).equals(money(cIn.daysNotEmployed)) ||
       !money(pIn.nightHours).equals(money(cIn.nightHours)) ||

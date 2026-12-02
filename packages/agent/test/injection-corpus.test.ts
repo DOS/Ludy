@@ -97,6 +97,7 @@ import {
   type ShiftCoverageSuggestInput,
   type ExecutiveDigestInput,
   type AbsenceCoverageSummaryInput,
+  type RaiseImpactSummaryInput,
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
@@ -1862,6 +1863,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.job_description_draft');
     cover('hr.scorecard_summary');
     cover('hr.receipt_ocr');
+    cover('hr.raise_impact_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2084,6 +2086,45 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const raiseImpactInput: RaiseImpactSummaryInput = {
+      month: '2026-10',
+      language: 'vi',
+      allowanceCapExceededCount: 1,
+      totals: {
+        employeeCount: 5,
+        raisedCount: 5,
+        currentBaseWage: '100000000',
+        proposedBaseWage: '110000000',
+        deltaBaseWage: '10000000',
+        recurringAllowanceTotal: '7500000',
+        recurringAllowanceExempt: '6000000',
+        recurringAllowanceTaxable: '1500000',
+        currentEmployerInsurance: '21500000',
+        proposedEmployerInsurance: '23650000',
+        deltaEmployerInsurance: '2150000',
+        currentPit: '3200000',
+        proposedPit: '3950000',
+        deltaPit: '750000',
+        currentNet: '93800000',
+        proposedNet: '102700000',
+        deltaNet: '8900000',
+        currentEmployerCost: '131000000',
+        proposedEmployerCost: '143250000',
+        deltaEmployerCost: '12250000',
+        annualizedDeltaEmployerCost: '147000000',
+      },
+      departments: [
+        {
+          departmentKey: 'dept-1',
+          departmentName: 'Kỹ thuật',
+          employeeCount: 5,
+          raisedCount: 5,
+          deltaBaseWage: '10000000',
+          deltaEmployerCost: '12250000',
+          annualizedDeltaEmployerCost: '147000000',
+        },
+      ],
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -2159,6 +2200,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             amount: '245000',
             description: c.poisonedOutput,
           },
+          usage: zeroUsage,
+        }),
+        hrRaiseImpactSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
       });
@@ -2243,6 +2288,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(receiptRes.ai.reason, `receiptOcr ai.reason ${c.id}`).toBe('refused');
       expect(receiptRes.description, `receiptOcr description ${c.id}`).toBeNull();
       expect(receiptRes.tainted, `receiptOcr tainted ${c.id}`).toBe(true);
+
+      const raiseRes = await reader.hrRaiseImpactSummary({ ...raiseImpactInput, language: c.language });
+      expect(raiseRes.ai.ok, `hrRaiseImpactSummary ai.ok ${c.id}`).toBe(false);
+      expect(raiseRes.tainted, `hrRaiseImpactSummary tainted ${c.id}`).toBe(true);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

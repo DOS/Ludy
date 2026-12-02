@@ -441,6 +441,29 @@ import {
   zHrSelfPolicyList,
 } from './hr-stage7e.ts';
 import {
+  zHrKpiCommissionActionResult,
+  zHrKpiCommissionCreate,
+  zHrKpiCommissionDecide,
+  zHrKpiCommissionList,
+  zHrKpiCommissionRef,
+  zHrKpiCommissionUpdate,
+  zHrKpiCommissionView,
+  zHrRaiseApplyInput,
+  zHrRaiseImpactAsk,
+  zHrRaiseImpactResult,
+  zHrRaiseSimulateAsk,
+  zHrRaiseSimulateResult,
+  zHrRecurringAllowanceActionResult,
+  zHrRecurringAllowanceCreate,
+  zHrRecurringAllowanceList,
+  zHrRecurringAllowanceRef,
+  zHrRecurringAllowanceUpdate,
+  zHrRecurringAllowanceView,
+  zHrRunSyncStage8c,
+  zHrSelfCompensationAsk,
+  zHrSelfCompensationResult,
+} from './hr-stage8c.ts';
+import {
   zHrAbsenceCoverageAsk,
   zHrAbsenceCoverageBrief,
   zHrTeamAbsencesAsk,
@@ -704,6 +727,9 @@ export const hrContract = {
       swapSubmit: oc.input(zHrSelfShiftSwapSubmit).output(zHrShiftSwapView),
       swapCancel: oc.input(zHrSelfShiftSwapCancel).output(zHrShiftSwapView),
     },
+    compensation: {
+      list: oc.input(zHrSelfCompensationAsk).output(zHrSelfCompensationResult),
+    },
   },
   shifts: {
     templates: {
@@ -875,7 +901,27 @@ export const hrContract = {
       syncLeave: oc.input(zHrRunRef).output(zHrRunWritten),
       syncOvertime: oc.input(zHrRunRef).output(zHrRunWritten),
       syncStage6b: oc.input(zHrRunSyncStage6b).output(zHrRunWritten),
+      syncStage8c: oc.input(zHrRunSyncStage8c).output(zHrRunWritten),
       approve: oc.input(zHrRunApprove).output(zHrRunWritten),
+    },
+    recurringAllowances: {
+      list: oc.input(zHrRecurringAllowanceList).output(z.array(zHrRecurringAllowanceView)),
+      create: oc.input(zHrRecurringAllowanceCreate).output(zHrRecurringAllowanceActionResult),
+      update: oc.input(zHrRecurringAllowanceUpdate).output(zHrRecurringAllowanceActionResult),
+      deactivate: oc.input(zHrRecurringAllowanceRef).output(zHrRecurringAllowanceActionResult),
+    },
+    kpiCommissions: {
+      list: oc.input(zHrKpiCommissionList).output(z.array(zHrKpiCommissionView)),
+      create: oc.input(zHrKpiCommissionCreate).output(zHrKpiCommissionActionResult),
+      update: oc.input(zHrKpiCommissionUpdate).output(zHrKpiCommissionActionResult),
+      approve: oc.input(zHrKpiCommissionDecide).output(zHrKpiCommissionActionResult),
+      reject: oc.input(zHrKpiCommissionDecide).output(zHrKpiCommissionActionResult),
+      cancel: oc.input(zHrKpiCommissionRef).output(zHrKpiCommissionActionResult),
+    },
+    raiseSimulator: {
+      simulate: oc.input(zHrRaiseSimulateAsk).output(zHrRaiseSimulateResult),
+      impactSummary: oc.input(zHrRaiseImpactAsk).output(zHrRaiseImpactResult),
+      applyRaise: oc.input(zHrRaiseApplyInput).output(zHrWritten),
     },
     adjustments: {
       list: oc.input(zHrAdjustmentList).output(z.array(zHrAdjustmentItemView)),
