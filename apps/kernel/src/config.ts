@@ -652,6 +652,9 @@ const schema = z.object({
   ZOOM_OAUTH_CLIENT_SECRET: optional,
   // The Zoom app's secret token (Feature, Event Subscriptions): signs the webhook that rings the recording import when a recording finishes, at APP_URL's API host /api/meeting-platform/zoom/webhook
   // (docs/runbooks/meetings-zoom.md). Needs the OAuth app above. Unset: no route; the sweep alone lists. The token it replaces is kept while Zoom may still sign with it (a rotation in the app, then here).
+  // The REST start of Zoom's real-time media stream for the meeting bot (ADR-0052 L4b, #6084): off unless MEETINGS_BOT_ZOOM_RTMS=on, which also needs MEETINGS_BOT=on and the Zoom app of the operator (ZOOM_OAUTH_CLIENT_ID and
+  // ZOOM_OAUTH_CLIENT_SECRET). Read by the start job of the bot; nothing starts a stream while it is off.
+  MEETINGS_BOT_ZOOM_RTMS: z.enum(['on', 'off']).default('off'),
   ZOOM_WEBHOOK_SECRET_TOKEN: optional,
   ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS: optional,
   // Google Meet transcripts (Meetings C2, #3174): a Google OAuth web client of its own for the Meet connection (not the calendar's, so the calendar consent stays narrow), with the sensitive scope
