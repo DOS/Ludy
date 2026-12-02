@@ -99,6 +99,35 @@ export function computeOverloadState(
   return { overloaded: overloadReasons.length > 0, overloadReasons };
 }
 
+/**
+ * Classifies a task's calendar due date (`YYYY-MM-DD`) against `today` and `[startDate, endDate]`.
+ *
+ * Intentional overlap: a mid-week overdue task due earlier in the current week (`startDate <= dueDate < today`)
+ * has BOTH `isOverdue = true` (shown in the Overdue column for immediate triage) AND `inWindow = true` with its
+ * current-week `weekKey` (counted in the current week's capacity cell so weekly overload calculation stays accurate).
+ * Tasks due before `startDate` have `isOverdue = true` and `weekKey = null` (Overdue column only).
+ */
+export function classifyWorkloadTaskSchedule(
+  dueDate: string | null,
+  today: string,
+  startDate: string,
+  endDate: string,
+): { isOverdue: boolean; inWindow: boolean; weekKey: string | null } {
+  const isOverdue = dueDate !== null && dueDate < today;
+  const inWindow = dueDate !== null && dueDate >= startDate && dueDate <= endDate;
+  const weekKey = inWindow ? isoWeekStart(dueDate) : null;
+  return { isOverdue, inWindow, weekKey };
+}
+
+function staleTaskRevisionError(details: { revision?: number; estimatedMinutes?: number | null }): DomainError {
+  return new DomainError(
+    'TASK_STALE_REVISION',
+    409,
+    'Việc này vừa được người khác cập nhật; hãy tải lại để xem bản mới',
+    details,
+  );
+}
+
 interface RawWorkloadTaskRow {
   project_id: string;
   project_name: string;
@@ -428,7 +457,9 @@ async function computeWorkloadSummaryData(
     for (const raw of taskPage) {
       const dueIso = raw.due === null ? null : new Date(raw.due).toISOString();
       const dueDate = dueIso === null ? null : zonedDate(timeZone, new Date(dueIso).getTime());
-      const isOverdue = dueDate !== null && dueDate < today;
+      // Intentional overlap: mid-week overdue tasks (startDate <= dueDate < today) remain in their current-week
+      // capacity cell (`inWindow = true`, `weekKey !== null`) while also appearing in the Overdue column (`isOverdue = true`).
+      const { isOverdue, inWindow, weekKey } = classifyWorkloadTaskSchedule(dueDate, today, startDate, endDate);
       const isBlocked = raw.open_blocker_count > 0 || raw.status === 'waiting';
       const pos = raw.assignee_position_id !== null ? positionMap.get(raw.assignee_position_id) : undefined;
       const activePos = pos && pos.status !== 'archived' ? pos : undefined;
@@ -460,8 +491,6 @@ async function computeWorkloadSummaryData(
       if (isOverdue) overdueTasks += 1;
       if (isBlocked) blockedTasks += 1;
 
-      const inWindow = dueDate !== null && dueDate >= startDate && dueDate <= endDate;
-      const weekKey = inWindow ? isoWeekStart(dueDate) : null;
       if (inWindow) {
         openTasksInWindow += 1;
         estimatedMinutesInWindow += raw.estimated_minutes ?? 0;
@@ -844,6 +873,33 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
   input: zProjectWorkloadSummaryInput,
   access: READERS,
   handler: async (ctx, input): Promise<ProjectWorkloadRebalanceAssistSource> => {
+    userOf(ctx.actor);
+    if (ctx.role === 'viewer') {
+      const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+      const horizon = input.horizon ?? '2w';
+      const today = zonedDate(timeZone, Date.now());
+      const anchorDate = input.weekStart ?? today;
+      const weeks = buildWorkloadWeekBuckets(anchorDate, horizon);
+      return {
+        aiAllowed: false,
+        aiStopped: false,
+        aiBudgetSpent: false,
+        today,
+        window: {
+          startDate: weeks[0]!.weekStart,
+          endDate: weeks[weeks.length - 1]!.weekEnd,
+          weeks: weeks.map((w) => ({
+            weekStart: w.weekStart,
+            weekEnd: w.weekEnd,
+            isoWeek: w.isoWeek,
+          })),
+        },
+        members: [],
+        seats: [],
+        tasks: [],
+      };
+    }
+
     const [summary, meta] = await Promise.all([
       computeWorkloadSummaryData(ctx, input),
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
@@ -1034,6 +1090,22 @@ export const projectTaskSetEstimate = defineCommand({
 
     await assertProjectTaskMutable(ctx.trx, ctx.orgId, project.id, input.taskId, ctx.now);
 
+    const currentRow = await ctx.trx
+      .selectFrom('ludy_projects.project_task')
+      .select(['estimated_minutes'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('task_id', '=', input.taskId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!currentRow) throw taskNotFound();
+    if (
+      input.expectedEstimatedMinutes !== undefined &&
+      currentRow.estimated_minutes !== input.expectedEstimatedMinutes
+    ) {
+      throw staleTaskRevisionError({ estimatedMinutes: currentRow.estimated_minutes });
+    }
+
     const updated = await ctx.trx
       .updateTable('ludy_projects.project_task')
       .set({ estimated_minutes: input.estimatedMinutes })
@@ -1079,6 +1151,16 @@ export const projectWorkloadRebalance = defineCommand({
       .executeTakeFirst();
     if (!visibleLink) throw taskNotFound();
 
+    if (
+      input.expectedEstimatedMinutes !== undefined &&
+      visibleLink.estimated_minutes !== input.expectedEstimatedMinutes
+    ) {
+      throw staleTaskRevisionError({
+        revision: visibleLink.revision,
+        estimatedMinutes: visibleLink.estimated_minutes,
+      });
+    }
+
     let nextRevision = visibleLink.revision;
     if (input.assigneePositionId !== undefined || input.due !== undefined) {
       const normalizedDue =
@@ -1091,12 +1173,7 @@ export const projectWorkloadRebalance = defineCommand({
       });
       nextRevision = updated.revision;
     } else if (input.expectedRevision !== undefined && visibleLink.revision !== input.expectedRevision) {
-      throw new DomainError(
-        'TASK_STALE_REVISION',
-        409,
-        'Việc này vừa được người khác cập nhật; hãy tải lại để xem bản mới',
-        { revision: visibleLink.revision },
-      );
+      throw staleTaskRevisionError({ revision: visibleLink.revision });
     }
 
     if (input.estimatedMinutes !== undefined) {

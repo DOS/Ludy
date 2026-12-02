@@ -14371,6 +14371,7 @@ export const vi = {
       gridLabel: 'Bảng khối lượng công việc theo tuần',
       colMember: 'Thành viên & Định mức',
       colOverdue: 'Quá hạn',
+      colOverdueHint: 'Việc quá hạn nhưng có hạn trong tuần hiện tại vẫn được tính vào tải tuần đó để phản ánh đúng mức quá tải.',
       weekLabel: 'Tuần {week}',
       weekRange: '{start} - {end}',
       capacityDefaultHint: 'Mặc định {hours}h / {tasks} việc',
