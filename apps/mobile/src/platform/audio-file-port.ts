@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Platform port for local recorded audio file metadata, listing, and cleanup backed by Expo SDK 58 expo-file-system (issue #5869).
+// Platform port for local recorded audio file metadata, listing, and cleanup backed by Expo SDK 58 expo-file-system (issues #5869, #5988).
+// `deleteFile` is strictly confined to recorder audio files inside `ExpoAudio` or `Audio` under `Paths.cache` and treats all other URIs as a no-op.
 
 import type { LocalAudioFileEntry, LocalAudioFilePort } from './audio-recorder.ts';
 import { isSafeLocalReceiptUri } from './media.ts';
@@ -42,7 +43,8 @@ export type ExpoFileSystemLoader = () => Promise<ExpoFileSystemModuleLike | null
  * Native expo-audio v58 writes recordings under `<cache>/ExpoAudio` on iOS and `<cache>/Audio` on Android.
  */
 const DEFAULT_RECORDING_SUBDIRS = ['ExpoAudio', 'Audio'] as const;
-const AUDIO_FILE_EXT_RE = /\.(?:m4a|mp4|caf|aac|3gp|wav|ogg|webm)$/i;
+const SAFE_FILE_URI_RE = /^file:\/\/(?:localhost)?\//i;
+const AUDIO_FILE_EXT_RE = /^[^/\\]+\.(?:m4a|mp4|caf|aac|3gp|wav|ogg|webm|mp3)$/i;
 
 function defaultExpoFileSystemLoader(): Promise<ExpoFileSystemModuleLike | null> {
   return import('expo-file-system')
@@ -63,9 +65,81 @@ function defaultExpoFileSystemLoader(): Promise<ExpoFileSystemModuleLike | null>
 
 function isAudioRecordingUri(uri: string): boolean {
   const trimmed = uri.trim();
-  if (!/^file:\/\//i.test(trimmed) || !isSafeLocalReceiptUri(trimmed)) return false;
+  if (!SAFE_FILE_URI_RE.test(trimmed) || !isSafeLocalReceiptUri(trimmed)) return false;
   const pathOnly = trimmed.split(/[?#]/, 1)[0] ?? '';
-  return AUDIO_FILE_EXT_RE.test(pathOnly);
+  const lastSlash = pathOnly.lastIndexOf('/');
+  const filename = lastSlash >= 0 ? pathOnly.slice(lastSlash + 1) : pathOnly;
+  return AUDIO_FILE_EXT_RE.test(filename);
+}
+
+function sanitizeRecordingSubdirs(recordingSubdirs: readonly string[]): string[] {
+  const result: string[] = [];
+  for (const subdir of recordingSubdirs) {
+    const clean = subdir.trim();
+    if (!clean || clean === '.' || clean === '..' || clean.includes('/') || clean.includes('\\')) {
+      continue;
+    }
+    result.push(clean);
+  }
+  return result;
+}
+
+function readCacheBaseUri(mod: ExpoFileSystemModuleLike): string | null {
+  const cache = mod.Paths?.cache;
+  if (typeof cache === 'string') return cache.trim() || null;
+  if (cache && typeof cache === 'object' && typeof cache.uri === 'string') {
+    return cache.uri.trim() || null;
+  }
+  return null;
+}
+
+function parseSafeFileSegments(uri: string, options: { allowTrailingSlash: boolean }): string[] | null {
+  if (typeof uri !== 'string') return null;
+  const trimmed = uri.trim();
+  if (!SAFE_FILE_URI_RE.test(trimmed) || !isSafeLocalReceiptUri(trimmed)) return null;
+  if (/[?#\\]/.test(trimmed)) return null;
+
+  const pathPart = trimmed.replace(/^file:\/\/(?:localhost)?/i, '');
+  if (!options.allowTrailingSlash && pathPart.endsWith('/')) return null;
+
+  const rawSegments = pathPart.split('/').filter((segment) => segment.length > 0);
+  if (rawSegments.length === 0) return null;
+
+  const decodedSegments: string[] = [];
+  for (const rawSegment of rawSegments) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawSegment);
+    } catch {
+      return null;
+    }
+    if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+      return null;
+    }
+    decodedSegments.push(decoded);
+  }
+  return decodedSegments;
+}
+
+function isDeletableRecorderUri(
+  uri: string,
+  cacheUri: string,
+  allowedSubdirs: ReadonlySet<string>,
+): boolean {
+  if (allowedSubdirs.size === 0) return false;
+  const cacheSegments = parseSafeFileSegments(cacheUri, { allowTrailingSlash: true });
+  const fileSegments = parseSafeFileSegments(uri, { allowTrailingSlash: false });
+  if (!cacheSegments || !fileSegments) return false;
+
+  // Require `<cacheRoot>/<allowedSubdir>/<audioFilename>` directly (never cache root or nested subdirectories).
+  if (fileSegments.length !== cacheSegments.length + 2) return false;
+  for (let i = 0; i < cacheSegments.length; i += 1) {
+    if (fileSegments[i] !== cacheSegments[i]) return false;
+  }
+
+  const parentDir = fileSegments[cacheSegments.length] ?? '';
+  const filename = fileSegments[cacheSegments.length + 1] ?? '';
+  return allowedSubdirs.has(parentDir) && AUDIO_FILE_EXT_RE.test(filename);
 }
 
 function normalizePositiveInt(value: unknown): number | null {
@@ -96,12 +170,21 @@ function isDirectoryEntry(entry: unknown, mod: ExpoFileSystemModuleLike): boolea
   return false;
 }
 
+/**
+ * Creates a {@link LocalAudioFilePort} backed by `expo-file-system`.
+ *
+ * `deleteFile` is strictly confined to `file://` audio files located directly inside the configured
+ * recorder subfolders (`ExpoAudio` or `Audio` by default) under `Paths.cache`, and treats everything else
+ * (other folders such as Documents, cache root files, nested subdirectories, non-audio extensions,
+ * traversal paths, and non-`file://` schemes such as `content://`, `ph://`, or `assets-library://`) as a no-op.
+ */
 export function createExpoAudioFilePort(options?: {
   loadModule?: ExpoFileSystemLoader;
   recordingSubdirs?: readonly string[];
 }): LocalAudioFilePort {
   const loadModule = options?.loadModule ?? defaultExpoFileSystemLoader;
-  const recordingSubdirs = options?.recordingSubdirs ?? DEFAULT_RECORDING_SUBDIRS;
+  const sanitizedSubdirs = sanitizeRecordingSubdirs(options?.recordingSubdirs ?? DEFAULT_RECORDING_SUBDIRS);
+  const allowedSubdirSet = new Set(sanitizedSubdirs);
   let cachedModule: ExpoFileSystemModuleLike | null | undefined;
 
   async function resolveModule(): Promise<ExpoFileSystemModuleLike | null> {
@@ -145,14 +228,24 @@ export function createExpoAudioFilePort(options?: {
       return null;
     },
 
+    /**
+     * Deletes a recorder audio file directly inside `ExpoAudio` or `Audio` (or configured `recordingSubdirs`)
+     * under `Paths.cache`. Any other URI (other folders, cache root, nested subdirectories, non-audio files,
+     * traversal paths, or non-`file://` schemes) is ignored as a no-op.
+     */
     async deleteFile(uri: string): Promise<void> {
-      if (!isSafeLocalReceiptUri(uri)) return;
+      if (typeof uri !== 'string') return;
+      const trimmedUri = uri.trim();
+      if (!isSafeLocalReceiptUri(trimmedUri)) return;
       const mod = await resolveModule();
       if (!mod) return;
 
+      const cacheUri = readCacheBaseUri(mod);
+      if (!cacheUri || !isDeletableRecorderUri(trimmedUri, cacheUri, allowedSubdirSet)) return;
+
       if (typeof mod.File === 'function') {
         try {
-          const file = new mod.File(uri);
+          const file = new mod.File(trimmedUri);
           if (file.exists) {
             file.delete();
           }
@@ -163,7 +256,7 @@ export function createExpoAudioFilePort(options?: {
       }
 
       if (typeof mod.deleteAsync === 'function') {
-        await mod.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+        await mod.deleteAsync(trimmedUri, { idempotent: true }).catch(() => undefined);
       }
     },
 
@@ -175,12 +268,8 @@ export function createExpoAudioFilePort(options?: {
       const dirsToScan: ExpoDirectoryLike[] = [];
       try {
         dirsToScan.push(new mod.Directory(cacheBase));
-        for (const subdir of recordingSubdirs) {
-          const clean = subdir.trim();
-          if (!clean || clean === '.' || clean === '..' || clean.includes('/') || clean.includes('\\')) {
-            continue;
-          }
-          dirsToScan.push(new mod.Directory(cacheBase, clean));
+        for (const subdir of sanitizedSubdirs) {
+          dirsToScan.push(new mod.Directory(cacheBase, subdir));
         }
       } catch {
         return [];

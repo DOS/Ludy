@@ -271,17 +271,104 @@ describe('createExpoAudioFilePort', () => {
       throwingPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/raced.m4a'),
     ).resolves.toBeUndefined();
 
-    // Legacy deleteAsync fallback.
+    // Legacy deleteAsync fallback (confined to Paths.cache recorder subfolders).
     const legacyDeletes: Array<{ uri: string; idempotent?: boolean }> = [];
     const legacyPort = createExpoAudioFilePort({
       loadModule: async () => ({
+        Paths: { cache: 'file:///var/mobile/Library/Caches' },
         async deleteAsync(uri, opts) {
           legacyDeletes.push({ uri, idempotent: opts?.idempotent });
         },
       }),
     });
     await legacyPort.deleteFile?.('file:///var/mobile/legacy-del.m4a');
-    expect(legacyDeletes).toEqual([{ uri: 'file:///var/mobile/legacy-del.m4a', idempotent: true }]);
+    await legacyPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
+    expect(legacyDeletes).toEqual([
+      { uri: 'file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a', idempotent: true },
+    ]);
+
+    // Missing Paths.cache makes deleteFile a safe no-op.
+    const noCacheDeletes: string[] = [];
+    const noCachePort = createExpoAudioFilePort({
+      loadModule: async () => ({
+        async deleteAsync(uri) {
+          noCacheDeletes.push(uri);
+        },
+      }),
+    });
+    await noCachePort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
+    expect(noCacheDeletes).toEqual([]);
+  });
+
+  it('confines deleteFile to recorder audio files directly inside ExpoAudio or Audio under cache root', async () => {
+    const cacheRoot = 'file:///var/mobile/Library/Caches';
+    const allowedFiles = [
+      `${cacheRoot}/ExpoAudio/rec.m4a`,
+      `${cacheRoot}/ExpoAudio/rec.mp4`,
+      `${cacheRoot}/ExpoAudio/rec.aac`,
+      `${cacheRoot}/ExpoAudio/rec.wav`,
+      `${cacheRoot}/Audio/rec.caf`,
+      `${cacheRoot}/Audio/rec.3gp`,
+      `${cacheRoot}/Audio/rec.mp3`,
+      `${cacheRoot}/Audio/rec.ogg`,
+      `${cacheRoot}/Audio/rec.webm`,
+      `${cacheRoot}/ExpoAudio/UPPER.M4A`,
+      `${cacheRoot}/%45xpoAudio/my%20clip.m4a`,
+      `FILE://localhost/var/mobile/Library/Caches/Audio/localhost-clip.m4a`,
+    ];
+    const protectedFiles = [
+      'file:///var/mobile/Library/Documents/foo.m4a',
+      'file:///var/mobile/Library/Documents/ExpoAudio/foo.m4a',
+      `${cacheRoot}/stray.m4a`,
+      `${cacheRoot}/ExpoAudio/nested/deep.m4a`,
+      `${cacheRoot}/ExpoAudioExtra/rec.m4a`,
+      'file:///var/mobile/Library/Caches2/ExpoAudio/rec.m4a',
+      `${cacheRoot}/audio/lowercase.m4a`,
+      `${cacheRoot}/ExpoAudio/queue.json`,
+      `${cacheRoot}/ExpoAudio/notes.txt`,
+      `${cacheRoot}/ExpoAudio/store.db`,
+      `${cacheRoot}/Audio/photo.jpg`,
+      `${cacheRoot}/ExpoAudio/.m4a`,
+    ];
+    const files: Record<string, MockStoredFile> = {};
+    for (const uri of [...allowedFiles, ...protectedFiles]) {
+      files[uri] = { size: 1024 };
+    }
+
+    const fake = createFakeExpoFileSystem({
+      cacheRoot: `${cacheRoot}/`,
+      files,
+    });
+    const port = createExpoAudioFilePort({ loadModule: async () => fake.mod });
+
+    const beforeBlocked = fake.constructedFileUris.length;
+    for (const uri of [
+      ...protectedFiles,
+      'content://media/external/audio/1234',
+      'ph://1234-5678-90AB',
+      'assets-library://asset/asset.m4a',
+      `${cacheRoot}/ExpoAudio/../Documents/secret.m4a`,
+      `${cacheRoot}/ExpoAudio/%2e%2e/Documents/secret.m4a`,
+      `${cacheRoot}/ExpoAudio/./rec.m4a`,
+      `${cacheRoot}/ExpoAudio/a%2fb.m4a`,
+      `${cacheRoot}/ExpoAudio`,
+      `${cacheRoot}/ExpoAudio/`,
+      `${cacheRoot}/ExpoAudio/rec.m4a/`,
+      `${cacheRoot}/ExpoAudio/rec.m4a?v=1`,
+      `${cacheRoot}/ExpoAudio/rec.m4a#t=5`,
+    ]) {
+      await port.deleteFile?.(uri);
+    }
+    expect(fake.constructedFileUris.length).toBe(beforeBlocked);
+    expect(fake.deletedUris).toEqual([]);
+
+    for (const uri of allowedFiles) {
+      await port.deleteFile?.(uri);
+    }
+    expect(fake.deletedUris).toEqual(allowedFiles);
+    for (const uri of protectedFiles) {
+      expect(fake.files.has(uri)).toBe(true);
+    }
   });
 
   it('lists only safe audio recording files in cache and recording subdirs, skipping subdirs and non-audio files', async () => {
