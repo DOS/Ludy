@@ -1060,28 +1060,42 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(finalReerase?.external_user_id).toBe(priorReeraseHash);
     expect(finalReerase?.erased_at.getTime()).toBeGreaterThan(Date.now() + 60_000);
 
-    // Starting erase_contact from an older k1 conversation when a returned plain-key identity also exists erases both conversations/identities,
-    // and when both rows have erased_at (with the prior k1 watermark later), preserves the maximum erased_at across both.
+    // Re-erasing a returned customer whose plain-key identity carries a later erased_at than the prior k1 tombstone preserves the
+    // higher watermark on the resulting tombstone and removes both conversations and identities without scanning unrelated identities.
     const bothHash = await orgHash('sandbox', 'u-both-erased');
     const oldK1ConvId = await thread(o, 'old-k1-conv', 'Tin k1 cũ', 'u-both-placeholder');
     const oldK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, oldK1ConvId]))[0]?.identity_id as string;
     const newPlainConvId = await thread(o, 'new-plain-conv', 'Tin mới quay lại', 'u-both-erased');
     const newPlainIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, newPlainConvId]))[0]?.identity_id as string;
-    await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '2 minutes' WHERE org_id = $2 AND id = $3", [
+    await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '1 minute' WHERE org_id = $2 AND id = $3", [
       bothHash,
       o.orgId,
       oldK1IdentId,
     ]);
-    await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '1 minute' WHERE org_id = $1 AND id = $2", [
+    await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '2 minutes' WHERE org_id = $1 AND id = $2", [
       o.orgId,
       newPlainIdentId,
     ]);
-    const fromOldErased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: oldK1ConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
-    expect(fromOldErased).toEqual({ threads: 2, messages: 2 });
-    expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, newPlainIdentId])).length).toBe(0);
-    const keptBoth = (await rows<{ external_user_id: string; erased_at: Date }>('SELECT external_user_id, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, oldK1IdentId]))[0];
+    const fromPlainErased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: newPlainConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(fromPlainErased).toEqual({ threads: 2, messages: 2 });
+    expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, oldK1IdentId])).length).toBe(0);
+    const keptBoth = (await rows<{ external_user_id: string; erased_at: Date }>('SELECT external_user_id, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, newPlainIdentId]))[0];
     expect(keptBoth?.external_user_id).toBe(bothHash);
     expect(keptBoth?.erased_at.getTime()).toBeGreaterThan(Date.now() + 90_000);
+
+    // Boundary years outside 4 digits (9999-12-31T23:59:59-01:00 rolling into 10000 UTC and 0000-01-01T00:00:00Z BC) cast cleanly to PostgreSQL timestamptz.
+    const boundaryRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 't-year10000', postId: 'p-1', messageId: 'm-year10000', direction: 'in', contact: { id: 'u-year10000', name: 'Năm 10000' }, text: 'Mốc 10000', at: '9999-12-31T23:59:59.654321-01:00' },
+          { kind: 'comment_thread', threadId: 't-year0000', postId: 'p-1', messageId: 'm-year0000', direction: 'in', contact: { id: 'u-year0000', name: 'Năm 0000' }, text: 'Mốc 0000', at: '0000-01-01T00:00:00.123456Z' },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(boundaryRes).toEqual({ stored: 2, duplicates: 0, ignored: 0 });
 
     // Sub-millisecond precision + non-PostgreSQL timezone offsets (+16:00): normalizeIsoUtc preserves microsecond sent_at without throwing on offset casts.
     const subMsHash = await orgHash('sandbox', 'u-subms-check');

@@ -516,15 +516,35 @@ function isoToEpochNanos(value: string): bigint | null {
   return BigInt(wholeSecondMs) * 1_000_000n + BigInt(frac);
 }
 
-// Normalize ISO-8601 timestamps (including offsets beyond PostgreSQL's +/-15:59 limit) to UTC while preserving microsecond precision.
+function formatUtcTimestamptz(wholeSecondMs: number, microFrac: string): string {
+  const d = new Date(wholeSecondMs);
+  let year = d.getUTCFullYear();
+  const isBcYear = year < 1;
+  if (isBcYear) year = Math.abs(year) + 1;
+  const base =
+    `${String(year).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}` +
+    `T${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:${String(d.getUTCSeconds()).padStart(2, '0')}`;
+  return `${base}.${microFrac}+00:00${isBcYear ? ' BC' : ''}`;
+}
+
+// Normalize ISO-8601 timestamps (including offsets beyond PostgreSQL's +/-15:59 limit and 5-digit or BC years) to UTC while preserving microsecond precision.
 function normalizeIsoUtc(value: string): string {
   const match = ISO_DATETIME.exec(value);
-  if (!match) return new Date(value).toISOString();
+  if (!match) {
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms)) return new Date(value).toISOString();
+    const msPart = ((ms % 1000) + 1000) % 1000;
+    return formatUtcTimestamptz(ms - msPart, String(msPart * 1000).padStart(6, '0'));
+  }
   const wholeSecondMs = Date.parse(`${match[1]}T${match[2]}${match[4]}`);
-  if (!Number.isFinite(wholeSecondMs)) return new Date(value).toISOString();
-  const utcBase = new Date(wholeSecondMs).toISOString().slice(0, 19);
+  if (!Number.isFinite(wholeSecondMs)) {
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms)) return new Date(value).toISOString();
+    const msPart = ((ms % 1000) + 1000) % 1000;
+    return formatUtcTimestamptz(ms - msPart, String(msPart * 1000).padStart(6, '0'));
+  }
   const microFrac = (match[3] ?? '').slice(0, 6).padEnd(6, '0');
-  return `${utcBase}.${microFrac}Z`;
+  return formatUtcTimestamptz(wholeSecondMs, microFrac);
 }
 
 async function ingestEvents(
@@ -3332,12 +3352,14 @@ async function deleteOrphanIdentities(ctx: CommandContext): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
-// Deletes all comment-thread messages authored by one identity and marks any affected active drafts stale in one set-based statement.
-async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityId: string): Promise<number> {
+// Deletes all comment-thread messages authored by the target identities and marks any affected active drafts stale in one set-based statement.
+// Callers must lock affected conversation rows FOR UPDATE before calling so openDraft cannot race with the DELETE/UPDATE snapshot.
+async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: readonly string[]): Promise<number> {
+  if (authorIdentityIds.length === 0) return 0;
   const { rows } = await sql<{ count: string }>`
     WITH gone AS (
       DELETE FROM ludy_kernel.conversation_message m
-      WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ${authorIdentityId}::uuid
+      WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ANY(${authorIdentityIds}::uuid[])
       RETURNING m.conversation_id
     ),
     staled AS (
@@ -3365,9 +3387,101 @@ export const conversationEraseContact = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
   handler: async (ctx, input): Promise<ConversationErased> => {
     requireUser(ctx);
-    // Lock the conversation first (matching origin/dev and privateReply) before acquiring customer advisory locks.
-    const conversation = await lockConversation(ctx, input.conversationId);
-    // The person: the thread's own customer, or the author of the message named (a customer who only replied in this thread).
+    // Peek at the conversation, optional message author, and identity before acquiring locks so the lock hierarchy stays strictly
+    // lockCustomerKeys -> conversation_identity -> conversation -> conversation_message -> conversation_draft across all commands.
+    const convPeek = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'identity_id', 'kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (!convPeek) throw notFound();
+    let subjectPeek = convPeek.identity_id;
+    if (input.messageId) {
+      const msgPeek = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_message')
+        .select('author_identity_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('conversation_id', '=', convPeek.id)
+        .where('id', '=', input.messageId)
+        .executeTakeFirst();
+      if (!msgPeek?.author_identity_id) throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin của khách này');
+      subjectPeek = msgPeek.author_identity_id;
+    }
+    const subjectRowPeek = subjectPeek
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.conversation_identity')
+          .select(['id', 'provider', 'external_user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', subjectPeek)
+          .executeTakeFirst()
+      : undefined;
+    let tombstoneKey: string | undefined;
+    let isPeekK1 = false;
+    if (subjectRowPeek) {
+      const lockKeys: string[] = [];
+      isPeekK1 = TOMBSTONE_KEY_RE.test(subjectRowPeek.external_user_id);
+      if (isPeekK1) {
+        tombstoneKey = subjectRowPeek.external_user_id;
+        lockKeys.push(tombstoneKey);
+      } else {
+        const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${subjectRowPeek.provider}, ${subjectRowPeek.external_user_id}) AS h`.execute(ctx.trx);
+        tombstoneKey = `erased:${h.rows[0]?.h ?? ''}`;
+        lockKeys.push(tombstoneKey, subjectRowPeek.external_user_id);
+      }
+      await lockCustomerKeys(ctx, subjectRowPeek.provider, lockKeys);
+    }
+    // Lock matching identity rows via primary key or conversation_identity_external_uq (O(1)) before locking any conversation rows.
+    const lockedIdentities =
+      subjectRowPeek && tombstoneKey
+        ? isPeekK1
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select(['id', 'external_user_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', subjectRowPeek.id)
+              .orderBy('id')
+              .forUpdate()
+              .execute()
+          : await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select(['id', 'external_user_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('provider', '=', subjectRowPeek.provider)
+              .where('external_user_id', 'in', [tombstoneKey, subjectRowPeek.external_user_id])
+              .orderBy('id')
+              .forUpdate()
+              .execute()
+        : [];
+    const k1Row = lockedIdentities.find((row) => TOMBSTONE_KEY_RE.test(row.external_user_id));
+    const plainRow = !isPeekK1 ? lockedIdentities.find((row) => row.id === subjectRowPeek?.id && !TOMBSTONE_KEY_RE.test(row.external_user_id)) : undefined;
+    const targetIds = [...new Set([k1Row?.id, plainRow?.id, subjectPeek].filter((id): id is string => Boolean(id)))];
+    // Lock the target conversation, all customer-owned threads, and any other threads holding comments by targetIds in deterministic
+    // id order before deleting so openDraft cannot race with deleteAuthoredMessages or invert lock order with concurrent erasures.
+    const lockedConversations = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(CONVERSATION_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where((eb) => {
+        const branches = [eb('id', '=', input.conversationId)];
+        if (targetIds.length > 0) {
+          branches.push(eb('identity_id', 'in', targetIds));
+          branches.push(
+            sql<boolean>`EXISTS (
+              SELECT 1 FROM ludy_kernel.conversation_message m
+              WHERE m.org_id = ludy_kernel.conversation.org_id
+                AND m.conversation_id = ludy_kernel.conversation.id
+                AND m.author_identity_id = ANY(${targetIds}::uuid[])
+            )`,
+          );
+        }
+        return eb.or(branches);
+      })
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+    const conversation = lockedConversations.find((c) => c.id === input.conversationId) as ConversationRow | undefined;
+    if (!conversation) throw notFound();
     let subject = conversation.identity_id;
     if (input.messageId) {
       const m = await ctx.trx
@@ -3380,89 +3494,23 @@ export const conversationEraseContact = defineCommand({
       if (!m?.author_identity_id) throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin của khách này');
       subject = m.author_identity_id;
     }
-    const subjectRow = subject
-      ? await ctx.trx
-          .selectFrom('ludy_kernel.conversation_identity')
-          .select(['id', 'provider', 'external_user_id', 'erased_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', subject)
-          .executeTakeFirst()
-      : undefined;
-    let tombstoneKey: string | undefined;
-    if (subjectRow) {
-      const lockKeys: string[] = [];
-      if (TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)) {
-        tombstoneKey = subjectRow.external_user_id;
-        lockKeys.push(tombstoneKey);
-      } else {
-        const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${subjectRow.provider}, ${subjectRow.external_user_id}) AS h`.execute(ctx.trx);
-        tombstoneKey = `erased:${h.rows[0]?.h ?? ''}`;
-        lockKeys.push(tombstoneKey, subjectRow.external_user_id);
-      }
-      await lockCustomerKeys(ctx, subjectRow.provider, lockKeys);
+    if (subject !== subjectPeek || (subjectRowPeek && !k1Row && !plainRow)) {
+      throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
     }
-    // Re-read and lock both the k1 tombstone row and any plain-key identity row with FOR UPDATE so concurrent purge jobs cannot drop a
-    // prior tombstone mid-erasure and starting from either row cleans up both sides symmetrically without self-aliasing.
-    const k1Row =
-      subjectRow && tombstoneKey
-        ? TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)
-          ? await ctx.trx
-              .selectFrom('ludy_kernel.conversation_identity')
-              .select(['id'])
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', subjectRow.id)
-              .forUpdate()
-              .executeTakeFirst()
-          : await ctx.trx
-              .selectFrom('ludy_kernel.conversation_identity')
-              .select(['id'])
-              .where('org_id', '=', ctx.orgId)
-              .where('provider', '=', subjectRow.provider)
-              .where('external_user_id', '=', tombstoneKey)
-              .forUpdate()
-              .executeTakeFirst()
-        : undefined;
-    const plainRow =
-      subjectRow && tombstoneKey
-        ? TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)
-          ? await ctx.trx
-              .selectFrom('ludy_kernel.conversation_identity')
-              .select(['id'])
-              .where('org_id', '=', ctx.orgId)
-              .where('provider', '=', subjectRow.provider)
-              .where('id', '<>', subjectRow.id)
-              .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-              .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
-              .limit(1)
-              .forUpdate()
-              .executeTakeFirst()
-          : await ctx.trx
-              .selectFrom('ludy_kernel.conversation_identity')
-              .select(['id'])
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', subjectRow.id)
-              .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-              .forUpdate()
-              .executeTakeFirst()
-        : undefined;
-    const targetIds = [...new Set([k1Row?.id, plainRow?.id, subject].filter((id): id is string => Boolean(id)))];
     const erased =
       targetIds.length > 0
         ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`)
         : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`);
     if (subject) {
       // What the customer wrote in other people's comment threads goes too, wherever it is (a reply is stored with the thread, not with
-      // its author), and any live drafts on those threads go stale atomically inside PostgreSQL.
-      let totalOthers = 0;
-      for (const id of targetIds) {
-        const count = await deleteAuthoredMessages(ctx, id);
-        erased.messages += count;
-        totalOthers += count;
-      }
+      // its author), and any live or requested drafts on those locked threads go stale atomically inside PostgreSQL.
+      const count = await deleteAuthoredMessages(ctx, targetIds);
+      erased.messages += count;
       // What an AI coworker proposed about those comments (a private reply to one, hiding one: E4 #3863) names them by message id, and goes with them: the definer finds what lost its message.
-      if (totalOthers > 0) await eraseGoneProposals(ctx);
+      if (count > 0) await eraseGoneProposals(ctx);
       // The identity stays as a tombstone: no name, no party, and no platform id, only a keyed hash of it, so the intake still recognises
       // the customer (and refuses anything dated at or before now) while a copy of the database or the export cannot name them.
+      const subjectRow = k1Row ?? plainRow;
       if (subjectRow && tombstoneKey) {
         if (k1Row && plainRow && k1Row.id !== plainRow.id) {
           // Compare watermarks in PostgreSQL so microsecond precision is preserved and whichever row carries the later erased_at survives
