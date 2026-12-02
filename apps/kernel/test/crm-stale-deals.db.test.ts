@@ -213,7 +213,7 @@ suite('stale deals and their next steps on PostgreSQL (#2381)', () => {
       await o.exec(o.member, 'crm.deal.update', { dealId: edited.id, version: edited.version, partyId: p, title: 'Đổi tên', amount: '1000', expectedClose: null, ownerUserId: o.member });
       await o.exec(o.member, 'crm.deal.move', { dealId: moved.id, version: moved.version, stageId: (await o.stageNamed('Báo giá')).id });
       await o.exec(o.member, 'crm.deal.move', { dealId: lost.id, version: lost.version, stageId: (await o.stageNamed('Thua')).id, lostReason: 'Chọn nhà cung cấp khác' });
-      await o.exec(o.member, 'crm.deal.delete', { dealId: deleted.id });
+      await o.exec(o.member, 'crm.deal.delete', { dealId: deleted.id, version: deleted.version });
       expect(await o.stepsOf(edited.id)).toMatchObject([{ status: 'closed', closed_reason: 'deal_edited', resolved_by: null }]);
       expect(await o.stepsOf(moved.id)).toMatchObject([{ status: 'closed', closed_reason: 'deal_moved' }]);
       expect(await o.stepsOf(lost.id)).toMatchObject([{ status: 'closed', closed_reason: 'deal_closed' }]);
