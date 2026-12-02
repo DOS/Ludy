@@ -916,8 +916,24 @@ export const zSummaryResult = z.strictObject({
   // The speaker suggestions of #3502; a body stored before that has none.
   speakers: z.array(zSpeakerSuggestion).max(SPEAKER_SUGGESTIONS_MAX).default([]),
   dropped: z.number().int().min(0),
+  // A hash of the text the run was made from (the recorder's transcript lines, and their notes for an expansion of them), set by the route that stores the result (#5922). The copy refuses a run whose
+  // key is not the key of the text as it is now, so text an erase or a correction has changed since is never copied back into a draft. A body stored before the key existed has none and is refused too (a private result lives 30 days).
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type SummaryResult = z.infer<typeof zSummaryResult>;
+
+/** The text a source key is the hash of (#5922): the recorder's lines (second, speaker, words) and, for an expansion of their notes, the notes. One definition for both sides: the route that stores a result hashes it
+ * with the body, and the copy hashes the text of the lines the recorder reads now, so an erase, a redaction or a correction in between makes the keys differ. */
+export function transcriptSourceText(segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>, notes: string | null = null): string {
+  return JSON.stringify(['transcript_source', segments.map((s) => [s.startSeconds, s.endSeconds, s.speakerLabel, s.text]), notes]);
+}
+
+/** `body` (the JSON of a checked result) with its source key set. Throws when the body is not a JSON object, so a result that cannot carry a key is never stored. */
+export function withSourceKey(body: string, sourceKey: string): string {
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('SOURCE_KEY_BODY');
+  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceKey });
+}
 
 // The suggestions of a finished summary run that still apply (#3502): the label is still on a draft line and the name is still one of the meeting's people. Read by the recorder alone.
 export const zSpeakerSuggestionsInput = z.strictObject({ meetingId: zId, runId: zId });

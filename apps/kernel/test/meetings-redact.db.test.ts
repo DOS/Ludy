@@ -21,7 +21,7 @@ import {
   type TranscriptRedacted,
 } from '@ludy/kernel-contract';
 import { Runtime, type AgentActor, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
-import { encodeTranscriptResult, meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { encodeTranscriptResult, meetingsCommands, meetingsQueries, setSummaryEnabled, transcriptSourceKey } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const SYSTEM_ACTOR: SystemActor = { type: 'system', component: 'redact-test' };
@@ -1190,9 +1190,18 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
       expect(t1.stored).toBe(1);
       expect(t2.stored).toBe(1);
 
+      // A result carries the key of the lines it was made from (#5922); the lines are the ones the two copies above left.
+      const serialKey = async (): Promise<string> => {
+        const lines = await sqlAdmin<{ s: string; e: string; label: string; text: string; stage: string }>(
+          `SELECT start_seconds::text AS s, end_seconds::text AS e, speaker_label AS label, text, stage FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2 ORDER BY start_seconds, id`,
+          [orgId, mSerial],
+        );
+        const shown = lines.some((l) => l.stage === 'draft') ? lines.filter((l) => l.stage === 'draft') : lines;
+        return transcriptSourceKey(shown.map((l) => ({ startSeconds: Number(l.s), endSeconds: Number(l.e), speakerLabel: l.label, text: l.text })));
+      };
       const rS = await startAndStore(
         'meetings.summary',
-        JSON.stringify({ template: 'general', summary: 'Tóm tắt sạch', decisions: [], items: [], dropped: 0 }),
+        JSON.stringify({ template: 'general', summary: 'Tóm tắt sạch', decisions: [], items: [], dropped: 0, sourceKey: await serialKey() }),
         mSerial,
       );
       const [s1, s2] = await Promise.allSettled([
@@ -1207,7 +1216,7 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
 
       const rC = await startAndStore(
         'meetings.chapters',
-        JSON.stringify({ chapters: [{ title: 'Chương sạch', startSeconds: 0 }], dropped: 0 }),
+        JSON.stringify({ chapters: [{ title: 'Chương sạch', startSeconds: 0 }], dropped: 0, sourceKey: await serialKey() }),
         mSerial,
       );
       const [ch1, ch2] = await Promise.allSettled([

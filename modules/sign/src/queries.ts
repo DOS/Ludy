@@ -31,6 +31,7 @@ import {
 } from './contract-drafter.ts';
 import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
+import { signDossierQueries } from './dossier.ts';
 import { signEnvelopeDocumentQueries } from './envelope-documents.ts';
 import { signMcpQueries } from './mcp.ts';
 import type { SigningEventChainRow } from './events.ts';
@@ -1602,4 +1603,5 @@ export const signQueries = [
   ...signEnvelopeDocumentQueries,
   ...signDepositQueries,
   ...signSignalQueries,
+  ...signDossierQueries,
 ];

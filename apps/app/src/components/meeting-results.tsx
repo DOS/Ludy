@@ -499,6 +499,8 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
   const ask = useMutation({
     mutationFn: () => {
       setSuggestRun(null);
+      // The copy of the earlier run is over: the suggestions of this run show only after its own copy (#5922).
+      copy.reset();
       return orpc.meetings.results.summarize.call({ meetingId });
     },
     onSuccess: (r) => setSuggestRun(r.state === 'ready' ? r.runId : null),
@@ -523,7 +525,8 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
         {answer?.state === 'ready' && !copy.isSuccess && <p data-testid="vy-ready">{t('vy.ready')}</p>}
         {copy.isSuccess && <p>{t('vy.copied')}</p>}
       </div>
-      {suggestRun !== null && <SpeakerSuggestions meetingId={meetingId} runId={suggestRun} />}
+      {/* Only once the summary is copied: a name accepted before it changes the speaker labels the run was made from, and the copy of a run whose text changed is refused (#5922). */}
+      {suggestRun !== null && copy.isSuccess && <SpeakerSuggestions meetingId={meetingId} runId={suggestRun} />}
       {answer?.state === 'ready' && !copy.isSuccess && (
         <div className="space-y-2">
           {hasModelDraft && <p className="text-xs text-muted-foreground">{t('vy.copyReplaces')}</p>}

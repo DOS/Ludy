@@ -7,7 +7,7 @@
 // A refused check throws AiBudgetExhaustedError; the caller turns it into "Vy đã hết ngân sách tháng này" (the API) or
 // keeps the work for later (the worker). A failure to ask the database is the caller's to handle too: the call is not
 // made, since an unmetered call is worse than a retried one.
-import { AiBudgetExhaustedError, aiCost, type AiCall, type AiMeter, type AiUsage } from '@ludy/agent';
+import { AiBudgetExhaustedError, aiCost, projectedUsage, type AiCall, type AiMeter, type AiUsage } from '@ludy/agent';
 import type { AiBudgetReserve } from '@ludy/kernel';
 import { DomainError, type MemberVyRuntime, type Runtime, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
 
@@ -42,8 +42,10 @@ class RuntimeMeter implements AiMeter {
     return this.authority.kind === 'system' ? { actor: { type: 'system' as const, component: 'kernel.ai_meter' }, orgId } : { actor: this.authority.actor, orgId };
   }
 
+  // What the budget check is asked: the caller's expected usage, else the default projection of a text call (#5823), priced; '0' for a call on its own rule or with no price set.
   private projectedCost(call: AiCall): string {
-    return call.expected ? aiCost([call.expected], this.options.price) : '0';
+    const usage = projectedUsage(call);
+    return usage ? aiCost([usage], this.options.price) : '0';
   }
 
   private async reserveMemberVy(call: AiCall, projected: string): Promise<string> {
@@ -132,7 +134,8 @@ export function memberVyRunMeter(params: {
 }): AiMeter {
   return {
     admit: async (call: AiCall): Promise<string> => {
-      const projected = call.expected ? aiCost([call.expected], params.price) : '0';
+      const usage = projectedUsage(call);
+      const projected = usage ? aiCost([usage], params.price) : '0';
       try {
         await params.vy.query('kernel.member_vy.run.check', /^0+(?:\.0+)?$/.test(projected) ? {} : { projectedCost: projected });
       } catch (error: unknown) {
