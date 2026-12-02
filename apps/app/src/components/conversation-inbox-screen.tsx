@@ -26,6 +26,7 @@ import { getConfig } from '../lib/auth.ts';
 import { inboxCountsInput, inboxListInput, type InboxSearch } from '../lib/conversation-inbox.ts';
 import { sortByIntent } from '../lib/conversation-intent.ts';
 import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
+import { isFocusLost, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { withSearch } from '../lib/search.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
@@ -292,6 +293,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const readingVisible = split || reading;
   const hideList = covered || list.verifying;
   const listRef = useRef<HTMLElement>(null);
+  const readingRef = useRef<HTMLElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
   const listUlRef = useRef<HTMLUListElement>(null);
   const listScrollTopRef = useRef(0);
@@ -478,8 +480,18 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const first = listReady ? items[0]?.id : undefined;
   // A thread the reader may no longer read has just gone: it is not opened again from the list that still holds it until the next poll.
   const gone = useRef<string | null>(null);
-  // The open thread is gone (the reader may not read it, or its customer was erased): leave it.
+  const requestStatusTabFocus = usePendingStatusTabFocus(listRef, status, showList && !covered);
+  // The open thread is gone (the reader may not read it, or its customer was erased): leave it and move focus to the status tabs if focus lived in the thread or fell to body (#2358).
   const leave = () => {
+    const doc = readingRef.current?.ownerDocument ?? (typeof document === 'undefined' ? undefined : document);
+    if (isFocusLost(doc) || Boolean(doc?.activeElement && readingRef.current?.contains(doc.activeElement))) {
+      requestStatusTabFocus();
+    }
+    gone.current = openId;
+    change({});
+  };
+  const leaveAfterErase = () => {
+    requestStatusTabFocus();
     gone.current = openId;
     change({});
   };
@@ -639,6 +651,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         )}
         {showReading && (
         <section
+          ref={readingRef}
           aria-label={t('threadLabel')}
           className={cn(paneClass, 'flex flex-col xl:overflow-y-auto 2xl:grid 2xl:grid-cols-[minmax(0,1fr)_16rem] 2xl:overflow-hidden', !readingVisible && 'hidden')}
           data-testid="inbox-reading"
@@ -656,11 +669,12 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   paused={covered || !readingVisible}
                   verifyOnMount={deferredInitialOpen}
                   onGone={leave}
+                  onErased={leaveAfterErase}
                   onOpenConversation={(id) => onSearch({ ...search, c: id })}
                 />
               </div>
               <div className="min-w-0 border-t border-border p-4 2xl:overflow-y-auto 2xl:border-t-0 2xl:border-l">
-                <ContactPanel key={openId} conversationId={openId} paused={covered || !readingVisible} verifyOnMount={deferredInitialOpen} onOpen={(id) => onSearch({ ...search, c: id })} onErased={leave} />
+                <ContactPanel key={openId} conversationId={openId} paused={covered || !readingVisible} verifyOnMount={deferredInitialOpen} onOpen={(id) => onSearch({ ...search, c: id })} onErased={leaveAfterErase} />
               </div>
             </>
           ) : (

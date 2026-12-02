@@ -22,6 +22,7 @@ import { client, errorMessage, fetchConversationImage, orpc, queryClient } from 
 import { getConfig } from '../lib/auth.ts';
 import { appendQuoteMessage, canInsertQuoteLink } from '../lib/quote-reply.ts';
 import { takeReplyHandoff } from '../lib/reply-handoff.ts';
+import { handleInlineEscape, isFocusLost, useInlineDisclosureFocus, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftPanel, replyTextFor } from './conversation-drafts.tsx';
@@ -671,13 +672,27 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
   const items = list.items;
   // The thread shown: the one chosen while it is still in the list or was opened from it, else the first.
   const openId = selected ?? items[0]?.id ?? null;
+  const listRef = useRef<HTMLElement>(null);
+  const threadSectionRef = useRef<HTMLElement>(null);
+  const requestStatusTabFocus = usePendingStatusTabFocus(listRef, status, true);
   // The first thread of a tab is opened for good: answering it moves it to another tab, and it stays on screen.
   useEffect(() => {
     if (selected === null && items[0]) setSelected(items[0].id);
   }, [selected, items]);
+  const handleGone = () => {
+    const doc = threadSectionRef.current?.ownerDocument ?? (typeof document === 'undefined' ? undefined : document);
+    if (isFocusLost(doc) || Boolean(doc?.activeElement && threadSectionRef.current?.contains(doc.activeElement))) {
+      requestStatusTabFocus();
+    }
+    setSelected(null);
+  };
+  const handleErased = () => {
+    requestStatusTabFocus();
+    setSelected(null);
+  };
   return (
     <div className="grid gap-4 md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]" data-testid="conversation-inbox">
-      <section aria-label={t('listLabel')} className="min-w-0 space-y-3">
+      <section ref={listRef} aria-label={t('listLabel')} className="min-w-0 space-y-3">
         {offered.length > 1 && (
           <label className="block text-xs font-medium text-muted-foreground">
             <span className="mb-1 block">{t('channelFilter')}</span>
@@ -724,8 +739,8 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
         </ul>
         <LoadOlderConversations hasMore={list.hasMore} loading={list.loadingMore} failed={list.loadFailed} onLoad={list.loadMore} />
       </section>
-      <section aria-label={t('threadLabel')} className="min-w-0">
-        {openId ? <ConversationThread key={openId} conversationId={openId} onGone={() => setSelected(null)} onOpenConversation={(id) => setSelected(id)} showErase /> : <Empty title={t('pick')} />}
+      <section ref={threadSectionRef} aria-label={t('threadLabel')} className="min-w-0">
+        {openId ? <ConversationThread key={openId} conversationId={openId} onGone={handleGone} onErased={handleErased} onOpenConversation={(id) => setSelected(id)} showErase /> : <Empty title={t('pick')} />}
       </section>
     </div>
   );
@@ -799,6 +814,7 @@ function ComposingNote({ userIds, members }: { userIds: readonly string[]; membe
 export function ConversationThread({
   conversationId,
   onGone,
+  onErased,
   onOpenConversation,
   showErase = false,
   paused = false,
@@ -806,6 +822,7 @@ export function ConversationThread({
 }: {
   conversationId: string;
   onGone: () => void;
+  onErased?: () => void;
   onOpenConversation?: ((id: string) => void) | undefined;
   showErase?: boolean;
   paused?: boolean;
@@ -1003,7 +1020,7 @@ export function ConversationThread({
       {showPrivateThread && (
         <>
           <Notes detail={data} members={members} canWrite={canWrite} />
-          {showErase && isAdmin && !hideThreadContent && <PersonalDataSection detail={data} contactName={contactName(c.contact)} onErased={onGone} />}
+          {showErase && isAdmin && !hideThreadContent && <PersonalDataSection detail={data} contactName={contactName(c.contact)} onErased={onErased ?? onGone} />}
         </>
       )}
       </div>
@@ -1076,12 +1093,16 @@ export function PrivateReplyForm({
   messageId,
   provider,
   onClose,
+  onSent,
   onOpenConversation,
+  textareaRef,
 }: {
   messageId: string;
   provider: string;
   onClose: () => void;
+  onSent?: () => void;
   onOpenConversation?: ((id: string) => void) | undefined;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
   const t = useTranslations('conversations');
   const [privateText, setPrivateText] = useState('');
@@ -1089,14 +1110,20 @@ export function PrivateReplyForm({
     mutationFn: () => client.conversations.replyPrivately({ messageId, body: privateText.trim() }),
     onSuccess: (done) => {
       setPrivateText('');
+      onSent?.();
       onClose();
       refresh();
       if (onOpenConversation) onOpenConversation(done.conversationId);
     },
   });
+  const cancel = () => {
+    privateReply.reset();
+    onClose();
+  };
   return (
     <form
       className="space-y-2 border-t border-border pt-2"
+      onKeyDown={(e) => handleInlineEscape(e, cancel, privateReply.isPending)}
       onSubmit={(e) => {
         e.preventDefault();
         if (privateText.trim()) privateReply.mutate();
@@ -1105,6 +1132,7 @@ export function PrivateReplyForm({
       <label className="block space-y-1">
         <span className="block text-sm font-medium text-foreground">{t('privateReplyLabel')}</span>
         <Textarea
+          ref={textareaRef}
           rows={2}
           maxLength={provider === 'instagram' ? CONVERSATION_INSTAGRAM_DIRECT_MAX : CONVERSATION_FACEBOOK_DIRECT_MAX}
           value={privateText}
@@ -1122,10 +1150,9 @@ export function PrivateReplyForm({
           size="sm"
           className={TOUCH_BUTTON}
           variant="ghost"
-          onClick={() => {
-            privateReply.reset();
-            onClose();
-          }}
+          disabled={privateReply.isPending}
+          data-testid="conversation-private-reply-cancel"
+          onClick={cancel}
         >
           {t('cancel')}
         </Button>
@@ -1145,6 +1172,10 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const settle = useMutation({ mutationFn: (action: 'retry' | 'mark_sent') => client.conversations.settle({ messageId: m.id, action }), onSuccess: refresh });
   const hide = useMutation({ mutationFn: (hidden: boolean) => client.conversations.hide({ messageId: m.id, hidden }), onSuccess: refresh });
   const [privateOpen, setPrivateOpen] = useState(false);
+  const [privateRestorable, setPrivateRestorable] = useState(true);
+  const privateTriggerRef = useRef<HTMLButtonElement>(null);
+  const privateTextRef = useRef<HTMLTextAreaElement>(null);
+  const privateViewRef = useRef<HTMLButtonElement>(null);
   // Only where the platform's hide is confirmed (the provider's rules): Threads' is not until its live check (#3133). The thread says whether this channel's
   // grant allows it now (a YouTube channel without the comment scope shows no button, #3808); an older answer without the field keeps the provider's rule.
   const canHide = canWrite && detail.conversation.kind === 'comment_thread' && !mine && !m.removed && Boolean(conversationRules(detail.conversation.channel.provider)?.canHide) && detail.hideAllowed !== false;
@@ -1161,6 +1192,14 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
       detail.conversation.channel.provider === 'instagram' ||
       detail.conversation.channel.provider === 'sandbox');
   const withinPrivateWindow = Date.now() - Date.parse(m.sentAt) <= 7 * 24 * 3_600_000;
+  const privateFormOpen = supportsPrivateReply && !m.privateReplyConversationId && canWriteDirect && withinPrivateWindow && privateOpen;
+  useInlineDisclosureFocus({
+    open: privateFormOpen,
+    openTargetRef: privateTextRef,
+    returnTargetRef: privateTriggerRef,
+    fallbackReturn: () => privateViewRef.current,
+    restoreOnClose: privateRestorable,
+  });
   // An email from the customer: what they wrote this time, and the history and signature behind "show quoted text" (a display rule; the whole text is stored).
   const [showQuoted, setShowQuoted] = useState(false);
   const email = detail.conversation.kind === 'email' && !mine && !m.removed ? splitQuoted(m.body) : null;
@@ -1224,7 +1263,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
           )}
           {supportsPrivateReply && m.privateReplyConversationId && (
             onOpenConversation ? (
-              <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" data-testid="conversation-private-reply-open" onClick={() => onOpenConversation(m.privateReplyConversationId as string)}>
+              <Button ref={privateViewRef} type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" data-testid="conversation-private-reply-open" onClick={() => onOpenConversation(m.privateReplyConversationId as string)}>
                 {t('privateReplyView')}
               </Button>
             ) : (
@@ -1232,15 +1271,31 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
             )
           )}
           {supportsPrivateReply && !m.privateReplyConversationId && canWriteDirect && withinPrivateWindow && (
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" data-testid="conversation-private-reply-button" onClick={() => setPrivateOpen((v) => !v)}>
+            <Button
+              ref={privateTriggerRef}
+              type="button"
+              size="sm"
+              className={TOUCH_BUTTON}
+              variant="ghost"
+              aria-expanded={privateOpen}
+              data-testid="conversation-private-reply-button"
+              onClick={() => {
+                setPrivateRestorable(true);
+                setPrivateOpen((v) => !v);
+              }}
+            >
               {t('privateReplyOpen')}
             </Button>
           )}
         </div>
-        {supportsPrivateReply && !m.privateReplyConversationId && canWriteDirect && withinPrivateWindow && privateOpen && (
+        {privateFormOpen && (
           <PrivateReplyForm
             messageId={m.id}
             provider={detail.conversation.channel.provider}
+            textareaRef={privateTextRef}
+            onSent={() => {
+              if (onOpenConversation) setPrivateRestorable(false);
+            }}
             onClose={() => setPrivateOpen(false)}
             onOpenConversation={onOpenConversation}
           />
@@ -1453,6 +1508,9 @@ export function SandboxCommentButton({ connectionId, postId }: { connectionId: s
   const t = useTranslations('conversations');
   const [text, setText] = useState('');
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useInlineDisclosureFocus({ open, openTargetRef: textareaRef, returnTargetRef: triggerRef });
   const make = useMutation({
     mutationFn: () => client.conversations.sandboxComment({ connectionId, postId, text: text.trim(), fromName: t('sandboxFrom') }),
     onSuccess: () => {
@@ -1463,7 +1521,7 @@ export function SandboxCommentButton({ connectionId, postId }: { connectionId: s
   });
   if (!open) {
     return (
-      <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" data-testid="sandbox-comment-open" onClick={() => setOpen(true)}>
+      <Button ref={triggerRef} type="button" size="sm" className={TOUCH_BUTTON} variant="outline" data-testid="sandbox-comment-open" onClick={() => setOpen(true)}>
         {t('sandboxMake')}
       </Button>
     );
@@ -1471,17 +1529,18 @@ export function SandboxCommentButton({ connectionId, postId }: { connectionId: s
   return (
     <form
       className="space-y-2"
+      onKeyDown={(e) => handleInlineEscape(e, () => setOpen(false), make.isPending)}
       onSubmit={(e) => {
         e.preventDefault();
         if (text.trim()) make.mutate();
       }}
     >
-      <Textarea aria-label={t('sandboxText')} rows={2} maxLength={2000} value={text} placeholder={t('sandboxText')} onChange={(e) => setText(e.target.value)} data-testid="sandbox-comment-text" />
+      <Textarea ref={textareaRef} aria-label={t('sandboxText')} rows={2} maxLength={2000} value={text} placeholder={t('sandboxText')} onChange={(e) => setText(e.target.value)} data-testid="sandbox-comment-text" />
       <div className="flex gap-2">
         <Button type="submit" size="sm" className={TOUCH_BUTTON} loading={make.isPending} disabled={text.trim() === ''} data-testid="sandbox-comment-send">
           {t('sandboxSend')}
         </Button>
-        <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" onClick={() => setOpen(false)}>
+        <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" disabled={make.isPending} data-testid="sandbox-comment-cancel" onClick={() => setOpen(false)}>
           {t('cancel')}
         </Button>
       </div>
