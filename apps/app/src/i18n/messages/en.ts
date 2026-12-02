@@ -20912,6 +20912,10 @@ export const en = {
       SIGN_DEPOSIT_QR_FILE_INVALID: 'The VietQR image must be a valid PNG within the allowed size limit.',
       SIGN_INVALID_BANK_ACCOUNT: 'Bank account number, holder name, or finance ledger code (112x) is invalid.',
       SIGN_INVALID_BANK_CODE: 'Unknown Vietnam bank code.',
+      SIGN_DOSSIER_INVALID_ENTRY_NAME: 'A file path in the dossier archive is invalid or too long.',
+      SIGN_DOSSIER_TOO_LARGE: 'Total uncompressed dossier size exceeds the 150 MiB limit. Narrow the filter and try again.',
+      SIGN_DOSSIER_TOO_MANY_ENTRIES: 'Too many files in this dossier archive. Narrow the date range or search filter.',
+      SIGN_DOSSIER_TOO_MANY_ENVELOPES: 'More than 50 envelopes match the current filter. Narrow the date range or search filter before downloading ZIP.',
       GITHUB_APP_NOT_CONFIGURED: 'GitHub App integration is not configured on this server. Use the Fine-grained PAT option instead.',
       GITHUB_BAD_REQUEST: 'The request sent to GitHub was rejected as invalid.',
       GITHUB_BINDING_NOT_FOUND: 'GitHub integration settings were not found for this project.',
@@ -23649,6 +23653,12 @@ export const en = {
       },
       packet: {
         consistency_source: 'Read packet documents and fields for consistency checking',
+      },
+      dossier: {
+        bundle_data: 'Read contract dossier files and readiness metadata for bulk ZIP export',
+        export: 'Record an audit dossier ZIP export in the organization log',
+        readiness: 'Check contract audit dossier readiness and missing evidence',
+        single_data: 'Read envelope evidence files and readiness metadata for dossier ZIP export',
       },
       playbook: {
         get: 'Read contract playbook review findings for an envelope',

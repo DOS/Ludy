@@ -3617,11 +3617,11 @@ export const SIGN_DOSSIER_MAX_ENVELOPES = 50;
 export const SIGN_DOSSIER_MAX_ENTRIES = 65_535;
 export const SIGN_DOSSIER_MAX_RAW_BYTES = 150 * 1024 * 1024;
 
-export const SIGN_DOSSIER_READINESS_LEVELS = ['ready', 'incomplete', 'attention'] as const;
+const SIGN_DOSSIER_READINESS_LEVELS = ['ready', 'incomplete', 'attention'] as const;
 export type SignDossierReadinessLevel = (typeof SIGN_DOSSIER_READINESS_LEVELS)[number];
-export const zSignDossierReadinessLevel = z.enum(SIGN_DOSSIER_READINESS_LEVELS);
+const zSignDossierReadinessLevel = z.enum(SIGN_DOSSIER_READINESS_LEVELS);
 
-export const SIGN_DOSSIER_READINESS_ISSUE_CODES = [
+const SIGN_DOSSIER_READINESS_ISSUE_CODES = [
   'not_completed',
   'not_sealed',
   'missing_contract_value',
@@ -3634,8 +3634,7 @@ export const SIGN_DOSSIER_READINESS_ISSUE_CODES = [
   'deposit_missing_proof',
   'core_evidence_restricted',
 ] as const;
-export type SignDossierReadinessIssueCode = (typeof SIGN_DOSSIER_READINESS_ISSUE_CODES)[number];
-export const zSignDossierReadinessIssueCode = z.enum(SIGN_DOSSIER_READINESS_ISSUE_CODES);
+const zSignDossierReadinessIssueCode = z.enum(SIGN_DOSSIER_READINESS_ISSUE_CODES);
 
 function isIsoCalendarDate(value: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -3673,14 +3672,14 @@ function refineDossierDateRange(
 export const zSignDossierFilterInput = z.strictObject(dossierFilterShape).superRefine(refineDossierDateRange);
 export type SignDossierFilterInput = z.infer<typeof zSignDossierFilterInput>;
 
-export const zSignDossierReadinessIssue = z.strictObject({
+const zSignDossierReadinessIssue = z.strictObject({
   code: zSignDossierReadinessIssueCode,
   severity: z.enum(['warn', 'critical']),
   detail: z.string().max(400),
 });
 export type SignDossierReadinessIssue = z.infer<typeof zSignDossierReadinessIssue>;
 
-export const zSignDossierEnvelopeReadiness = z.strictObject({
+const zSignDossierEnvelopeReadiness = z.strictObject({
   envelopeId: zId,
   title: z.string(),
   status: zSignEnvelopeStatus,
@@ -3726,14 +3725,13 @@ export const zSignAuditReadinessAiInput = z
   .superRefine(refineDossierDateRange);
 export type SignAuditReadinessAiInput = z.infer<typeof zSignAuditReadinessAiInput>;
 
-export const zSignAuditReadinessAiFinding = z.strictObject({
+const zSignAuditReadinessAiFinding = z.strictObject({
   envelopeId: zId,
   title: z.string().max(300),
   severity: z.enum(['info', 'warn', 'critical']),
   recommendation: z.string().max(600),
   proposedByAi: z.literal(true),
 });
-export type SignAuditReadinessAiFinding = z.infer<typeof zSignAuditReadinessAiFinding>;
 
 export const zSignAuditReadinessAiResult = z.strictObject({
   ai: z.enum(['used', 'off', 'budget', 'busy', 'empty', 'failed']),

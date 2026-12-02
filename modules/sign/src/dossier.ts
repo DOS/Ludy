@@ -48,7 +48,7 @@ function normalizeLabelText(value: string | null | undefined): string {
     .toLowerCase();
 }
 
-export type SignDossierFileKind =
+type SignDossierFileKind =
   | 'sealed'
   | 'certificate'
   | 'source'
@@ -58,7 +58,7 @@ export type SignDossierFileKind =
   | 'deposit_proof'
   | 'deposit_vietqr';
 
-export interface SignDossierFileRef {
+interface SignDossierFileRef {
   readonly fileId: string;
   readonly entryName: string;
   readonly kind: SignDossierFileKind;
@@ -117,7 +117,7 @@ export function dossierCsvCell(value: string | null): string {
   return csvCell(guarded);
 }
 
-export const SIGN_DOSSIER_CSV_HEADERS = [
+const SIGN_DOSSIER_CSV_HEADERS = [
   'Envelope ID',
   'Title',
   'Counterparty',
@@ -324,7 +324,7 @@ function parseKycCheckEvidence(findingsJson: unknown): {
   };
 }
 
-export interface ComputeDossierReadinessInput {
+interface ComputeDossierReadinessInput {
   readonly envelopeId: string;
   readonly title: string;
   readonly status: SignDossierEnvelopeReadiness['status'];
@@ -1060,7 +1060,7 @@ async function queryFilteredEnvelopes(
   return { rows: visible, totalMatched };
 }
 
-export const signDossierSingleData = defineQuery({
+const signDossierSingleData = defineQuery({
   name: 'sign.dossier.single_data',
   input: z.strictObject({ envelopeId: zId }),
   access: SIGN_READERS,
@@ -1116,7 +1116,7 @@ export const signDossierSingleData = defineQuery({
   },
 });
 
-export const signDossierBundleData = defineQuery({
+const signDossierBundleData = defineQuery({
   name: 'sign.dossier.bundle_data',
   input: zSignDossierFilterInput,
   access: SIGN_READERS,
@@ -1148,7 +1148,7 @@ export const signDossierBundleData = defineQuery({
   },
 });
 
-export const signDossierReadiness = defineQuery({
+const signDossierReadiness = defineQuery({
   name: 'sign.dossier.readiness',
   input: zSignDossierFilterInput,
   access: SIGN_READERS,
@@ -1166,7 +1166,7 @@ export const signDossierReadiness = defineQuery({
   },
 });
 
-export const signDossierExportAudit = defineCommand({
+const signDossierExportAudit = defineCommand({
   name: 'sign.dossier.export',
   input: z.strictObject({
     mode: z.enum(['single', 'bundle']),

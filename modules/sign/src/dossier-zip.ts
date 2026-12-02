@@ -26,7 +26,7 @@ export interface DossierZipManifestEntry {
   readonly crc32Hex: string;
 }
 
-export interface DossierZipBuildResult {
+interface DossierZipBuildResult {
   readonly bytes: Uint8Array;
   readonly entries: readonly DossierZipManifestEntry[];
   readonly totalRawBytes: number;

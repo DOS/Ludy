@@ -626,9 +626,9 @@ export interface SignAiGenerators {
   auditReadiness?: SignModelCall<SignAuditReadinessModelOutput>;
 }
 
-export const SIGN_AUDIT_READINESS_FINDINGS_MAX = 25;
+const SIGN_AUDIT_READINESS_FINDINGS_MAX = 25;
 
-export interface SignAuditReadinessCandidateInput {
+interface SignAuditReadinessCandidateInput {
   envelopeId: string;
   title: string;
   status: string;
@@ -658,7 +658,7 @@ export interface SignAuditReadinessRequest {
   candidates: readonly SignAuditReadinessCandidateInput[];
 }
 
-export interface SignAuditReadinessAiFinding {
+interface SignAuditReadinessAiFinding {
   envelopeId: string;
   title: string;
   severity: 'info' | 'warn' | 'critical';
@@ -666,7 +666,7 @@ export interface SignAuditReadinessAiFinding {
   proposedByAi: true;
 }
 
-export interface SignAuditReadinessAiResult {
+interface SignAuditReadinessAiResult {
   kind: 'summary' | 'none';
   code: 'OK' | 'EMPTY' | 'REFUSED';
   summaryText: string | null;
@@ -674,14 +674,14 @@ export interface SignAuditReadinessAiResult {
   droppedCount: number;
 }
 
-export interface SignAuditReadinessModelFinding {
+interface SignAuditReadinessModelFinding {
   envelopeId: string;
   title: string;
   severity: string;
   recommendation: string;
 }
 
-export interface SignAuditReadinessModelOutput {
+interface SignAuditReadinessModelOutput {
   summaryText: string | null;
   findings: SignAuditReadinessModelFinding[];
 }
@@ -5940,7 +5940,7 @@ export function checkSignAddendumDraft(
 
 const AUDIT_READINESS_SEVERITIES = new Set<string>(['info', 'warn', 'critical']);
 
-export function signAuditReadinessInstructions(language: 'vi' | 'en' = 'vi'): string {
+function signAuditReadinessInstructions(language: 'vi' | 'en' = 'vi'): string {
   const langRule =
     language === 'en'
       ? '- Write summaryText, finding titles, and recommendations in concise, plain English.'

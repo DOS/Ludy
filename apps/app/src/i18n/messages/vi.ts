@@ -20912,6 +20912,10 @@ export const vi = {
       SIGN_DEPOSIT_QR_FILE_INVALID: 'Ảnh mã VietQR phải là tệp PNG hợp lệ và không vượt quá giới hạn dung lượng',
       SIGN_INVALID_BANK_ACCOUNT: 'Số tài khoản, tên chủ tài khoản hoặc tài khoản kế toán (112x) không hợp lệ',
       SIGN_INVALID_BANK_CODE: 'Mã ngân hàng Việt Nam không nằm trong danh mục hỗ trợ',
+      SIGN_DOSSIER_INVALID_ENTRY_NAME: 'Tên đường dẫn tệp trong hồ sơ nén không hợp lệ hoặc quá dài.',
+      SIGN_DOSSIER_TOO_LARGE: 'Tổng dung lượng hồ sơ nén vượt quá giới hạn 150 MiB. Hãy thu hẹp bộ lọc rồi thử lại.',
+      SIGN_DOSSIER_TOO_MANY_ENTRIES: 'Số lượng tệp trong hồ sơ nén vượt quá giới hạn cho phép. Hãy thu hẹp khoảng ngày hoặc từ khóa.',
+      SIGN_DOSSIER_TOO_MANY_ENVELOPES: 'Bộ lọc khớp hơn 50 hồ sơ. Vui lòng thu hẹp khoảng ngày hoặc từ khóa trước khi tải ZIP.',
       GITHUB_APP_NOT_CONFIGURED: 'Máy chủ chưa cấu hình tích hợp GitHub App. Hãy chuyển sang dùng Token PAT giới hạn quyền.',
       GITHUB_BAD_REQUEST: 'Yêu cầu gửi tới GitHub không hợp lệ.',
       GITHUB_BINDING_NOT_FOUND: 'Không tìm thấy cấu hình GitHub cho dự án này.',
@@ -23649,6 +23653,12 @@ export const vi = {
       },
       packet: {
         consistency_source: 'Đọc thông tin bộ tài liệu và các ô ký để kiểm tra tính nhất quán',
+      },
+      dossier: {
+        bundle_data: 'Đọc danh sách tệp chứng từ và mức độ sẵn sàng để xuất bộ hồ sơ kiểm toán ZIP',
+        export: 'Ghi nhận lượt xuất hồ sơ kiểm toán ZIP vào nhật ký tổ chức',
+        readiness: 'Kiểm tra mức độ sẵn sàng và chứng từ còn thiếu của bộ hồ sơ hợp đồng',
+        single_data: 'Đọc các tệp chứng từ và thông tin sẵn sàng để xuất hồ sơ ZIP',
       },
       playbook: {
         get: 'Xem kết quả rà soát hợp đồng theo danh mục chuẩn của hồ sơ ký',

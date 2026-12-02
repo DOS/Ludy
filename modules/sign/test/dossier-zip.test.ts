@@ -5,15 +5,17 @@ import { crc32, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { SIGN_DOSSIER_MAX_ENTRIES, SIGN_DOSSIER_MAX_RAW_BYTES } from '@ludy/kernel-contract';
 import {
-  buildAuditDossierCsv,
-  buildAuditDossierReadme,
   buildDossierZip,
   buildDossierZipWithManifest,
+  sanitizeZipEntryPath,
+} from '../src/dossier-zip.ts';
+import {
+  buildAuditDossierCsv,
+  buildAuditDossierReadme,
   computeDossierReadiness,
   dossierCsvCell,
-  sanitizeZipEntryPath,
   type SignDossierEnvelopeItem,
-} from '../src/index.ts';
+} from '../src/dossier.ts';
 
 interface ParsedZipEntry {
   readonly name: string;

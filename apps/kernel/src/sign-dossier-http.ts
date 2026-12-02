@@ -35,7 +35,7 @@ import { actorOf, type AuthUser } from './auth.ts';
 import type { ConcurrencyLimiter } from './concurrency.ts';
 import { resolveOrg } from './rpc.ts';
 
-export interface SignDossierHttpDeps {
+interface SignDossierHttpDeps {
   readonly runtime: Runtime;
   readonly store: BlobStore;
   readonly exportSlots: ConcurrencyLimiter;
@@ -215,6 +215,8 @@ async function buildAndRespondZip(
 
   const zipResult = buildDossierZipWithManifest(entries);
 
+  const contentDisposition = attachmentDisposition(orgSlug, options.filenameParts, 'zip');
+
   await deps.runtime.execute(
     'sign.dossier.export',
     {
@@ -231,7 +233,7 @@ async function buildAndRespondZip(
   return new Response(deps.held(zipResult.bytes, release, c), {
     headers: {
       'content-type': 'application/zip',
-      'content-disposition': attachmentDisposition(orgSlug, options.filenameParts, 'zip'),
+      'content-disposition': contentDisposition,
       'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff',
       'content-security-policy': "default-src 'none'; sandbox",
@@ -256,7 +258,7 @@ async function authorizeDossierUser(c: Context, deps: SignDossierHttpDeps) {
   return { user, orgId, orgSlug };
 }
 
-export async function handleSignEnvelopeDossierZip(
+async function handleSignEnvelopeDossierZip(
   c: Context,
   deps: SignDossierHttpDeps,
 ): Promise<Response> {
@@ -302,7 +304,7 @@ export async function handleSignEnvelopeDossierZip(
   }
 }
 
-export async function handleSignAuditDossierZip(
+async function handleSignAuditDossierZip(
   c: Context,
   deps: SignDossierHttpDeps,
 ): Promise<Response> {
@@ -346,7 +348,10 @@ export async function handleSignAuditDossierZip(
   }
 }
 
-export function registerSignDossierRoutes(app: Hono, deps: SignDossierHttpDeps): void {
+export function registerSignDossierRoutes(
+  app: Hono<{ Variables: { user: AuthUser } }>,
+  deps: SignDossierHttpDeps,
+): void {
   app.get('/api/sign/envelopes/:id/dossier.zip', (c) => handleSignEnvelopeDossierZip(c, deps));
   app.get('/api/sign/audit-dossier.zip', (c) => handleSignAuditDossierZip(c, deps));
 }
