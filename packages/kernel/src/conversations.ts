@@ -1103,7 +1103,13 @@ async function syncObservedHideState(
           row.hide_uncertain_at_iso === null
             ? eb('hide_uncertain_at', 'is', null)
             : eb('hide_uncertain_at', '=', sql<Date>`${row.hide_uncertain_at_iso}::timestamptz`),
-        );
+        )
+        .where((eb) =>
+          row.hide_call_started_at_iso === null
+            ? eb('hide_call_started_at', 'is', null)
+            : eb('hide_call_started_at', '=', sql<Date>`${row.hide_call_started_at_iso}::timestamptz`),
+        )
+        .where('hide_active_calls', '=', row.hide_active_calls);
       q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
       if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
       const res = await q.executeTakeFirst();
