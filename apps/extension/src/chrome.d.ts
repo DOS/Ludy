@@ -31,6 +31,8 @@ declare namespace chrome {
       set(items: Record<string, unknown>): Promise<void>;
       remove(keys: string | string[]): Promise<void>;
       clear(): Promise<void>;
+      // Who may read the area (Chrome 102+, no permission needed): 'TRUSTED_CONTEXTS' keeps content scripts out.
+      setAccessLevel(options: { accessLevel: 'TRUSTED_CONTEXTS' | 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }): Promise<void>;
     }
     const local: Area;
     // Kept in memory for the browser session, readable by the extension's own pages only (not by content scripts).
