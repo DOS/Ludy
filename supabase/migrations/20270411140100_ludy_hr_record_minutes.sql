@@ -56,6 +56,47 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_hr.record_minutes_stamp_consent()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
+-- Enforce the exact JSON element shapes handled by personal-data search and redaction so nested
+-- objects or arrays can never bypass find/erase while remaining present in org export.
+CREATE OR REPLACE FUNCTION ludy_hr.record_minutes_json_shape_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF pg_catalog.jsonb_typeof(NEW.decisions) IS DISTINCT FROM 'array'
+     OR EXISTS (
+       SELECT 1
+       FROM pg_catalog.jsonb_array_elements(NEW.decisions) AS d(val)
+       WHERE pg_catalog.jsonb_typeof(d.val) IS DISTINCT FROM 'string'
+     ) THEN
+    RAISE EXCEPTION 'RECORD_MINUTES_DECISIONS_SHAPE' USING ERRCODE = '23514',
+      DETAIL = 'decisions must be a jsonb array of strings';
+  END IF;
+  IF pg_catalog.jsonb_typeof(NEW.action_items) IS DISTINCT FROM 'array'
+     OR EXISTS (
+       SELECT 1
+       FROM pg_catalog.jsonb_array_elements(NEW.action_items) AS a(val)
+       WHERE pg_catalog.jsonb_typeof(a.val) NOT IN ('string', 'object')
+          OR (
+            pg_catalog.jsonb_typeof(a.val) = 'object'
+            AND EXISTS (
+              SELECT 1
+              FROM pg_catalog.jsonb_each(a.val) AS kv(k, v)
+              WHERE pg_catalog.jsonb_typeof(kv.v) IN ('object', 'array')
+            )
+          )
+     ) THEN
+    RAISE EXCEPTION 'RECORD_MINUTES_ACTION_ITEMS_SHAPE' USING ERRCODE = '23514',
+      DETAIL = 'action_items must be a jsonb array of strings or flat objects with scalar values';
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_hr.record_minutes_json_shape_guard()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
 CREATE TABLE IF NOT EXISTS ludy_hr.record_minutes (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
@@ -131,6 +172,12 @@ CREATE TRIGGER c_stamp_consent
   BEFORE INSERT ON ludy_hr.record_minutes
   FOR EACH ROW EXECUTE FUNCTION ludy_hr.record_minutes_stamp_consent();
 ALTER TABLE ludy_hr.record_minutes ENABLE ALWAYS TRIGGER c_stamp_consent;
+
+DROP TRIGGER IF EXISTS d_json_shape ON ludy_hr.record_minutes;
+CREATE TRIGGER d_json_shape
+  BEFORE INSERT OR UPDATE OF decisions, action_items ON ludy_hr.record_minutes
+  FOR EACH ROW EXECUTE FUNCTION ludy_hr.record_minutes_json_shape_guard();
+ALTER TABLE ludy_hr.record_minutes ENABLE ALWAYS TRIGGER d_json_shape;
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_hr.record_minutes');
 SELECT ludy_kernel.agent_write_guard_install('ludy_hr.record_minutes');

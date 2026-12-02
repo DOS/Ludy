@@ -55,6 +55,13 @@ CREATE POLICY minutes_hr_link_insert ON ludy_meetings.minutes_hr_link AS RESTRIC
     )
     AND minutes_hr_link.created_by = (SELECT ludy_kernel.ctx_user_id())
     AND ludy_meetings.is_meeting_recorder(minutes_hr_link.org_id, minutes_hr_link.meeting_id)
+    AND EXISTS (
+      SELECT 1
+      FROM ludy_meetings.meeting mtg
+      WHERE mtg.org_id = minutes_hr_link.org_id
+        AND mtg.id = minutes_hr_link.meeting_id
+        AND mtg.visibility = 'attendees'
+    )
     AND minutes_hr_link.created_at BETWEEN pg_catalog.now() - pg_catalog.make_interval(mins => 1) AND pg_catalog.now() + pg_catalog.make_interval(mins => 1)
   );
 

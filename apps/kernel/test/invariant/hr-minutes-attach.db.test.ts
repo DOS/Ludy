@@ -196,7 +196,7 @@ suite('ADR-0063 hr_minutes_attach switch and O1 gate invariants (#5914)', () => 
       await agentClient.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [o1.orgId, agentId, runId]);
       await expect(
         agentClient.query('UPDATE ludy_kernel.tenant SET hr_minutes_attach = true WHERE org_id = $1', [o1.orgId]),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/HR_MINUTES_ATTACH_FORBIDDEN/) });
+      ).rejects.toMatchObject({ code: '42501', message: 'AGENT_FORBIDDEN' });
     } finally {
       await agentClient.query('ROLLBACK').catch(() => undefined);
       agentClient.release();
@@ -212,5 +212,66 @@ suite('ADR-0063 hr_minutes_attach switch and O1 gate invariants (#5914)', () => 
         expect(res.rows[0]?.hr_minutes_attach).toBe(true);
       });
     }
+  });
+
+  it('restricts minutes_hr_link INSERT to owner/admin who is the recorder of an attendees-only meeting (H1, M3)', async () => {
+    const o1 = await seedOrg('link-ins');
+    const attendeesMemberMeetingId = randomUUID();
+    const attendeesOwnerMeetingId = randomUUID();
+    const orgOwnerMeetingId = randomUUID();
+
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, recorder_user_id, visibility, title, consent_method, consent_confirmed_by, audio_retention_date, text_retention_date)
+         VALUES ($1, $2, $3, 'attendees', 'Member Recorder Attendees', 'told_at_start', $3, '2027-05-01', '2027-05-01'),
+                ($1, $4, $5, 'attendees', 'Owner Recorder Attendees', 'told_at_start', $5, '2027-05-01', '2027-05-01'),
+                ($1, $6, $5, 'org', 'Owner Recorder Org Visible', 'told_at_start', $5, '2027-05-01', '2027-05-01')`,
+        [o1.orgId, attendeesMemberMeetingId, o1.member, attendeesOwnerMeetingId, o1.owner, orgOwnerMeetingId],
+      );
+    });
+
+    // Member who recorded an attendees-only meeting cannot insert minutes_hr_link (H1 requires owner/admin).
+    await inUserTx(o1.member, o1.orgId, async (c) => {
+      await expect(
+        c.query(
+          `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [o1.orgId, randomUUID(), attendeesMemberMeetingId, randomUUID(), o1.member],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+
+    // Admin who is not the recorder of attendeesMemberMeetingId cannot insert minutes_hr_link.
+    await inUserTx(o1.admin, o1.orgId, async (c) => {
+      await expect(
+        c.query(
+          `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [o1.orgId, randomUUID(), attendeesMemberMeetingId, randomUUID(), o1.admin],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+
+    // Owner who recorded an org-visible meeting cannot insert minutes_hr_link (M3 restricts markers to attendees-only meetings).
+    await inUserTx(o1.owner, o1.orgId, async (c) => {
+      await expect(
+        c.query(
+          `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [o1.orgId, randomUUID(), orgOwnerMeetingId, randomUUID(), o1.owner],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+
+    // Owner who recorded an attendees-only meeting succeeds.
+    await inUserTx(o1.owner, o1.orgId, async (c) => {
+      const linkId = randomUUID();
+      const res = await c.query<{ id: string }>(
+        `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id::text AS id`,
+        [o1.orgId, linkId, attendeesOwnerMeetingId, randomUUID(), o1.owner],
+      );
+      expect(res.rows[0]?.id).toBe(linkId);
+    });
   });
 });

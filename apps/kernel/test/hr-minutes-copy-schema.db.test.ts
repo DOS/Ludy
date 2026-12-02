@@ -304,47 +304,35 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
       ).rejects.toMatchObject({ code: '23514' });
     });
 
-    // Meeting marker H1 + M6 RLS:
-    // - member recorder on meetingId is refused on INSERT (42501, H1 requires owner/admin);
-    // - admin who is not recorder of meetingId is refused on INSERT (42501, requires is_meeting_recorder);
-    // - owner who IS recorder of ownerMeetingId can INSERT minutes_hr_link.
-    const ownerMeetingId = randomUUID();
-    const ownerLinkId = randomUUID();
-    await adminPool.query(
-      `INSERT INTO ludy_meetings.meeting (org_id, id, recorder_user_id, visibility, title, consent_method, consent_confirmed_by, audio_retention_date, text_retention_date)
-       VALUES ($1, $2, $3, 'attendees', 'Owner Recorder Meeting', 'told_at_start', $3, '2027-05-01', '2027-05-01')`,
-      [o1.orgId, ownerMeetingId, o1.owner],
-    );
-    await inUserTx(o1.recorder, o1.orgId, async (c) => {
+    // JSON shape guard rejects nested objects in decisions and action_items (23514).
+    await inUserTx(o1.owner, o1.orgId, async (c) => {
       await expect(
         c.query(
-          `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [o1.orgId, randomUUID(), meetingId, copyCandidateId, o1.recorder],
+          `INSERT INTO ludy_hr.record_minutes (
+             org_id, id, kind, candidate_id, meeting_id, language, minutes_key,
+             summary, decisions, feature, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, consent_subject_name
+           ) VALUES (
+             $1, $2, 'interview', $3, $4, 'vi', $5,
+             'Nested decision', '[{"nested":"mail@sliceb.example"}]'::jsonb, 'manual', 'told_at_start', $6, now(), $7, 'Nguyen Thi Mai'
+           )`,
+          [o1.orgId, randomUUID(), candidateId, randomUUID(), hash, o1.owner, HR_MINUTES_COPY_NOTICE_VERSION],
         ),
-      ).rejects.toMatchObject({ code: '42501' });
-    });
-    await inUserTx(o1.admin, o1.orgId, async (c) => {
+      ).rejects.toMatchObject({ code: '23514', message: expect.stringMatching(/RECORD_MINUTES_DECISIONS_SHAPE/) });
       await expect(
         c.query(
-          `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [o1.orgId, randomUUID(), meetingId, copyCandidateId, o1.admin],
+          `INSERT INTO ludy_hr.record_minutes (
+             org_id, id, kind, candidate_id, meeting_id, language, minutes_key,
+             summary, action_items, feature, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, consent_subject_name
+           ) VALUES (
+             $1, $2, 'interview', $3, $4, 'vi', $5,
+             'Nested action item', '[{"nested":{"email":"mail@sliceb.example"}}]'::jsonb, 'manual', 'told_at_start', $6, now(), $7, 'Nguyen Thi Mai'
+           )`,
+          [o1.orgId, randomUUID(), candidateId, randomUUID(), hash, o1.owner, HR_MINUTES_COPY_NOTICE_VERSION],
         ),
-      ).rejects.toMatchObject({ code: '42501' });
+      ).rejects.toMatchObject({ code: '23514', message: expect.stringMatching(/RECORD_MINUTES_ACTION_ITEMS_SHAPE/) });
     });
-    await inUserTx(
-      o1.owner,
-      o1.orgId,
-      async (c) => {
-        await c.query(
-          `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [o1.orgId, ownerLinkId, ownerMeetingId, copyEmployeeId, o1.owner],
-        );
-      },
-      true,
-    );
+
+    // Seed attendees-only marker on meetingId for M6 visibility and cascade verification.
     await adminPool.query(
       `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
        VALUES ($1, $2, $3, $4, $5)`,
@@ -476,7 +464,7 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
     const { rows: hrLeft } = await adminPool.query('SELECT id FROM ludy_hr.record_minutes WHERE org_id = $1', [o1.orgId]);
     expect(hrLeft.length).toBe(4);
 
-    // Re-insert meeting + marker, then run org_purge to confirm both tables purge cleanly (ownerLinkId + link2Id = 2).
+    // Re-insert meeting + marker for unlinked copyCandidateId, then run org_purge to confirm both tables purge cleanly.
     const meeting2Id = randomUUID();
     const link2Id = randomUUID();
     await adminPool.query(
@@ -487,13 +475,21 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
     await adminPool.query(
       `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
        VALUES ($1, $2, $3, $4, $5)`,
-      [o1.orgId, link2Id, meeting2Id, copyEmployeeId, o1.recorder],
+      [o1.orgId, link2Id, meeting2Id, copyCandidateId, o1.owner],
     );
 
-    await adminPool.query('BEGIN');
-    await adminPool.query('SET LOCAL session_replication_role = replica');
-    await adminPool.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o1.orgId]);
-    await adminPool.query('COMMIT');
+    const repClient = await adminPool.connect();
+    try {
+      await repClient.query('BEGIN');
+      await repClient.query('SET LOCAL session_replication_role = replica');
+      await repClient.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o1.orgId]);
+      await repClient.query('COMMIT');
+    } catch (err) {
+      await repClient.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      repClient.release();
+    }
     await adminPool.query(
       `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
        VALUES ($1, now() - interval '40 days', 'user', $2, 'kernel.org.offboard', $3, 'ok', $5, '{}'::jsonb),
@@ -507,7 +503,7 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
       { actor: { type: 'system', component: 'operator' }, orgId: o1.orgId },
     );
     expect(purged.counts.deleted['ludy_hr.record_minutes']).toBe(4);
-    expect(purged.counts.deleted['ludy_meetings.minutes_hr_link']).toBe(2);
+    expect(purged.counts.deleted['ludy_meetings.minutes_hr_link']).toBe(1);
     const { rows: afterPurgeHr } = await adminPool.query('SELECT id FROM ludy_hr.record_minutes WHERE org_id = $1', [o1.orgId]);
     const { rows: afterPurgeMtg } = await adminPool.query('SELECT id FROM ludy_meetings.minutes_hr_link WHERE org_id = $1', [o1.orgId]);
     expect(afterPurgeHr).toEqual([]);
