@@ -724,7 +724,7 @@ export function ProjectPortalPanelView({
                 {tc('cancel')}
               </Button>
               <Button type="submit" className="min-h-11" disabled={updateTask.isPending}>
-                {tc('save')}
+                {t('saveBtn')}
               </Button>
             </DialogFooter>
           </form>
