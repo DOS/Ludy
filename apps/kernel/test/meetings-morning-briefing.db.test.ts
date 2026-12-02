@@ -744,6 +744,62 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
     expect(outNoCrm.sent[0]!.text).not.toContain('Cơ hội ẩn khi tắt CRM');
   });
 
+  it('refuses prep lines for a meeting the member cannot read, and a briefing day outside yesterday to tomorrow, and pins the context kind in the helpers (#5799, #5790, #5797)', async () => {
+    const now = await localNow(ZONE);
+    const dueMinute = Math.max(0, now.minute - 10);
+    const conn = await connectCalendar('other');
+    await insertAgenda({
+      connectionId: conn,
+      who: 'other',
+      externalId: 'hardening-1',
+      title: 'Họp thử giới hạn',
+      startsAt: new Date(now.start_of_day.getTime() + 10 * 3600_000),
+      endsAt: new Date(now.start_of_day.getTime() + 10.5 * 3600_000),
+    });
+    await setMorning('other', { enabled: true, minute: dueMinute, timeZone: ZONE, language: 'vi', content: 'full', vyLines: true });
+
+    // #5799: a meeting the member is neither the recorder of, nor a reader of, nor sees through the org-visible rule gets no line; the others do.
+    const at = new Date(now.start_of_day.getTime() + 12 * 3600_000);
+    const hidden = await createMeeting({ recorder: 'rec', title: 'Họp kín không có người này', startedAt: at, readers: ['hoa'] });
+    await expect(upsertVyLines('other', hidden, ['Không được lưu'])).rejects.toThrow(/BRIEF_LINES_MEETING_NOT_READABLE/);
+    const shared = await createMeeting({ recorder: 'rec', title: 'Họp có người này đọc', startedAt: at, readers: ['other'] });
+    await upsertVyLines('other', shared, ['Được lưu vì là người đọc']);
+    const own = await createMeeting({ recorder: 'other', title: 'Họp do người này ghi', startedAt: at, readers: [] });
+    await upsertVyLines('other', own, ['Được lưu vì là người ghi']);
+    const orgWide = await createMeeting({ recorder: 'rec', title: 'Họp cả tổ chức', startedAt: at, readers: [] });
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET visibility = 'org' WHERE org_id = $1 AND id = $2`, [orgId, orgWide]);
+    await upsertVyLines('other', orgWide, ['Được lưu vì cuộc họp mở cho cả tổ chức']);
+    const stored = await sqlAdmin<{ meeting_id: string }>(`SELECT meeting_id FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2`, [orgId, users.other]);
+    expect(stored.rows.map((r) => r.meeting_id).sort()).toEqual([shared, own, orgWide].sort());
+
+    // #5790: the window answers yesterday, today and tomorrow in the member's zone, and refuses any other day.
+    await worker.execute('meetings.morning.notice', { userId: users.other, day: now.day }, { actor: SYSTEM, orgId });
+    const mail = (await mailRowsFor('other'))[0]!;
+    const client = new pg.Client({ connectionString: workerConnUrl });
+    await client.connect();
+    try {
+      const cases: Array<[number, boolean]> = [[-1, true], [0, true], [1, true], [-2, false], [2, false], [30, false]];
+      for (const [offset, answered] of cases) {
+        await client.query('BEGIN READ ONLY');
+        await client.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [orgId, users.other, mail.id]);
+        const query = client.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(($1::date + $2::int))`, [now.day, offset]);
+        if (answered) expect((await query).rows).toHaveLength(1);
+        else await expect(query).rejects.toMatchObject({ code: '22023' });
+        await client.query('ROLLBACK');
+      }
+    } finally {
+      await client.end();
+    }
+
+    // #5797: the three helpers that key on the morning mail also require the member_briefing context kind (the behaviour is covered by the invariant suite; this pins the check in the stored bodies).
+    const bodies = await sqlAdmin<{ name: string; src: string }>(
+      `SELECT p.proname AS name, p.prosrc AS src FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE (n.nspname, p.proname) IN (('ludy_meetings', 'is_briefing_meeting_reader'), ('ludy_meetings', 'is_briefing_vy_lines_enabled'), ('ludy_kernel', 'member_briefing_directory_rows'))`,
+    );
+    expect(bodies.rows.map((r) => r.name).sort()).toEqual(['is_briefing_meeting_reader', 'is_briefing_vy_lines_enabled', 'member_briefing_directory_rows']);
+    for (const row of bodies.rows) expect(row.src).toMatch(/ctx_verified\(\) ->> 'kind'\) (IS DISTINCT FROM|=) 'member_briefing'/);
+  });
+
   it('fails closed on revoked readers, downgrade to count, removed membership, mail off, and non-worker SQL callers', async () => {
     const now = await localNow(ZONE);
     const dueMinute = Math.max(0, now.minute - 10);
