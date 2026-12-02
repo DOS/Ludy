@@ -27,7 +27,7 @@ import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
-import { zNotesMinutesAnswer, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
+import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
   zChaptersCopied,
@@ -648,6 +648,8 @@ export const meetingsContract = {
   notesMinutes: {
     status: oc.input(zMeetingRef).output(zNotesMinutesStatus),
     write: oc.input(zMeetingRef).output(zNotesMinutesAnswer),
+    // The recorder's click that puts the proposal into the draft: one transaction, written tainted (the model's text until the recorder reads it) (#5787, #5789).
+    apply: oc.input(zNotesMinutesApply).output(zNotesMinutesApplied),
   },
   // Sales call insights for a meeting linked to an open deal (#4920, L26): `status` feeds the button (recorder + linked open deal + transcript), `analyze` runs the recorder's own Vy once to extract
   // customer concerns, buying signals and agreed next steps citing existing transcript line IDs, plus code-computed customer talk-time share from mapped speakers. Results stay tainted and ephemeral.
