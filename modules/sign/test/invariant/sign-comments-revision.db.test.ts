@@ -834,6 +834,11 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision invariants (#6022)', () =>
         [30],
       );
       expect(purgeRes.rows[0]?.outcome).toBe('ok');
+      await workerClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1::uuid, pg_catalog.now(), 'system', NULL, 'kernel.org.purge', $2::uuid, 'ok', $3, '{}'::jsonb)`,
+        [purgeOrgId, randomUUID(), '0'.repeat(64)],
+      );
       await workerClient.query('COMMIT');
     } finally {
       workerClient.release();

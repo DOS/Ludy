@@ -42,7 +42,7 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
     type: 'user' as const,
     userId,
     aal: 'aal2' as const,
-    mfaAt: new Date(),
+    mfaAt: Math.floor(Date.now() / 1000),
   });
   const asSystem = (component: string) => ({ type: 'system' as const, component });
   const ipHash = sha256Hex('203.0.113.88');

@@ -475,17 +475,27 @@ BEGIN
     NEW.author_type := 'member';
     NEW.author_user_id := ludy_kernel.ctx_user_id();
     NEW.author_email_hash := NULL;
-    SELECT p.display_name, p.email
-    INTO v_profile
-    FROM ludy_kernel.member_profiles(ARRAY[NEW.author_user_id]) p
-    LIMIT 1;
-    NEW.author_label := pg_catalog.left(
-      COALESCE(
-        NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_profile.display_name, v_profile.email, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
-        'Sender'
-      ),
-      200
-    );
+    IF pg_catalog.has_function_privilege('ludy_kernel.member_profiles(uuid[])', 'EXECUTE') THEN
+      SELECT p.display_name, p.email
+      INTO v_profile
+      FROM ludy_kernel.member_profiles(ARRAY[NEW.author_user_id]) p
+      LIMIT 1;
+      NEW.author_label := pg_catalog.left(
+        COALESCE(
+          NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_profile.display_name, v_profile.email, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
+          'Sender'
+        ),
+        200
+      );
+    ELSE
+      NEW.author_label := pg_catalog.left(
+        COALESCE(
+          NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(NEW.author_label, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
+          'Sender'
+        ),
+        200
+      );
+    END IF;
     IF NEW.parent_comment_id IS NULL THEN
       NEW.signer_identity_hash := NULL;
     ELSE
