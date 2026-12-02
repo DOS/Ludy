@@ -24,6 +24,9 @@ export interface InboundConversationEvent {
   hidden?: boolean | undefined;
   // A hide or unhide notice that carried no comment text: updates an existing comment when found, and never creates a blank one when not.
   hiddenOnly?: boolean | undefined;
+  // A reply fetched from a deferred thread outside the main poll pages: attaches only when the thread still exists in storage,
+  // so a thread erased since the poll deferred it is never recreated by a co-commenter's reply.
+  existingOnly?: boolean | undefined;
   // The images the message carries (CV5c, #2357): by the platform's address, or, where the bytes need the connection's token (WhatsApp's media id,
   // #3131), by a provider-scoped reference that is not a URL and holds no token (exactly one of `url` and `mediaRef`). Either is personal data the worker
   // uses once and the core clears, so it is never logged, never put in a job and never kept past the fetch (six days at the most).

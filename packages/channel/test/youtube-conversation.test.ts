@@ -880,6 +880,119 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(heldAuthRes.units).toBe(2);
     expect(gHeldAuth.calls.filter((c) => c.route === LIST)).toHaveLength(2);
   });
+
+  it('marks deferredOnly replies existingOnly, preserves full 20-thread deferred slots on errors, and emits confirmed page siblings across batches (#2331)', async () => {
+    const tDefOnly = 'UgxDEFONLYTHREADDDDDDDDDDDDD';
+    const rDefOnly = `${tDefOnly}.R0000000001`;
+    const tMainInc = 'UgxMAININCTHREADDDDDDDDDDDDD';
+    const rMainInc = `${tMainInc}.R0000000002`;
+    // 1) Replies fetched from deferredThreads not seen on main pages carry existingOnly: true, while main-page incomplete threads do not.
+    const gExisting = google({
+      [LIST]: [
+        { body: { items: [thread(tMainInc, comment(tMainInc, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }), [], 2)] } },
+      ],
+      'GET /youtube/v3/comments': [
+        { body: { items: [comment(rDefOnly, { parentId: tDefOnly, moderationStatus: 'published', at: '2026-11-13T09:03:00Z' })] } },
+        { body: { items: [comment(rMainInc, { parentId: tMainInc, moderationStatus: 'published', at: '2026-11-13T09:06:00Z' })] } },
+      ],
+    });
+    const existingRes = await adapter(gExisting.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainPages: {
+        deferredThreads: [{ id: tDefOnly, videoId: VIDEO, since: '2026-11-13T08:00:00Z' }],
+      },
+    });
+    expect(existingRes.kind).toBe('ok');
+    if (existingRes.kind !== 'ok') return;
+    expect(existingRes.events.find((e) => e.messageId === rDefOnly)?.existingOnly).toBe(true);
+    expect(existingRes.events.find((e) => e.messageId === rMainInc)?.existingOnly).toBeUndefined();
+
+    // 2) Full 20-thread deferredThreads buffer keeps existing slots ahead of new overflow when item 0 gets null body or transient 503.
+    const full20 = Array.from({ length: 20 }, (_, i) => ({
+      id: `UgxDF${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`,
+      videoId: VIDEO,
+      since: '2026-11-13T08:00:00Z',
+    }));
+    const newOverflow = Array.from({ length: 2 }, (_, i) =>
+      thread(`UgxNW${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, comment(`UgxNW${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, { at: '2026-11-13T09:05:00Z' }), [], 3),
+    );
+    const gFull = google({
+      [LIST]: [{ body: { items: newOverflow } }],
+      'GET /youtube/v3/comments': [
+        { body: null },
+        refusal(503, 'backendError'),
+      ],
+    });
+    const fullRes = await adapter(gFull.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainPages: { deferredThreads: full20 },
+    });
+    expect(fullRes.kind).toBe('ok');
+    if (fullRes.kind !== 'ok') return;
+    const nextDefIds = (fullRes.uncertainPages?.deferredThreads ?? []).map((d) => d.id);
+    expect(nextDefIds).toHaveLength(20);
+    expect(nextDefIds).toContain(full20[0]!.id);
+    expect(nextDefIds).toContain(full20[1]!.id);
+    expect(nextDefIds).not.toContain(newOverflow[0]!.id);
+
+    // 3) fetchTargetPage emits hiddenOnly: true for all confirmed comments on that page so later-batch uncertain comments on video:V1 also resolve.
+    const tBatch1 = 'UgxBATCHONEUNCRTTTTTTTTTTTTT';
+    const tBatch2Sibling = 'UgxBATCHTWOSIBLINGGGGGGGGGGG';
+    const tBatch2Reply = `${tBatch1}.R9999999999`;
+    const gSibling = google({
+      [LIST]: [
+        { body: { items: [] } },
+        { body: { items: [] } },
+        {
+          body: {
+            items: [
+              thread(tBatch1, comment(tBatch1, { moderationStatus: 'published', at: '2026-10-01T00:00:00Z' })),
+              thread(tBatch2Sibling, comment(tBatch2Sibling, { moderationStatus: 'published', at: '2026-10-01T00:00:00Z' })),
+            ],
+            nextPageToken: 'VID_P2',
+          },
+        },
+        {
+          body: {
+            items: [
+              thread(tBatch1, comment(tBatch1, { moderationStatus: 'published', at: '2026-10-01T00:00:00Z' })),
+              thread(tBatch2Sibling, comment(tBatch2Sibling, { moderationStatus: 'published', at: '2026-10-01T00:00:00Z' })),
+            ],
+          },
+        },
+      ],
+      'GET /youtube/v3/comments': [
+        {
+          body: {
+            items: [
+              comment(tBatch2Reply, { parentId: tBatch1, moderationStatus: 'heldForReview', at: '2026-10-01T00:05:00Z' }),
+            ],
+          },
+        },
+      ],
+    });
+    const siblingRes = await adapter(gSibling.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [
+        { messageId: 'UgxMISSINGONP2DDDDDDDDDDDDDD', threadId: 'UgxMISSINGONP2DDDDDDDDDDDDDD', postId: VIDEO },
+        { messageId: 'UgxWANTEDREPLYMISSINGGGGGGGG', threadId: tBatch1, postId: VIDEO },
+      ],
+      uncertainPages: { targets: { [`video:${VIDEO}`]: 'VID_P1' } },
+    });
+    expect(siblingRes.kind).toBe('ok');
+    if (siblingRes.kind !== 'ok') return;
+    expect(siblingRes.events.find((e) => e.messageId === tBatch2Sibling)).toMatchObject({ hidden: false, hiddenOnly: true });
+    expect(siblingRes.events.find((e) => e.messageId === tBatch2Reply)).toMatchObject({ hidden: true, hiddenOnly: true });
+  });
 });
 
 describe('YouTubeConversations.reply (#3134)', () => {

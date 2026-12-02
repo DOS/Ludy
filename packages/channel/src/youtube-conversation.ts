@@ -240,7 +240,7 @@ export class YouTubeConversations implements ConversationAdapter {
     };
     const pushConfirmed = (event: InboundConversationEvent | null, hiddenOnly: boolean) => {
       if (!event || event.hidden === undefined) return;
-      confirmedUncertainIds.add(event.messageId);
+      if (uncertainIds.has(event.messageId)) confirmedUncertainIds.add(event.messageId);
       events.push(hiddenOnly ? { ...event, hiddenOnly: true } : event);
     };
     const buildOk = (isComplete: boolean, quotaUntil?: Date): ConversationHistoryResult => {
@@ -296,6 +296,7 @@ export class YouTubeConversations implements ConversationAdapter {
     let oldestMs: number | null = null;
     let complete = false;
     let pageToken: string | null = null;
+    const mainPageThreadIds = new Set<string>();
     for (let page = 0; page < YOUTUBE_POLL_PAGES_MAX; page++) {
       const query: string = `part=snippet,replies&allThreadsRelatedToChannelId=${input.externalAccountId}&order=time&maxResults=100&textFormat=plainText${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
       let answer: ListAnswer<ThreadResource> | null;
@@ -336,6 +337,7 @@ export class YouTubeConversations implements ConversationAdapter {
           continue;
         }
         if (top.hidden !== undefined && uncertainIds.has(top.messageId)) confirmedUncertainIds.add(top.messageId);
+        mainPageThreadIds.add(threadId);
         events.push(top);
         for (const reply of replies) {
           const event = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
@@ -361,7 +363,8 @@ export class YouTubeConversations implements ConversationAdapter {
     // Any threads deferred beyond refreshCap are saved in deferredThreads so the next poll catches them up even past the 30-min overlap.
     const pollBudget = YOUTUBE_POLL_PAGES_MAX + YOUTUBE_REPLY_REFRESH_MAX;
     const refreshCap = Math.min(YOUTUBE_REPLY_REFRESH_MAX, Math.max(0, pollBudget - units - (hasUnconfirmed() ? 1 : 0)));
-    const refreshQueue: Array<{ threadId: string; videoId: string; replySinceMs: number; replySinceIso: string }> = [];
+    type RefreshQueueItem = { threadId: string; videoId: string; replySinceMs: number; replySinceIso: string; fromDeferred: boolean; deferredOnly: boolean };
+    const refreshQueue: RefreshQueueItem[] = [];
     const seenRefreshQueue = new Set<string>();
     const sinceIso = input.since.toISOString();
     for (const d of deferredById.values()) {
@@ -372,6 +375,8 @@ export class YouTubeConversations implements ConversationAdapter {
         videoId: d.videoId,
         replySinceMs: boundedMs,
         replySinceIso: new Date(boundedMs).toISOString(),
+        fromDeferred: true,
+        deferredOnly: !mainPageThreadIds.has(d.id),
       });
     }
     for (const thread of incomplete) {
@@ -379,15 +384,24 @@ export class YouTubeConversations implements ConversationAdapter {
       const videoId = thread.snippet?.videoId as string;
       if (seenRefreshQueue.has(threadId)) continue;
       seenRefreshQueue.add(threadId);
-      refreshQueue.push({ threadId, videoId, replySinceMs: sinceMs, replySinceIso: sinceIso });
+      refreshQueue.push({ threadId, videoId, replySinceMs: sinceMs, replySinceIso: sinceIso, fromDeferred: false, deferredOnly: false });
     }
+    const saveDeferred = (items: readonly RefreshQueueItem[]): void => {
+      const existingDeferred = items.filter((item) => item.fromDeferred);
+      const newOverflow = items.filter((item) => !item.fromDeferred);
+      for (const item of [...existingDeferred, ...newOverflow]) {
+        if (!nextDeferred.has(item.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
+          nextDeferred.set(item.threadId, { id: item.threadId, videoId: item.videoId, sinceIso: item.replySinceIso, sinceMs: item.replySinceMs });
+        }
+      }
+    };
     const exhaustedRefreshThreads = new Set<string>();
-    const nullBodyDeferred: Array<{ threadId: string; videoId: string; replySinceMs: number; replySinceIso: string }> = [];
+    const nullBodyDeferred: RefreshQueueItem[] = [];
     let refreshBreakIdx: number | null = null;
     let refreshRotateBreak = false;
     const refreshCount = Math.min(refreshQueue.length, refreshCap);
     for (let idx = 0; idx < refreshCount; idx++) {
-      const { threadId, videoId, replySinceMs } = refreshQueue[idx]!;
+      const { threadId, videoId, replySinceMs, deferredOnly } = refreshQueue[idx]!;
       try {
         const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(threadId)}&maxResults=100&textFormat=plainText`, token);
         units += 1;
@@ -413,7 +427,7 @@ export class YouTubeConversations implements ConversationAdapter {
           if (!event) continue;
           if (Date.parse(event.at) >= replySinceMs) {
             if (event.hidden !== undefined && uncertainIds.has(event.messageId)) confirmedUncertainIds.add(event.messageId);
-            events.push(event);
+            events.push(deferredOnly ? { ...event, existingOnly: true } : event);
           } else if (uncertainIds.has(event.messageId)) {
             pushConfirmed(event, true);
           }
@@ -424,11 +438,7 @@ export class YouTubeConversations implements ConversationAdapter {
         units += 1;
         complete = false;
         if (c.quota) {
-          for (const leftItem of [...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]) {
-            if (!nextDeferred.has(leftItem.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
-              nextDeferred.set(leftItem.threadId, { id: leftItem.threadId, videoId: leftItem.videoId, sinceIso: leftItem.replySinceIso, sinceMs: leftItem.replySinceMs });
-            }
-          }
+          saveDeferred([...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]);
           const until = quotaUntilOf(c);
           return events.length > 0 ? buildOk(false, until) : { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: until };
         }
@@ -439,11 +449,7 @@ export class YouTubeConversations implements ConversationAdapter {
         }
         // Connection-wide auth/scope rejection: stop immediately without wasting budget on runHeldPage / fetchTargetPage.
         if (c.result.code === 'YOUTUBE_TOKEN' || c.result.code === 'YOUTUBE_RECONNECT') {
-          for (const leftItem of [...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]) {
-            if (!nextDeferred.has(leftItem.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
-              nextDeferred.set(leftItem.threadId, { id: leftItem.threadId, videoId: leftItem.videoId, sinceIso: leftItem.replySinceIso, sinceMs: leftItem.replySinceMs });
-            }
-          }
+          saveDeferred([...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap), ...nullBodyDeferred]);
           return events.length > 0 ? buildOk(false) : { kind: 'failed', retry: false, code: c.result.code, units };
         }
         // Transient/rate-limit: move the failing thread behind queued peers and stop refreshing replies for this pass.
@@ -461,11 +467,7 @@ export class YouTubeConversations implements ConversationAdapter {
         : refreshQueue.slice(refreshCap)),
       ...nullBodyDeferred,
     ];
-    for (const item of remainingToDefer) {
-      if (!nextDeferred.has(item.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
-        nextDeferred.set(item.threadId, { id: item.threadId, videoId: item.videoId, sinceIso: item.replySinceIso, sinceMs: item.replySinceMs });
-      }
-    }
+    saveDeferred(remainingToDefer);
     if (refreshQueue.length > refreshCap) complete = false;
 
     let heldRanThisPass = false;
@@ -518,7 +520,7 @@ export class YouTubeConversations implements ConversationAdapter {
           nextTok = validPageToken(answer.body.nextPageToken);
           for (const reply of Array.isArray(answer.body.items) ? answer.body.items : []) {
             const event = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
-            if (event && uncertainIds.has(event.messageId) && event.hidden !== undefined) {
+            if (event && event.hidden !== undefined) {
               const { postId: _unusedPost, ...rest } = event;
               pushConfirmed({ ...rest, ...(videoId !== '' ? { postId: videoId } : {}) }, true);
             }
@@ -534,7 +536,7 @@ export class YouTubeConversations implements ConversationAdapter {
             const threadId = typeof thread?.id === 'string' ? thread.id : '';
             const videoId = typeof thread?.snippet?.videoId === 'string' ? thread.snippet.videoId : postId;
             const top = eventOf(input.externalAccountId, threadId, videoId, thread?.snippet?.topLevelComment, nowMs);
-            if (top && uncertainIds.has(top.messageId)) pushConfirmed(top, true);
+            if (top && top.hidden !== undefined) pushConfirmed(top, true);
           }
         }
         const hadTarget = nextTargets.has(key);

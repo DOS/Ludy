@@ -621,6 +621,28 @@ async function ingestEvents(
   const events = inputEvents
     .map((event, i) => ({ event, i, eventNanos: isoToEpochNanos(event.at) }))
     .sort((a, b) => (a.eventNanos !== null && b.eventNanos !== null ? (a.eventNanos < b.eventNanos ? -1 : a.eventNanos > b.eventNanos ? 1 : a.i - b.i) : Date.parse(a.event.at) - Date.parse(b.event.at) || a.i - b.i));
+  const fullInBatchIds = new Set<string>();
+  const hiddenOnlyIds = new Set<string>();
+  for (const { event } of events) {
+    if (event.hiddenOnly) hiddenOnlyIds.add(event.messageId);
+    else fullInBatchIds.add(event.messageId);
+  }
+  const hiddenOnlyRows = new Map<string, Array<{ direction: string; hidden_at: Date | null; hide_uncertain: boolean; hide_request: string | null; hide_contradicted: boolean }>>();
+  if (hiddenOnlyIds.size > 0) {
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(['external_message_id', 'direction', 'hidden_at', 'hide_uncertain', 'hide_request', 'hide_contradicted'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_message_id', 'in', [...hiddenOnlyIds])
+      .execute();
+    for (const r of existingRows) {
+      if (!r.external_message_id) continue;
+      const list = hiddenOnlyRows.get(r.external_message_id) ?? [];
+      list.push({ direction: r.direction, hidden_at: r.hidden_at, hide_uncertain: r.hide_uncertain, hide_request: r.hide_request, hide_contradicted: r.hide_contradicted });
+      hiddenOnlyRows.set(r.external_message_id, list);
+    }
+  }
   for (const { event, eventNanos } of events) {
     // A Telegram business thread (`b:<chat>:<business connection id>`) is stored only through the gate above, and only for the connection that gate
     // checked: a thread of that shape with no business connection, or of another one, is refused whatever the notice parser said.
@@ -644,6 +666,25 @@ async function ingestEvents(
     if (!rules.kinds.includes(event.kind) || businessMismatch || (ownerUserId !== null && event.contact.id === ownerUserId) || whatsappBlocked) {
       out.ignored++;
       continue;
+    }
+    if (event.hiddenOnly && !fullInBatchIds.has(event.messageId)) {
+      const matched = hiddenOnlyRows.get(event.messageId);
+      if (!matched || matched.length === 0) {
+        out.ignored++;
+        continue;
+      }
+      if (
+        observedTs !== null &&
+        matched.every(
+          (r) =>
+            r.direction !== 'in' ||
+            event.hidden === undefined ||
+            (!r.hide_uncertain && r.hide_request === null && !r.hide_contradicted && (r.hidden_at !== null) === event.hidden),
+        )
+      ) {
+        out.duplicates++;
+        continue;
+      }
     }
     const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedTs, receivedTs, observedInBatch);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
@@ -1349,6 +1390,18 @@ async function ingestEvent(
     .where('external_user_id', '=', `erased:${hashed.rows[0]?.h ?? ''}`)
     .executeTakeFirst();
   if (tomb?.erased_at && new Date(event.at).getTime() <= tomb.erased_at.getTime()) return 'ignored';
+  if (event.existingOnly) {
+    const existingThread = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('kind', '=', event.kind)
+      .where('external_thread_id', '=', event.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existingThread) return 'ignored';
+  }
 
   // A removal of a message never seen: a blank tombstone takes the message's id, so the add that arrives later (the platform does not
   // order its notices) finds it and never stores the body.
@@ -4575,6 +4628,7 @@ export const conversationPurgeExpired = defineCommand({
       SELECT c.id FROM ludy_kernel.conversation c
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND c.id = ANY (${candidateIds}::uuid[])
+        AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)
       ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
       FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
     if (rows.length === 0) {

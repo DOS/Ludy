@@ -957,5 +957,93 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       ),
     );
     expect(afterReclaim.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBeUndefined();
+
+    // Deferred-only reply with existingOnly: true never resurrects an erased thread or creates an orphan identity,
+    // and observed hiddenOnly events skip unknown/settled rows while settling active hide_uncertain rows.
+    const existingOnlyRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tEraseThread,
+            postId: VIDEO,
+            messageId: `${tEraseThread}.R9999999999`,
+            direction: 'in',
+            contact: { id: 'UCerasedcocommenter99999', name: 'Người bình luận khác' },
+            text: 'Bình luận mới trong luồng đã xóa',
+            at: new Date().toISOString(),
+            existingOnly: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    expect(existingOnlyRes).toMatchObject({ stored: 0, ignored: 1 });
+    const resurrected = await admin((c) =>
+      c.query('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [orgId, connectionId, tEraseThread]),
+    );
+    expect(resurrected.rows).toHaveLength(0);
+    const createdCocommenter = await admin((c) =>
+      c.query("SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND provider = 'youtube' AND external_user_id = 'UCerasedcocommenter99999'", [orgId]),
+    );
+    expect(createdCocommenter.rows).toHaveLength(0);
+
+    const hiddenBatchRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        observedAt: new Date(Date.now() + 60_000).toISOString(),
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: 'UgxUNKNOWNSIBLINGGGGGGGGGGGG',
+            postId: VIDEO,
+            messageId: 'UgxUNKNOWNSIBLINGGGGGGGGGGGG',
+            direction: 'in',
+            contact: { id: 'UCunknownsibling12345678' },
+            text: 'x',
+            at: new Date().toISOString(),
+            hidden: false,
+            hiddenOnly: true,
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+            hidden: false,
+            hiddenOnly: true,
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoReply,
+            direction: 'in',
+            contact: { id: 'UClivereply123456789012' },
+            text: 'Phản hồi chưa rõ trên cùng video',
+            at: new Date().toISOString(),
+            hidden: true,
+            hiddenOnly: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    expect(hiddenBatchRes).toMatchObject({ stored: 0, duplicates: 2, ignored: 1 });
+    const settledReplyRow = await admin((c) =>
+      c.query<{ hide_uncertain: boolean; hidden_at: Date | null }>(
+        'SELECT hide_uncertain, hidden_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3',
+        [orgId, connectionId, tLiveVideoReply],
+      ),
+    );
+    expect(settledReplyRow.rows[0]?.hide_uncertain).toBe(false);
+    expect(settledReplyRow.rows[0]?.hidden_at).not.toBeNull();
   });
 });
