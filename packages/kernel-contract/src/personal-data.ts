@@ -79,6 +79,8 @@ export const zPersonalDataErasure = z.object({
   kept: z.array(z.object({ column: z.string(), rows: z.number().int(), reason: z.string() })),
   // The rough notes (A5, #3163) the erasure changed, per recorder: counts only. Present only when some were changed.
   meetingNotes: z.array(z.object({ recorderUserId: z.string(), notes: z.number().int() })).optional(),
+  // Unexpired sealed org export snapshots that still hold pre-erasure rows until they expire (#6048). Omitted when 0.
+  sealedExports: z.object({ count: z.number().int().positive(), latestExpiresAt: z.string() }).optional(),
 });
 export type PersonalDataErasure = z.infer<typeof zPersonalDataErasure>;
 

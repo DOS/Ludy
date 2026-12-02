@@ -145,6 +145,8 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   appUrl: [],
   brand: [],
   mail: ['provider:mail'],
+  // Sender domain DNS TXT lookups (#540, Step 1 of 2): rides deps.mail?.dns (@ludy/mail), resolver queries only (no HTTP); Step 2 adds emailDomainCheck in worker.ts.
+  'mail.dns': ['provider:mail'],
   push: ['tenant_url'],
   'push.brand': [],
   // Mobile native push adapter (#4883): optional open NativePushSender interface passed through KernelAdapters (unset on self-host);

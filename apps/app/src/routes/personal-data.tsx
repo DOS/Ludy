@@ -8,8 +8,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
-import type { PersonalDataResult } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import type { PersonalDataErasure, PersonalDataResult } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -19,8 +19,10 @@ import { MeetingOwnerDeletion } from '../components/meeting-owner-deletion.tsx';
 import { PersonalDataConversations } from '../components/personal-data-conversations.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, PageSkeleton, TableSkeleton } from '../components/ui.tsx';
+import { DEFAULT_LOCALE, isLocale, type Locale } from '../i18n/locale.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { formatDateTime } from '../lib/format.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 const HANDLING_BADGE = { erase: 'warning', keep_legal: 'secondary', keep_org: 'secondary', keep_record: 'secondary' } as const;
@@ -98,6 +100,52 @@ export function PersonalDataEmptyState({
     Boolean(result.pendingNoteAttachments && (result.pendingNoteAttachments.shared > 0 || (result.pendingNoteAttachments.private ?? 0) > 0)) ||
     result.meetingTextSkipped;
   return <Empty title={t(incomplete ? 'noneInSearched' : 'none')} />;
+}
+
+export function PersonalDataEraseResult({
+  result,
+  nameOf,
+}: {
+  result: PersonalDataErasure;
+  nameOf: (userId: string) => string;
+}) {
+  const t = useTranslations('personalData');
+  const rawLocale = useLocale();
+  const locale: Locale = isLocale(rawLocale) ? rawLocale : DEFAULT_LOCALE;
+  return (
+    <div className="mb-4 max-w-3xl space-y-1 rounded-lg border p-3 text-sm" data-testid="personal-data-erase-result">
+      <p className="font-medium text-foreground">{t('erased')}</p>
+      {result.erased.length === 0 && (result.meetingNotes?.length ?? 0) === 0 && result.kept.length === 0 && !result.sealedExports && (
+        <p className="text-xs text-muted-foreground">{t('erasedNone')}</p>
+      )}
+      {result.erased.map((e) => (
+        <p key={e.column} className="font-mono text-xs text-muted-foreground">
+          {t('erasedRow', { column: e.column, rows: e.rows })}
+        </p>
+      ))}
+      {(result.meetingNotes ?? []).map((n) => (
+        <p key={n.recorderUserId} className="text-xs text-muted-foreground">
+          {t('erasedNotes', { name: nameOf(n.recorderUserId), notes: n.notes })}
+        </p>
+      ))}
+      {result.kept.length > 0 && <p className="pt-2 font-medium text-foreground">{t('kept')}</p>}
+      {result.kept.map((k) => (
+        <p key={`${k.column}:${k.reason}`} className="text-xs text-muted-foreground">
+          {t('keptRow', { column: k.column, rows: k.rows, reason: k.reason })}
+        </p>
+      ))}
+      {result.sealedExports && (
+        <Alert role="status" className="mt-2 border-warning/30 bg-warning/10 text-warning" data-testid="personal-data-erase-sealed-exports">
+          <AlertDescription className="text-warning">
+            {t('erasedSealedExportsNotice', {
+              count: result.sealedExports.count,
+              expiresAt: formatDateTime(result.sealedExports.latestExpiresAt, locale),
+            })}
+          </AlertDescription>
+        </Alert>
+      )}
+    </div>
+  );
 }
 
 function download(value: string, result: PersonalDataResult) {
@@ -406,30 +454,7 @@ export function PersonalDataPage() {
           </Link>
         </p>
       )}
-      {erase.data && (
-        <div className="mb-4 max-w-3xl space-y-1 rounded-lg border p-3 text-sm" data-testid="personal-data-erase-result">
-          <p className="font-medium text-foreground">{t('erased')}</p>
-          {erase.data.erased.length === 0 && (erase.data.meetingNotes?.length ?? 0) === 0 && erase.data.kept.length === 0 && (
-            <p className="text-xs text-muted-foreground">{t('erasedNone')}</p>
-          )}
-          {erase.data.erased.map((e) => (
-            <p key={e.column} className="font-mono text-xs text-muted-foreground">
-              {t('erasedRow', { column: e.column, rows: e.rows })}
-            </p>
-          ))}
-          {(erase.data.meetingNotes ?? []).map((n) => (
-            <p key={n.recorderUserId} className="text-xs text-muted-foreground">
-              {t('erasedNotes', { name: nameOf(n.recorderUserId), notes: n.notes })}
-            </p>
-          ))}
-          {erase.data.kept.length > 0 && <p className="pt-2 font-medium text-foreground">{t('kept')}</p>}
-          {erase.data.kept.map((k) => (
-            <p key={`${k.column}:${k.reason}`} className="text-xs text-muted-foreground">
-              {t('keptRow', { column: k.column, rows: k.rows, reason: k.reason })}
-            </p>
-          ))}
-        </div>
-      )}
+      {erase.data && <PersonalDataEraseResult result={erase.data} nameOf={nameOf} />}
       {isOwner && hasErasable && !erase.data && (
         <PersonalDataEraseSection
           mode="visible"

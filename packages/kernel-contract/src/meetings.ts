@@ -963,8 +963,8 @@ export const zSpeakerNamed = z.strictObject({ meetingId: zId, label: z.string(),
 
 // The recorder's rough notes of a meeting (A5, #3163): theirs alone to read and write. Saving an empty text deletes them.
 // The limit is counted in code points (put_to_notes and the database's char_length count so), so an astral character is one: the schema bounds the UTF-16 length loosely (two units a character at most) and counts
-// the rest, as zLabelValue does (#5785). `basedOn` is the `updatedAt` of the note the editor loaded (null when there was none): a save whose note has changed since is refused, NOTES_STALE (#5786). Left out, the
-// save replaces whatever is there, as it always did. `updatedAt` of the answer is the saved note's (null when the note was cleared), for the next save's `basedOn`.
+// the rest, as zLabelValue does (#5785). `basedOn` is the `updatedAt` of the note the editor loaded (null when there was none): a save whose note has changed since is refused, NOTES_STALE (#5786). Omitting
+// `basedOn` is treated as null ("no note yet"), so overwriting or clearing an existing note without `basedOn` is refused with NOTES_STALE (#6060). `updatedAt` of the answer is the saved note's (null when cleared), for the next save's `basedOn`.
 export const zNotesSave = z.strictObject({
   meetingId: zId,
   body: z
@@ -1165,8 +1165,9 @@ export const MEETING_LINK_SUGGEST_AI = ['off', 'used', 'budget', 'busy', 'failed
 export const zMeetingLinkSuggested = z.strictObject({
   tainted: z.literal(true),
   ai: z.enum(MEETING_LINK_SUGGEST_AI),
-  parties: z.array(z.strictObject({ partyId: zId, name: z.string(), mentions: z.number().int() })).max(MEETING_LINK_SUGGEST_MAX),
-  deals: z.array(z.strictObject({ dealId: zId, title: z.string(), partyId: zId, partyName: z.string() })).max(MEETING_LINK_SUGGEST_MAX),
+  // `invited` is true for a contact (or a deal of one) whose email is among the invitees of the calendar event the meeting is linked to (#6057); `mentions` counts how often the transcript names it (0 when it does not).
+  parties: z.array(z.strictObject({ partyId: zId, name: z.string(), mentions: z.number().int(), invited: z.boolean() })).max(MEETING_LINK_SUGGEST_MAX),
+  deals: z.array(z.strictObject({ dealId: zId, title: z.string(), partyId: zId, partyName: z.string(), invited: z.boolean() })).max(MEETING_LINK_SUGGEST_MAX),
 });
 export type MeetingLinkSuggested = z.infer<typeof zMeetingLinkSuggested>;
 
