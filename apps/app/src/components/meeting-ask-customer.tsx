@@ -34,13 +34,15 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   const [plain, setPlain] = useState<string | null>(null);
   const ask = useMutation({ mutationFn: (question: string): Promise<AskAnswer> => orpc.meetings.ask.ask.call({ question, target }) });
   const lines = useQuery({
-    ...orpc.meetings.ask.lines.queryOptions({ input: { question: plain ?? '------', target } }),
+    ...orpc.meetings.ask.lines.queryOptions({ input: { question: plain ?? '-'.repeat(ASK_QUESTION_MIN), target } }),
     enabled: plain !== null,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
+  // Nothing shows before the server has answered (a deployment whose API does not know the box would show nothing, not a broken form). Every hook is above this line.
+  if (!status.data) return null;
   const blocked = askBlocked(status.data, meter.data);
-  const cost = status.data?.estimate?.cost ?? null;
+  const cost = status.data.estimate?.cost ?? null;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -68,8 +70,6 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     setTooShort(false);
   };
 
-  // Nothing shows before the server has answered (a deployment whose API does not know the box would show nothing, not a broken form).
-  if (!status.data) return null;
   return (
     <section className="space-y-3 rounded-lg border p-3" aria-labelledby={`ask-customer-label-${kind}`} data-testid="meeting-ask-customer">
       <form className="space-y-2" onSubmit={submit}>
@@ -88,7 +88,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" loading={ask.isPending || (plain !== null && lines.isFetching)} disabled={ask.isPending}>
+          <Button type="submit" loading={ask.isPending || (plain !== null && lines.isFetching)} disabled={ask.isPending || (plain !== null && lines.isFetching)}>
             {blocked === null ? ta('submit') : ta('submitSearch')}
           </Button>
           {asked !== null && (
