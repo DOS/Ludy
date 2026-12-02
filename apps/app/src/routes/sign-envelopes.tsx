@@ -14,6 +14,7 @@ import { Label } from '@ludy/ui/components/label';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
+import { AuditDossierDialog } from '../components/sign/audit-dossier-dialog.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
@@ -1287,6 +1288,7 @@ export function SignEnvelopesPage() {
   const [authVerifyEpoch, setAuthVerifyEpoch] = useState(0);
   const [diffOpen, setDiffOpen] = useState(false);
   const [drafterOpen, setDrafterOpen] = useState(false);
+  const [dossierOpen, setDossierOpen] = useState(false);
   const [followupTarget, setFollowupTarget] = useState<{
     parentEnvelopeId: string;
     parentTitle: string;
@@ -1908,6 +1910,15 @@ export function SignEnvelopesPage() {
             >
               {t('navVerify')}
             </Link>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setDossierOpen(true)}
+              data-testid="sign-open-audit-dossier-btn"
+            >
+              {t('dossier.openButton')}
+            </Button>
             {canWriteSign ? (
               <>
                 <Button
@@ -2679,6 +2690,15 @@ export function SignEnvelopesPage() {
               await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
             }
           }}
+        />
+      ) : null}
+
+      {dossierOpen ? (
+        <AuditDossierDialog
+          open={dossierOpen}
+          onOpenChange={setDossierOpen}
+          orgSlug={slug || undefined}
+          canUseVy={canAskVy}
         />
       ) : null}
 
