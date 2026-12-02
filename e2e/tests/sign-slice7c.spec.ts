@@ -37,6 +37,10 @@ interface ParsedZipEntry {
 interface AuditReadinessReport {
   schemaVersion: string;
   mode: string;
+  filters?: {
+    dateFrom?: string;
+    dateTo?: string;
+  };
   summary: {
     totalMatched: number;
     includedCount: number;
@@ -164,7 +168,14 @@ function parseZipEntries(zipBytes: Buffer): Map<string, ParsedZipEntry> {
 
 function verifyDossierZipArchive(
   zipBytes: Buffer,
-  expected: { mode: 'single' | 'bundle'; envelopeId: string; contractTitle: string; certCode: string },
+  expected: {
+    mode: 'single' | 'bundle';
+    envelopeId: string;
+    contractTitle: string;
+    certCode: string;
+    dateFrom?: string;
+    dateTo?: string;
+  },
 ): void {
   const entries = parseZipEntries(zipBytes);
 
@@ -179,6 +190,12 @@ function verifyDossierZipArchive(
   const readiness = JSON.parse(entries.get('audit-readiness.json')!.data.toString('utf8')) as AuditReadinessReport;
   expect(readiness.schemaVersion).toBe('1');
   expect(readiness.mode).toBe(expected.mode);
+  if (expected.dateFrom !== undefined) {
+    expect(readiness.filters?.dateFrom).toBe(expected.dateFrom);
+  }
+  if (expected.dateTo !== undefined) {
+    expect(readiness.filters?.dateTo).toBe(expected.dateTo);
+  }
   expect(readiness.summary.totalMatched).toBeGreaterThanOrEqual(1);
   expect(readiness.envelopes.some((item) => item.envelopeId === expected.envelopeId)).toBe(true);
 
@@ -277,18 +294,21 @@ async function createPdfEnvelopeAndWaitInspect(
   const envelopeId = new URL(page.url()).pathname.split('/').pop() ?? '';
   expect(envelopeId).toBeTruthy();
 
-  await expect
-    .poll(
-      async () => {
-        const badgeVisible = await page.getByText('PDF đạt chuẩn', { exact: true }).isVisible();
-        if (!badgeVisible) await page.reload();
-        return badgeVisible;
-      },
-      { message: 'PDF inspect status to become passed', timeout: 60_000, intervals: [1500, 2500, 3500] },
-    )
-    .toBe(true);
+  await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
   await waitForPdfViewerReady(page);
   return envelopeId;
+}
+
+async function saveEnvelopeFields(page: Page): Promise<void> {
+  const saveFieldsBtn = page.getByTestId('sign-save-fields-btn');
+  await expect(saveFieldsBtn).toBeEnabled();
+  const saveRespPromise = page.waitForResponse(
+    (res) => res.url().includes('/api/rpc/sign/field/set') && res.request().method() === 'POST',
+  );
+  await saveFieldsBtn.click();
+  expect((await saveRespPromise).status()).toBe(200);
+  await expect(saveFieldsBtn).toBeDisabled({ timeout: 15_000 });
+  await expect(saveFieldsBtn).not.toHaveAttribute('aria-busy', 'true', { timeout: 15_000 });
 }
 
 async function sendEnvelopeAndMintLink(page: Page, slug: string): Promise<string> {
@@ -379,10 +399,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await page.getByTestId('palette-add-signature').click();
     await expect(page.locator('[data-testid^="placed-field-"]')).toHaveCount(3);
 
-    const saveFieldsBtn = page.getByTestId('sign-save-fields-btn');
-    await expect(saveFieldsBtn).toBeEnabled();
-    await saveFieldsBtn.click();
-    await expect(saveFieldsBtn).toBeDisabled({ timeout: 15_000 });
+    await saveEnvelopeFields(page);
 
     await page.getByTestId('sign-deposit-enable-btn').click();
     await expect(page.getByTestId('sign-envelope-deposit-form')).toBeVisible();
@@ -441,16 +458,7 @@ test.describe('eSign Slice 7c E2E', () => {
     }
 
     // 4. Verify host seals, computed deposit snapshot updates, PostSealBridgeCard renders, and Finance invoice draft saves.
-    await expect
-      .poll(
-        async () => {
-          const sealed = await page.getByText('Đã niêm phong SHA-256', { exact: true }).first().isVisible();
-          if (!sealed) await page.reload();
-          return sealed;
-        },
-        { message: 'Envelope to finish SHA-256 sealing', timeout: 60_000, intervals: [2000, 3000] },
-      )
-      .toBe(true);
+    await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
@@ -533,9 +541,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(page.getByTestId('signer-list')).toContainText(signerName, { timeout: 15_000 });
 
     await page.getByTestId('palette-add-signature').click();
-    const saveFieldsBtn = page.getByTestId('sign-save-fields-btn');
-    await saveFieldsBtn.click();
-    await expect(saveFieldsBtn).toBeDisabled({ timeout: 15_000 });
+    await saveEnvelopeFields(page);
 
     const mintedLink = await sendEnvelopeAndMintLink(page, slug);
 
@@ -553,16 +559,7 @@ test.describe('eSign Slice 7c E2E', () => {
       await signerCtx.close();
     }
 
-    await expect
-      .poll(
-        async () => {
-          const sealed = await page.getByText('Đã niêm phong SHA-256', { exact: true }).first().isVisible();
-          if (!sealed) await page.reload();
-          return sealed;
-        },
-        { message: 'Envelope to finish SHA-256 sealing', timeout: 60_000, intervals: [2000, 3000] },
-      )
-      .toBe(true);
+    await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
@@ -613,12 +610,21 @@ test.describe('eSign Slice 7c E2E', () => {
     );
     await expect(matchedRow).toBeVisible();
 
-    // 4. Slice 7c-5 (quarterly AuditDossierDialog ZIP): inspect readiness, AI-off Vy notice, and bundle ZIP.
+    // 4. Slice 7c-5 (quarterly AuditDossierDialog ZIP): verify quarter filtering, AI-off Vy notice, and bundle ZIP.
     await page.getByTestId('sign-open-audit-dossier-btn').click();
     const dossierDialog = page.getByTestId('sign-audit-dossier-dialog');
     await expect(dossierDialog).toBeVisible();
+
+    await dossierDialog.getByRole('button', { name: 'Quý trước', exact: true }).click();
+    await expect(page.getByTestId('sign-audit-dossier-summary')).toContainText('Tổng khớp: 0', { timeout: 20_000 });
+    await expect(dossierDialog).toContainText('Không có hồ sơ nào khớp bộ lọc hiện tại.');
+    await expect(page.getByTestId('sign-audit-dossier-download-btn')).toBeDisabled();
+
+    await dossierDialog.getByRole('button', { name: 'Quý hiện tại', exact: true }).click();
     await expect(page.getByTestId('sign-audit-dossier-summary')).toContainText('Tổng khớp: 1', { timeout: 20_000 });
     await expect(page.getByTestId(`sign-dossier-row-${envelopeId}`)).toContainText(certCode);
+    const expectedDateFrom = await dossierDialog.locator('#sign-dossier-date-from').inputValue();
+    const expectedDateTo = await dossierDialog.locator('#sign-dossier-date-to').inputValue();
 
     await page.getByTestId('sign-audit-dossier-vy-btn').click();
     await expect(dossierDialog).toContainText(
@@ -639,6 +645,8 @@ test.describe('eSign Slice 7c E2E', () => {
       envelopeId,
       contractTitle,
       certCode,
+      dateFrom: expectedDateFrom,
+      dateTo: expectedDateTo,
     });
   });
 
@@ -679,9 +687,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(page.getByTestId('signer-list')).toContainText(signerName, { timeout: 15_000 });
 
     await page.getByTestId('palette-add-signature').click();
-    const saveFieldsBtn = page.getByTestId('sign-save-fields-btn');
-    await saveFieldsBtn.click();
-    await expect(saveFieldsBtn).toBeDisabled({ timeout: 15_000 });
+    await saveEnvelopeFields(page);
 
     const mintedLink = await sendEnvelopeAndMintLink(page, slug);
 
@@ -716,10 +722,17 @@ test.describe('eSign Slice 7c E2E', () => {
       await waitForPdfViewerReady(mobilePage);
       await assertNoHorizontalOverflow(mobilePage);
 
-      // Verify keyboard open, accessible labels, and Escape focus return on the 360px drawer.
+      // Verify Tab keyboard reachability, Enter open, accessible labels, and Escape focus return on the 360px drawer.
       const commentsTrigger = mobilePage.getByTestId('ceremony-comments-trigger');
       await expect(commentsTrigger).toBeVisible();
-      await commentsTrigger.focus();
+      await mobilePage.evaluate(() => {
+        (document.activeElement as HTMLElement | null)?.blur();
+      });
+      for (let i = 0; i < 15; i += 1) {
+        await mobilePage.keyboard.press('Tab');
+        if (await commentsTrigger.evaluate((el) => el === document.activeElement)) break;
+      }
+      await expect(commentsTrigger).toBeFocused();
       await mobilePage.keyboard.press('Enter');
 
       const commentsDrawer = mobilePage.getByTestId('ceremony-comments-drawer');
