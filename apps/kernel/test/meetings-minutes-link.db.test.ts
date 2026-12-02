@@ -2,7 +2,8 @@
 // The link to the published minutes for people outside the org (#4822) on a real database: the org's switch is off until an owner turns it on; only the recorder of a meeting with published minutes
 // makes a link, at most 10 live ones; the token is shown once and only its hash is kept; the public read answers the published summary, decisions and action items and nothing else (no draft, no
 // transcript), shows a republish at once, counts the open, and gives ONE answer (null) for a malformed, unknown, revoked, expired, switched-off or unpublished link; revoking works with the switch off;
-// the audit rows hold ids and never the token; and only the API login may run the definer.
+// the audit rows hold ids and never the token; only the API login may run the definer; and the public route answers an org whose Meetings is not entitled (ADR-0053, #4903) like an unknown link,
+// before the definer runs (#5851).
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
@@ -13,8 +14,11 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { MinutesLinkCreated, OrgMinutesLinkList } from '@ludy/kernel-contract';
-import { Runtime, defineQuery } from '@ludy/kernel-runtime';
+import { Runtime, defineQuery, type BlobStore } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { createAuthenticator } from '../src/auth.ts';
+import { loadConfig } from '../src/config.ts';
+import { createHttpApp } from '../src/http.ts';
 import { minutesView } from '../src/minutes-link.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
@@ -555,5 +559,64 @@ suite('the minutes link for people outside the org (#4822)', () => {
     );
     expect(afterEntitled.rows[0]?.views).toBe(1);
     expect(afterEntitled.rows[0]?.first_viewed_at).not.toBeNull();
+  });
+
+  it('answers an org whose Meetings is not entitled with the same opaque 404 as an unknown token over HTTP, before the definer runs, and counts no view (#5851)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp kiểm tra cổng của đường dẫn công khai');
+    const link = await makeLink(id);
+    const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
+    const config = loadConfig({
+      DATABASE_URL: adminUrl,
+      AUTH_JWT_SECRET: 'test-only-jwt-secret-for-minutes-entitlement-0123456',
+      AUTH_ISSUER: 'ludy-auth',
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+      PUBLIC_URL: 'http://localhost:8080/',
+    });
+    // A runtime per entitlement answer: the runtime keeps an org's entitlements for a minute, and the port given to it is the seam the route's gate (runtime.appEntitled) reads.
+    const appFor = (entitled: readonly string[]) =>
+      createHttpApp({
+        config,
+        runtime: new Runtime(db, { manifests: TEST_MANIFESTS, entitlements: async () => entitled }).register(registry),
+        store: {} as BlobStore,
+        authenticate: createAuthenticator(config, db),
+        pool: appPool,
+        aiEnabled: false,
+      });
+    const post = async (app: ReturnType<typeof createHttpApp>, token: string) => {
+      const res = await app.request('/api/minutes/view', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+      return { status: res.status, body: await res.text(), headers: ['cache-control', 'referrer-policy', 'x-robots-tag', 'content-type'].map((h) => res.headers.get(h)) };
+    };
+    const counted = async () => (await sqlAdmin<{ views: number; first_viewed_at: Date | null }>('SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId])).rows[0];
+    const unknown = 'u'.repeat(43);
+
+    // Not entitled (the org holds other apps, its own switch and the link are all on): the live link is refused exactly as an unknown token is, and the definer, which counts the open, never ran.
+    const unentitled = appFor(['finance', 'social', 'crm']);
+    const refusedUnknown = await post(unentitled, unknown);
+    expect(refusedUnknown.status).toBe(404);
+    expect(JSON.parse(refusedUnknown.body)).toEqual({ code: 'MINUTES_LINK_INVALID', message: 'Liên kết biên bản không hợp lệ, đã bị thu hồi hoặc đã hết hạn' });
+    expect(await post(unentitled, link.token)).toEqual(refusedUnknown);
+    expect(await post(unentitled, link.token)).toEqual(refusedUnknown);
+    expect(await counted()).toEqual({ views: 0, first_viewed_at: null });
+
+    // An org that holds no key at all is refused the same way.
+    expect(await post(appFor([]), link.token)).toEqual(refusedUnknown);
+    expect(await counted()).toEqual({ views: 0, first_viewed_at: null });
+
+    // Entitled: an unknown token still gets that answer, and the same link now serves its page and counts the open.
+    const entitled = appFor(['meetings']);
+    expect(await post(entitled, unknown)).toEqual(refusedUnknown);
+    const served = await post(entitled, link.token);
+    expect(served.status).toBe(200);
+    expect(JSON.parse(served.body)).toMatchObject({ title: 'Họp kiểm tra cổng của đường dẫn công khai', orgName: 'Công ty Chia Sẻ' });
+    expect((await counted())?.views).toBe(1);
+
+    // `full` holds every app; and a runtime whose entitlement is off again refuses the link again, leaving the count where it was.
+    expect((await post(appFor(['full']), link.token)).status).toBe(200);
+    expect((await counted())?.views).toBe(2);
+    expect(await post(unentitled, link.token)).toEqual(refusedUnknown);
+    expect((await counted())?.views).toBe(2);
   });
 });
