@@ -2,9 +2,9 @@
 // The budget check is asked what a call is projected to cost, also when the caller passed no `expected` (#5823): a text call is projected at a default,
 // so the check can refuse it; a call on its own rule (the external agent gateway) is still projected at zero.
 import { AiBudgetExhaustedError, type AiCall } from '@ludy/agent';
-import type { Runtime } from '@ludy/kernel-runtime';
+import type { MemberVyRuntime, Runtime, SystemActor } from '@ludy/kernel-runtime';
 import { describe, expect, it } from 'vitest';
-import { systemMeter } from '../src/ai-meter.ts';
+import { memberVyRunMeter, systemMeter } from '../src/ai-meter.ts';
 
 const price = { inputPerMTok: '3', outputPerMTok: '15' };
 
@@ -50,5 +50,16 @@ describe('the AI meter projects a call that passed no expected usage', () => {
     const { runtime, asked } = runtimeWithLeft('0.000001');
     await systemMeter(runtime, {}).admit(call('finance.ask_books'));
     expect(asked[0]?.input.projectedCost).toBe('0');
+  });
+
+  it('asks a member Vy run the same projection, in the run check and in the reservation', async () => {
+    const { runtime, asked } = runtimeWithLeft('10');
+    const checks: { command: string; input: unknown }[] = [];
+    const vy = { query: async (command: string, input: unknown) => void checks.push({ command, input }) } as unknown as MemberVyRuntime;
+    const actor = { type: 'system', component: 'test' } as unknown as SystemActor;
+    const meter = memberVyRunMeter({ runtime, vy, actor, orgId: 'org-1', agentId: 'agent-1', price });
+    await meter.admit(call('notes.summary'));
+    expect(checks).toEqual([{ command: 'kernel.member_vy.run.check', input: { projectedCost: '0.134880' } }]);
+    expect(asked[0]?.input.projectedCost).toBe('0.134880');
   });
 });
