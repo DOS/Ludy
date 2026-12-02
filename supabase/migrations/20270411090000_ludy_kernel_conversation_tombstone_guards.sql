@@ -10,17 +10,18 @@
 --   2. Locks down tombstone keys and state transitions:
 --      - INSERT in a sealed, legacy-GUC, or context-locked session cannot set erased_at or external_user_id LIKE 'erased:%'.
 --      - UPDATE cannot mutate id, provider, or created_at.
---      - UPDATE cannot change external_user_id unless transitioning an unreferenced non-tombstoned row
---        (OLD.external_user_id NOT LIKE 'erased:%', no referencing conversation or conversation_message) to a
---        valid erase tombstone (NEW.erased_at IS NOT DISTINCT FROM pg_catalog.now(), NEW.erased_at >= OLD.erased_at,
+--      - UPDATE cannot change external_user_id unless transitioning an unreferenced row without a real tombstone
+--        key (OLD.external_user_id !~ '^erased:k1:[0-9a-f]{64}$', no referencing conversation or conversation_message)
+--        to a valid erase tombstone (NEW.erased_at within +-5 minutes of pg_catalog.clock_timestamp(), then pinned
+--        to pg_catalog.clock_timestamp() so rollback-era API timestamps and post-lock timestamps remain monotonic,
 --        NEW.display_name IS NULL, NEW.party_id IS NULL, and
 --        NEW.external_user_id = 'erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id)).
 --      - UPDATE cannot clear erased_at (OLD.erased_at IS NOT NULL AND NEW.erased_at IS NULL) except as the
 --        system actor (30-day retention purge) with external_user_id, display_name, and party_id unchanged, and
 --        cannot mutate erased_at to another non-null value (except when completing tombstoning above) or re-erase
---        an erased:% key.
+--        a tombstone key, nor set an erased_at outside +-5 minutes of pg_catalog.clock_timestamp() (pinned on write).
 --      - UPDATE cannot change display_name, party_id, profile_checked_at, or profile_requested_at on a row
---        that is erased (OLD.erased_at IS NOT NULL) or holds an erased:% key (except clearing display_name and
+--        that is erased (OLD.erased_at IS NOT NULL) or holds a tombstone key (except clearing display_name and
 --        party_id when completing tombstoning above).
 --   3. DELETE in a sealed, legacy-GUC, or context-locked session refuses deleting an identity still referenced
 --      by a conversation or conversation_message (preventing silent ON DELETE SET NULL orphaning), and a deferred
@@ -40,9 +41,11 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_ctx jsonb := ludy_kernel.ctx_verified();
   v_pid int := pg_catalog.pg_backend_pid();
+  v_now timestamptz := pg_catalog.clock_timestamp();
   v_actor text;
   v_org uuid;
   v_user uuid;
+  v_is_tomb_key boolean;
 BEGIN
   -- Genuine unsealed maintenance sessions (no sealed context, no legacy org/user GUC, no context advisory lock)
   -- are not restricted; a transaction that entered a context and cleared its GUCs still holds the advisory lock
@@ -118,11 +121,13 @@ BEGIN
     RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
+  v_is_tomb_key := OLD.external_user_id ~ '^erased:k1:[0-9a-f]{64}$';
+
   IF OLD.external_user_id IS DISTINCT FROM NEW.external_user_id THEN
-    IF OLD.external_user_id LIKE 'erased:%'
+    IF v_is_tomb_key
        OR NEW.erased_at IS NULL
-       OR NEW.erased_at IS DISTINCT FROM pg_catalog.now()
-       OR (OLD.erased_at IS NOT NULL AND NEW.erased_at < OLD.erased_at)
+       OR NEW.erased_at < v_now - interval '5 minutes'
+       OR NEW.erased_at > v_now + interval '5 minutes'
        OR NEW.display_name IS NOT NULL
        OR NEW.party_id IS NOT NULL
        OR EXISTS (
@@ -138,32 +143,27 @@ BEGIN
        ) THEN
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-  END IF;
-
-  IF OLD.erased_at IS DISTINCT FROM NEW.erased_at THEN
+    NEW.erased_at := v_now;
+  ELSIF OLD.erased_at IS DISTINCT FROM NEW.erased_at THEN
     IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL THEN
-      IF OLD.external_user_id LIKE 'erased:%' THEN
+      IF v_is_tomb_key
+         OR NEW.erased_at < v_now - interval '5 minutes'
+         OR NEW.erased_at > v_now + interval '5 minutes' THEN
         RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
+      NEW.erased_at := v_now;
     ELSIF OLD.erased_at IS NOT NULL AND NEW.erased_at IS NULL THEN
       IF v_actor IS DISTINCT FROM 'system'
-         OR NEW.external_user_id IS DISTINCT FROM OLD.external_user_id
          OR NEW.display_name IS DISTINCT FROM OLD.display_name
          OR NEW.party_id IS DISTINCT FROM OLD.party_id THEN
         RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
-    ELSIF NOT (
-      OLD.erased_at IS NOT NULL
-      AND NEW.erased_at IS NOT NULL
-      AND NEW.erased_at >= OLD.erased_at
-      AND OLD.external_user_id NOT LIKE 'erased:%'
-      AND NEW.external_user_id LIKE 'erased:%'
-    ) THEN
+    ELSE
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
   END IF;
 
-  IF OLD.erased_at IS NOT NULL OR OLD.external_user_id LIKE 'erased:%' THEN
+  IF OLD.erased_at IS NOT NULL OR v_is_tomb_key THEN
     IF OLD.external_user_id IS NOT DISTINCT FROM NEW.external_user_id THEN
       IF NEW.display_name IS DISTINCT FROM OLD.display_name
          OR NEW.party_id IS DISTINCT FROM OLD.party_id
@@ -209,7 +209,7 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  IF OLD.external_user_id NOT LIKE 'erased:%'
+  IF OLD.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
      OR NOT EXISTS (
        SELECT 1 FROM ludy_kernel.conversation_identity i
        WHERE i.org_id = OLD.org_id

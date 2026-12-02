@@ -634,6 +634,12 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
           [expectedHash, o.orgId, identityId],
         ),
       ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      await expect(
+        run("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '5 days' WHERE org_id = $1 AND id = $2", [o.orgId, identityId]),
+      ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      await expect(
+        run("UPDATE ludy_kernel.conversation_identity SET erased_at = now() - interval '31 days' WHERE org_id = $1 AND id = $2", [o.orgId, identityId]),
+      ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     }
 
     // Immutable metadata (id, provider, created_at) cannot be changed even on RLS-bypassed connections by owner/admin/system.
@@ -761,6 +767,24 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
       [partialHash, o.orgId, partialId],
     );
     expect(await readIdentity(partialId)).toMatchObject({ external_user_id: partialHash, display_name: null, party_id: null });
+
+    // A pre-migration contact whose external_user_id began with 'erased:' (not a k1 tombstone key) can still be erased to a valid tombstone.
+    const legacyPrefixedId = randomUUID();
+    await withAdmin((c) =>
+      c.query("INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'sandbox', 'erased:legacy-contact', 'Khách cũ')", [
+        o.orgId,
+        legacyPrefixedId,
+      ]),
+    );
+    const legacyHash = (
+      await runAsUser(o.owner, "SELECT 'erased:' || ludy_kernel.conversation_identity_hash('sandbox', 'erased:legacy-contact') AS k")
+    ).rows[0]?.k as string;
+    await runAsUser(
+      o.admin,
+      'UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() WHERE org_id = $2 AND id = $3',
+      [legacyHash, o.orgId, legacyPrefixedId],
+    );
+    expect(await readIdentity(legacyPrefixedId)).toMatchObject({ external_user_id: legacyHash, display_name: null, party_id: null });
 
     // System actor can clear erased_at (30-day retention purge) while leaving external_user_id unchanged, then delete the orphan tombstone;
     // un-tombstoning or re-erasing that cleared erased:% row remains refused.

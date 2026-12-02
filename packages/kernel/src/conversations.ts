@@ -3308,7 +3308,7 @@ export const conversationEraseContact = defineCommand({
         await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('external_user_id', '=', key).where('id', '<>', subject).execute();
         await ctx.trx
           .updateTable('ludy_kernel.conversation_identity')
-          .set({ display_name: null, party_id: null, external_user_id: key, erased_at: sql<Date>`pg_catalog.now()`, updated_at: ctx.now })
+          .set({ display_name: null, party_id: null, external_user_id: key, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', subject)
           .execute();
