@@ -3994,89 +3994,8 @@ export const docxMergeComplete = defineCommand({
         return { envelopeId: row.id, documentId: targetDoc.id, inspectStatus: 'failed' as const, pageCount: null };
       }
 
-      if (targetDoc) {
-        await ctx.trx
-          .updateTable('ludy_sign.envelope_document')
-          .set({
-            file_id: input.fileId,
-            storage_key: input.storageKey,
-            generation: input.generation,
-            source_sha256: input.sha256,
-            inspect_status: 'passed',
-            inspect_error: null,
-            page_count: input.pageCount,
-            page_dimensions_json: JSON.stringify(input.pageDimensions),
-            detected_tags_json: JSON.stringify(input.detectedTags),
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', targetDoc.id)
-          .execute();
-
-        await ctx.trx
-          .updateTable('ludy_sign.envelope')
-          .set({
-            ...(targetDoc.doc_index === 1
-              ? {
-                  source_file_id: input.fileId,
-                  source_storage_key: input.storageKey,
-                  source_generation: input.generation,
-                  source_sha256: input.sha256,
-                }
-              : {}),
-            ...(clearPendingMergeValues ? { pending_merge_values_json: null } : {}),
-            version: nextVersion,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', row.id)
-          .execute();
-        if (input.pages && input.pages.length > 0) {
-          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
-            orgId: ctx.orgId,
-            envelopeId: row.id,
-            documentId: targetDoc.id,
-            docIndex: targetDoc.doc_index,
-            sourceSha256: input.sha256,
-            pages: input.pages,
-            now: ctx.now,
-          });
-        }
-      } else {
-        await ctx.trx
-          .updateTable('ludy_sign.envelope')
-          .set({
-            source_file_id: input.fileId,
-            source_storage_key: input.storageKey,
-            source_generation: input.generation,
-            source_sha256: input.sha256,
-            inspect_status: 'passed',
-            inspect_error: null,
-            page_count: input.pageCount,
-            page_dimensions_json: JSON.stringify(input.pageDimensions),
-            detected_tags_json: JSON.stringify(input.detectedTags),
-            pending_merge_values_json: null,
-            version: nextVersion,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', row.id)
-          .execute();
-        if (input.pages && input.pages.length > 0) {
-          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
-            orgId: ctx.orgId,
-            envelopeId: row.id,
-            documentId: null,
-            docIndex: 1,
-            sourceSha256: input.sha256,
-            pages: input.pages,
-            now: ctx.now,
-          });
-        }
-      }
-
       // Re-anchor placed fields from post-merge detected tags in (roleKey, fieldType) document order,
-      // and verify every field remains within the flattened PDF page bounds before activating.
+      // and verify every field remains within the flattened PDF page bounds before writing passed status.
       const sortedTags = [...input.detectedTags].sort(
         (a, b) => a.pageNumber - b.pageNumber || a.yNorm - b.yNorm || a.xNorm - b.xNorm,
       );
@@ -4214,6 +4133,87 @@ export const docxMergeComplete = defineCommand({
           inspectStatus: 'failed' as const,
           pageCount: null,
         };
+      }
+
+      if (targetDoc) {
+        await ctx.trx
+          .updateTable('ludy_sign.envelope_document')
+          .set({
+            file_id: input.fileId,
+            storage_key: input.storageKey,
+            generation: input.generation,
+            source_sha256: input.sha256,
+            inspect_status: 'passed',
+            inspect_error: null,
+            page_count: input.pageCount,
+            page_dimensions_json: JSON.stringify(input.pageDimensions),
+            detected_tags_json: JSON.stringify(input.detectedTags),
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', targetDoc.id)
+          .execute();
+
+        await ctx.trx
+          .updateTable('ludy_sign.envelope')
+          .set({
+            ...(targetDoc.doc_index === 1
+              ? {
+                  source_file_id: input.fileId,
+                  source_storage_key: input.storageKey,
+                  source_generation: input.generation,
+                  source_sha256: input.sha256,
+                }
+              : {}),
+            ...(clearPendingMergeValues ? { pending_merge_values_json: null } : {}),
+            version: nextVersion,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', row.id)
+          .execute();
+        if (input.pages && input.pages.length > 0) {
+          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            documentId: targetDoc.id,
+            docIndex: targetDoc.doc_index,
+            sourceSha256: input.sha256,
+            pages: input.pages,
+            now: ctx.now,
+          });
+        }
+      } else {
+        await ctx.trx
+          .updateTable('ludy_sign.envelope')
+          .set({
+            source_file_id: input.fileId,
+            source_storage_key: input.storageKey,
+            source_generation: input.generation,
+            source_sha256: input.sha256,
+            inspect_status: 'passed',
+            inspect_error: null,
+            page_count: input.pageCount,
+            page_dimensions_json: JSON.stringify(input.pageDimensions),
+            detected_tags_json: JSON.stringify(input.detectedTags),
+            pending_merge_values_json: null,
+            version: nextVersion,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', row.id)
+          .execute();
+        if (input.pages && input.pages.length > 0) {
+          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            documentId: null,
+            docIndex: 1,
+            sourceSha256: input.sha256,
+            pages: input.pages,
+            now: ctx.now,
+          });
+        }
       }
 
       for (const upd of plannedUpdates) {

@@ -762,10 +762,12 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
       c.query(
         `UPDATE ludy_sign.template
          SET source_docx_file_id = $3,
-             source_docx_sha256 = $4,
+             source_docx_storage_key = $4,
+             source_docx_generation = $5,
+             source_docx_sha256 = $6,
              merge_variables_json = '["company_name"]'::jsonb
          WHERE org_id = $1 AND id = $2`,
-        [orgId, tpl.templateId, docxIngest.fileId, docxSha],
+        [orgId, tpl.templateId, docxIngest.fileId, fileKey(orgId, docxSha), contentGeneration(docxSha), docxSha],
       ),
     );
 

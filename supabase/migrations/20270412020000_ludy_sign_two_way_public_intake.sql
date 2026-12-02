@@ -65,7 +65,12 @@ BEGIN
      OR NEW.inspect_status <> 'passed'
      OR NEW.page_count IS NULL
      OR (pg_catalog.jsonb_array_length(COALESCE(NEW.merge_variables_json, '[]'::jsonb)) > 0
-         AND (NEW.source_docx_file_id IS NULL OR NEW.source_docx_sha256 IS NULL)) THEN
+         AND (
+           NEW.source_docx_file_id IS NULL
+           OR NEW.source_docx_storage_key IS NULL
+           OR NEW.source_docx_generation IS NULL
+           OR NEW.source_docx_sha256 IS NULL
+         )) THEN
     v_needs_revoke := true;
   ELSIF NEW.routing_mode <> 'sequential' THEN
     SELECT pg_catalog.count(*)::integer
@@ -1211,7 +1216,12 @@ BEGIN
      OR v_row.page_count IS NULL
      OR v_doc_count > 1
      OR (pg_catalog.jsonb_array_length(COALESCE(v_row.merge_variables_json, '[]'::jsonb)) > 0
-         AND v_row.source_docx_file_id IS NULL) THEN
+         AND (
+           v_row.source_docx_file_id IS NULL
+           OR v_row.source_docx_storage_key IS NULL
+           OR v_row.source_docx_generation IS NULL
+           OR v_row.source_docx_sha256 IS NULL
+         )) THEN
     RETURN NULL;
   END IF;
 
@@ -1390,7 +1400,12 @@ BEGIN
      OR v_tpl.page_count IS NULL
      OR v_doc_count > 1
      OR (pg_catalog.jsonb_array_length(COALESCE(v_tpl.merge_variables_json, '[]'::jsonb)) > 0
-         AND v_tpl.source_docx_file_id IS NULL) THEN
+         AND (
+           v_tpl.source_docx_file_id IS NULL
+           OR v_tpl.source_docx_storage_key IS NULL
+           OR v_tpl.source_docx_generation IS NULL
+           OR v_tpl.source_docx_sha256 IS NULL
+         )) THEN
     RETURN NULL;
   END IF;
 
@@ -1655,7 +1670,12 @@ BEGIN
      OR v_tpl.page_count IS NULL
      OR v_doc_count > 1
      OR (pg_catalog.jsonb_array_length(COALESCE(v_tpl.merge_variables_json, '[]'::jsonb)) > 0
-         AND v_tpl.source_docx_file_id IS NULL) THEN
+         AND (
+           v_tpl.source_docx_file_id IS NULL
+           OR v_tpl.source_docx_storage_key IS NULL
+           OR v_tpl.source_docx_generation IS NULL
+           OR v_tpl.source_docx_sha256 IS NULL
+         )) THEN
     RETURN NULL;
   END IF;
 

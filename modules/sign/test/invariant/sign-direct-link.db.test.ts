@@ -1158,10 +1158,12 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     await adminPool!.query(
       `UPDATE ludy_sign.template
        SET source_docx_file_id = $3,
-           source_docx_sha256 = $4,
+           source_docx_storage_key = $4,
+           source_docx_generation = $5,
+           source_docx_sha256 = $6,
            merge_variables_json = '["company_name"]'::jsonb
        WHERE org_id = $1 AND id = $2`,
-      [orgA, tpl.templateId, docxFileId, docxSha],
+      [orgA, tpl.templateId, docxFileId, fileKey(orgA, docxSha), contentGeneration(docxSha), docxSha],
     );
     await workerRuntime.execute(
       'sign.template.inspect_complete',
@@ -1304,14 +1306,31 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     expect(JSON.stringify(preOtpResolve)).not.toContain(memberUser);
 
     // Complete OTP verification -> ready view exposes mergeVariables & non-PII countersign label only.
-    const otpSession = sha256Hex(randomUUID());
     await runtime.orgless(async (db) => {
-      await sql`
-        INSERT INTO ludy_sign.direct_otp_session (org_id, template_direct_link_id, email_normalized, email_sha256, code_sha256, session_token_sha256, verified_at, expires_at)
-        SELECT org_id, id, 'guest@example.com', ${sha256Hex('guest@example.com')}, ${sha256Hex('123456')}, ${otpSession}, now(), now() + interval '10 minutes'
-        FROM ludy_sign.template_direct_link WHERE token_sha256 = ${directTokenHash}
-      `.execute(db);
+      await sql`SELECT ludy_sign.public_direct_request_otp(${directTokenHash}, 'guest@example.com', ${DEFAULT_MESSAGE_ID_DOMAIN})`.execute(db);
     });
+    const { rows: queuedDirectOtpMail } = await adminPool!.query<{ payload: { directLinkId: string; otpId: string } }>(
+      `SELECT payload FROM ludy_kernel.mail_message
+       WHERE org_id = $1 AND template_key = 'sign.direct_otp'
+       ORDER BY created_at DESC LIMIT 1`,
+      [orgA],
+    );
+    const hydratedDirectOtp = await workerRuntime.execute<{ code: string } | null>(
+      'sign.direct.otp_mail_data',
+      {
+        directLinkId: queuedDirectOtpMail[0]!.payload.directLinkId,
+        otpId: queuedDirectOtpMail[0]!.payload.otpId,
+      },
+      { actor: asSystem('kernel-mail'), orgId: orgA },
+    );
+    const otpSession = sha256Hex(randomUUID());
+    const verifiedOtp = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { ok: boolean } }>`
+        SELECT ludy_sign.public_direct_verify_otp(${directTokenHash}, 'guest@example.com', ${hydratedDirectOtp!.code}, ${otpSession}) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(verifiedOtp?.ok).toBe(true);
     const readyResolve = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: Record<string, unknown> }>`
         SELECT ludy_sign.public_direct_resolve(${directTokenHash}, ${otpSession}) AS v
@@ -1339,12 +1358,12 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     const r1Token = generateRawSigningToken();
     const r1TokenHash = hashSigningToken(r1Token);
     const started = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ v: { status: string; envelopeId: string; signerId: string; signingTokenId: string; pendingDocxMerge?: boolean } }>`
+      const { rows } = await sql<{ v: { status: string; envelopeId: string; signerId: string; signingTokenId: string; preparing?: boolean } }>`
         SELECT ludy_sign.public_direct_start(${directTokenHash}, 'Khach Moi', 'guest@example.com', ${otpSession}, ${r1TokenHash}, '{"company_name":"Cong ty {{signature, r2}} XYZ"}'::jsonb, ${ipHash}, 'TestUA') AS v
       `.execute(db);
       return rows[0]?.v ?? null;
     });
-    expect(started).toMatchObject({ status: 'ok', pendingDocxMerge: true });
+    expect(started).toMatchObject({ status: 'ok', preparing: true });
     const envId = started!.envelopeId;
 
     const pendingResolve = await runtime.orgless(async (db) => {
@@ -1362,34 +1381,45 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     });
     expect(pendingCtx).toMatchObject({ status: 'not_inspected' });
 
-    // 5. docxMergeComplete rejects out-of-bounds re-anchoring (marks failed), OR re-anchors & auto-sends on valid tags.
+    // 5. docxMergeComplete marks failed on out-of-bounds re-anchoring (exposing prepare_failed), OR re-anchors & auto-sends on valid tags.
     const { fileId: mergedPdfId, sha256: mergedPdfSha } = await ingestPdf(userA, orgA, `merged-2way-${randomUUID()}`, 'sign_document');
-    await expect(
-      workerRuntime.execute(
-        'sign.envelope.docx_merge.complete',
-        {
-          envelopeId: envId,
-          sourceDocxSha256: docxSha,
-          outcome: 'passed',
-          fileId: mergedPdfId,
-          storageKey: fileKey(orgA, mergedPdfSha),
-          generation: contentGeneration(mergedPdfSha),
-          sha256: mergedPdfSha,
-          pageCount: 1,
-          pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
-          detectedTags: [],
-        },
-        { actor: asSystem('sign-worker'), orgId: orgA },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_FIELD_OUT_OF_BOUNDS' });
+    await adminPool!.query(
+      `UPDATE ludy_sign.field SET page_number = 2 WHERE org_id = $1 AND envelope_id = $2`,
+      [orgA, envId],
+    );
+    const oobRes = await workerRuntime.execute<{ inspectStatus: string; pageCount: number | null }>(
+      'sign.docx_merge.complete',
+      {
+        envelopeId: envId,
+        sourceDocxSha256: docxSha,
+        outcome: 'passed',
+        fileId: mergedPdfId,
+        storageKey: fileKey(orgA, mergedPdfSha),
+        generation: contentGeneration(mergedPdfSha),
+        sha256: mergedPdfSha,
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+    expect(oobRes).toMatchObject({ inspectStatus: 'failed', pageCount: null });
 
-    // Re-queue failed draft for positive test with detected tags at shifted coordinates -> succeeds and auto-sends!
+    const failedResolve = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { state: string } }>`
+        SELECT ludy_sign.public_token_resolve(${r1TokenHash}, false) AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(failedResolve).toMatchObject({ state: 'prepare_failed' });
+
+    // Re-queue failed draft for positive test with detected tags at shifted page-1 coordinates -> succeeds and auto-sends!
     await adminPool!.query(
       `UPDATE ludy_sign.envelope SET inspect_status = 'pending', inspect_error = NULL WHERE org_id = $1 AND id = $2`,
       [orgA, envId],
     );
-    const mergedDone = await workerRuntime.execute<{ status: string }>(
-      'sign.envelope.docx_merge.complete',
+    const mergedDone = await workerRuntime.execute<{ inspectStatus: string; pageCount: number | null }>(
+      'sign.docx_merge.complete',
       {
         envelopeId: envId,
         sourceDocxSha256: docxSha,
@@ -1407,7 +1437,13 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
       },
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
-    expect(mergedDone.status).toBe('sent');
+    expect(mergedDone).toMatchObject({ inspectStatus: 'passed', pageCount: 1 });
+
+    const { rows: envAfterMerge } = await adminPool!.query<{ status: string }>(
+      `SELECT status FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2`,
+      [orgA, envId],
+    );
+    expect(envAfterMerge[0]?.status).toBe('sent');
 
     // Verify fields were re-anchored & only 1 token exists for r1.
     const { rows: tokCnt } = await adminPool!.query<{ cnt: string }>(
@@ -1441,9 +1477,9 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
           'draw',
           'Khach Moi',
           ${JSON.stringify([{ fieldId: readyView!.fields[0]!.id, signaturePngBase64: VALID_PNG_BASE64 }])}::jsonb,
-          ${otpSession},
           ${ipHash},
-          'TestUA'
+          'TestUA',
+          ${DEFAULT_MESSAGE_ID_DOMAIN}
         ) AS v
       `.execute(db);
       return rows[0]?.v ?? null;
