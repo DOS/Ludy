@@ -345,6 +345,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedQueuedMails: 0,
       tasksKeepTitle: 0,
       taskIds: [],
+      tasksOpenable: 0,
     };
     for (const locale of ['vi', 'en'] as const) {
       const html = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
@@ -365,6 +366,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedQueuedMails: 0,
       tasksKeepTitle: 0,
       taskIds: [],
+      tasksOpenable: 0,
     };
     const html = (redacted: TranscriptRedacted, locale: 'vi' | 'en') =>
       render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
@@ -375,7 +377,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(html({ ...base, tasksKeepTitle: 2 }, 'vi')).toContain('giữ tiêu đề như cũ');
   });
 
-  it('links the tasks the recorder may open, one by one, and says only how many more it does not show (#6090)', () => {
+  it('links the tasks the recorder may open, one by one, says how many more it can open, and only then how many it cannot (#6090)', () => {
     const base: TranscriptRedacted = {
       meetingId: UUID_MEETING,
       redactedCount: 1,
@@ -386,20 +388,33 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedQueuedMails: 0,
       tasksKeepTitle: 3,
       taskIds: [UUID_MEETING, '11111111-1111-4111-8111-111111111111'],
+      tasksOpenable: 2,
     };
+    const show = (redacted: TranscriptRedacted, locale: 'vi' | 'en') => render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone slug="cty-a" />, locale);
     for (const locale of ['vi', 'en'] as const) {
-      const html = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={base} showDone slug="cty-a" />, locale);
+      const html = show(base, locale);
       expect(html).toContain('data-testid="redaction-task-links"');
       expect(html).toContain(`href="/o/cty-a/tasks/${UUID_MEETING}"`);
       expect(html).toContain('href="/o/cty-a/tasks/11111111-1111-4111-8111-111111111111"');
-      expect(html).toContain('rel="noreferrer"');
-      // One task is not listed (the recorder cannot open it): a number, never a link or a title.
+      expect(html).toContain('rel="noopener noreferrer"');
+      // One task is not listed because the recorder cannot open it: a number, never a link or a title; nothing is said of "more".
       expect(html).toContain('data-testid="redaction-tasks-hidden"');
+      expect(html).not.toContain('redaction-tasks-more');
     }
-    // All of them listed: no "more" line. None listed and none hidden: nothing.
-    const all = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={{ ...base, tasksKeepTitle: 2 }} showDone slug="cty-a" />, 'en');
+    // More than the list shows, all openable: "and N more you can open", and nothing about tasks they cannot open.
+    const overflow = show({ ...base, tasksKeepTitle: 25, tasksOpenable: 25 }, 'en');
+    expect(overflow).toContain('data-testid="redaction-tasks-more"');
+    expect(overflow).toContain('23 more tasks you can open');
+    expect(overflow).not.toContain('redaction-tasks-hidden');
+    // Both at once.
+    const both = show({ ...base, tasksKeepTitle: 27, tasksOpenable: 25 }, 'en');
+    expect(both).toContain('redaction-tasks-more');
+    expect(both).toContain('redaction-tasks-hidden');
+    // All of them listed: no "more" and no "cannot" line. None: nothing.
+    const all = show({ ...base, tasksKeepTitle: 2 }, 'en');
     expect(all).not.toContain('redaction-tasks-hidden');
-    const none = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={{ ...base, tasksKeepTitle: 0, taskIds: [] }} showDone slug="cty-a" />, 'en');
+    expect(all).not.toContain('redaction-tasks-more');
+    const none = show({ ...base, tasksKeepTitle: 0, taskIds: [], tasksOpenable: 0 }, 'en');
     expect(none).not.toContain('redaction-task-links');
     expect(none).not.toContain('redaction-tasks-hidden');
   });

@@ -349,14 +349,15 @@ export function RedactionNudge({
                 <ul className="list-inside list-disc" data-testid="redaction-task-links">
                   {lastRedacted.taskIds.map((id, i) => (
                     <li key={id}>
-                      <a href={`/o/${taskSlug}/tasks/${id}`} target="_blank" rel="noreferrer" className="text-link underline">
-                        {t('doneTaskLink', { n: i + 1 })}
+                      <a href={`/o/${taskSlug}/tasks/${id}`} target="_blank" rel="noopener noreferrer" className="text-link underline">
+                        {t('doneTaskLink', { n: String(i + 1) })}
                       </a>
                     </li>
                   ))}
                 </ul>
               )}
-              {lastRedacted.tasksKeepTitle > lastRedacted.taskIds.length && <p data-testid="redaction-tasks-hidden">{t('doneTasksHidden', { count: lastRedacted.tasksKeepTitle - lastRedacted.taskIds.length })}</p>}
+              {lastRedacted.tasksOpenable > lastRedacted.taskIds.length && <p data-testid="redaction-tasks-more">{t('doneTasksMore', { count: lastRedacted.tasksOpenable - lastRedacted.taskIds.length })}</p>}
+              {lastRedacted.tasksKeepTitle > lastRedacted.tasksOpenable && <p data-testid="redaction-tasks-hidden">{t('doneTasksHidden', { count: lastRedacted.tasksKeepTitle - lastRedacted.tasksOpenable })}</p>}
               <p className="text-muted-foreground" data-testid="redaction-export-note">{t('doneExport')}</p>
             </div>
           </Notice>
