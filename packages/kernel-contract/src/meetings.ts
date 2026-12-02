@@ -620,7 +620,9 @@ export type MeetingSearchResult = z.infer<typeof zMeetingSearchResult>;
 // result (member_vy_result); the recorder's own action then copies that result into the draft transcript.
 export const TRANSCRIBE_STATES = ['none', 'running', 'ready', 'failed'] as const;
 export type TranscribeState = (typeof TRANSCRIBE_STATES)[number];
-export const zTranscribeStart = z.strictObject({ meetingId: zId });
+// `confirmRedo`: the recorder's own confirmation that the meeting is transcribed again although a finished transcription of it exists (#6032): the provider bills the audio minutes again, so a start that finds a finished run
+// without it is refused TRANSCRIBE_DONE (409). Left out, a first transcription and a retry after a failed or stopped run need nothing.
+export const zTranscribeStart = z.strictObject({ meetingId: zId, confirmRedo: z.literal(true).optional() });
 export const zTranscribeStarted = z.strictObject({ meetingId: zId, runId: zId });
 // The recorder stops their own transcription run of a meeting (#3033): `cancelled` is false when there was nothing running to stop.
 export const zTranscribeCancel = z.strictObject({ meetingId: zId });
