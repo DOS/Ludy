@@ -7876,7 +7876,6 @@ export const vi = {
       doneVyCancelled: 'Đã dừng {count, plural, other {# lượt Vy đang chạy}}.',
       doneTranslations: 'Đã xóa {count, plural, other {# bản dịch nháp}} của bạn.',
       doneMails: '{count, plural, other {# thư theo dõi}} chưa gửi đi và sẽ không được gửi nữa.',
-      doneTasks: '{count, plural, other {# việc}} đã tạo từ các việc vừa ẩn vẫn giữ tiêu đề như cũ: hãy sửa trong chính việc đó.',
       doneExport: 'Nếu tổ chức đã tạo bản xuất dữ liệu, bản xuất đó vẫn giữ nội dung đã công bố của cuộc họp trước khi ẩn, cho đến khi hết hạn (35 đến 90 ngày sau lần xuất).',
       dialogTitle: 'Rà soát thông tin cần ẩn trong bản nháp',
       dialogDesc: 'Chọn từng mục muốn thay bằng nhãn cố định trước khi chia sẻ cho người dự họp. Không có gì thay đổi khi bạn chưa bấm xác nhận.',
@@ -7899,7 +7898,7 @@ export const vi = {
       disclosureDropsCopies: 'Xác nhận ẩn sẽ xóa toàn bộ kết quả Vy riêng và bản dịch nháp của bạn cho cuộc họp này để số hoặc email cũ không quay lại khi chép lại (không ảnh hưởng bản dịch đã công bố hoặc của thành viên khác).',
       disclosureMedia: 'Bản ghi âm và video không bị chỉnh sửa khi ẩn chữ; nếu cần bỏ hẳn tiếng nói hoặc hình ảnh, hãy xóa bản ghi của cuộc họp.',
       disclosureCodeOnly: 'Bộ quét chỉ chạy bằng mã (không gọi AI) để tìm email, số điện thoại, CCCD/CMND, mã số thuế và số tài khoản hoặc số thẻ dài; hệ thống không tự nhận ra tên người, địa chỉ nhà, mức lương hay số viết bằng chữ (như "không chín...").',
-      disclosureNotScanned: 'Không quét: nội dung đã công bố (không sửa được) và bản nháp chuẩn bị riêng (của bạn và của thành viên khác). Việc đã tạo từ một việc cần làm vẫn giữ tiêu đề riêng.',
+      disclosureNotScanned: 'Không quét: nội dung đã công bố (không sửa được), bản nháp chuẩn bị riêng (của bạn và của thành viên khác) và các việc cần làm bạn đã nhận. Việc đã nhận vẫn có thể đi vào thư theo dõi nháp và bản dịch nháp, nên hãy tự kiểm tra.',
       kinds: {
         email: 'Email',
         phone: 'Số điện thoại',

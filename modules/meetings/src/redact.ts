@@ -65,7 +65,6 @@ interface LockedActionItem {
   id: string;
   stage: string;
   status: string;
-  task_id: string | null;
   title: string;
   who_drafted: string;
   when_drafted: string;
@@ -177,7 +176,7 @@ async function lockResults(trx: Trx, orgId: string, meetingId: string, ids: read
 async function lockActionItems(trx: Trx, orgId: string, meetingId: string, ids: readonly string[]): Promise<Map<string, LockedActionItem>> {
   if (ids.length === 0) return new Map();
   const { rows } = await sql<LockedActionItem>`
-    SELECT id, stage, status, task_id, title, who_drafted, when_drafted, flags,
+    SELECT id, stage, status, title, who_drafted, when_drafted, flags,
            pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
     FROM ludy_meetings.action_item
     WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND id = ANY(${sql.val(ids)}::uuid[])
@@ -451,7 +450,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.title) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
 
         UNION ALL
 
@@ -463,7 +462,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.who_drafted) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
 
         UNION ALL
 
@@ -475,7 +474,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.when_drafted) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
 
         UNION ALL
 
@@ -638,8 +637,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         if (st && st !== 'draft') throw publishedError();
       } else if (item.surface === 'action_item.title' || item.surface === 'action_item.who_drafted' || item.surface === 'action_item.when_drafted') {
         const st = itemState.get(item.targetId);
-        // An accepted draft item is scanned like any other draft item (#6039): the follow-up mail and the draft translations read it. Only a published item is immutable.
-        if (st && st.stage !== 'draft') throw publishedError();
+        // An accepted draft item is not scanned yet (#6039 follow-up): the tenant role cannot lock or update it (action_item_update only covers suggested items).
+        if (st && (st.stage !== 'draft' || st.status !== 'suggested')) throw publishedError();
       } else {
         const st = chapStage.get(item.targetId);
         if (st && st !== 'draft') throw publishedError();
@@ -686,7 +685,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       } else if (item.surface === 'action_item.title' || item.surface === 'action_item.who_drafted' || item.surface === 'action_item.when_drafted') {
         const row = itemMap.get(item.targetId);
         if (!row) throw staleError();
-        if (row.stage !== 'draft') throw publishedError();
+        if (row.stage !== 'draft' || row.status !== 'suggested') throw publishedError();
         if (row.version !== item.version) throw staleError();
       } else {
         const row = chapMap.get(item.targetId);
@@ -1044,8 +1043,6 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       else bankAccountCount += 1;
     }
     const redactedCount = input.items.length;
-    // The items whose title was redacted and that already have a task: the task was made from the title as it was and keeps it (#6039).
-    const tasksKeepTitle = [...actionGroups].filter(([itemId, list]) => list.some((i) => i.surface === 'action_item.title') && itemMap.get(itemId)?.task_id != null).length;
     const targetIds = [...new Set(input.items.map((i) => i.targetId))].sort();
 
     // Audit records target IDs and counts only; never raw text or hidden values.
@@ -1064,7 +1061,6 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       clearedLiveLines,
       mailPayloads,
       droppedQueuedMails,
-      tasksKeepTitle,
     });
 
     const countsByKind: RedactionCountsByKind = {
@@ -1083,7 +1079,6 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       droppedQueuedMails,
-      tasksKeepTitle,
     });
   },
   });
