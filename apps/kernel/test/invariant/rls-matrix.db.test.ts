@@ -86,6 +86,8 @@ const MACHINERY = new Set([
   'ludy_kernel.subject_key',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
   'ludy_meetings.media_key',
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_meetings.bot_session',
   // #3164 (meetings integrations A6): a member's own webhook for the minutes they publish (address and sealed secret) and its deliveries, a body that is wiped when the delivery settles:
   // reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
   'ludy_meetings.hook_delivery',
@@ -144,6 +146,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.interview_booking_link',
   // #5914 (Slice A, ADR-0063): frozen HR copy of published meeting minutes on a candidate or employee record (org_id, le_scope, apply_tenant_rls, owner_admin).
   'ludy_hr.record_minutes',
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).
+  'ludy_meetings.bot_session',
   // #5914 (Slice A, ADR-0063): id-only marker on an attendees-only meeting that published minutes were attached to HR (org_id, apply_tenant_rls, recorder and owner/admin only).
   'ludy_meetings.minutes_hr_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -4250,6 +4254,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           start_seconds: 0,
           end_seconds: 15,
           text: 'rls-matrix',
+        },
+      };
+    },
+  },
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot for one meeting of its recorder, with the SHA-256 of its single-use grant (64 hex characters, never the grant) and an expiry. Definer-only, in MACHINERY.
+  'ludy_meetings.bot_session': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      return {
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          meeting_id: meeting.id,
+          recorder_user_id: o.owner,
+          platform: 'zoom',
+          grant_hash: '0'.repeat(64),
+          status: 'waiting',
+          expires_at: '2099-01-01T00:00:00Z',
         },
       };
     },
