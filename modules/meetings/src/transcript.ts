@@ -16,7 +16,7 @@ import {
   type TranscriptStage,
   type TranscriptionMaker,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
 import { dayText, vnDay } from './retention.ts';
 
 export const ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -174,6 +174,21 @@ export const transcriptCorrect = defineCommand({
   },
 });
 
+// The lines the recorder reads of a meeting: their working draft while one exists (a re-transcription after a publish, #4899; the lines published before it stay for the readers until the next publish
+// replaces them, and are not listed again beside the draft that will replace them), else every line. A reader reads published lines only, so nothing changes for them.
+async function readerLines(trx: QueryContext['trx'], orgId: string, meetingId: string) {
+  const rows = await trx
+    .selectFrom('ludy_meetings.transcript_segment')
+    .select(['id', sql<string>`start_seconds::text`.as('start_seconds'), sql<string>`end_seconds::text`.as('end_seconds'), 'speaker_label', 'text', 'stage', 'corrected', 'source'])
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .orderBy('start_seconds')
+    .orderBy('id')
+    .execute();
+  const stage: Transcript['stage'] = rows.length === 0 ? 'none' : rows.some((r) => r.stage === 'draft') ? 'draft' : 'published';
+  return { stage, shown: stage === 'draft' ? rows.filter((r) => r.stage === 'draft') : rows };
+}
+
 // The transcript the caller may read. A sensitive read: each one leaves an audit row naming the meeting.
 export const transcriptGet = defineQuery({
   name: 'meetings.transcript.get',
@@ -184,18 +199,7 @@ export const transcriptGet = defineQuery({
   handler: async (ctx, input): Promise<Transcript> => {
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const rows = await ctx.trx
-      .selectFrom('ludy_meetings.transcript_segment')
-      .select(['id', sql<string>`start_seconds::text`.as('start_seconds'), sql<string>`end_seconds::text`.as('end_seconds'), 'speaker_label', 'text', 'stage', 'corrected', 'source'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .orderBy('start_seconds')
-      .orderBy('id')
-      .execute();
-    const stage: Transcript['stage'] = rows.length === 0 ? 'none' : rows.some((r) => r.stage === 'draft') ? 'draft' : 'published';
-    // The recorder reads their working draft while one exists (a re-transcription after a publish, #4899): the lines published before it stay for the readers until the next publish replaces them, and are not
-    // listed again beside the draft that will replace them. A reader reads published lines only, so nothing changes for them.
-    const shown = stage === 'draft' ? rows.filter((r) => r.stage === 'draft') : rows;
+    const { stage, shown } = await readerLines(ctx.trx, ctx.orgId, input.meetingId);
     return {
       meetingId: input.meetingId,
       isRecorder: meeting.recorder_user_id === userId,
@@ -213,6 +217,34 @@ export const transcriptGet = defineQuery({
     };
   },
 });
+
+/** The key of the text a private Vy result was made from (#5922): the recorder's lines (second, speaker, words) and, for an expansion of their notes, the notes. The route that stores a result puts it in the
+ * body; the copy of the result computes it again from what the recorder reads NOW and refuses a run whose key differs, so words an erase, a redaction or a correction has changed since are not copied back into a
+ * draft. The same function runs on both sides, over the same four fields of a line. */
+export function transcriptSourceKey(segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>, notes: string | null = null): string {
+  return sha256Hex(JSON.stringify(['transcript_source', segments.map((s) => [s.startSeconds, s.endSeconds, s.speakerLabel, s.text]), notes]));
+}
+
+/** `body` (the JSON of a checked result) with its source key set. Throws when the body is not a JSON object, so a result that cannot carry a key is never stored. */
+export function withSourceKey(body: string, sourceKey: string): string {
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('SOURCE_KEY_BODY');
+  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceKey });
+}
+
+/** The key of the text the recorder reads now: the lines `meetings.transcript.get` gives, and with `withNotes` their notes (an empty text when there are none). The caller holds the meeting row. */
+export async function currentSourceKey(trx: QueryContext['trx'], orgId: string, meetingId: string, withNotes: boolean): Promise<string> {
+  const { shown } = await readerLines(trx, orgId, meetingId);
+  let notes: string | null = null;
+  if (withNotes) {
+    const row = await trx.selectFrom('ludy_meetings.meeting_note').select('body').where('org_id', '=', orgId).where('meeting_id', '=', meetingId).executeTakeFirst();
+    notes = row?.body ?? '';
+  }
+  return transcriptSourceKey(
+    shown.map((r) => ({ startSeconds: Number(r.start_seconds), endSeconds: Number(r.end_seconds), speakerLabel: r.speaker_label, text: r.text })),
+    notes,
+  );
+}
 
 // The whole seconds, among `seconds`, at which no line of the meeting's transcript starts (a line starts at a second when its start, cut to the whole second, is that second). The caller is the
 // recorder, who reads every line of their meeting (the draft as well as a published one), so every line counts. Chapters are saved against this and checked against it again at publish (#3881), so a

@@ -14,7 +14,7 @@ import { vnDay } from './retention.ts';
 import { parseWhen } from './when.ts';
 import { CHAPTERS_FEATURE } from './chapters-run.ts';
 import { SUMMARY_FEATURE as FEATURE, isSummaryEnabled } from './summary-run.ts';
-import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { ROLES, currentSourceKey, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 export { plainName, parseWhen };
 
@@ -62,6 +62,15 @@ async function readRunResult(ctx: CommandContext | QueryContext, meetingId: stri
   }
 }
 
+// A finished run is copied only while the text it was made from is the text the recorder reads now (#5922): the route stores a key of that text with the result and the key is computed again here, so words an
+// erase, a redaction or a correction has changed since are never copied back into a draft, and a re-transcription is not summarized by the old run. A result stored before the key existed has none and is
+// read as before (it expires within 30 days). The caller holds the meeting row, so no erase lands between this read and the write that follows.
+async function refuseStaleSource(ctx: CommandContext | QueryContext, meetingId: string, sourceKey: string | undefined, withNotes: boolean, code: string, message: string): Promise<void> {
+  if (sourceKey === undefined) return;
+  if ((await currentSourceKey(ctx.trx, ctx.orgId, meetingId, withNotes)) !== sourceKey) throw new DomainError(code, 409, message);
+}
+const SUMMARY_SOURCE_MESSAGE = 'The transcript or notes changed since Vy wrote this; ask Vy again';
+
 // The text an expansion of the recorder's notes becomes in the draft: the lines of each section, own and added, one to a line, under the template's headings (the general summary has one block).
 // Built by code from the checked lines, so the recorder's own lines are in it exactly as they wrote them.
 export function enhancedText(template: MeetingSummaryTemplate, enhanced: Enhanced, copy: readonly TemplateSection[] | null = null): string {
@@ -94,6 +103,7 @@ export const summaryCopyResult = defineCommand({
       .executeTakeFirst();
     if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     const body = await readRunResult(ctx, input.meetingId, input.runId, ctx.now);
+    await refuseStaleSource(ctx, input.meetingId, body.sourceKey, body.enhanced !== undefined, 'SUMMARY_SOURCE_CHANGED', SUMMARY_SOURCE_MESSAGE);
     // The meeting's day and who may be named: the recorder and the attendees, by the names the org knows them by (member_profiles answers for members only).
     const meetingDay = vnDay(row.started_at ?? new Date());
     // A4 (#3162): a run was asked for one template; if the recorder picked another since, its sections would not fit the headings they now type under, so it is not copied.
@@ -211,6 +221,7 @@ export const notesPreview = defineQuery({
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read this');
     const body = await readRunResult(ctx, input.meetingId, input.runId, new Date());
     if (!body.enhanced) throw new DomainError('SUMMARY_RESULT_NOT_FOUND', 404, 'No expansion of the notes for this meeting');
+    await refuseStaleSource(ctx, input.meetingId, body.sourceKey, true, 'SUMMARY_SOURCE_CHANGED', SUMMARY_SOURCE_MESSAGE);
     return zNotesPreview.parse({ meetingId: input.meetingId, runId: input.runId, template: body.template, enhanced: body.enhanced, dropped: body.dropped });
   },
 });
@@ -271,12 +282,13 @@ export const chaptersCopyResult = defineCommand({
     // serialize, and a concurrent redaction drops the private result before it can be read (#4415).
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const raw = await readRunBody(ctx, input.meetingId, input.runId, ctx.now, CHAPTERS_FEATURE);
-    let body: { chapters: Array<{ title: string; startSeconds: number }>; dropped: number };
+    let body: { chapters: Array<{ title: string; startSeconds: number }>; dropped: number; sourceKey?: string | undefined };
     try {
       body = zChaptersResult.parse(JSON.parse(raw));
     } catch {
       throw new DomainError('SUMMARY_RESULT_INVALID', 422, 'The chapters result cannot be read');
     }
+    await refuseStaleSource(ctx, input.meetingId, body.sourceKey, false, 'CHAPTERS_STALE', 'The transcript changed since Vy wrote these chapters; ask Vy again');
     const already = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('source_run_id', '=', input.runId).executeTakeFirst();
     if (already) throw new DomainError('CHAPTERS_ALREADY_COPIED', 409, 'These chapters were already copied into the draft');
     // The anchors again, against the transcript as it is at the copy.
