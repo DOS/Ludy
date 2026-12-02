@@ -336,12 +336,11 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     // A move to another open stage (the stage fed the model too): stale again.
     const stages = await runtime.query<PipelineStage[]>('crm.stage.list', {}, { actor: asUser('recorder'), orgId });
     const target = stages.find((s) => s.kind === 'open' && s.id !== renamed.stageId);
-    if (target) {
-      await exec('recorder', 'crm.deal.move', { dealId: deal.id, version: renamed.version, stageId: target.id });
-      const third = (await status(meetingId)).minutesKey as string;
-      expect(third).not.toBe(second);
-      expect(await refuses(confirm(meetingId, deal.id, second))).toBe('STALE_DEAL_UPDATE');
-    }
+    expect(target).toBeDefined();
+    await exec('recorder', 'crm.deal.move', { dealId: deal.id, version: renamed.version, stageId: (target as PipelineStage).id });
+    const third = (await status(meetingId)).minutesKey as string;
+    expect(third).not.toBe(second);
+    expect(await refuses(confirm(meetingId, deal.id, second))).toBe('STALE_DEAL_UPDATE');
     // The proposal made for the deal as it is now is confirmed.
     const now = (await status(meetingId)).minutesKey as string;
     expect(await confirm(meetingId, deal.id, now, { nextStep: null, note: NOTE })).toMatchObject({ noteSaved: true });
