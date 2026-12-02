@@ -7,11 +7,17 @@
 // (ludy_kernel.conversation_deletion_request) each get a request under the same confirmation code. The Meta user id and the body
 // are stored nowhere; each side keeps only the keyed hash its connections carry. The worker erases; the status page Meta shows the
 // person reads both sides by the code.
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { platformUserHash } from '@ludy/ad-platform';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { signedRequestHash, verifySignedRequest, type AdsDeletionOutcome } from './ads-deletion.ts';
+
+// What the conversations side remembers of a signed request to refuse its replay (#5508): a domain-separated HMAC-SHA256,
+// keyed with the app secret that verified the request, of its payload part (the text the signature covers byte for byte).
+// Neither the Meta user id nor the body is kept.
+export const conversationSignedRequestHash = (signedRequest: string, appSecret: string): string =>
+  createHmac('sha256', appSecret).update(`ludy.kernel.conversation_deletion.request:${signedRequest.split('.')[1] ?? signedRequest}`).digest('hex');
 
 export interface MetaDeletionApps {
   // The Ads app's secret, when the Ads module is installed and its app configured.
@@ -50,33 +56,40 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
   }
   if (targets.length === 0) return { status: 401, code: 'DELETION_SIGNATURE' };
   const fresh = randomBytes(16).toString('hex');
+  const adsTarget = targets.find((t) => t.side === 'ads');
+  const convTarget = targets.find((t) => t.side === 'conversations');
   try {
-    const codes = await runtime.orgless(async (db) => {
-      const out: string[] = [];
-      for (const t of targets) {
-        const hash = platformUserHash(t.secret, t.userId);
-        const { rows } =
-          t.side === 'ads'
-            ? await sql<{ code: string }>`SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${hash}, ${signedRequestHash(signed, t.secret)}) AS code`.execute(db)
-            : await sql<{ code: string }>`SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${hash}) AS code`.execute(db);
-        if (rows[0]?.code) out.push(rows[0].code);
+    // When one Meta app serves both Ads and conversations, enqueue both sides and link differing sibling codes inside
+    // one SQL statement so PostgreSQL's implicit statement transaction rolls back both replay-hash writes and
+    // notifications cleanly if linking fails, avoiding a 24-hour 503 retry loop without opening a manual transaction (#5508).
+    const code = await runtime.orgless(async (db) => {
+      if (adsTarget && convTarget) {
+        const { rows } = await sql<{ ads_code: string | null; conv_code: string | null }>`
+          WITH ads AS MATERIALIZED (
+            SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${platformUserHash(adsTarget.secret, adsTarget.userId)}, ${signedRequestHash(signed, adsTarget.secret)}) AS code
+          )
+          SELECT ads.code AS ads_code,
+                 ludy_kernel.conversation_deletion_enqueue(${fresh}, ${platformUserHash(convTarget.secret, convTarget.userId)}, ${conversationSignedRequestHash(signed, convTarget.secret)}, ads.code) AS conv_code
+          FROM ads`.execute(db);
+        const row = rows[0];
+        if (!row?.ads_code || !row?.conv_code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+        return row.ads_code;
       }
-      return out;
+      if (adsTarget) {
+        const { rows } = await sql<{ code: string }>`
+          SELECT ludy_ads.deletion_request_enqueue(${fresh}, ${platformUserHash(adsTarget.secret, adsTarget.userId)}, ${signedRequestHash(signed, adsTarget.secret)}) AS code`.execute(db);
+        if (!rows[0]?.code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+        return rows[0].code;
+      }
+      if (convTarget) {
+        const { rows } = await sql<{ code: string }>`
+          SELECT ludy_kernel.conversation_deletion_enqueue(${fresh}, ${platformUserHash(convTarget.secret, convTarget.userId)}, ${conversationSignedRequestHash(signed, convTarget.secret)}) AS code`.execute(db);
+        if (!rows[0]?.code) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+        return rows[0].code;
+      }
+      throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
     });
-    const [first, second] = codes;
-    if (!first) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-    // Two sides with two codes (the person's earlier request is still open on one of them): the answer is the Ads side's code and the
-    // conversations side's request is linked to it, so the status page of either code waits for both sides before it says "done".
-    if (second && second !== first) {
-      const linked = await runtime.orgless(async (db) => {
-        const { rows } = await sql<{ linked: boolean }>`SELECT ludy_kernel.conversation_deletion_link(${second}, ${first}) AS linked`.execute(db);
-        return rows[0]?.linked === true;
-      });
-      // Not linked (the request closed meanwhile, or too many codes hang on it): the answer is not given, Meta asks again, and the next
-      // request finds the sides as they are, so the page is never tied to one side only.
-      if (!linked) return { status: 503, code: 'DELETION_BACKLOG' };
-    }
-    return { status: 200, code: first };
+    return { status: 200, code };
   } catch (error) {
     // The API login is not trusted with volume: past a table's limit its definer raises configuration_limit_exceeded, which the
     // runtime reports as OVERLOADED; Meta tries again later (an open request is found again by its person, so no row doubles).
