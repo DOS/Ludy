@@ -50,18 +50,25 @@ export interface ThreadsSignatureInput {
   header: string | undefined;
   // The Threads app's secret: the Threads product may have its own, as Instagram's does [U].
   appSecret: string;
+  // Previous app secret while rotating credentials (#2776).
+  appSecretPrevious?: string | undefined;
 }
 
 const HUB_SIGNATURE = /^sha256=([0-9a-f]{64})$/;
 
-// Whether a webhook body was signed with the Threads app secret. Constant-time comparison; nothing is read from the body when it is not.
+// Whether a webhook body was signed with the Threads app secret (or the previous one during rotation). Constant-time comparison; nothing is read from the body when it is not.
 export function threadsSignatureOk(input: ThreadsSignatureInput): boolean {
   if (!input.appSecret || input.body.byteLength === 0 || input.body.byteLength > THREADS_MAX_NOTICE_BYTES) return false;
   const match = input.header ? HUB_SIGNATURE.exec(input.header.trim()) : null;
   if (!match) return false;
   const given = Buffer.from(match[1] as string, 'hex');
-  const expected = createHmac('sha256', input.appSecret).update(input.body).digest();
-  return given.length === expected.length && timingSafeEqual(given, expected);
+  const matches = (secret: string): boolean => {
+    const expected = createHmac('sha256', secret).update(input.body).digest();
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  };
+  const current = matches(input.appSecret);
+  const previous = input.appSecretPrevious ? matches(input.appSecretPrevious) : false;
+  return current || previous;
 }
 
 const clean = (value: string): string => value.replaceAll('\u0000', '');

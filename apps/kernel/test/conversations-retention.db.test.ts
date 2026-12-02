@@ -691,6 +691,149 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       expect(await rows('SELECT 1 FROM ludy_kernel.conversation_deletion_request WHERE code = $1 AND user_hash = $2', [body.confirmation_code, platformUserHash(THREADS_SECRET, '9002')])).toHaveLength(1);
     });
 
+    it('erases pre-rotation and post-rotation connections via *_PREVIOUS, aggregates status, and refuses replays across secrets (#2776)', async () => {
+      const OLD_SECRET = 'meta-pages-secret-before-rotation';
+      const NEW_SECRET = 'meta-pages-secret-after-rotation1';
+      const preOrg = await org();
+      const postOrg = await org();
+      const otherOrg = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(OLD_SECRET, '7601'), preOrg.orgId]);
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(NEW_SECRET, '7601'), postOrg.orgId]);
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(OLD_SECRET, '7602'), otherOrg.orgId]);
+      await thread(preOrg, 'rot-pre-1', 'Pre-rotation thread', 'u-rot-1');
+      await thread(postOrg, 'rot-post-1', 'Post-rotation thread', 'u-rot-2');
+      await thread(otherOrg, 'rot-other-1', 'Other user thread', 'u-rot-3');
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const apps = { conversations: NEW_SECRET, conversationsPrevious: OLD_SECRET };
+      const req1 = form(signed('7601', NEW_SECRET, nowSec - 90));
+      const accepted = await acceptMetaDeletion(rt, apps, req1);
+      expect(accepted.status).toBe(200);
+      const code = (accepted as { code: string }).code;
+
+      const newReq = await rows<{ code: string }>('SELECT code FROM ludy_kernel.conversation_deletion_request WHERE user_hash = $1 AND completed_at IS NULL', [
+        platformUserHash(NEW_SECRET, '7601'),
+      ]);
+      const oldReq = await rows<{ code: string }>('SELECT code FROM ludy_kernel.conversation_deletion_request WHERE user_hash = $1 AND completed_at IS NULL', [
+        platformUserHash(OLD_SECRET, '7601'),
+      ]);
+      expect(newReq).toHaveLength(1);
+      expect(oldReq).toHaveLength(1);
+      expect(newReq[0]?.code).toBe(code);
+      expect(oldReq[0]?.code).not.toBe(code);
+
+      // Completing only the primary request leaves status pending while the previous-secret sibling is still open.
+      await workerPool.query('SELECT ludy_kernel.conversation_deletion_complete($1, 1)', [code]);
+      expect(await metaDeletionStatus(rt, code)).toMatchObject({ completedAt: null });
+
+      // Completing the previous-secret request finishes the family and aggregates connections across both.
+      await workerPool.query('SELECT ludy_kernel.conversation_deletion_complete($1, 1)', [oldReq[0]?.code]);
+      expect(await metaDeletionStatus(rt, code)).toMatchObject({ connections: 2 });
+      expect((await metaDeletionStatus(rt, code))?.completedAt).not.toBeNull();
+      expect(renderMetaDeletionStatus(await metaDeletionStatus(rt, code))).toContain('đã được xóa');
+
+      // Now verify full worker erasure on a fresh rotation pair signed with NEW_SECRET (and in-flight OLD_SECRET).
+      const preOrg2 = await org();
+      const postOrg2 = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(OLD_SECRET, '7603'), preOrg2.orgId]);
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(NEW_SECRET, '7603'), postOrg2.orgId]);
+      await thread(preOrg2, 'rot-pre-2', 'Pre-rotation thread 2', 'u-rot-4');
+      await thread(postOrg2, 'rot-post-2', 'Post-rotation thread 2', 'u-rot-5');
+
+      const req2 = form(signed('7603', NEW_SECRET, nowSec - 60));
+      const accepted2 = await acceptMetaDeletion(rt, apps, req2);
+      expect(accepted2.status).toBe(200);
+      const code2 = (accepted2 as { code: string }).code;
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(2);
+      expect(await threads(preOrg2)).toEqual([]);
+      expect(await threads(postOrg2)).toEqual([]);
+      expect(await threads(otherOrg)).toEqual(['rot-other-1']);
+      expect(await metaDeletionStatus(rt, code2)).toMatchObject({ connections: 2 });
+
+      // Re-link under both old and new secret hashes, then replay req2: refused on BOTH secrets (#5508).
+      const relinkedOld = await org();
+      const relinkedNew = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(OLD_SECRET, '7603'), relinkedOld.orgId]);
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(NEW_SECRET, '7603'), relinkedNew.orgId]);
+      await thread(relinkedOld, 'rot-keep-old', 'Keep old after replay', 'u-rot-6');
+      await thread(relinkedNew, 'rot-keep-new', 'Keep new after replay', 'u-rot-7');
+      expect(await acceptMetaDeletion(rt, apps, req2)).toEqual({ status: 200, code: code2 });
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await threads(relinkedOld)).toEqual(['rot-keep-old']);
+      expect(await threads(relinkedNew)).toEqual(['rot-keep-new']);
+
+      // In-flight request signed with OLD_SECRET (new issued_at) erases both re-linked connections.
+      const req3 = form(signed('7603', OLD_SECRET, nowSec - 30));
+      const accepted3 = await acceptMetaDeletion(rt, apps, req3);
+      expect(accepted3.status).toBe(200);
+      expect((accepted3 as { code: string }).code).not.toBe(code2);
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(2);
+      expect(await threads(relinkedOld)).toEqual([]);
+      expect(await threads(relinkedNew)).toEqual([]);
+
+      // Shared Meta app (Ads + conversations) rotated together: both sides queue primary + previous and link into one status family.
+      const sharedApps = { ads: NEW_SECRET, adsPrevious: OLD_SECRET, conversations: NEW_SECRET, conversationsPrevious: OLD_SECRET };
+      const sharedOrg = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(OLD_SECRET, '8301'), sharedOrg.orgId]);
+      await thread(sharedOrg, 'rot-shared-1', 'Shared pre-rotation thread', 'u-rot-8');
+      const sharedReq = form(signed('8301', NEW_SECRET, nowSec - 45));
+      const sharedAccepted = await acceptMetaDeletion(rt, sharedApps, sharedReq);
+      expect(sharedAccepted.status).toBe(200);
+      const sharedCode = (sharedAccepted as { code: string }).code;
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(2);
+      expect(await threads(sharedOrg)).toEqual([]);
+      // Ads primary and Ads previous are still open, so status stays pending until both complete.
+      expect(await metaDeletionStatus(rt, sharedCode)).toMatchObject({ completedAt: null });
+      const adsOpenRows = await rows<{ code: string }>(
+        'SELECT code FROM ludy_ads.deletion_request WHERE user_hash = ANY ($1) AND completed_at IS NULL',
+        [[platformUserHash(NEW_SECRET, '8301'), platformUserHash(OLD_SECRET, '8301')]],
+      );
+      expect(adsOpenRows).toHaveLength(2);
+      for (const r of adsOpenRows) await workerPool.query('SELECT ludy_ads.deletion_request_complete($1, 0)', [r.code]);
+      expect(await metaDeletionStatus(rt, sharedCode)).toMatchObject({ connections: 1, accounts: 0 });
+      expect((await metaDeletionStatus(rt, sharedCode))?.completedAt).not.toBeNull();
+      // Replay of the shared-app request is refused on both sides and erases nothing.
+      const relinkedShared = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(OLD_SECRET, '8301'), relinkedShared.orgId]);
+      await thread(relinkedShared, 'rot-shared-keep', 'Shared keep after replay', 'u-rot-9');
+      expect(await acceptMetaDeletion(rt, sharedApps, sharedReq)).toEqual({ status: 200, code: sharedCode });
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await threads(relinkedShared)).toEqual(['rot-shared-keep']);
+
+      // Cross-rotation replay refusal (sec-5849): SR_pre accepted and completed before rotation under { conversations: OLD_SECRET }
+      // must still be refused after rotating to { conversations: NEW_SECRET, conversationsPrevious: OLD_SECRET }, opening 0 requests on NEW_SECRET.
+      const crossPreOrg = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(OLD_SECRET, '8401'), crossPreOrg.orgId]);
+      await thread(crossPreOrg, 'cross-pre-1', 'Pre-rotation thread for SR_pre', 'u-cross-1');
+      const srPre = form(signed('8401', OLD_SECRET, nowSec - 120));
+      const preAccepted = await acceptMetaDeletion(rt, { conversations: OLD_SECRET }, srPre);
+      expect(preAccepted.status).toBe(200);
+      const cPre = (preAccepted as { code: string }).code;
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await threads(crossPreOrg)).toEqual([]);
+      // Rotate secrets, reconnect under NEW_SECRET, and replay SR_pre within its 24h window.
+      const crossPostOrg = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(NEW_SECRET, '8401'), crossPostOrg.orgId]);
+      await thread(crossPostOrg, 'cross-post-keep', 'Post-rotation reconnected thread', 'u-cross-2');
+      expect(await acceptMetaDeletion(rt, apps, srPre)).toEqual({ status: 200, code: cPre });
+      expect(await rows('SELECT 1 FROM ludy_kernel.conversation_deletion_request WHERE user_hash = $1', [platformUserHash(NEW_SECRET, '8401')])).toEqual([]);
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await threads(crossPostOrg)).toEqual(['cross-post-keep']);
+
+      // Permissions on new kernel lock, replay, linking, and family lookup functions (#2776).
+      const can = async (role: string, signature: string) =>
+        (await rows<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
+      for (const fn of [
+        'ludy_kernel.conversation_deletion_link_if_open(text, text)',
+        'ludy_kernel.conversation_deletion_link_pair(text, text)',
+        'ludy_kernel.conversation_deletion_family(text)',
+        'ludy_kernel.conversation_deletion_lock(text)',
+        'ludy_kernel.conversation_deletion_replay(text, text)',
+      ]) {
+        expect([await can('ludy_app', fn), await can('ludy_worker', fn), await can('ludy_tenant', fn), await can('public', fn)]).toEqual([true, false, false, false]);
+      }
+    });
+
     it('keeps the deletion tables out of every tenant role’s reach, and the worker’s definers off the API login', async () => {
       await expect(pool.query('SELECT * FROM ludy_kernel.conversation_deletion_request')).rejects.toMatchObject({ code: '42501' });
       await expect(pool.query('SELECT * FROM ludy_kernel.conversation_deletion_claim(10)')).rejects.toMatchObject({ code: '42501' });
