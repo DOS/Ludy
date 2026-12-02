@@ -81,8 +81,8 @@ export const transcriptCopyResult = defineCommand({
     }
     if (result.status !== 'ready' || result.body === null) throw new DomainError('TRANSCRIPT_RESULT_NOT_READY', 409, 'The transcription is not finished');
     const segments = decodeTranscriptResult(result.body);
-    // One copy of a run (#5922), as the summary's: the lines a copy made keep the run they came from, an erasure rewrites their words and leaves that mark, so a run already copied is never copied again
-    // (a private result lives 30 days, and a second copy would write back the words the erasure took out). The recorder asks Vy again.
+    // A run is copied once while the lines it made are there (#5922): they keep the run they came from, so a repeat copy of the same run is refused. This is not a guard against erased words coming back: the mark goes
+    // with the lines (a copy of another run, an empty draft store or an import replaces them), so what stops those is the erasure dropping the private results (#5950).
     const already = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('source_run_id', '=', input.runId).executeTakeFirst();
     if (already) throw new DomainError('TRANSCRIPT_ALREADY_COPIED', 409, 'This transcription was already copied into the draft; ask Vy again');
     await replaceDraft(ctx, input.meetingId, segments, { tainted: true, sourceRunId: input.runId });
