@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Invariant suite (Decision 7), so main's copy guards a later restatement of these functions. The public definers of Social and CRM carry the app check
-// (ADR-0053, slice c C2): each function that finds the org of a public link, slug or feed asks ludy_kernel.org_app_on for its app, so an off app answers like an
-// address that never existed (the Finance one drops the bank feed notice). The behaviour of the shared lookups is in the social and CRM suites; this pins that none
-// of those listed here lost the check in a later migration. Set CROVE_TEST_ADMIN_URL to a superuser URL.
+// Invariant suite (Decision 7, #5852, ADR-0053): catalog coverage and gate enforcement for SECURITY DEFINER functions executable by ludy_app.
+// Every SECURITY DEFINER function in ludy_* schemas executable by ludy_app must appear either in CHECKED (enforcing real ludy_kernel.org_app_on
+// outside comments/dead branches plus ADR-0053 billing entitlement checks in TypeScript) or in EXEMPT with a concrete justification.
+// Any new unregistered SECURITY DEFINER executable by ludy_app fails CI. Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL.
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -11,82 +12,653 @@ import { createDbClient, resolveDbIdentifiers, type DbIdentifiers } from './fixt
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const SRC_DIR = new URL('../../src/', import.meta.url);
 const suite = ADMIN ? describe : describe.skip;
 
-// The function and the app whose check its body carries.
-const CHECKED: ReadonlyArray<readonly [string, string]> = [
-  ['ludy_social.review_link_by_token(text,boolean)', 'social'],
-  ['ludy_social.report_link_view(text)', 'social'],
-  ['ludy_social.short_link_hit(text,boolean)', 'social'],
-  ['ludy_social.bio_page_view(text)', 'social'],
-  ['ludy_social.bio_page_go(text,text,boolean)', 'social'],
-  ['ludy_social.bio_page_file(text,uuid)', 'social'],
-  ['ludy_social.calendar_feed_events(text)', 'social'],
-  ['ludy_social.public_page_org(text,text)', 'social'],
-  ['ludy_crm.booking_feed_events(text)', 'crm'],
-  ['ludy_crm.booking_event_type(text,text)', 'crm'],
-  ['ludy_crm.booking_manage_find(text,text,text)', 'crm'],
-  ['ludy_crm.quote_link_view(text)', 'crm'],
-  ['ludy_crm.quote_link_logo(text)', 'crm'],
-  ['ludy_crm.public_page_org(text,text)', 'crm'],
-  ['ludy_meetings.minutes_link_view(text)', 'meetings'],
-  ['ludy_meetings.public_page_org(text,text)', 'meetings'],
-  ['ludy_finance.bank_feed_notice_claim(integer)', 'finance'],
-  ['ludy_finance.misa_amis_callback_claim(integer)', 'finance'],
-  ['ludy_finance.bank_feed_hook_lookup(text,text)', 'finance'],
-  ['ludy_finance.bank_feed_hook_put_notice(uuid,text,text,text,text,text)', 'finance'],
-  ['ludy_finance.bank_feed_hook_claim(integer)', 'finance'],
-  ['ludy_finance.marketplace_hook_lookup(text,text)', 'finance'],
-  ['ludy_finance.marketplace_hook_put_notice(uuid,text,text,text,bytea,text)', 'finance'],
-  ['ludy_finance.marketplace_app_push_put(text,text,text,text,text,bytea,text)', 'finance'],
-  ['ludy_finance.marketplace_hook_claim(integer)', 'finance'],
-  ['ludy_kernel.meeting_platform_ring(text,text)', 'meetings'],
-  ['ludy_sign.public_token_resolve(text,boolean)', 'sign'],
-  ['ludy_sign.public_pdf_source(text)', 'sign'],
-  ['ludy_sign.public_verify_certificate(text,text)', 'sign'],
-  ['ludy_sign.public_record_view(text,text,text)', 'sign'],
-  ['ludy_sign.public_request_otp(text,text)', 'sign'],
-  ['ludy_sign.public_verify_otp(text,text,text,text)', 'sign'],
-  ['ludy_sign.public_submit(text,boolean,text,text,jsonb,text,text,text)', 'sign'],
-  ['ludy_sign.public_decline(text,text,text,text)', 'sign'],
-  ['ludy_sign.public_delegate(text,text,text,text,text,text,text)', 'sign'],
-  ['ludy_sign.public_direct_resolve(text,text)', 'sign'],
-  ['ludy_sign.public_direct_pdf_source(text,text)', 'sign'],
-  ['ludy_sign.public_direct_request_otp(text,text,text)', 'sign'],
-  ['ludy_sign.public_direct_verify_otp(text,text,text,text)', 'sign'],
-  ['ludy_sign.public_direct_start(text,text,text,text,text,text,text)', 'sign'],
-  ['ludy_sign.public_hub_list(text)', 'sign'],
-  ['ludy_sign.public_hub_resolve(text,uuid,text)', 'sign'],
-  ['ludy_sign.public_hub_pdf_source(text,uuid,text)', 'sign'],
-  ['ludy_sign.public_hub_request_otp(text,uuid,text,text)', 'sign'],
-  ['ludy_sign.public_hub_verify_otp(text,uuid,text,text,text)', 'sign'],
-  ['ludy_sign.public_hub_start(text,uuid,text,text,text,text,text,text)', 'sign'],
-  ['ludy_sign.public_attachment_preflight(text,uuid)', 'sign'],
-  ['ludy_sign.public_record_attachment(text,uuid,text,text,integer,text,text,text,text,text)', 'sign'],
-  ['ludy_sign.public_deposit_qr_source(text)', 'sign'],
-  ['ludy_sign.public_deposit_notice_preflight(text)', 'sign'],
-  ['ludy_sign.public_record_deposit_notice(text,text,text,text,integer,text,text,text,text)', 'sign'],
-  ['ludy_sign.api_key_authenticate(text)', 'sign'],
-  ['ludy_sign.api_key_envelopes_list(text,text,integer)', 'sign'],
-  ['ludy_sign.api_key_envelope_get(text,uuid)', 'sign'],
-  ['ludy_sign.api_key_envelope_file_source(text,uuid,text)', 'sign'],
-  ['ludy_sign.api_key_templates_list(text,integer)', 'sign'],
-  ['ludy_sign.api_key_create_draft_from_template(text,uuid,text,text,text,timestamptz,boolean,jsonb,jsonb,text,text)', 'sign'],
-  ['ludy_projects.public_roadmap_view(text,text,text,text)', 'projects'],
-  ['ludy_projects.public_roadmap_resolve_board(text,text,text)', 'projects'],
-  ['ludy_projects.public_roadmap_otp_request(text,text,text,text,text)', 'projects'],
-  ['ludy_projects.public_roadmap_otp_verify(text,text,text,text,text)', 'projects'],
-  ['ludy_projects.public_roadmap_claim_resolve(text,text,text)', 'projects'],
-  ['ludy_projects.public_roadmap_submit_idea(text,text,text,text,text,text,text,text,uuid)', 'projects'],
-  ['ludy_projects.public_roadmap_vote(text,text,uuid,text,text,text,boolean,text,text)', 'projects'],
-  ['ludy_projects.public_roadmap_subscribe(text,text,boolean,text,text,text,text,text)', 'projects'],
-  ['ludy_projects.public_roadmap_unsubscribe(text,text,text)', 'projects'],
-  ['ludy_hr.public_careers_resolve_opening(text,uuid)', 'hr'],
-  ['ludy_hr.public_careers_list_openings(text)', 'hr'],
-  ['ludy_hr.public_careers_submit_application(text,uuid,text,text,text,integer,text[],numeric,text,uuid,timestamptz,text,text,text,integer,text,text,text)', 'hr'],
+type EntitlementMode = 'public_page_gate' | 'edge_entitlement' | 'worker_gate' | 'sql_helper';
+
+interface CheckedDefiner {
+  readonly fn: string;
+  readonly app: string;
+  readonly mode: 'direct' | 'delegate';
+  readonly delegate?: string;
+  readonly entitlement: EntitlementMode;
+  readonly callerFile?: string;
+  readonly secdef: boolean;
+  readonly appExecutable: boolean;
+}
+
+const CHECKED: ReadonlyArray<CheckedDefiner> = [
+  { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
+  { fn: 'ludy_social.report_link_view(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'report-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.short_link_hit(text,boolean)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'short-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.bio_page_view(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.bio_page_go(text,text,boolean)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.bio_page_file(text,uuid)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.calendar_feed_events(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'calendar-feed.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.public_page_org(text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.review_link_view(text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.review_link_media(text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.review_link_file(text,uuid)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.review_feedback_add(text,text,text,text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.review_plan_feedback_add(text,uuid,text,text,text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_feed_events(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'booking-feed.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_event_type(text,text)', app: 'crm', mode: 'direct', entitlement: 'sql_helper', secdef: true, appExecutable: false },
+  { fn: 'ludy_crm.booking_manage_find(text,text,text)', app: 'crm', mode: 'direct', entitlement: 'sql_helper', secdef: true, appExecutable: false },
+  { fn: 'ludy_crm.quote_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.quote_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_request_deal(text,text,timestamp with time zone,text,text,text,text,text,bytea,uuid)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_status(text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_manage_view(text,text,text)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_manage_request(text,text,text,text,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_meetings.minutes_link_view(text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'minutes-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_meetings.public_page_org(text,text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_kernel.meeting_platform_ring(text,text)', app: 'meetings', mode: 'direct', entitlement: 'worker_gate', callerFile: 'zoom-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.bank_feed_notice_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-webhook.ts', secdef: true, appExecutable: false },
+  { fn: 'ludy_finance.bank_feed_notice_enqueue_capped(text,text[])', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.misa_amis_callback_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'misa-amis-callback-relay.ts', secdef: true, appExecutable: false },
+  { fn: 'ludy_finance.bank_feed_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-hook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.bank_feed_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-hook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.bank_feed_hook_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-hook.ts', secdef: true, appExecutable: false },
+  { fn: 'ludy_finance.marketplace_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'marketplace-push-hook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.marketplace_hook_put_notice(uuid,text,text,text,bytea,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'marketplace-push-hook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.marketplace_app_push_put(text,text,text,text,text,bytea,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'marketplace-push-hook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.marketplace_hook_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'marketplace-push-relay.ts', secdef: true, appExecutable: false },
+  { fn: 'ludy_sign.public_token_resolve(text,boolean)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_pdf_source(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_pdf_source(text,uuid)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_verify_certificate(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_record_view(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_request_otp(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_verify_otp(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_submit(text,boolean,text,text,jsonb,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_submit_context(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_submit_evaluated(text,boolean,text,text,jsonb,text,text,text,jsonb)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_decline(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_delegate(text,text,text,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_direct_resolve(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-direct-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_direct_pdf_source(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-direct-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_direct_request_otp(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-direct-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_direct_verify_otp(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-direct-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_direct_start(text,text,text,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-direct-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_hub_list(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-public-hub.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_hub_resolve(text,uuid,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-public-hub.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_hub_pdf_source(text,uuid,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-public-hub.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_hub_request_otp(text,uuid,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-public-hub.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_hub_verify_otp(text,uuid,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-public-hub.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_hub_start(text,uuid,text,text,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-public-hub.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_attachment_preflight(text,uuid)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_record_attachment(text,uuid,text,text,integer,text,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_deposit_qr_source(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_deposit_notice_preflight(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_record_deposit_notice(text,text,text,text,integer,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.api_key_authenticate(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.api_key_envelopes_list(text,text,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.api_key_envelope_get(text,uuid)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.api_key_envelope_file_source(text,uuid,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.api_key_templates_list(text,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.api_key_create_draft_from_template(text,uuid,text,text,text,timestamp with time zone,boolean,jsonb,jsonb,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_view(text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_resolve_board(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_otp_request(text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_otp_verify(text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_claim_resolve(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_submit_idea(text,text,text,text,text,text,text,text,uuid)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_vote(text,text,uuid,text,text,text,boolean,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_subscribe(text,text,boolean,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.public_roadmap_unsubscribe(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.github_webhook_hook_find(text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.github_webhook_hook_put(uuid,text,integer,text,text,text,bytea)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_careers_resolve_opening(text,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_careers_list_openings(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_careers_submit_application(text,uuid,text,text,text,integer,text[],numeric,text,uuid,timestamp with time zone,text,text,text,integer,text,text,text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
 ];
 
-suite('the public definers carry the app check (ADR-0053, C2)', () => {
+// Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
+// Each entry carries a concrete justification; new functions fail CI until registered in CHECKED or EXEMPT.
+const EXEMPT: ReadonlyArray<readonly [string, string]> = [
+  ['ludy_ads.account_history_delete(uuid,boolean,date)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_ads.deletion_request_enqueue(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_ads.deletion_request_enqueue(text,text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_ads.deletion_request_status(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_ads.launch_commitments(text,date,date)', 'sealed-context helper delegating to ludy_ads.launch_commitments_pick (requires ctx_org_id/ctx_actor_type inside Runtime-gated commands/queries)'],
+  ['ludy_ads.launch_commitments_except(text,date,date,uuid)', 'sealed-context helper delegating to ludy_ads.launch_commitments_pick (requires ctx_org_id/ctx_actor_type inside Runtime-gated commands/queries)'],
+  ['ludy_ads.launch_commitments_of(text,date,date,uuid)', 'sealed-context helper delegating to ludy_ads.launch_commitments_pick (requires ctx_org_id/ctx_actor_type inside Runtime-gated commands/queries)'],
+  ['ludy_ads.launch_request_retry(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_crm.booking_manage_token(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.bank_account_rule_hash(integer,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.bank_feed_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.bank_feed_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.bank_feed_notice_enqueue(text,text[])', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
+  ['ludy_finance.bank_party_rule_hash(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.cancel_books_regime(uuid,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.einvoice_submit(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.ledger_effect_recorded(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.lock_period(date)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_finance.lock_period(date,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.marketplace_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.marketplace_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.misa_amis_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
+  ['ludy_finance.misa_asp_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
+  ['ludy_finance.period_lock_share(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.personal_data_clear_misa_amis_push_reason(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_finance.personal_data_erase_bank_feed_notice(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_finance.personal_data_erase_marketplace_hook_notice(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_finance.post_journal_entry(date,text,text,uuid,jsonb)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid,integer)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid,integer,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.set_books_regime(uuid,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.supplier_bank_account_erase_tombstone(uuid,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_finance.unlock_period(date)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_finance.unlock_period(date,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.can_access_one_on_one_note(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.can_insert_one_on_one_note(uuid,uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.can_manage_okr_objective(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.can_read_okr_objective(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.dept_overlap_leave_count(uuid,uuid,uuid,date,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.has_linked_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.has_managed_department(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.has_team_visibility(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.hr_stage6b_locked_payroll_months(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.hr_stage6b_payroll_run_locked(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.hr_stage6b_request_employee_name(uuid,text,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_active_dept_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_active_dept_manager_of_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_active_linked_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_active_self_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_dept_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_okr_objective_erased(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_run_published(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_self_department(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_self_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_self_okr_objective(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_sole_owner_org(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.leave_request_employee_name(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.lock_active_department_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.lock_shift_employee_active(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.okr_department_owner_allowed(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.okr_employee_in_department(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.okr_employee_is_erased(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.okr_employee_legal_entity_id(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.okr_visible_employees(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.one_on_one_visible_employees(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.overtime_request_employee_name(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.overtime_self_initial_status(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.payroll_run_totals(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.public_careers_cv_referenced(uuid,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_hr.pulse_survey_aggregate(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.resolve_self_shift_swap_target(uuid,uuid,uuid,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.self_hire_date(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.self_pulse_surveys(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.self_workplace_geofence_prompts(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.shift_swap_assignment_labels(uuid,uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.shift_unavailable_employee_dates(uuid,uuid,date,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.shift_visible_employees(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.submit_pulse_response(uuid,uuid,smallint,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.team_approved_absences(uuid,date,date,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.team_celebrations_upcoming(uuid,date,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.team_directory_list(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.team_org_chart_departments(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.two_level_request_initial_status(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.verify_attendance_geofence(uuid,uuid,text,double precision,double precision,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.verify_attendance_qr(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_kernel.agent_member_of(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.allocate_number(uuid,text,date,text,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.approval_eligible_now(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.auth_email_release(bigint,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.auth_email_reserve(text,text,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.auth_grants_ready()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.calendar_connections_drop_for_member(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.calendar_credential_drop(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.calendar_credential_put(uuid,text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.calendar_oauth_begin(text,text,text,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.calendar_oauth_consume(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.command_input_hash(text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.context_token_valid(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_access_mcp_member(text,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_address_issue()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_address_rotate()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_deletion_enqueue(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_deletion_enqueue(text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_deletion_enqueue(text,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_deletion_link(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_deletion_status(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_identity_hash(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_inbound_enqueue(text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_inbound_enqueue_seen(text,bytea,text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.create_or_replay_org(uuid,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.credential_drop(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.credential_put(uuid,text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.email_exact_hash(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.emit(text,jsonb,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.engage_proposal_erase(uuid[],uuid[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.engage_proposal_erase_gone()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.enter_mcp_company_context(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.enter_mcp_company_draft_context(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.enter_mcp_company_proposal_context(uuid,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.enter_mcp_company_write_context(uuid,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.enter_mcp_member_context(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.enter_user_context(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.exchange_extension_auth_code(bytea,text,bytea,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.extension_token_account_email(bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.extension_token_check(uuid,uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.file_original_restore(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.global_kill_switch_on(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.idempotency_scrub_deleted_roadmap_signals(text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.idempotency_scrub_personal_data_roadmap_signals(text[],text[],text[],boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.idempotency_scrub_personal_data_triage(text[],text[],text[],text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.idempotency_scrub_supplier_bank_last4(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.identity_resolve(text,text,text,text,uuid,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.identity_resolve(text,text,text,text,uuid,boolean,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.identity_upsert(text,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.inbound_drop_count()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.inbound_enqueue(text,text,bigint,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.inbound_rotate()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.invite_accept(uuid,text,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.invite_mail_gate(text,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.invite_mail_lock(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.invite_mail_precheck(text,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.invite_peek(uuid,text,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.invite_role_key(uuid,text,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.issue_extension_auth_code(bytea,text,text,text[],text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.jobs_schema_version()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.list_extension_tokens()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.list_extension_tokens_for_org()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mail_address_hash(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mail_bounce_token(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mail_event_enqueue(text,jsonb)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_call_audit(uuid,uuid,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_drafts_charge(uuid,uuid,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_entry_refusal_audit(uuid,uuid,uuid,text,text,integer,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_account_email(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_approve(text,text,text,text[],text,timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_check(uuid,uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_for_oauth(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_kind(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_kinds()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_list()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_revoke(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_standing(uuid,uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_verify(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_member_grant_approve(text,text,text,text[],text,timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_member_grants_for_user(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_member_grants_get()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_member_grants_set(boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_pairing_issue(bytea,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_pairing_redeem(bytea,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_rate_limit_take(text,text,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_rows_charge(uuid,uuid,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_switch_check(uuid,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_wake_clear(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_wake_gate(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_wake_get(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_wake_member_ctx()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_wake_put(uuid,text,jsonb,text,text,smallint,smallint,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_wake_rotate(uuid,jsonb,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_wake_test(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.meeting_export_rows()', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id, ctx_actor) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_link_export_rows()', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id, ctx_actor) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_credential_drop(uuid)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id, ctx_user_id, ctx_actor) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_credential_put(uuid,text,bytea)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id, ctx_user_id, ctx_actor) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_oauth_begin(text,text,text,integer)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id, ctx_user_id, ctx_actor) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_oauth_consume(text,text)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id, ctx_user_id, ctx_actor) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_recording_begin(uuid,uuid,text)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_recording_claim(uuid,uuid)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_recording_claim_failed(uuid,text)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_recording_dismiss(uuid)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_recording_imported(uuid)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id, ctx_user_id, ctx_actor) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_platform_recording_pick(uuid,text)', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id) inside runtime-gated commands/queries'],
+  ['ludy_kernel.meeting_private_counts()', 'kernel-hosted meeting helper guarded by sealed context (ctx_org_id, ctx_actor) inside runtime-gated commands/queries'],
+  ['ludy_kernel.member_permission_set(uuid,text,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.member_profiles(uuid[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.member_vy_private_counts()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.member_vy_runs_cancel(uuid[],uuid,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.my_orgs(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.native_push_claim_token(uuid,uuid,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.native_push_session_active(uuid,uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.number_series_policy_schedule(uuid,text,text,date)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.number_series_policy_set(uuid,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.oauth_record_consume(text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.oauth_record_destroy(text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.oauth_record_find(text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.oauth_record_find_by_uid(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.oauth_record_revoke_by_grant(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.oauth_record_upsert(text,bytea,jsonb,text,text,timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.oauth_state_consume(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.oauth_state_create(text,text,text,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.org_app_on(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.party_link_for_tax_code(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.personal_data_redact_activity(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.proposal_approve(uuid,integer,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.proposal_execution_recorded(uuid,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.refusal_tally_note(text,text,boolean,integer,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.revoke_extension_token(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.revoke_extension_token_as_admin(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.role_assignment_grant(uuid,text,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.role_assignment_revoke(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.security_event_note(text,text,text,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.session_check(uuid,uuid,boolean,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.session_check(uuid,uuid,boolean,uuid,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.session_list(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.session_revoke(uuid,uuid,text,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.session_revoke_orgless(uuid,uuid,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.session_revoked_orgs(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.signup_invite_token_valid(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.signup_invite_valid(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.stream_ticket_issue(text,uuid,uuid,uuid,text,bigint,timestamp with time zone,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.stream_ticket_redeem(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.subject_key_by_ref(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.subject_key_ensure(uuid,text,text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.subject_key_shred(text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.subject_key_wrapped(uuid[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.task_reroute(uuid[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.telegram_inbound_enqueue(text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.verify_extension_token(bytea,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.void_number(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.void_undelivered_extension_token(bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.worker_build_lag(timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_meetings.action_item_accept(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.capture_beat(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.capture_detach(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.capture_open(uuid,text,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.capture_session_match_keys(text[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.chat_post_enqueue(uuid,jsonb)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.chat_target_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.draft_review(uuid,uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.glossary_for_recorder(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.hook_clear()', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_meetings.hook_enqueue_publish(uuid,uuid,uuid,jsonb)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.hook_for_publish(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.hook_get()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.hook_put(text,jsonb,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.hook_rotate(jsonb,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.hook_test()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.hooks_drop_all()', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_meetings.is_agent_meeting_reader(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.is_briefing_meeting_reader(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.is_briefing_vy_lines_enabled(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.is_meeting_reader(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.is_meeting_recorder(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.is_org_minutes_meeting(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.is_own_meeting_media_file(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.live_chunk_discard(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.media_key_read(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.media_key_seal(uuid,uuid,text,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.media_key_shred(uuid,uuid,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_meetings.meeting_brief_draft_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.meeting_brief_draft_erase(text,text,uuid[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.meeting_owner_delete(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.meeting_owner_list_page(uuid,integer,timestamp with time zone,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.member_private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.member_vy_media_files()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.morning_brief_lines_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.morning_brief_lines_erase(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.org_busy_reasons(uuid,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.personal_erase(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_meetings.personal_matches(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.personal_note_counts(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.personal_note_erase(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.personal_notice_items(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.personal_row_ids(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.search_segment_ids(text,integer,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.private_erase(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_notes.private_failed_attachment_count()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.private_matches(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.private_notebook_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.private_notice_items(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.private_notice_key(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.private_pending_attachment_count()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.private_template_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.todo_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.actor_bypasses_private_projects()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.github_outbound_enqueue_for_task(uuid,text,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.github_sync_delivery_list(uuid,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.github_webhook_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.github_webhook_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.github_webhook_pending_enqueue(text,text,text,bigint,bytea)', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
+  ['ludy_projects.has_project_acceptance_envelope(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.personal_data_erase_github_notice(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_projects.personal_erase_roadmap_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_projects.project_acceptance_org_only(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.project_row_visible(uuid,uuid,text,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.project_visible(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.roadmap_announcement_recipient_count(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.roadmap_subscriber_unsub_sealed(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.task_visible(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.api_key_insert(uuid,text,text,text,text[],timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.api_key_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.ca_connection_disable(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.ca_connection_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.ca_connection_lookup_id(text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.ca_connection_record_test(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.ca_connection_upsert(uuid,text,text,text,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.can_access_meeting_minutes_envelope(uuid,uuid,uuid)', 'ludy_tenant RLS/policy or sealed-query helper; executes only within Runtime-gated queries/commands that enforce MODULE_OFF and entitlement'],
+  ['ludy_sign.can_access_meeting_minutes_envelope_row(uuid,uuid,uuid,text,boolean,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.can_attach_confidential_source_file(uuid,uuid,text,uuid,timestamp with time zone,boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.can_attach_envelope_document_file(uuid,uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.can_attach_template_source(uuid,uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.can_create_meeting_minutes_envelope(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.can_read_sign_file(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.check_meeting_minutes_source(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.check_project_acceptance_source(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.correct_signer_recipient(uuid,uuid,text,text,text,text,boolean,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.freeze_envelope_deposit_snapshot(uuid,uuid,text,uuid,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.is_exportable_envelope(uuid,text,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.is_exportable_envelope_id(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.is_exportable_sign_file(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.meeting_minutes_revision(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.mint_in_person_signing_token(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.mint_signing_token(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.personal_data_erase_kyc_check(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_sign.personal_data_erase_kyc_check_summary(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_sign.personal_erase_otp(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_sign.personal_erase_unsealed_signers(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_sign.preserve_draft_field_text_defaults(uuid,jsonb)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.public_mail_token_issue(uuid,uuid,uuid,timestamp with time zone,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.public_otp_issue(uuid,timestamp with time zone,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.revoke_envelope_tokens(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.template_direct_link_enabled(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.template_direct_link_revoke_for_template(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.template_direct_link_rotate(uuid,text,boolean)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_sign.template_direct_link_rotate_v2(uuid,text,boolean,integer,timestamp with time zone,boolean)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_sign.template_direct_link_rotate_v3(uuid,text,boolean,integer,timestamp with time zone,boolean,boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.template_direct_link_set(uuid,boolean,boolean,text)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_sign.template_direct_link_set_v2(uuid,boolean,boolean,text,integer,timestamp with time zone,boolean)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
+  ['ludy_sign.template_direct_link_set_v3(uuid,boolean,boolean,text,integer,timestamp with time zone,boolean,boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.template_direct_link_state(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.template_inherit_inspect(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.template_inherit_inspect_document(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.webhook_create(uuid,text,text[],boolean,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.webhook_delete(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.webhook_deliveries_list(uuid,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.webhook_enqueue_event(uuid,text,text,timestamp with time zone,uuid,text,timestamp with time zone,timestamp with time zone,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.webhook_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.webhook_ping(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.webhook_rotate_secret(uuid,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.webhook_update(uuid,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_social.chat_alert_target_drop(uuid)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_social.chat_alert_target_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_social.review_plan_posts_add(uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+];
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Extracts the function body between AS $tag$ ... $tag$ from pg_get_functiondef output.
+function extractSqlBody(pgDef: string): string {
+  const match = /\bAS\s+(\$[A-Za-z0-9_]*\$)\r?\n([\s\S]*)\r?\n\1\s*$/.exec(pgDef);
+  if (match && typeof match[2] === 'string') return match[2];
+  return pgDef;
+}
+
+// Strips SQL line comments (--), nested block comments (/* ... */), and single-quoted literals
+// except exact short module identifiers matching `allowedApp` so dummy comments or strings cannot satisfy checks.
+function stripSqlCommentsAndNonAppLiterals(sql: string, allowedApp?: string): string {
+  let out = '';
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i]!;
+    const next = i + 1 < n ? sql[i + 1] : '';
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < n && sql[i] !== '\n') i++;
+      out += ' ';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') {
+          depth++;
+          i += 2;
+        } else if (sql[i] === '*' && sql[i + 1] === '/') {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      out += ' ';
+      continue;
+    }
+    if (ch === '\'') {
+      let lit = '';
+      i++;
+      while (i < n) {
+        if (sql[i] === '\'') {
+          if (sql[i + 1] === '\'') {
+            lit += '\'';
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        lit += sql[i];
+        i++;
+      }
+      out += allowedApp !== undefined && lit === allowedApp ? `'${allowedApp}'` : `''`;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+// Strips TypeScript // and /* */ comments while preserving single, double, and backtick string literals.
+function stripTsComments(source: string): string {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i]!;
+    const next = i + 1 < n ? source[i + 1] : '';
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < n) {
+        const c = source[i]!;
+        out += c;
+        if (c === '\\' && i + 1 < n) {
+          out += source[i + 1]!;
+          i += 2;
+          continue;
+        }
+        i++;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && source[i] !== '\n') i++;
+      out += ' ';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+const DEAD_BRANCH_WRAPPER_RE = /\b(?:IF|ELSIF|WHEN)\s+(?:false|NOT\s+true|1\s*=\s*0|0\s*=\s*1)\b[\s\S]{0,400}?\b(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\(/i;
+const DEAD_BOOLEAN_SHORT_CIRCUIT_RE = /\b(?:false\s+AND|1\s*=\s*0\s+AND|true\s+OR|1\s*=\s*1\s+OR)\s*(?:NOT\s+)?(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\(/i;
+const DEAD_BOOLEAN_TRAILING_RE = /\b(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\([^)]*\)\s*(?:AND\s+false|OR\s+true|OR\s+1\s*=\s*1|AND\s+1\s*=\s*0)\b/i;
+
+function hasRealOrgAppOnCheck(pgDef: string, app: string): boolean {
+  const body = extractSqlBody(pgDef);
+  const stripped = stripSqlCommentsAndNonAppLiterals(body, app);
+  if (DEAD_BRANCH_WRAPPER_RE.test(stripped)) return false;
+  if (DEAD_BOOLEAN_SHORT_CIRCUIT_RE.test(stripped)) return false;
+  if (DEAD_BOOLEAN_TRAILING_RE.test(stripped)) return false;
+
+  // Match org_app_on(<non-null-expr>, '<app>')
+  const callRe = new RegExp(
+    `\\b(?:ludy_kernel|crove_kernel)\\.org_app_on\\(\\s*([a-z_][a-z0-9_]*(?:\\.[a-z_][a-z0-9_]*)?)\\s*,\\s*'${escapeRegex(app)}'\\s*\\)(?:\\s+AS\\s+([a-z_][a-z0-9_]*))?`,
+    'gi',
+  );
+  let match: RegExpExecArray | null;
+  while ((match = callRe.exec(stripped)) !== null) {
+    const arg = (match[1] ?? '').toLowerCase();
+    if (!arg || arg === 'null') continue;
+    const alias = match[2];
+    if (alias) {
+      // Selected into a column alias (e.g. api_key_*): verify the alias is actually tested in an active condition.
+      const aliasChecked = new RegExp(`\\b(?:IF|AND|OR|WHERE)\\b[\\s\\S]{0,1200}?\\b(?:NOT\\s+)?(?:[a-z_][a-z0-9_]*\\.)?${escapeRegex(alias)}\\b`, 'i');
+      if (aliasChecked.test(stripped.slice(match.index + match[0].length))) return true;
+      continue;
+    }
+    const prefix = stripped.slice(Math.max(0, match.index - 80), match.index);
+    if (/\b(?:WHERE|AND|OR|ON|IF|ELSIF|NOT|WHEN)\b/i.test(prefix)) return true;
+  }
+  return false;
+}
+
+function hasRealDelegateCall(pgDef: string, delegateSig: string): boolean {
+  const fnQualified = delegateSig.slice(0, delegateSig.indexOf('('));
+  const dot = fnQualified.indexOf('.');
+  const schema = fnQualified.slice(0, dot);
+  const name = fnQualified.slice(dot + 1);
+  const schemaPattern = schema.startsWith('ludy_')
+    ? `(?:${escapeRegex(schema)}|crove_${escapeRegex(schema.slice('ludy_'.length))})`
+    : escapeRegex(schema);
+  const callPattern = `${schemaPattern}\\.${escapeRegex(name)}`;
+  const body = extractSqlBody(pgDef);
+  const stripped = stripSqlCommentsAndNonAppLiterals(body);
+  if (new RegExp(`\\b(?:IF|ELSIF|WHEN)\\s+(?:false|NOT\\s+true|1\\s*=\\s*0)\\b[\\s\\S]{0,300}?${callPattern}\\s*\\(`, 'i').test(stripped)) {
+    return false;
+  }
+  return new RegExp(`\\b${callPattern}\\s*\\(`, 'i').test(stripped);
+}
+
+function readStrippedSrc(file: string, cache: Map<string, string>): string {
+  const existing = cache.get(file);
+  if (existing !== undefined) return existing;
+  const raw = readFileSync(new URL(file, SRC_DIR), 'utf8');
+  const stripped = stripTsComments(raw);
+  cache.set(file, stripped);
+  return stripped;
+}
+
+suite('the public definers carry the app check and catalog coverage (ADR-0053, #5852)', () => {
   const dbName = `ludy_test_public_definers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
@@ -111,18 +683,197 @@ suite('the public definers carry the app check (ADR-0053, C2)', () => {
     await root.end();
   });
 
-  it('asks org_app_on for its own app in every function that finds the org of a public address', async () => {
+  it('covers every SECURITY DEFINER function in ludy_* executable by ludy_app in CHECKED or EXEMPT with concrete justifications', async () => {
+    const appRole = dbIds ? dbIds.role('app') : 'ludy_app';
     const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
-      for (const [fn, app] of CHECKED) {
-        const { rows } = await client.query<{ def: string; secdef: boolean }>('SELECT pg_get_functiondef($1::regprocedure) AS def, prosecdef AS secdef FROM pg_proc WHERE oid = $1::regprocedure', [fn]);
-        // The review link lookup is a plain helper of the definers; every other function of the list is itself one.
-        if (fn !== 'ludy_social.review_link_by_token(text,boolean)') expect(rows[0]?.secdef, fn).toBe(true);
-        expect(rows[0]?.def, fn).toMatch(new RegExp(`ludy_kernel\\.org_app_on\\([a-z0-9_]+\\.org_id, '${app}'\\)`));
+      const catalog = await client.query<{ sig: string }>(
+        `SELECT p.oid::pg_catalog.regprocedure::text AS sig
+         FROM pg_catalog.pg_proc p
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname LIKE 'ludy\\_%'
+           AND p.prokind IN ('f', 'p')
+           AND p.prosecdef = true
+           AND NOT EXISTS (
+             SELECT 1
+             FROM pg_catalog.pg_depend d
+             WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+               AND d.objid = p.oid
+               AND d.deptype = 'e'
+           )
+           AND pg_catalog.has_function_privilege($1, p.oid, 'EXECUTE')
+         ORDER BY sig`,
+        [appRole],
+      );
+      const discovered = new Set(catalog.rows.map((r) => r.sig));
+
+      const checkedSet = new Set<string>();
+      for (const entry of CHECKED) {
+        expect(checkedSet.has(entry.fn), `duplicate CHECKED entry: ${entry.fn}`).toBe(false);
+        checkedSet.add(entry.fn);
+        const resolved = await client.query<{ sig: string | null }>('SELECT pg_catalog.to_regprocedure($1)::text AS sig', [entry.fn]);
+        expect(resolved.rows[0]?.sig, `stale CHECKED entry: ${entry.fn}`).toBeTruthy();
+        if (entry.appExecutable) {
+          expect(discovered.has(resolved.rows[0]!.sig!), `${entry.fn} expected executable by ${appRole}`).toBe(true);
+        }
       }
+
+      const exemptSet = new Set<string>();
+      for (const [fn, reason] of EXEMPT) {
+        expect(exemptSet.has(fn), `duplicate EXEMPT entry: ${fn}`).toBe(false);
+        expect(checkedSet.has(fn), `entry in both CHECKED and EXEMPT: ${fn}`).toBe(false);
+        expect(reason.trim().length, `empty EXEMPT justification for ${fn}`).toBeGreaterThanOrEqual(15);
+        exemptSet.add(fn);
+        const resolved = await client.query<{ sig: string | null }>('SELECT pg_catalog.to_regprocedure($1)::text AS sig', [fn]);
+        expect(resolved.rows[0]?.sig, `stale EXEMPT entry (missing in DB): ${fn}`).toBeTruthy();
+        expect(discovered.has(resolved.rows[0]!.sig!), `stale EXEMPT entry (no longer SECURITY DEFINER executable by ${appRole}): ${fn}`).toBe(true);
+      }
+
+      const unregistered = [...discovered].filter((sig) => !checkedSet.has(sig) && !exemptSet.has(sig));
+      expect(unregistered, 'unregistered SECURITY DEFINER functions executable by ludy_app must be added to CHECKED or EXEMPT').toEqual([]);
     } finally {
       await client.end();
+    }
+  });
+
+  it('verifies every CHECKED definer enforces a real org_app_on check (not fooled by comments or dead branches)', async () => {
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    await client.connect();
+    try {
+      const checkedByFn = new Map(CHECKED.map((c) => [c.fn, c]));
+      for (const entry of CHECKED) {
+        const { rows } = await client.query<{ def: string; secdef: boolean }>(
+          'SELECT pg_catalog.pg_get_functiondef($1::regprocedure) AS def, prosecdef AS secdef FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure',
+          [entry.fn],
+        );
+        expect(rows[0], entry.fn).toBeTruthy();
+        expect(rows[0]!.secdef, `${entry.fn} prosecdef`).toBe(entry.secdef);
+        if (entry.mode === 'direct') {
+          expect(hasRealOrgAppOnCheck(rows[0]!.def, entry.app), `${entry.fn} must carry an active ludy_kernel.org_app_on(..., '${entry.app}') check`).toBe(true);
+        } else {
+          expect(entry.delegate, `${entry.fn} delegate missing`).toBeTruthy();
+          const delegateEntry = checkedByFn.get(entry.delegate!);
+          expect(delegateEntry, `${entry.fn} delegate ${entry.delegate} must be in CHECKED`).toBeTruthy();
+          expect(delegateEntry!.app, `${entry.fn} delegate app mismatch`).toBe(entry.app);
+          expect(hasRealDelegateCall(rows[0]!.def, entry.delegate!), `${entry.fn} must actively invoke ${entry.delegate}`).toBe(true);
+        }
+      }
+
+      // Self-test the SQL parser against comment/string/dead-branch bypasses.
+      expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\n-- ludy_kernel.org_app_on(t.org_id, 'social')\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
+      expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\n/* ludy_kernel.org_app_on(t.org_id, 'social') */\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
+      expect(hasRealOrgAppOnCheck("AS $function$\nDECLARE x text := 'ludy_kernel.org_app_on(t.org_id, ''social'')';\nBEGIN\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
+      expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF false THEN PERFORM ludy_kernel.org_app_on(t.org_id, 'social'); END IF;\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
+      expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF true OR ludy_kernel.org_app_on(t.org_id, 'social') THEN RETURN NULL; END IF;\nEND\n$function$", 'social')).toBe(false);
+      expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF ludy_kernel.org_app_on(NULL, 'social') THEN RETURN NULL; END IF;\nEND\n$function$", 'social')).toBe(false);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it('proves ludy_kernel.org_app_on enforces apps_off live in PostgreSQL', async () => {
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      const orgRes = await client.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.tenant (slug, name, status)
+         VALUES ('pub-definer-gate-test', 'Public Definer Gate Test', 'active')
+         RETURNING org_id AS id`,
+      );
+      const orgId = orgRes.rows[0]!.id;
+      const before = await client.query<{ on: boolean; kern: boolean }>(
+        `SELECT ludy_kernel.org_app_on($1, 'social') AS on, ludy_kernel.org_app_on($1, 'kernel') AS kern`,
+        [orgId],
+      );
+      expect(before.rows[0]).toEqual({ on: true, kern: true });
+
+      await client.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['social'], apps_version = 2 WHERE org_id = $1`, [orgId]);
+      const afterOff = await client.query<{ on: boolean; crm: boolean; kern: boolean; missing: boolean }>(
+        `SELECT ludy_kernel.org_app_on($1, 'social') AS on,
+                ludy_kernel.org_app_on($1, 'crm') AS crm,
+                ludy_kernel.org_app_on($1, 'kernel') AS kern,
+                ludy_kernel.org_app_on('00000000-0000-0000-0000-000000000000'::uuid, 'social') AS missing`,
+        [orgId],
+      );
+      expect(afterOff.rows[0]).toEqual({ on: false, crm: true, kern: true, missing: false });
+      await client.query('ROLLBACK');
+    } finally {
+      await client.end();
+    }
+  });
+
+  it('verifies every CHECKED definer enforces the ADR-0053 billing entitlement gate in its TypeScript caller', () => {
+    const srcCache = new Map<string, string>();
+    const gateSrc = readStrippedSrc('public-page-gate.ts', srcCache);
+    expect(gateSrc).toMatch(/runtime\.appEntitled\s*\(\s*orgId\s*,\s*spec\.module\s*\)/);
+
+    const workerSrc = readStrippedSrc('worker.ts', srcCache);
+    const bankFeedSyncSrc = readStrippedSrc('bank-feed-sync.ts', srcCache);
+    const marketplacePollSrc = readStrippedSrc('marketplace-poll-job.ts', srcCache);
+    const meetingsImportSrc = readStrippedSrc('meetings-import-sweep.ts', srcCache);
+
+    for (const entry of CHECKED) {
+      const bareName = entry.fn.slice(entry.fn.indexOf('.') + 1, entry.fn.indexOf('('));
+      if (entry.entitlement === 'sql_helper') {
+        const callers = CHECKED.filter((c) => c.delegate === entry.fn);
+        expect(callers.length, `${entry.fn} sql_helper must have CHECKED callers`).toBeGreaterThan(0);
+        for (const caller of callers) {
+          expect(caller.entitlement, `${caller.fn} must have edge/public entitlement gate`).not.toBe('sql_helper');
+        }
+        continue;
+      }
+
+      expect(entry.callerFile, `${entry.fn} missing callerFile`).toBeTruthy();
+      const src = readStrippedSrc(entry.callerFile!, srcCache);
+      expect(src, `${entry.callerFile} must invoke ${bareName}`).toMatch(new RegExp(`\\b${escapeRegex(bareName)}\\s*\\(`));
+
+      if (entry.entitlement === 'public_page_gate') {
+        expect(src, `${entry.callerFile} must gate via publicPageAllowed for ${entry.app}`).toMatch(
+          entry.callerFile === 'public-page-gate.ts'
+            ? /runtime\.appEntitled\s*\(\s*orgId\s*,\s*spec\.module\s*\)/
+            : new RegExp(`publicPageAllowed\\s*\\([^)]*module:\\s*'${escapeRegex(entry.app)}'`),
+        );
+        continue;
+      }
+
+      if (entry.entitlement === 'edge_entitlement') {
+        if (entry.callerFile === 'sign-api-v1.ts') {
+          expect(src).toMatch(new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`));
+          if (bareName !== 'api_key_authenticate') {
+            expect(src).toMatch(/\bauthenticateApiKey\s*\(/);
+          }
+        } else if (entry.callerFile === 'projects-public-roadmap.ts') {
+          expect(src).toMatch(new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`));
+          expect(src).toMatch(/\bisProjectsEntitled\s*\(|\bresolvePublicRoadmapBoard\s*\(/);
+        } else if (entry.callerFile === 'hr-careers-http.ts') {
+          expect(src).toMatch(new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`));
+          expect(src).toMatch(new RegExp(`runtime\\.appOn\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\b`));
+        } else if (entry.callerFile === 'projects-github-webhook.ts') {
+          expect(src).toMatch(new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`));
+          expect(src).toMatch(new RegExp(`runtime\\.appOn\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\b`));
+        } else {
+          // sign-link.ts, sign-direct-link.ts, sign-public-hub.ts
+          expect(src, `${entry.callerFile} must enforce entitledTo(..., '${entry.app}')`).toMatch(
+            new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`),
+          );
+        }
+        continue;
+      }
+
+      // worker_gate: intake/claim definers that buffer/claim hints; worker enforces runtime.appOn or runtime.execute
+      if (entry.fn === 'ludy_kernel.meeting_platform_ring(text,text)') {
+        expect(meetingsImportSrc).toMatch(/runtime\.appOn\s*\([^,]+,\s*'meetings'/);
+      } else if (entry.fn === 'ludy_finance.misa_amis_callback_claim(integer)') {
+        expect(src).toMatch(/runtime\.execute\s*(?:<[^>]+>\s*)?\(\s*'finance\.misa_amis\.push_record'/);
+      } else if (bareName.startsWith('bank_feed_')) {
+        expect(workerSrc).toMatch(/\brunBankFeedSync\s*\(/);
+        expect(bankFeedSyncSrc).toMatch(/runtime\.(?:execute|query)\s*(?:<[^>]+>\s*)?\(\s*'finance\.bank_feed\./);
+      } else if (bareName.startsWith('marketplace_')) {
+        expect(workerSrc).toMatch(/\brunMarketplacePoll\s*\(/);
+        expect(marketplacePollSrc).toMatch(/runtime\.(?:execute|query)\s*(?:<[^>]+>\s*)?\(\s*'finance\.marketplace_connection\./);
+      }
     }
   });
 });
