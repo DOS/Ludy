@@ -24,7 +24,7 @@ const SRC_DIR = new URL('../../src/', import.meta.url);
 const SHIPPED = ['kernel', 'social'] as const;
 const suite = ADMIN ? describe : describe.skip;
 
-type EntitlementMode = 'public_page_gate' | 'edge_entitlement' | 'worker_gate' | 'sql_helper';
+type EntitlementMode = 'public_page_gate' | 'edge_entitlement' | 'worker_gate' | 'sql_helper' | 'legacy_overload';
 
 interface CheckedDefiner {
   readonly fn: string;
@@ -33,6 +33,7 @@ interface CheckedDefiner {
   readonly delegate?: string;
   readonly entitlement: EntitlementMode;
   readonly callerFile?: string;
+  readonly supersededBy?: string;
   readonly secdef: boolean;
   readonly appExecutable: boolean;
 }
@@ -88,7 +89,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_finance.marketplace_app_push_put(text,text,text,text,text,bytea,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'marketplace-push-hook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.marketplace_hook_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'marketplace-push-relay.ts', secdef: true, appExecutable: false },
   { fn: 'ludy_sign.public_token_resolve(text,boolean)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
-  { fn: 'ludy_sign.public_pdf_source(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_pdf_source(text)', app: 'sign', mode: 'direct', entitlement: 'legacy_overload', supersededBy: 'ludy_sign.public_pdf_source(text,uuid)', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_pdf_source(text,uuid)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_verify_certificate(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_view(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
@@ -511,11 +512,12 @@ function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Extracts the function body between AS $tag$ ... $tag$ from pg_get_functiondef output.
-function extractSqlBody(pgDef: string): string {
-  const match = /\bAS\s+(\$[A-Za-z0-9_]*\$)\r?\n([\s\S]*)\r?\n\1\s*$/.exec(pgDef);
+// Extracts the function body between AS $tag$ ... $tag$ from pg_get_functiondef output (supports same-line or newline closing tag),
+// or returns a raw pg_proc.prosrc body unchanged.
+function extractSqlBody(pgDefOrBody: string): string {
+  const match = /\bAS\s+(\$[A-Za-z0-9_]*\$)\r?\n([\s\S]*?)(?:\r?\n)?\1\s*$/.exec(pgDefOrBody);
   if (match && typeof match[2] === 'string') return match[2];
-  return pgDef;
+  return pgDefOrBody;
 }
 
 // Strips SQL line comments (--), nested block comments (/* ... */), single-quoted literals, and dollar-quoted
@@ -675,22 +677,18 @@ const DEAD_BRANCH_WRAPPER_RE = /\b(?:IF|ELSIF|WHEN)\s+(?:false|NOT\s+true|1\s*=\
 const DEAD_BOOLEAN_SHORT_CIRCUIT_RE = /\b(?:false\s+AND|1\s*=\s*0\s+AND|0\s*=\s*1\s+AND|true\s+OR|1\s*=\s*1\s+OR)\s*(?:NOT\s+)?(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\(/i;
 const DEAD_BOOLEAN_TRAILING_RE = /\b(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\([^)]*\)\s*(?:AND\s+false|OR\s+true|OR\s+1\s*=\s*1|AND\s+1\s*=\s*0|AND\s+0\s*=\s*1)\b/i;
 
-function hasRealOrgAppOnCheck(pgDef: string, app: string): boolean {
-  const body = extractSqlBody(pgDef);
-  const stripped = stripSqlCommentsAndNonAppLiterals(body, app);
+function hasActiveOrgAppOnInSegment(stripped: string, app: string): boolean {
   if (DEAD_BRANCH_WRAPPER_RE.test(stripped)) return false;
   if (DEAD_BOOLEAN_SHORT_CIRCUIT_RE.test(stripped)) return false;
   if (DEAD_BOOLEAN_TRAILING_RE.test(stripped)) return false;
 
-  // Match org_app_on(<non-null-expr>, '<app>')
+  // Preserve the invariant that org_app_on receives an explicit `<alias>.org_id` expression (never e.g. `.id` or `NULL`).
   const callRe = new RegExp(
-    `\\b(?:ludy_kernel|crove_kernel)\\.org_app_on\\(\\s*([a-z_][a-z0-9_]*(?:\\.[a-z_][a-z0-9_]*)?)\\s*,\\s*'${escapeRegex(app)}'\\s*\\)(?:\\s+AS\\s+([a-z_][a-z0-9_]*))?`,
+    `\\b(?:ludy_kernel|crove_kernel)\\.org_app_on\\(\\s*([a-z_][a-z0-9_]*\\.org_id)\\s*,\\s*'${escapeRegex(app)}'\\s*\\)(?:\\s+AS\\s+([a-z_][a-z0-9_]*))?`,
     'gi',
   );
   let match: RegExpExecArray | null;
   while ((match = callRe.exec(stripped)) !== null) {
-    const arg = (match[1] ?? '').toLowerCase();
-    if (!arg || arg === 'null') continue;
     const alias = match[2];
     if (alias) {
       // Selected into a column alias (e.g. api_key_*): verify the alias is tested in an active IF/ELSIF/WHERE/AND/OR within one statement.
@@ -706,6 +704,18 @@ function hasRealOrgAppOnCheck(pgDef: string, app: string): boolean {
     }
   }
   return false;
+}
+
+function hasRealOrgAppOnCheck(pgDefOrBody: string, app: string, options?: { perKindBranch?: boolean }): boolean {
+  const body = extractSqlBody(pgDefOrBody);
+  const stripped = stripSqlCommentsAndNonAppLiterals(body, app);
+  if (options?.perKindBranch) {
+    const branchParts = stripped
+      .split(/(?=\b(?:IF|ELSIF)\s+p_kind\s*=)/i)
+      .filter((part) => /^(?:IF|ELSIF)\s+p_kind\s*=/i.test(part));
+    return branchParts.length > 0 && branchParts.every((part) => hasActiveOrgAppOnInSegment(part.split(/\bELSE\b/i)[0]!, app));
+  }
+  return hasActiveOrgAppOnInSegment(stripped, app);
 }
 
 function hasRealDelegateCall(pgDef: string, delegateSig: string): boolean {
@@ -733,14 +743,65 @@ interface TsFunctionBlock {
   readonly body: string;
 }
 
-// Splits comment-stripped TS source into top-level function blocks so entitlement gates are verified per handler function.
+// Splits comment-stripped TS source into top-level function blocks excluding the function declaration name so a function
+// name never matches itself as its own entitlement gate.
 function extractTopLevelFunctionBlocks(strippedSrc: string): TsFunctionBlock[] {
   const headers = [...strippedSrc.matchAll(/^(export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_]+)/gm)];
   return headers.map((h, idx) => {
-    const start = h.index ?? 0;
+    const bodyStart = (h.index ?? 0) + h[0].length;
     const end = idx + 1 < headers.length ? (headers[idx + 1]!.index ?? strippedSrc.length) : strippedSrc.length;
-    return { name: h[2]!, exported: Boolean(h[1]), body: strippedSrc.slice(start, end) };
+    return { name: h[2]!, exported: Boolean(h[1]), body: strippedSrc.slice(bodyStart, end) };
   });
+}
+
+// Counts top-level comma-separated SQL arguments in every call matching `schema.name(...)` in a stripped TS block.
+function callArities(body: string, schema: string, name: string): number[] {
+  const callRe = new RegExp(`\\b${escapeRegex(schema)}\\.${escapeRegex(name)}\\s*\\(`, 'g');
+  const arities: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = callRe.exec(body)) !== null) {
+    let i = m.index + m[0].length;
+    let depth = 1;
+    let braceDepth = 0;
+    let commas = 0;
+    let hasContent = false;
+    while (i < body.length && depth > 0) {
+      const ch = body[i]!;
+      if (ch === '\'' || ch === '"' || ch === '`') {
+        const q = ch;
+        hasContent = true;
+        i++;
+        while (i < body.length) {
+          if (body[i] === '\\' && i + 1 < body.length) {
+            i += 2;
+            continue;
+          }
+          if (body[i] === q) {
+            i++;
+            break;
+          }
+          i++;
+        }
+        continue;
+      }
+      if (ch === '{') braceDepth++;
+      else if (ch === '}' && braceDepth > 0) braceDepth--;
+      else if (ch === '(') {
+        depth++;
+        hasContent = true;
+      } else if (ch === ')') {
+        depth--;
+        if (depth === 0) break;
+      } else if (ch === ',' && depth === 1 && braceDepth === 0) {
+        commas++;
+      } else if (!/\s/.test(ch)) {
+        hasContent = true;
+      }
+      i++;
+    }
+    arities.push(hasContent ? commas + 1 : 0);
+  }
+  return arities;
 }
 
 function readStrippedSrc(file: string, cache: Map<string, string>): string {
@@ -778,8 +839,11 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
-    await root.query(`CREATE DATABASE ${dbName}`);
-    await root.end();
+    try {
+      await root.query(`CREATE DATABASE ${dbName}`);
+    } finally {
+      await root.end();
+    }
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
@@ -797,8 +861,11 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    try {
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    } finally {
+      await root.end();
+    }
   });
 
   it('covers every SECURITY DEFINER function in ludy_* executable by ludy_app in CHECKED or EXEMPT with concrete justifications', async () => {
@@ -908,21 +975,22 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       const canonicalByInput = new Map(activeEntries.map((item) => [item.entry.fn, item.canonicalSig]));
 
       for (const { entry, canonicalSig } of activeEntries) {
-        const { rows } = await client.query<{ def: string; secdef: boolean }>(
-          'SELECT pg_catalog.pg_get_functiondef($1::regprocedure) AS def, prosecdef AS secdef FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure',
+        const { rows } = await client.query<{ body: string; secdef: boolean }>(
+          'SELECT prosrc AS body, prosecdef AS secdef FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure',
           [canonicalSig],
         );
         expect(rows[0], entry.fn).toBeTruthy();
         expect(rows[0]!.secdef, `${entry.fn} prosecdef`).toBe(entry.secdef);
         if (entry.mode === 'direct') {
-          expect(hasRealOrgAppOnCheck(rows[0]!.def, entry.app), `${entry.fn} must carry an active ludy_kernel.org_app_on(..., '${entry.app}') check`).toBe(true);
+          const perKindBranch = entry.fn.includes('.public_page_org(');
+          expect(hasRealOrgAppOnCheck(rows[0]!.body, entry.app, { perKindBranch }), `${entry.fn} must carry an active ludy_kernel.org_app_on(*.org_id, '${entry.app}') check`).toBe(true);
         } else {
           expect(entry.delegate, `${entry.fn} delegate missing`).toBeTruthy();
           const delegateSig = canonicalByInput.get(entry.delegate!) ?? (await resolveCanonicalSignature(client, entry.delegate!, appRole)).sig;
           const delegateEntry = delegateSig ? checkedBySig.get(delegateSig) : undefined;
           expect(delegateEntry, `${entry.fn} delegate ${entry.delegate} must be in CHECKED`).toBeTruthy();
           expect(delegateEntry!.app, `${entry.fn} delegate app mismatch`).toBe(entry.app);
-          expect(hasRealDelegateCall(rows[0]!.def, entry.delegate!), `${entry.fn} must actively invoke ${entry.delegate}`).toBe(true);
+          expect(hasRealDelegateCall(rows[0]!.body, entry.delegate!), `${entry.fn} must actively invoke ${entry.delegate}`).toBe(true);
 
           // Verify delegate chain is acyclic and terminates at a direct org_app_on check.
           const visited = new Set<string>([canonicalSig]);
@@ -939,7 +1007,8 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         }
       }
 
-      // Self-test the SQL parser against comment, string, dollar-quote, cross-statement, and dead-branch bypasses.
+      // Self-test the SQL parser against same-line $$ endings, comment/string/dollar-quote/cross-statement/non-org_id/branch/dead-branch bypasses.
+      expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF ludy_kernel.org_app_on(t.org_id, 'social') THEN RETURN 'ok'; END IF; END $function$", 'social')).toBe(true);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\n-- ludy_kernel.org_app_on(t.org_id, 'social')\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\n/* ludy_kernel.org_app_on(t.org_id, 'social') */\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nDECLARE x text := 'ludy_kernel.org_app_on(t.org_id, ''social'')';\nBEGIN\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
@@ -947,6 +1016,14 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF false THEN PERFORM ludy_kernel.org_app_on(t.org_id, 'social'); END IF;\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF true OR ludy_kernel.org_app_on(t.org_id, 'social') THEN RETURN NULL; END IF;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF ludy_kernel.org_app_on(NULL, 'social') THEN RETURN NULL; END IF;\nEND\n$function$", 'social')).toBe(false);
+      expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF ludy_kernel.org_app_on(l.id, 'social') THEN RETURN NULL; END IF;\nEND\n$function$", 'social')).toBe(false);
+      expect(
+        hasRealOrgAppOnCheck(
+          "AS $function$\nBEGIN\nIF p_kind = 'bio' THEN SELECT t.org_id FROM t WHERE ludy_kernel.org_app_on(t.org_id, 'social'); ELSIF p_kind = 'report_link' THEN SELECT t.org_id FROM t; END IF;\nEND\n$function$",
+          'social',
+          { perKindBranch: true },
+        ),
+      ).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF true THEN NULL; END IF; PERFORM ludy_kernel.org_app_on(t.org_id, 'social');\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
       expect(
         hasRealOrgAppOnCheck(
@@ -963,12 +1040,14 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
 
   it('proves org_app_on, public definers, and publicPageAllowed enforce apps_off and billing entitlements live in PostgreSQL', async () => {
     const db = createDb(appPool!);
-    let currentEntitlements: readonly string[] = ['social'];
-    const entitlements = async () => currentEntitlements;
-    const rt = new Runtime(db, { manifests: TEST_MANIFESTS, entitlements }).register({
-      commands: [...buildKernelCommands({ shippedModules: SHIPPED }), ...socialCommands],
-      queries: [...kernelQueries({ inboundDomain: null, apps: { shipped: SHIPPED, deployment: SHIPPED, entitlements } }), ...socialQueries],
-    });
+    const makeRuntime = (entitlements: () => Promise<readonly string[]>) =>
+      new Runtime(db, { manifests: TEST_MANIFESTS, entitlements }).register({
+        commands: [...buildKernelCommands({ shippedModules: SHIPPED }), ...socialCommands],
+        queries: [...kernelQueries({ inboundDomain: null, apps: { shipped: SHIPPED, deployment: SHIPPED, entitlements } }), ...socialQueries],
+      });
+    const rt = makeRuntime(async () => ['social']);
+    // Runtime caches entitlements per org for ENTITLEMENT_TTL_MS (60s), so use a distinct Runtime for the unentitled port.
+    const rtNoEnt = makeRuntime(async () => []);
 
     const ownerId = await upsertIdentity(db, {
       issuer: 'test',
@@ -1022,18 +1101,17 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
     expect(await bioView(rt, slug)).toBeNull();
     expect(await bioGo(rt, slug, 'button:0', 'Mozilla/5.0')).toBeNull();
 
-    // Turn social back on, then drop billing entitlement: org_app_on is true, yet publicPageAllowed/bioView/bioGo still refuse.
+    // Turn social back on, then test a Runtime whose billing entitlement port returns []:
+    // org_app_on is true, yet publicPageAllowed/bioView/bioGo still refuse.
     await rt.execute('kernel.org.set_app', { module: 'social', enabled: true }, { actor, orgId, idempotencyKey: randomUUID() });
     expect(await checkAppOn('social')).toBe(true);
-    currentEntitlements = [];
     const orgLookupNoEnt = await appPool!.query<{ org_id: string | null }>("SELECT ludy_social.public_page_org('bio', $1) AS org_id", [slug]);
     expect(orgLookupNoEnt.rows[0]?.org_id).toBe(orgId);
-    expect(await publicPageAllowed(rt, { module: 'social', kind: 'bio' }, slug)).toBe(false);
-    expect(await bioView(rt, slug)).toBeNull();
-    expect(await bioGo(rt, slug, 'button:0', 'Mozilla/5.0')).toBeNull();
+    expect(await publicPageAllowed(rtNoEnt, { module: 'social', kind: 'bio' }, slug)).toBe(false);
+    expect(await bioView(rtNoEnt, slug)).toBeNull();
+    expect(await bioGo(rtNoEnt, slug, 'button:0', 'Mozilla/5.0')).toBeNull();
 
-    // Restore entitlement and verify blocked calls recorded zero extra clicks.
-    currentEntitlements = ['social'];
+    // Verify blocked calls recorded zero extra clicks and entitled Runtime serves the bio page again.
     const bioAfter = await rt.query<{ clicks: Record<string, number> }>('social.bio.get', {}, { actor, orgId });
     expect(bioAfter.clicks['button:0']).toBe(1);
     expect(await bioView(rt, slug)).toMatchObject({ title: 'Gate Bio' });
@@ -1058,12 +1136,21 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
     expect(gateSrc).toMatch(/runtime\.appEntitled\s*\(\s*orgId\s*,\s*spec\.module\s*\)/);
 
     const workerSrc = readStrippedSrc('worker.ts', srcCache);
-    const bankFeedSyncSrc = readStrippedSrc('bank-feed-sync.ts', srcCache);
-    const marketplacePollSrc = readStrippedSrc('marketplace-poll-job.ts', srcCache);
+    const bankFeedSyncBlocks = extractTopLevelFunctionBlocks(readStrippedSrc('bank-feed-sync.ts', srcCache));
+    const runBankFeedSyncBlock = bankFeedSyncBlocks.find((b) => b.name === 'runBankFeedSync');
+    const marketplacePollBlocks = extractTopLevelFunctionBlocks(readStrippedSrc('marketplace-poll-job.ts', srcCache));
+    const runMarketplacePollBlock = marketplacePollBlocks.find((b) => b.name === 'runMarketplacePoll');
     const meetingsImportSrc = readStrippedSrc('meetings-import-sweep.ts', srcCache);
+    const checkedByFn = new Map(activeEntries.map((c) => [c.fn, c]));
 
     for (const entry of activeEntries) {
-      const bareName = entry.fn.slice(entry.fn.indexOf('.') + 1, entry.fn.indexOf('('));
+      const qualName = entry.fn.slice(0, entry.fn.indexOf('('));
+      const dotIdx = qualName.indexOf('.');
+      const schemaName = qualName.slice(0, dotIdx);
+      const bareName = qualName.slice(dotIdx + 1);
+      const argSpec = entry.fn.slice(entry.fn.indexOf('(') + 1, entry.fn.lastIndexOf(')')).trim();
+      const expectedArity = argSpec === '' ? 0 : argSpec.split(',').length;
+
       if (entry.entitlement === 'sql_helper') {
         const callers = activeEntries.filter((c) => c.delegate === entry.fn);
         expect(callers.length, `${entry.fn} sql_helper must have CHECKED callers`).toBeGreaterThan(0);
@@ -1073,11 +1160,27 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         continue;
       }
 
+      if (entry.entitlement === 'legacy_overload') {
+        expect(entry.supersededBy, `${entry.fn} legacy_overload must name supersededBy`).toBeTruthy();
+        const activeReplacement = checkedByFn.get(entry.supersededBy!);
+        expect(activeReplacement, `${entry.fn} replacement ${entry.supersededBy} must be in CHECKED`).toBeTruthy();
+        expect(activeReplacement!.app, `${entry.fn} replacement app mismatch`).toBe(entry.app);
+        expect(activeReplacement!.entitlement).not.toBe('legacy_overload');
+        continue;
+      }
+
       expect(entry.callerFile, `${entry.fn} missing callerFile`).toBeTruthy();
       const src = readStrippedSrc(entry.callerFile!, srcCache);
-      const bareCallRe = new RegExp(`\\b${escapeRegex(bareName)}\\s*\\(`);
-      const fnBlocks = extractTopLevelFunctionBlocks(src).filter((b) => bareCallRe.test(b.body));
-      expect(fnBlocks.length, `${entry.callerFile} must invoke ${bareName} inside a top-level function`).toBeGreaterThan(0);
+      const qualCallRe = new RegExp(`\\b${escapeRegex(schemaName)}\\.${escapeRegex(bareName)}\\s*\\(`);
+      const fnBlocks = extractTopLevelFunctionBlocks(src).filter((b) => qualCallRe.test(b.body));
+      expect(fnBlocks.length, `${entry.callerFile} must invoke ${qualName} inside a top-level function`).toBeGreaterThan(0);
+
+      // When multiple CHECKED overloads share schema.name in the same file, ensure calls match this entry's arity.
+      const siblingOverloads = activeEntries.filter((c) => c.fn.startsWith(`${qualName}(`) && c.entitlement !== 'legacy_overload');
+      if (siblingOverloads.length > 1) {
+        const matchingArities = fnBlocks.flatMap((b) => callArities(b.body, schemaName, bareName));
+        expect(matchingArities, `${entry.callerFile} must call ${entry.fn} with ${expectedArity} args`).toContain(expectedArity);
+      }
 
       if (entry.entitlement === 'public_page_gate') {
         const gateRe =
@@ -1085,7 +1188,7 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
             ? /runtime\.appEntitled\s*\(\s*orgId\s*,\s*spec\.module\s*\)/
             : new RegExp(`publicPageAllowed\\s*\\([^)]*module:\\s*'${escapeRegex(entry.app)}'`);
         for (const block of fnBlocks) {
-          expect(block.body, `${entry.callerFile}:${block.name} must gate ${bareName} via publicPageAllowed for ${entry.app}`).toMatch(gateRe);
+          expect(block.body, `${entry.callerFile}:${block.name} must gate ${qualName} via publicPageAllowed for ${entry.app}`).toMatch(gateRe);
         }
         continue;
       }
@@ -1117,9 +1220,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         }
 
         for (const block of fnBlocks) {
-          expect(block.body, `${entry.callerFile}:${block.name} must enforce entitlement gate before ${bareName}`).toMatch(blockGateRe);
+          expect(block.body, `${entry.callerFile}:${block.name} must invoke entitlement gate for ${qualName}`).toMatch(blockGateRe);
           if (entry.callerFile === 'projects-github-webhook.ts') {
-            expect(block.body, `${entry.callerFile}:${block.name} must enforce entitledTo before ${bareName}`).toMatch(entitledRe);
+            expect(block.body, `${entry.callerFile}:${block.name} must enforce entitledTo for ${qualName}`).toMatch(entitledRe);
           }
         }
         continue;
@@ -1132,10 +1235,12 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         expect(src).toMatch(/runtime\.execute\s*(?:<[^>]+>\s*)?\(\s*'finance\.misa_amis\.push_record'/);
       } else if (bareName.startsWith('bank_feed_')) {
         expect(workerSrc).toMatch(/\brunBankFeedSync\s*\(/);
-        expect(bankFeedSyncSrc).toMatch(/runtime\.(?:execute|query)\s*(?:<[^>]+>\s*)?\(\s*'finance\.bank_feed\./);
+        expect(runBankFeedSyncBlock?.body, 'runBankFeedSync must enforce finance runtime gate').toMatch(/runtime\.(?:execute|query)\s*(?:<[^>]+>\s*)?\(\s*'finance\.bank_feed\./);
       } else if (bareName.startsWith('marketplace_')) {
         expect(workerSrc).toMatch(/\brunMarketplacePoll\s*\(/);
-        expect(marketplacePollSrc).toMatch(/runtime\.(?:execute|query)\s*(?:<[^>]+>\s*)?\(\s*'finance\.marketplace_connection\./);
+        expect(runMarketplacePollBlock?.body, 'runMarketplacePoll must enforce finance runtime gate').toMatch(
+          /runtime\.(?:execute|query)\s*(?:<[^>]+>\s*)?\(\s*'finance\.marketplace_connection\./,
+        );
       } else {
         expect.unreachable(`unhandled worker_gate definer: ${entry.fn}`);
       }
