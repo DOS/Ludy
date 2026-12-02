@@ -937,6 +937,42 @@ const OBSERVED_HIDE_SELECT = [
   utcIsoExpr('hide_requested_at').as('hide_requested_at_iso'),
 ] as const;
 
+const hideCallKey = (messageId: string, attempt: number): string => `conversation.hide:${messageId}:${attempt}`;
+const HIDE_KEY_CHUNK = 500;
+
+function hideAttemptCallKeys(messageId: string, maxAttempt: number, excludeKey?: string): string[] {
+  const keys: string[] = [];
+  for (let attempt = 1; attempt <= maxAttempt; attempt++) {
+    const key = hideCallKey(messageId, attempt);
+    if (key !== excludeKey) keys.push(key);
+  }
+  return keys;
+}
+
+async function hasActiveHideCall(
+  ctx: CommandContext,
+  messageId: string,
+  maxAttempt: number,
+  excludeKey?: string,
+): Promise<boolean> {
+  const keys = hideAttemptCallKeys(messageId, maxAttempt, excludeKey);
+  if (keys.length === 0) return false;
+  const staleCutoff = new Date(ctx.now.getTime() - CONVERSATION_CALL_STALE_MS);
+  for (let i = 0; i < keys.length; i += HIDE_KEY_CHUNK) {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.external_call')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('key', 'in', keys.slice(i, i + HIDE_KEY_CHUNK))
+      .where('state', '=', 'started')
+      .where('updated_at', '>', staleCutoff)
+      .limit(1)
+      .executeTakeFirst();
+    if (row) return true;
+  }
+  return false;
+}
+
 function rowTsNanos(iso: string | null, date: Date | null): bigint | null {
   if (iso) {
     const parsed = isoToEpochNanos(iso);
@@ -1022,9 +1058,10 @@ async function syncObservedHideState(
     const uncertainSinceNanos = rowTsNanos(row.hide_uncertain_at_iso, row.hide_uncertain_at);
     if (observedTs !== null) {
       // A fresh history sync strictly newer than both hide_uncertain_at and hide_observed_at confirms the
-      // platform's actual state and clears hide_uncertain, even when observed state matches stored hidden_at.
+      // platform's actual state and clears hide_uncertain, unless another hide call is still actively in flight.
       if (uncertainSinceNanos !== null && observedTs.nanos > uncertainSinceNanos && isNewerObservation) {
-        return attemptUpdate(true, { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null }, null, true);
+        const activeCall = await hasActiveHideCall(ctx, row.id, row.hide_attempt);
+        return attemptUpdate(true, activeCall ? {} : { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null }, null, true);
       }
       return 'done';
     }
@@ -2751,8 +2788,6 @@ export interface HideWork {
   hidden?: boolean;
 }
 
-const hideCallKey = (messageId: string, attempt: number): string => `conversation.hide:${messageId}:${attempt}`;
-
 async function refuseHideBegin(
   ctx: CommandContext,
   message: MessageRow,
@@ -2873,18 +2908,19 @@ export const conversationHideRecord = defineCommand({
     const message = await lockMessage(ctx, input.messageId);
     const { result } = input;
     if (!message.hide_request || input.callKey !== hideCallKey(message.id, message.hide_attempt)) {
-      // If an earlier in-flight call finishes out of order after a newer hide/unhide already superseded it, settle its
-      // external_call row and keep hide_uncertain raised when the stale call may still have mutated the platform.
+      // If an earlier or timed-out (WORKER_LOST) call finishes out of order after being superseded or swept,
+      // settle any still-open external_call row and raise hide_uncertain when the late call may have mutated the platform.
       const staleCall = input.callKey.startsWith(`conversation.hide:${message.id}:`)
         ? await ctx.trx
             .selectFrom('ludy_kernel.external_call')
-            .select(['id'])
+            .select(['id', 'state', 'error_code'])
             .where('org_id', '=', ctx.orgId)
             .where('key', '=', input.callKey)
-            .where('state', 'in', ['started', 'ambiguous'])
             .executeTakeFirst()
         : undefined;
-      if (staleCall) {
+      const wasActive = staleCall !== undefined && (staleCall.state === 'started' || staleCall.state === 'ambiguous');
+      const wasTimedOutWorkerLost = staleCall !== undefined && staleCall.state === 'failed' && staleCall.error_code === 'WORKER_LOST';
+      if (wasActive) {
         await ctx.trx
           .updateTable('ludy_kernel.external_call')
           .set(
@@ -2897,14 +2933,14 @@ export const conversationHideRecord = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', staleCall.id)
           .execute();
-        if (result.kind !== 'rejected') {
-          await ctx.trx
-            .updateTable('ludy_kernel.conversation_message')
-            .set({ hide_uncertain: true, hide_uncertain_at: dbClockNow() })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', message.id)
-            .execute();
-        }
+      }
+      if ((wasActive || wasTimedOutWorkerLost) && result.kind !== 'rejected') {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_message')
+          .set({ hide_uncertain: true, hide_uncertain_at: dbClockNow() })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.id)
+          .execute();
       }
       return { state: 'stale' };
     }
@@ -2918,31 +2954,25 @@ export const conversationHideRecord = defineCommand({
         .execute();
     if (result.kind === 'done') {
       const hide = message.hide_request === 'hide';
-      const hideKeyPrefix = `conversation.hide:${message.id}:%`;
-      const staleCutoff = new Date(ctx.now.getTime() - CONVERSATION_CALL_STALE_MS);
-      // Expire superseded 'started' hide calls from dead workers past the stale cutoff so they neither stay
-      // 'started' forever nor permanently force hide_uncertain = true on subsequent successful retries.
-      await ctx.trx
-        .updateTable('ludy_kernel.external_call')
-        .set({ state: 'failed', error_kind: 'unknown', error_code: 'WORKER_LOST', finished_at: ctx.now, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('key', 'like', hideKeyPrefix)
-        .where('key', '<>', input.callKey)
-        .where('state', '=', 'started')
-        .where('updated_at', '<=', staleCutoff)
-        .execute();
+      const priorKeys = hideAttemptCallKeys(message.id, message.hide_attempt, input.callKey);
+      if (priorKeys.length > 0) {
+        const staleCutoff = new Date(ctx.now.getTime() - CONVERSATION_CALL_STALE_MS);
+        // Expire superseded 'started' hide calls from dead workers past the stale cutoff using exact unique key
+        // lookups (collation-independent) so they do not permanently hold hide_uncertain = true.
+        for (let i = 0; i < priorKeys.length; i += HIDE_KEY_CHUNK) {
+          await ctx.trx
+            .updateTable('ludy_kernel.external_call')
+            .set({ state: 'failed', error_kind: 'unknown', error_code: 'WORKER_LOST', finished_at: ctx.now, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('key', 'in', priorKeys.slice(i, i + HIDE_KEY_CHUNK))
+            .where('state', '=', 'started')
+            .where('updated_at', '<=', staleCutoff)
+            .execute();
+        }
+      }
       // Do not clear hide_uncertain while an earlier attempt's external_call is still actively in flight ('started'),
       // because that call can still land out of order on the platform after this completion.
-      const earlierInFlight = await ctx.trx
-        .selectFrom('ludy_kernel.external_call')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('key', 'like', hideKeyPrefix)
-        .where('key', '<>', input.callKey)
-        .where('state', '=', 'started')
-        .where('updated_at', '>', staleCutoff)
-        .limit(1)
-        .executeTakeFirst();
+      const earlierInFlight = await hasActiveHideCall(ctx, message.id, message.hide_attempt, input.callKey);
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
         .set({

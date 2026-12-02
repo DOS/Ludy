@@ -12,7 +12,7 @@ import { SandboxPublisher, sandboxNoticeBody, type ConversationAdapter } from '@
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { ConversationDetail, ConversationEvent } from '@ludy/kernel-contract';
+import { CONVERSATION_CALL_STALE_MS, type ConversationDetail, type ConversationEvent } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { failUnsendable, runConversationIntake, runConversationJob, sweepStaleHides, sweepStaleReplies } from '../src/conversations-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -717,6 +717,13 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: hideAttemptPending + 1 })).toBe('done');
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+    // While the earlier attempt is still actively 'started', a newer history sync must keep hideUncertain = true.
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() + 280_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBe(true);
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${hideAttemptPending}`, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
     expect(await rows<{ state: string }>('SELECT state FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.hide:${m2}:${hideAttemptPending}`])).toEqual([{ state: 'succeeded' }]);
@@ -728,20 +735,25 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
 
     // If an earlier worker died after hide_begin leaving external_call in 'started' past CONVERSATION_CALL_STALE_MS
-    // before the user superseded it, the next successful completion expires that dead 'started' call and clears hideUncertain.
+    // before the user superseded it, the next successful completion expires that dead 'started' call and clears hideUncertain;
+    // and if that slow call later reports 'done' after being marked WORKER_LOST, hideUncertain is raised again.
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
     const deadAttempt = hideAttemptPending + 2;
     await worker.execute('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: deadAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     await admin(async (c) => {
-      await c.query("UPDATE ludy_kernel.external_call SET updated_at = now() - interval '3 minutes' WHERE org_id = $1 AND key = $2", [
+      await c.query('UPDATE ludy_kernel.external_call SET updated_at = $3 WHERE org_id = $1 AND key = $2', [
         o.orgId,
         `conversation.hide:${m2}:${deadAttempt}`,
+        new Date(Date.now() - CONVERSATION_CALL_STALE_MS - 60_000),
       ]);
     });
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: deadAttempt + 1 })).toBe('done');
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+    expect(await rows<{ state: string; error_code: string | null }>('SELECT state, error_code FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.hide:${m2}:${deadAttempt}`])).toEqual([{ state: 'failed', error_code: 'WORKER_LOST' }]);
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${deadAttempt}`, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
     expect(await rows<{ state: string; error_code: string | null }>('SELECT state, error_code FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.hide:${m2}:${deadAttempt}`])).toEqual([{ state: 'failed', error_code: 'WORKER_LOST' }]);
   });
 });
