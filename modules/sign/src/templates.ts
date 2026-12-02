@@ -3352,6 +3352,7 @@ export const templateInstantiate = defineCommand({
         'td.source_docx_generation',
         'td.source_docx_sha256',
         'td.merge_variables_json',
+        'td.detected_tags_json',
         'td.inspect_status',
         'td.page_count',
         'f.size_bytes',
@@ -3376,6 +3377,7 @@ export const templateInstantiate = defineCommand({
       sourceDocxGeneration: string | null;
       sourceDocxSha256: string | null;
       mergeVariables: string[];
+      detectedTags: ReturnType<typeof parseDetectedTags>;
       inspectStatus: 'pending' | 'passed' | 'failed';
       pageCount: number | null;
       sizeBytes: number;
@@ -3407,6 +3409,7 @@ export const templateInstantiate = defineCommand({
             sourceDocxGeneration: d.source_docx_generation,
             sourceDocxSha256: d.source_docx_sha256,
             mergeVariables: parseMergeVariables(d.merge_variables_json),
+            detectedTags: parseDetectedTags(d.detected_tags_json, null),
             inspectStatus: d.inspect_status,
             pageCount: d.page_count,
             sizeBytes: Number(d.size_bytes ?? 0),
@@ -3425,6 +3428,7 @@ export const templateInstantiate = defineCommand({
               sourceDocxGeneration: tpl.source_docx_generation,
               sourceDocxSha256: tpl.source_docx_sha256,
               mergeVariables: parseMergeVariables(tpl.merge_variables_json),
+              detectedTags: parseDetectedTags(tpl.detected_tags_json, null),
               inspectStatus: tpl.inspect_status,
               pageCount: tpl.page_count,
               sizeBytes: Number(baseFileSizeRow?.size_bytes ?? 0),
@@ -3612,6 +3616,10 @@ export const templateInstantiate = defineCommand({
       });
     const pendingDocxMergeDocIds = pendingDocxMergeDocs.map((d) => d.documentId);
 
+    const preMergeDetectedTagsByDoc = Object.fromEntries(
+      docSpecs.map((d) => [String(d.docIndex), d.detectedTags]),
+    );
+
     await appendSigningEvent(ctx.trx, {
       orgId: ctx.orgId,
       envelopeId: env.id,
@@ -3626,6 +3634,8 @@ export const templateInstantiate = defineCommand({
         ...(sourceId ? { sourceId } : {}),
         templateId: tpl.id,
         documentCount: docSpecs.length,
+        preMergeDetectedTagsByDoc,
+        ...(docSpecs.length === 1 ? { preMergeDetectedTags: docSpecs[0]!.detectedTags } : {}),
         ...(anyNeedsDocxMerge
           ? { pendingDocxMerge: true, pendingDocxMergeDocIds, pendingDocxMergeDocs }
           : {}),
@@ -3642,6 +3652,7 @@ export const templateInstantiate = defineCommand({
         role_label: string;
         email: string | null;
         delivery_mode: string;
+        user_id: string | null;
         created_at: Date;
       }
     >();
@@ -3668,7 +3679,7 @@ export const templateInstantiate = defineCommand({
             updated_at: ctx.now,
           })),
         )
-        .returning(['id', 'routing_order', 'signer_role', 'role_label', 'email', 'delivery_mode', 'created_at'])
+        .returning(['id', 'routing_order', 'signer_role', 'role_label', 'email', 'delivery_mode', 'user_id', 'created_at'])
         .execute();
 
       resolvedRoles.forEach((r, idx) => {
@@ -4079,9 +4090,23 @@ export const docxMergeComplete = defineCommand({
       // Re-anchor placed fields that match the template's original detected tags in (roleKey, fieldType)
       // document order, keeping manually placed or manually adjusted fields untouched, and verify every
       // field remains within the flattened PDF page bounds before writing passed status.
-      const createdPayload = (createdEvt?.payload_json ?? {}) as { templateId?: unknown };
+      const createdPayload = (createdEvt?.payload_json ?? {}) as {
+        templateId?: unknown;
+        preMergeDetectedTags?: unknown;
+        preMergeDetectedTagsByDoc?: Record<string, unknown>;
+      };
       let preMergeTemplateTags: ReturnType<typeof parseDetectedTags> = [];
-      if (typeof createdPayload.templateId === 'string') {
+      const docKey = String(targetDoc?.doc_index ?? 1);
+      if (
+        createdPayload.preMergeDetectedTagsByDoc &&
+        typeof createdPayload.preMergeDetectedTagsByDoc === 'object' &&
+        !Array.isArray(createdPayload.preMergeDetectedTagsByDoc) &&
+        Array.isArray(createdPayload.preMergeDetectedTagsByDoc[docKey])
+      ) {
+        preMergeTemplateTags = parseDetectedTags(createdPayload.preMergeDetectedTagsByDoc[docKey], null);
+      } else if (Array.isArray(createdPayload.preMergeDetectedTags)) {
+        preMergeTemplateTags = parseDetectedTags(createdPayload.preMergeDetectedTags, null);
+      } else if (typeof createdPayload.templateId === 'string') {
         if (targetDoc) {
           const tplDocRow = await ctx.trx
             .selectFrom('ludy_sign.template_document')
@@ -4127,7 +4152,7 @@ export const docxMergeComplete = defineCommand({
         .innerJoin('ludy_sign.signer as s', (join) =>
           join.onRef('s.org_id', '=', 'f.org_id').onRef('s.id', '=', 'f.signer_id'),
         )
-        .select(['f.id', 'f.field_type', 'f.page_number', 'f.y_norm', 'f.x_norm', 's.role_key'])
+        .select(['f.id', 'f.field_type', 'f.page_number', 'f.x_norm', 'f.y_norm', 'f.w_norm', 'f.h_norm', 's.role_key'])
         .where('f.org_id', '=', ctx.orgId)
         .where('f.envelope_id', '=', row.id);
       if (targetDoc) {
@@ -4145,11 +4170,11 @@ export const docxMergeComplete = defineCommand({
 
       const plannedUpdates: Array<{
         id: string;
-        pageNumber: number;
-        xNorm: string;
-        yNorm: string;
-        wNorm: string;
-        hNorm: string;
+        page_number: number;
+        x_norm: string;
+        y_norm: string;
+        w_norm: string;
+        h_norm: string;
       }> = [];
       const consumedPreIdx = new Map<string, Set<number>>();
       let oobFieldDetected = false;
@@ -4162,12 +4187,16 @@ export const docxMergeComplete = defineCommand({
           const used = consumedPreIdx.get(bucketKey) ?? new Set<number>();
           const fx = Number(field.x_norm);
           const fy = Number(field.y_norm);
+          const fw = Number(field.w_norm);
+          const fh = Number(field.h_norm);
           const matchedPreIdx = preBucket.findIndex(
             (preTag, idx) =>
               !used.has(idx) &&
               preTag.pageNumber === field.page_number &&
               Math.abs(preTag.xNorm - fx) <= 0.002 &&
-              Math.abs(preTag.yNorm - fy) <= 0.002,
+              Math.abs(preTag.yNorm - fy) <= 0.002 &&
+              Math.abs(preTag.wNorm - fw) <= 0.002 &&
+              Math.abs(preTag.hNorm - fh) <= 0.002,
           );
           if (matchedPreIdx >= 0) {
             used.add(matchedPreIdx);
@@ -4175,14 +4204,22 @@ export const docxMergeComplete = defineCommand({
             const matchedPostTag = postBucket[matchedPreIdx];
             if (matchedPostTag) {
               effectivePage = matchedPostTag.pageNumber;
-              plannedUpdates.push({
-                id: field.id,
-                pageNumber: matchedPostTag.pageNumber,
-                xNorm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.xNorm)),
-                yNorm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.yNorm)),
-                wNorm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.wNorm)),
-                hNorm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.hNorm)),
-              });
+              const changed =
+                matchedPostTag.pageNumber !== field.page_number ||
+                Math.abs(matchedPostTag.xNorm - fx) > 0.0001 ||
+                Math.abs(matchedPostTag.yNorm - fy) > 0.0001 ||
+                Math.abs(matchedPostTag.wNorm - fw) > 0.0001 ||
+                Math.abs(matchedPostTag.hNorm - fh) > 0.0001;
+              if (changed) {
+                plannedUpdates.push({
+                  id: field.id,
+                  page_number: matchedPostTag.pageNumber,
+                  x_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.xNorm)),
+                  y_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.yNorm)),
+                  w_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.wNorm)),
+                  h_norm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.hNorm)),
+                });
+              }
             }
           }
         }
@@ -4344,20 +4381,28 @@ export const docxMergeComplete = defineCommand({
         }
       }
 
-      for (const upd of plannedUpdates) {
-        await ctx.trx
-          .updateTable('ludy_sign.field')
-          .set({
-            page_number: upd.pageNumber,
-            x_norm: upd.xNorm,
-            y_norm: upd.yNorm,
-            w_norm: upd.wNorm,
-            h_norm: upd.hNorm,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', upd.id)
-          .execute();
+      if (plannedUpdates.length > 0) {
+        const updatesJson = JSON.stringify(plannedUpdates);
+        await sql`
+          UPDATE ludy_sign.field AS f
+          SET page_number = u.page_number,
+              x_norm = u.x_norm,
+              y_norm = u.y_norm,
+              w_norm = u.w_norm,
+              h_norm = u.h_norm,
+              updated_at = ${ctx.now}::timestamptz
+          FROM pg_catalog.jsonb_to_recordset(${updatesJson}::jsonb) AS u(
+            id uuid,
+            page_number integer,
+            x_norm numeric,
+            y_norm numeric,
+            w_norm numeric,
+            h_norm numeric
+          )
+          WHERE f.org_id = ${ctx.orgId}::uuid
+            AND f.envelope_id = ${row.id}::uuid
+            AND f.id = u.id
+        `.execute(ctx.trx);
       }
 
       await appendSigningEvent(ctx.trx, {

@@ -24967,6 +24967,7 @@ export const vi = {
       twoWayInternalDefaultLabel: 'Đại diện ký đối ứng',
       roleAssigneeLabel: 'Người thực hiện vai trò',
       roleAssigneeExternal: 'Khách / bên ngoài (nhập khi gửi hoặc qua cổng)',
+      fixedRecipientReadonlyHint: 'Vai trò ký đối ứng nội bộ cố định: {member}. Hệ thống tự gán tài khoản thành viên này khi tạo hồ sơ.',
       directLinkTitle: 'Liên kết ký trực tiếp (Direct Signing Link)',
       directLinkRuleHint: 'Chỉ bật khi mẫu đang hoạt động, đã kiểm tra PDF đạt và có 1 vai trò ngoài hoặc 2 vai trò theo thứ tự (khách ký trước, thành viên cố định ký đối ứng sau). Hiện có {count} vai trò ký/duyệt.',
       directLinkMergeVarsBlockedHint: 'Mẫu PDF có biến trộn không hỗ trợ liên kết ký trực tiếp hay cổng công khai (cần tệp Word .docx gốc).',

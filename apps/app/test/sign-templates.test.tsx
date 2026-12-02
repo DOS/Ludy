@@ -1044,6 +1044,77 @@ describe('eSign templates UI components (#3526)', () => {
         </IntlProvider>,
       );
       expect(signerPanelHtml).toContain('data-testid="signer-self-sign-btn-sig-2"');
+      expect(signerPanelHtml).not.toContain('data-testid="signer-in-person-btn-sig-2"');
+
+      const otherUserPanelHtml = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <SignerPanel
+            envelopeStatus="in_progress"
+            routingMode="sequential"
+            signers={[
+              {
+                id: 'sig-2',
+                userId: '01900000-0000-7000-8000-000000000077',
+                routingOrder: 2,
+                signerRole: 'signer',
+                roleLabel: 'Ben A ky doi ung',
+                name: 'Minh Owner',
+                email: 'minh@example.com',
+                phone: null,
+                deliveryMode: 'link',
+                requireEmailOtp: false,
+                status: 'pending',
+                tokenLastRemindedAt: null,
+                viewedAt: null,
+                signedAt: null,
+                declinedAt: null,
+                declineReason: null,
+                otpVerifiedAt: null,
+                signatureKind: null,
+                consentAcceptedAt: null,
+                createdAt: '',
+                updatedAt: '',
+              },
+            ]}
+            activeSignerId="sig-2"
+            currentUserId="01900000-0000-7000-8000-000000000088"
+            onStartInPerson={() => {}}
+            onSelectSigner={() => {}}
+            onChangeRoutingMode={() => {}}
+            onAddSigner={async () => {}}
+            onRemoveSigner={async () => {}}
+            onMoveSigner={async () => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(otherUserPanelHtml).not.toContain('data-testid="signer-in-person-btn-sig-2"');
+      expect(otherUserPanelHtml).not.toContain('data-testid="signer-self-sign-btn-sig-2"');
+
+      const instHtml = renderToStaticMarkup(
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+          <InstantiateTemplateForm
+            roles={twoWayDocx.roles}
+            members={[
+              { userId: '01900000-0000-7000-8000-000000000077', displayName: 'Minh Owner', email: 'minh@example.com', role: 'owner' },
+            ]}
+            title="Hop dong 2 ben"
+            recipients={{}}
+            mergeVariables={['ten_cong_ty']}
+            mergeValues={{ ten_cong_ty: '' }}
+            autoSend={false}
+            autoSendAllowed={false}
+            error={null}
+            pending={false}
+            onChangeTitle={() => {}}
+            onChangeRecipient={() => {}}
+            onChangeAutoSend={() => {}}
+            onSubmit={() => {}}
+          />
+        </IntlProvider>,
+      );
+      expect(instHtml).toContain('data-testid="sign-tpl-inst-fixed-role-r2"');
+      expect(instHtml).toContain('Minh Owner (minh@example.com)');
+      expect(instHtml).not.toContain('sign-tpl-inst-name-r2');
     }
   });
 });

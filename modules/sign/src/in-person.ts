@@ -73,7 +73,7 @@ export const signerStartInPerson = defineCommand({
 
     const signer = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'signer_role', 'status', 'routing_order'])
+      .select(['id', 'signer_role', 'status', 'routing_order', 'user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .where('id', '=', input.signerId)
@@ -81,6 +81,13 @@ export const signerStartInPerson = defineCommand({
       .executeTakeFirst();
     if (!signer) {
       throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
+    }
+    if (signer.user_id !== null) {
+      throw new DomainError(
+        'SIGN_IN_PERSON_NOT_SUPPORTED',
+        409,
+        'Fixed internal countersigner roles cannot use in-person kiosk signing',
+      );
     }
     if (signer.signer_role === 'cc') {
       throw new DomainError('SIGN_INVALID_SIGNER', 422, 'In-person signing cannot be started for CC recipients');

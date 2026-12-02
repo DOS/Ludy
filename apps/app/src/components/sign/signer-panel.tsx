@@ -320,7 +320,7 @@ export function SignerPanel({
                       {canLinkOrRemind &&
                       onStartInPerson &&
                       signer.signerRole !== 'cc' &&
-                      !(currentUserId && signer.userId === currentUserId) ? (
+                      !signer.userId ? (
                         <Button
                           type="button"
                           size="sm"

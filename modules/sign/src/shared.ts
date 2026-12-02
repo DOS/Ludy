@@ -666,6 +666,7 @@ export async function sendDraftEnvelope(
       role_label: string;
       email: string | null;
       delivery_mode: string;
+      user_id?: string | null;
       created_at: Date | string;
     }>;
     fields: ReadonlyArray<{
@@ -872,6 +873,9 @@ export async function sendDraftEnvelope(
         roleLabel: signer.role_label,
         expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
       });
+      continue;
+    }
+    if (signer.user_id && signer.user_id !== userId) {
       continue;
     }
     const rawToken = generateRawSigningToken();

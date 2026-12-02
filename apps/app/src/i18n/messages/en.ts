@@ -24963,6 +24963,7 @@ export const en = {
       twoWayInternalDefaultLabel: 'Internal countersigner',
       roleAssigneeLabel: 'Assigned signer',
       roleAssigneeExternal: 'External counterparty (entered at send or public link)',
+      fixedRecipientReadonlyHint: 'Fixed internal countersigner: {member}. Assigned automatically from their organization account.',
       directLinkTitle: 'Direct Signing Link',
       directLinkRuleHint: 'Only available on active, inspected templates with 1 external non-CC role or 2 sequential roles (external first, fixed member second; currently {count}).',
       directLinkMergeVarsBlockedHint: 'PDF templates with merge variables cannot use direct signing links or the Public Hub without a source Word (.docx) file.',

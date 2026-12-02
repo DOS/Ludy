@@ -174,6 +174,21 @@ function assertDraft(status: string): void {
   }
 }
 
+function assertEditableDraft(row: {
+  status: string;
+  direct_link_id: string | null;
+  pending_merge_values_json: unknown;
+}): void {
+  assertDraft(row.status);
+  if (row.direct_link_id !== null || row.pending_merge_values_json !== null) {
+    throw new DomainError(
+      'SIGN_INVALID_SOURCE',
+      409,
+      'Draft fields and recipients cannot be edited while preparing a public self-serve or Word-merge envelope',
+    );
+  }
+}
+
 const zEnvelopeCreate = z.strictObject({
   title: z.string().trim().min(1).max(300),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
@@ -939,7 +954,7 @@ export const envelopeUpdate = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
     if (input.expectedVersion !== undefined && row.version !== input.expectedVersion) {
       throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Envelope was modified concurrently', { version: row.version });
     }
@@ -1046,7 +1061,7 @@ export const signerAdd = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
     const normalizedEmail = input.email ? input.email.trim().toLowerCase() : null;
     if ((input.deliveryMode === 'email' || input.requireEmailOtp) && !normalizedEmail) {
       throw new DomainError('SIGN_EMAIL_REQUIRED', 422, 'Email address is required for email delivery or email OTP');
@@ -1144,7 +1159,7 @@ export const signerRemove = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
     const existing = await ctx.trx
       .selectFrom('ludy_sign.signer')
       .select('id')
@@ -1217,7 +1232,7 @@ export const signerReorder = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
 
     const seenIds = new Set<string>();
     for (const item of input.orders) {
@@ -1379,7 +1394,7 @@ export const fieldSet = defineCommand({
     const userId = userOf(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
-    assertDraft(row.status);
+    assertEditableDraft(row);
     if (row.inspect_status === 'failed') {
       throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Cannot place fields on a document whose PDF inspection failed');
     }
@@ -1574,7 +1589,7 @@ export const envelopeSend = defineCommand({
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'routing_order', 'signer_role', 'role_label', 'email', 'delivery_mode', 'created_at'])
+      .select(['id', 'routing_order', 'signer_role', 'role_label', 'email', 'delivery_mode', 'user_id', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .forUpdate()
@@ -1704,6 +1719,16 @@ export const signerStartSelfSign = defineCommand({
   writes: [SIGNING_TOKEN_WRITE, SIGNING_OTP_INVALIDATE_WRITE, SIGNING_EVENT_WRITE],
   handler: async (ctx, input) => {
     const userId = userOf(ctx);
+    const activeWriter = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('role')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .where('role', 'in', ['owner', 'admin', 'member'])
+      .executeTakeFirst();
+    if (!activeWriter) {
+      throw new DomainError('SIGN_FORBIDDEN', 403, 'Only active organization writers can start self-signing');
+    }
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
 
@@ -1854,6 +1879,21 @@ export const signerCorrectRecipient = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx);
     await lockEnvelope(ctx, input.envelopeId);
+    const targetSigner = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['id', 'user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', input.envelopeId)
+      .where('id', '=', input.signerId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (targetSigner && targetSigner.user_id !== null) {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Assigned internal countersigner recipient details cannot be modified',
+      );
+    }
     const normalizedEmail = input.email ? input.email.trim().toLowerCase() : null;
     const normalizedPhone = input.phone ? input.phone.trim() : null;
     const { rows: sqlRows } = await sql<{ res: CorrectRecipientSqlRow }>`

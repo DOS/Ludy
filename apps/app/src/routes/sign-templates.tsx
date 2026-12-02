@@ -953,12 +953,14 @@ const EMPTY_TEMPLATE_DOCUMENTS: readonly SignTemplateDocumentSummary[] = [];
 const EMPTY_MERGE_VALUES: Readonly<Record<string, string>> = {};
 const EMPTY_CRM_CONTACTS: readonly { id: string; name: string; kind: string; taxCode: string | null }[] = [];
 const EMPTY_CRM_SALES_ORDERS: readonly { id: string; number: string; buyerName: string; total: string }[] = [];
+const EMPTY_TEMPLATE_MEMBERS: readonly { userId: string; displayName: string | null; email: string; role: string }[] = [];
 const NOOP_VAR_CHANGE = (_varKey: string, _value: string) => {};
 const NOOP_STR_CHANGE = (_value: string) => {};
 const NOOP_VOID = () => {};
 
 export function InstantiateTemplateForm({
   roles,
+  members = EMPTY_TEMPLATE_MEMBERS,
   documents = EMPTY_TEMPLATE_DOCUMENTS,
   title,
   recipients,
@@ -989,6 +991,7 @@ export function InstantiateTemplateForm({
   onSubmit,
 }: {
   roles: readonly SignTemplateRoleRecord[];
+  members?: ReadonlyArray<{ userId: string; displayName: string | null; email: string; role: string }>;
   documents?: readonly SignTemplateDocumentSummary[];
   title: string;
   recipients: Readonly<Record<string, RecipientDraft>>;
@@ -1161,6 +1164,30 @@ export function InstantiateTemplateForm({
       ) : null}
 
       {roles.map((role) => {
+        if (role.signerRole !== 'cc' && role.fixedUserId) {
+          const matchedMember = members.find((m) => m.userId === role.fixedUserId);
+          const memberText = matchedMember
+            ? matchedMember.displayName
+              ? `${matchedMember.displayName} (${matchedMember.email})`
+              : matchedMember.email
+            : role.fixedUserId;
+          return (
+            <div
+              key={role.id}
+              className="space-y-1.5 rounded-md border border-border bg-muted/20 p-3"
+              data-testid={`sign-tpl-inst-fixed-role-${role.roleKey}`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-foreground">{role.roleLabel}</span>
+                <Badge variant="outline">{role.roleKey}</Badge>
+                <Badge variant="secondary">{tSign(`signer.roles.${role.signerRole}`)}</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t('fixedRecipientReadonlyHint', { member: memberText })}
+              </p>
+            </div>
+          );
+        }
         const draft = recipients[role.roleKey] ?? {
           name: '',
           email: '',
@@ -1865,6 +1892,7 @@ export function SignTemplatesPage() {
     mutationFn: async (vars: { capturedSlug: string | undefined }) => {
       if (!detail) throw new Error('No template selected');
       const recipients = detail.roles.flatMap((role) => {
+        if (role.signerRole !== 'cc' && role.fixedUserId) return [];
         const rec = instRecipients[role.roleKey];
         const name = rec?.name.trim() ?? '';
         const email = rec?.email.trim() || null;
@@ -3093,6 +3121,7 @@ export function SignTemplatesPage() {
           ) : (
             <InstantiateTemplateForm
               roles={detail?.roles ?? []}
+              members={orgQuery.data?.members ?? []}
               documents={bundleDocuments}
               title={instTitle}
               recipients={instRecipients}
