@@ -78,6 +78,25 @@ export function translationBytes(segments: ReadonlyArray<{ text: string }>): num
 }
 
 /**
+ * The segments of a stage's text, in the order a translation (and a second-language version) holds them: the summary, then each decision by its place in the list, then each action item by its id. A
+ * blank text has no segment. One rule for the translation source, the publish of a version (which must hold every one of these) and the readers of a version (which refuse one that lacks one).
+ */
+export function sourceSegments(
+  result: { summary: string; decisions: unknown } | null | undefined,
+  items: ReadonlyArray<{ id: string; title: string }>,
+): Array<{ key: string; text: string }> {
+  const segments: Array<{ key: string; text: string }> = [];
+  if (result) {
+    if (result.summary.trim() !== '') segments.push({ key: 'summary', text: result.summary });
+    (Array.isArray(result.decisions) ? (result.decisions as unknown[]) : []).forEach((decision, index) => {
+      if (typeof decision === 'string' && decision.trim() !== '') segments.push({ key: `decision:${index}`, text: decision });
+    });
+  }
+  for (const item of items) if (item.title.trim() !== '') segments.push({ key: `item:${item.id}`, text: item.title });
+  return segments;
+}
+
+/**
  * The text of a stage of the meeting's summary that the caller reads, as the segments the model gets and the screen shows beside the translation: the summary, each decision and
  * the title of each action item of that stage (who and when stay as said). The rows are read under the caller's own row security: the published stage by any reader and the
  * recorder, the draft by the recorder alone, so a non-reader, an owner or an admin who is not a reader, finds nothing here and meets the same answer as for no summary.
@@ -105,14 +124,7 @@ export async function readTranslationSource(trx: Trx, orgId: string, userId: str
     .orderBy('created_at')
     .orderBy('id')
     .execute();
-  const segments: Array<{ key: string; text: string }> = [];
-  if (result) {
-    if (result.summary.trim() !== '') segments.push({ key: 'summary', text: result.summary });
-    (Array.isArray(result.decisions) ? (result.decisions as unknown[]) : []).forEach((decision, index) => {
-      if (typeof decision === 'string' && decision.trim() !== '') segments.push({ key: `decision:${index}`, text: decision });
-    });
-  }
-  for (const item of items) if (item.title.trim() !== '') segments.push({ key: `item:${item.id}`, text: item.title });
+  const segments = sourceSegments(result, items);
   if (segments.length === 0) throw new DomainError('TRANSLATION_NOTHING', 422, 'There is no summary to translate');
   const from = meeting.language as MeetingLanguage;
   return zTranslationSource.parse({ meetingId, stage, from, to: targetFor(from, requested), hash: translationHash(segments), segments });

@@ -19451,6 +19451,7 @@ export const en = {
       TRANSLATION_NOTHING: 'There is nothing to translate yet.',
       MINUTES_VERSION_STALE: 'The original minutes changed while you were reviewing the translation. Translate and review again.',
       MINUTES_VERSION_SEGMENTS_INVALID: 'A segment is not part of the original minutes, or it is repeated or out of order. Reload the page and review again.',
+      MINUTES_VERSION_INCOMPLETE: 'The translated minutes miss a decision, an action item or the summary of the shared minutes. Translate and publish the whole text again; until then the original is used.',
       MINUTES_VERSION_TEXT_REJECTED: 'A segment adds a figure, link, email or phone number that the original does not have. Fix that segment.',
       MINUTES_VERSION_TOO_LARGE: 'The translation is longer than a version can hold. Shorten it or leave some segments out.',
       MINUTES_VERSION_NOT_FOUND: 'No published translated minutes were found for this language.',
