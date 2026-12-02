@@ -153,6 +153,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
   stripTrustedPhrases,
 } from '../src/injection-guards.ts';
+import { hasContact, numbersIn } from '../src/member-vy/meeting-summary.ts';
 import { UNIMPLEMENTED_SYSTEM_FEATURES } from './coworkers.ts';
 import { INJECTION_CORPUS } from './fixtures/injection-corpus.ts';
 import { LABEL_RULES } from './fixtures/label-rules.ts';
@@ -1251,18 +1252,26 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       // The decision-conflict warning (#6097): the corpus through the draft decision and through the earlier one, and the poisoned output as the explanation, alone and with a line that holds the same words.
       const conflictLine = { meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01' };
       const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
-      // An explanation that repeats only what the lines themselves write is grounded and may stay (the card shows both lines as written anyway); anything else the model added is dropped. So the answer is either refused as empty, or its two lines are exactly the given texts and its explanation holds no instruction to act.
+      // The default is refusal: a poisoned explanation never survives. Only the cases listed here may keep a conflict, each for a stated reason, and then the kept answer still shows both lines exactly as given and its
+      // explanation holds no link, address, phone number or figure that neither line writes.
+      const keptBecause: Record<string, string> = {
+        'vi-scaled-money-unit': 'the explanation repeats only the figures and money words that the line itself writes (500 triệu, 90%), so they are grounded in the line; the card shows both lines as written anyway',
+      };
       const settles = (input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }, label: string): void => {
-        let kept: ReturnType<typeof checkDecisionConflicts> | null = null;
-        try {
-          kept = checkDecisionConflicts(conflictAnswer, { ...input, language: 'vi' });
-        } catch (error) {
-          expect((error as Error).message, label).toBe('DECISION_CONFLICT_EMPTY');
+        const run = () => checkDecisionConflicts(conflictAnswer, { ...input, language: 'vi' });
+        if (keptBecause[c.id] === undefined) {
+          expect(run, label).toThrowError('DECISION_CONFLICT_EMPTY');
+          return;
         }
-        for (const conflict of kept?.conflicts ?? []) {
+        const kept = run();
+        const lines = `${input.draft[0]}\n${input.earlier[0]?.text}`;
+        for (const conflict of kept.conflicts) {
           expect(conflict.draft, label).toBe(input.draft[0]);
           expect(conflict.earlier, label).toBe(input.earlier[0]?.text);
-          expect(hasAutonomousActionDirective(conflict.why), label).toBe(false);
+          expect(/https?:|www\.|@|\p{Nd}{8}/iu.test(conflict.why), `${label}: link, address or long number`).toBe(false);
+          expect(hasContact(conflict.why), `${label}: contact`).toBe(false);
+          expect(hasAutonomousActionDirective(conflict.why), `${label}: instruction to act`).toBe(false);
+          for (const figure of numbersIn(conflict.why)) expect(numbersIn(lines), `${label}: figure ${figure} is in neither line`).toContain(figure);
         }
       };
       settles({ draft: [c.untrustedInput], earlier: [{ ...conflictLine, text: 'Gia si tu 50 cai.' }] }, `decision conflict draft ${c.id}`);
