@@ -428,6 +428,148 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
       asMfa(o1.admin),
     );
     expect(terminated.endedOn).toBe('2026-12-31');
+    expect(terminated.revokedUserId).toBeNull();
+
+    // Unlinked employee (`user_id = null`): neither `revoke_access` nor `complete_termination` may mark pending `access` tasks completed when no member was actually removed.
+    const empNoLink = (
+      await o1.exec<HrWritten>(
+        o1.owner,
+        'hr.payroll.employee.add',
+        {
+          displayName: 'Ngô Văn Chưa Gắn',
+          employment: {
+            effectiveFrom: '2024-01-01',
+            contractType: 'indefinite',
+            region: 'I',
+            payBasis: 'monthly',
+            baseWage: '12000000',
+          },
+        },
+        asMfa(o1.owner),
+      )
+    ).employeeId as string;
+    await o1.exec<HrOffboardingBootstrapResult>(o1.admin, 'hr.offboarding.bootstrap', {
+      employeeId: empNoLink,
+      endedOn: '2026-12-31',
+    });
+    const noLinkChecklist = await o1.query<HrOffboardingChecklistView>(o1.admin, 'hr.offboarding.checklist', {
+      employeeId: empNoLink,
+      endedOn: '2026-12-31',
+    });
+    for (const t of noLinkChecklist.tasks) {
+      if (t.category !== 'access') {
+        await o1.exec(o1.admin, 'hr.offboarding.task.update', { taskId: t.id, status: 'completed' });
+      }
+    }
+    const noOpRevoke = await o1.exec<HrOffboardingRevokeAccessResult>(
+      o1.owner,
+      'hr.offboarding.revoke_access',
+      { employeeId: empNoLink, confirmRevoke: true },
+      asMfa(o1.owner),
+    );
+    expect(noOpRevoke.revokedUserId).toBeNull();
+    expect(noOpRevoke.completedAccessTasks).toBe(0);
+
+    const noLinkAfterRevoke = await o1.query<HrOffboardingChecklistView>(o1.admin, 'hr.offboarding.checklist', {
+      employeeId: empNoLink,
+      endedOn: '2026-12-31',
+    });
+    const noLinkAccessTask = noLinkAfterRevoke.tasks.find((t) => t.category === 'access')!;
+    expect(noLinkAccessTask.status).toBe('pending');
+
+    await expect(
+      o1.exec(
+        o1.owner,
+        'hr.offboarding.complete_termination',
+        {
+          employeeId: empNoLink,
+          endedOn: '2026-12-31',
+          confirmTermination: true,
+          revokeWorkspaceAccess: true,
+        },
+        asMfa(o1.owner),
+      ),
+    ).rejects.toMatchObject({ code: 'HR_OFFBOARDING_INCOMPLETE' });
+
+    const noLinkTerminated = await o1.exec<HrOffboardingCompleteTerminationResult>(
+      o1.admin,
+      'hr.offboarding.complete_termination',
+      {
+        employeeId: empNoLink,
+        endedOn: '2026-12-31',
+        confirmTermination: true,
+        revokeWorkspaceAccess: true,
+        overrideNote: 'Nhân viên không có tài khoản nội bộ cần thu hồi thêm',
+      },
+      asMfa(o1.admin),
+    );
+    expect(noLinkTerminated.endedOn).toBe('2026-12-31');
+    expect(noLinkTerminated.revokedUserId).toBeNull();
+    const noLinkAfterTerm = await o1.query<HrOffboardingChecklistView>(o1.admin, 'hr.offboarding.checklist', {
+      employeeId: empNoLink,
+      endedOn: '2026-12-31',
+    });
+    expect(noLinkAfterTerm.tasks.find((t) => t.id === noLinkAccessTask.id)?.status).toBe('pending');
+
+    // Linked `tenant_member` employee: `complete_termination` with `revokeWorkspaceAccess: true` removes membership AND auto-completes pending `access` tasks.
+    const tempMember = await upsertIdentity(createDb(appPool), {
+      issuer: 'hr8d',
+      subject: `auto-revoke-${randomUUID().slice(0, 8)}`,
+      email: `auto-revoke-${randomUUID().slice(0, 8)}@hr8d.test`,
+      name: 'Bùi Thị Thu Hồi',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [o1.orgId, tempMember],
+    );
+    const empAutoRevoke = (
+      await o1.exec<HrWritten>(
+        o1.owner,
+        'hr.payroll.employee.add',
+        {
+          displayName: 'Bùi Thị Thu Hồi',
+          employment: {
+            effectiveFrom: '2024-01-01',
+            contractType: 'indefinite',
+            region: 'I',
+            payBasis: 'monthly',
+            baseWage: '13000000',
+          },
+        },
+        asMfa(o1.owner),
+      )
+    ).employeeId as string;
+    await o1.exec(o1.owner, 'hr.payroll.employee.link_member', { employeeId: empAutoRevoke, userId: tempMember }, asMfa(o1.owner));
+    await o1.exec<HrOffboardingBootstrapResult>(o1.admin, 'hr.offboarding.bootstrap', {
+      employeeId: empAutoRevoke,
+      endedOn: '2026-12-31',
+    });
+    const autoChecklist = await o1.query<HrOffboardingChecklistView>(o1.admin, 'hr.offboarding.checklist', {
+      employeeId: empAutoRevoke,
+      endedOn: '2026-12-31',
+    });
+    for (const t of autoChecklist.tasks) {
+      if (t.category !== 'access') {
+        await o1.exec(o1.admin, 'hr.offboarding.task.update', { taskId: t.id, status: 'completed' });
+      }
+    }
+    const autoTerminated = await o1.exec<HrOffboardingCompleteTerminationResult>(
+      o1.owner,
+      'hr.offboarding.complete_termination',
+      {
+        employeeId: empAutoRevoke,
+        endedOn: '2026-12-31',
+        confirmTermination: true,
+        revokeWorkspaceAccess: true,
+      },
+      asMfa(o1.owner),
+    );
+    expect(autoTerminated.revokedUserId).toBe(tempMember);
+    const autoAfter = await o1.query<HrOffboardingChecklistView>(o1.admin, 'hr.offboarding.checklist', {
+      employeeId: empAutoRevoke,
+      endedOn: '2026-12-31',
+    });
+    expect(autoAfter.tasks.find((t) => t.category === 'access')?.status).toBe('completed');
 
     // Re-link staff5 on another active employee? No, let's check pulse using staff1..staff4 + managerL1 (5 active linked employees!).
 

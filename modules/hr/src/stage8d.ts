@@ -774,7 +774,7 @@ export const offboardingTaskUpdate = defineCommand({
 async function revokeWorkspaceMembership(
   ctx: Parameters<Parameters<typeof defineCommand>[0]['handler']>[0],
   targetUserId: string,
-): Promise<void> {
+): Promise<boolean> {
   await ctx.trx
     .updateTable('ludy_hr.department')
     .set({ manager_user_id: null, updated_at: ctx.now })
@@ -791,7 +791,9 @@ async function revokeWorkspaceMembership(
 
   if (existingMember) {
     await ctx.run('kernel.member.remove', { userId: targetUserId });
+    return true;
   }
+  return false;
 }
 
 export const offboardingRevokeAccess = defineCommand({
@@ -816,6 +818,7 @@ export const offboardingRevokeAccess = defineCommand({
     if (empRow.erased_at !== null) throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên này đã được xóa');
 
     const previousUserId = empRow.user_id;
+    let memberRemoved = false;
     if (previousUserId !== null) {
       await ctx.trx
         .updateTable('ludy_hr.payroll_employee')
@@ -823,33 +826,36 @@ export const offboardingRevokeAccess = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', empRow.id)
         .execute();
-      await revokeWorkspaceMembership(ctx, previousUserId);
+      memberRemoved = await revokeWorkspaceMembership(ctx, previousUserId);
     }
 
-    const updatedAccessTasks = await ctx.trx
-      .updateTable('ludy_hr.offboarding_task')
-      .set({
-        status: 'completed',
-        ...(input.note ? { note: sanitizeNoEmDash(input.note) } : {}),
-        completed_by: actorUserId,
-        completed_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', '=', empRow.id)
-      .where('category', '=', 'access')
-      .where('status', '=', 'pending')
-      .returning('id')
-      .execute();
+    const updatedAccessTasks = memberRemoved
+      ? await ctx.trx
+          .updateTable('ludy_hr.offboarding_task')
+          .set({
+            status: 'completed',
+            ...(input.note ? { note: sanitizeNoEmDash(input.note) } : {}),
+            completed_by: actorUserId,
+            completed_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', empRow.id)
+          .where('category', '=', 'access')
+          .where('status', '=', 'pending')
+          .returning('id')
+          .execute()
+      : [];
 
+    const revokedUserId = memberRemoved ? previousUserId : null;
     ctx.audit({
       employeeId: empRow.id,
-      revokedUserId: previousUserId,
+      revokedUserId,
       completedAccessTasks: updatedAccessTasks.length,
     });
     return {
       employeeId: empRow.id,
-      revokedUserId: previousUserId,
+      revokedUserId,
       completedAccessTasks: updatedAccessTasks.length,
     };
   },
@@ -888,7 +894,7 @@ export const offboardingCompleteTermination = defineCommand({
       throw new DomainError('HR_END_BEFORE_START', 422, 'Ngày nghỉ việc không thể trước ngày bắt đầu làm việc');
     }
 
-    const [unreturned, pendingTasks] = await Promise.all([
+    const [unreturned, pendingTasks, linkedMember] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.employee_asset_handover')
         .select(['id', 'asset_code', 'asset_name'])
@@ -905,7 +911,16 @@ export const offboardingCompleteTermination = defineCommand({
         .where('status', '=', 'pending')
         .limit(200)
         .execute(),
+      input.revokeWorkspaceAccess && empLinkRow.user_id !== null
+        ? ctx.trx
+            .selectFrom('ludy_kernel.tenant_member')
+            .select('user_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('user_id', '=', empLinkRow.user_id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
     ]);
+    const willRemoveMember = Boolean(linkedMember);
 
     const overrideText = input.overrideNote?.trim() ?? '';
     if (unreturned.length > 0 && !overrideText) {
@@ -917,14 +932,14 @@ export const offboardingCompleteTermination = defineCommand({
       );
     }
 
-    const remainingNonAccessPending = pendingTasks.filter(
-      (t) => !(input.revokeWorkspaceAccess && t.category === 'access'),
+    const remainingPending = pendingTasks.filter(
+      (t) => !(willRemoveMember && t.category === 'access'),
     );
-    if (remainingNonAccessPending.length > 0 && !overrideText) {
+    if (remainingPending.length > 0 && !overrideText) {
       throw new DomainError(
         'HR_OFFBOARDING_INCOMPLETE',
         409,
-        `Còn ${remainingNonAccessPending.length} hạng mục bàn giao chưa hoàn tất. Hãy hoàn tất/miễn trừ các mục hoặc nhập ghi chú xác nhận ngoại lệ.`,
+        `Còn ${remainingPending.length} hạng mục bàn giao chưa hoàn tất. Hãy hoàn tất/miễn trừ các mục hoặc nhập ghi chú xác nhận ngoại lệ.`,
       );
     }
 
@@ -940,12 +955,11 @@ export const offboardingCompleteTermination = defineCommand({
       .where('id', '=', employee.id)
       .execute();
 
-    let revokedUserId: string | null = null;
-    if (input.revokeWorkspaceAccess) {
-      revokedUserId = empLinkRow.user_id;
-      if (revokedUserId !== null) {
-        await revokeWorkspaceMembership(ctx, revokedUserId);
-      }
+    let memberRemoved = false;
+    if (input.revokeWorkspaceAccess && empLinkRow.user_id !== null) {
+      memberRemoved = await revokeWorkspaceMembership(ctx, empLinkRow.user_id);
+    }
+    if (memberRemoved) {
       await ctx.trx
         .updateTable('ludy_hr.offboarding_task')
         .set({
@@ -961,13 +975,14 @@ export const offboardingCompleteTermination = defineCommand({
         .execute();
     }
 
+    const revokedUserId = memberRemoved ? empLinkRow.user_id : null;
     ctx.audit({
       employeeId: employee.id,
       endedOn: input.endedOn,
-      revokedAccess: Boolean(revokedUserId),
+      revokedAccess: memberRemoved,
       overrideProvided: overrideText.length > 0,
       unreturnedAssetsCount: unreturned.length,
-      pendingTasksCount: remainingNonAccessPending.length,
+      pendingTasksCount: remainingPending.length,
     });
 
     return {
