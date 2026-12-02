@@ -13,7 +13,7 @@ import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 export const MEETINGS_SUMMARY_SWEEP_CRON = '*/5 * * * *';
 const PER_PASS = 100;
 
-const ACTOR = { type: 'system' as const, component: 'meetings.summary.sweep' };
+const ACTOR = { type: 'system' as const, component: 'meetings.member_vy.sweep' };
 const EXPIRED_ERROR_CODE: MemberVyRunErrorCode = 'AGENT_RUN_NOT_LIVE';
 const codeOf = (error: unknown) => (error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
 
