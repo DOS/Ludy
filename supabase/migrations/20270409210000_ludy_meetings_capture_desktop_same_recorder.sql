@@ -111,7 +111,7 @@ BEGIN
   -- Ended as lost (no beat for 90 seconds, for example a laptop that slept): take the call back unless another capture holds it now (the unique indexes say so), or the recording is over (the meeting has
   -- its end time once its media is recorded or it is reported stopped).
   BEGIN
-  
+
     IF EXISTS (SELECT 1 FROM ludy_meetings.capture_session s
                 WHERE s.org_id = v_org AND s.meeting_id = p_meeting AND s.ended_reason = 'lost'
                   AND s.kind = 'desktop' AND s.meeting_key IS NULL AND s.agenda_id IS NULL) THEN
