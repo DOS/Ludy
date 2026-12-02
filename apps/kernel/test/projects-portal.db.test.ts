@@ -694,6 +694,32 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(afterEraseTask.rows[0]?.client_title).not.toContain('alice@client.test');
     expect(afterEraseTask.rows[0]?.client_summary).not.toContain('alice@client.test');
 
+    // Archived project rejects link creation/update/rotation/task edits (PROJECT_ARCHIVED) while keeping revoke as an emergency kill-switch.
+    const liveBeforeArchive = await createLink('owner', {
+      projectId,
+      label: 'Cổng trước khi lưu trữ',
+    });
+    await exec('owner', 'projects.project.archive', { projectId });
+    await expect(
+      createLink('owner', { projectId, label: 'Tạo sau lưu trữ' }),
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
+    await expect(
+      exec('owner', 'projects.portal.link.update', { portalLinkId: liveBeforeArchive.link.id, label: 'Đổi tên sau lưu trữ' }),
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
+    await expect(
+      rotateLink('owner', { portalLinkId: liveBeforeArchive.link.id }),
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
+    await expect(
+      exec('owner', 'projects.portal.task.add', { portalLinkId: liveBeforeArchive.link.id, taskId: taskAId }),
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
+    const archivedList = await ask<ProjectPortalLinkListResult>('owner', 'projects.portal.link.list', { projectId });
+    expect(archivedList.canWrite).toBe(false);
+    expect(archivedList.links.find((l) => l.id === liveBeforeArchive.link.id)?.canManage).toBe(true);
+    const revokedOnArchived = await exec<ProjectPortalLinkMutateResult>('owner', 'projects.portal.link.revoke', {
+      portalLinkId: liveBeforeArchive.link.id,
+    });
+    expect(revokedOnArchived.link.state).toBe('revoked');
+
     // Offboarding + org_purge cleans up portal_task and portal_link cleanly.
     const dayMs = 24 * 60 * 60 * 1000;
     const c = new pg.Client({ connectionString: adminUrl });

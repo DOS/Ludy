@@ -319,6 +319,7 @@ export const projectPortalLinkList = defineQuery({
         r,
         tasksByLink.get(r.id) ?? [],
         createdByName,
+        // Keep `canManage` true on archived projects (paired with top-level `canWrite: false`) so UI hides edits/rotations while keeping emergency revoke available.
         canManageLink(ctx.role, project, userId, hasMembership, r.created_by, true),
         now,
       );
@@ -611,6 +612,8 @@ export const projectPortalLinkRevoke = defineCommand({
     const userId = userOf(ctx.actor);
     const existing = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
+    // Intentional security kill-switch: live public tokens remain reachable on archived projects unless revoked,
+    // so creator/owner/admin/org-owner must be able to revoke without unarchiving (`allowArchived = true`).
     await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, existing.created_by, 'thu hồi liên kết', true);
 
     const updated =
