@@ -23181,6 +23181,7 @@ export const en = {
         clip: 'Quick-capture a note or web clip from the browser extension',
         create: 'Write a note',
         delete: 'Move a note to the trash',
+        from_meeting_procedure: 'Save a procedure from a meeting as a private note',
         from_meeting_summary: 'Save meeting summary as a note',
         get: 'Read a note',
         import_enex: 'Import notes from Evernote (.enex)',

@@ -23181,6 +23181,7 @@ export const vi = {
         clip: 'Lưu nhanh ghi chú hoặc cắt trang web từ tiện ích trình duyệt',
         create: 'Viết ghi chú',
         delete: 'Chuyển ghi chú vào thùng rác',
+        from_meeting_procedure: 'Lưu quy trình từ cuộc họp thành ghi chú riêng',
         from_meeting_summary: 'Lưu tóm tắt cuộc họp thành ghi chú',
         get: 'Xem ghi chú',
         import_enex: 'Nhập ghi chú từ tệp Evernote (.enex)',

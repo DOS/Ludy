@@ -491,6 +491,57 @@ export const noteFromMeetingSummary = defineCommand({
   },
 });
 
+const zNoteFromMeetingProcedureCommand = z.strictObject({
+  meetingId: zNoteRef.shape.noteId,
+  title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
+  body: z.string().min(1).max(NOTE_BODY_MAX),
+});
+
+// Saves a written procedure that Vy drafted from a meeting's transcript as the author's PRIVATE, tainted note linked to the meeting (#5888). The note is derived from the transcript, so it carries
+// source_meeting_id and the meeting's delete, retention purge and replay shred remove it (the trigger of ludy_meetings.meeting). Only the Meetings command meetings.procedure.save runs this (no route of
+// its own): it has checked that the author recorded the meeting, and that the text is the checked proposal the recorder saw. Nothing here shares the note; the author may share it later like any note.
+export const noteFromMeetingProcedure = defineCommand({
+  name: 'notes.note.from_meeting_procedure',
+  input: zNoteFromMeetingProcedureCommand,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  handler: async (ctx, input): Promise<NoteWritten> => {
+    const userId = userOf(ctx.actor);
+    const meetingRes = await ctx.query<MeetingDetail>('meetings.meeting.get', { meetingId: input.meetingId });
+    if (meetingRes.status === 'not_installed') {
+      throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
+    }
+    const row = await ctx.trx
+      .insertInto('ludy_notes.note')
+      .values({
+        org_id: ctx.orgId,
+        author_user_id: userId,
+        visibility: 'private',
+        title: input.title,
+        body: input.body,
+        tags: [],
+        tainted: true,
+        source_meeting_id: input.meetingId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'visibility', 'revision'])
+      .executeTakeFirstOrThrow();
+    const linkId = await addLink(ctx, row, userId, 'meetings.meeting', input.meetingId);
+    ctx.audit({
+      noteId: row.id,
+      visibility: row.visibility,
+      title: auditValue(NOTE, 'title', input.title),
+      tainted: true,
+      linkId,
+      targetType: 'meetings.meeting',
+      targetId: input.meetingId,
+    });
+    return written(row);
+  },
+});
+
 export const noteSetVisibility = defineCommand({
   name: 'notes.note.set_visibility',
   input: zNoteSetVisibility,
@@ -1092,6 +1143,7 @@ export const noteCommands = [
   noteClip,
   notesExtensionExchanged,
   noteFromMeetingSummary,
+  noteFromMeetingProcedure,
   noteUpdate,
   noteRestoreVersion,
   noteSetVisibility,
