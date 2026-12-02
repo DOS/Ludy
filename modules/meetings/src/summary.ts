@@ -64,7 +64,7 @@ async function readRunResult(ctx: CommandContext | QueryContext, meetingId: stri
 
 // A finished run is copied only while the text it was made from is the text the recorder reads now (#5922): the route stores a key of that text with the result and the key is computed again here, so words an
 // erase, a redaction or a correction has changed since are never copied back into a draft, and a re-transcription is not summarized by the old run. A result stored before the key existed has none and is
-// read as before (it expires within 30 days). The caller holds the meeting row, so no erase lands between this read and the write that follows.
+// read as before (a private result lives 30 minutes). The caller holds the meeting row, so no erase lands between this read and the write that follows.
 async function refuseStaleSource(ctx: CommandContext | QueryContext, meetingId: string, sourceKey: string | undefined, withNotes: boolean, code: string, message: string): Promise<void> {
   if (sourceKey === undefined) return;
   if ((await currentSourceKey(ctx.trx, ctx.orgId, meetingId, withNotes)) !== sourceKey) throw new DomainError(code, 409, message);
