@@ -52,10 +52,10 @@ export const APP_ORDER: readonly AppId[] = APP_IDS satisfies readonly ContractAp
 // its items first appear in the manifests. module-screens.test.ts holds each group of such an app to this list.
 export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = { engage: ['inbox', 'crm', 'marketing', 'reports'] };
 
-// The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the member's own work first, then the team's; Tài chính: the overview and
+// The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the tasks, then the projects, notes and meetings; Tài chính: the overview and
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
-  teamwork: ['my-work', 'tasks', 'projects', 'notes', 'meetings'],
+  teamwork: ['tasks', 'projects', 'notes', 'meetings'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   sign: ['sign/envelopes', 'sign/verify'],
   ai: ['agents', 'ai-usage', 'ai-connections'],
@@ -174,6 +174,9 @@ export interface TabGroup {
   tabs: readonly Tab[];
 }
 export const TAB_GROUPS: readonly TabGroup[] = [
+  // Việc (lean nav F4, #4794): the team's tasks, then the member's own to-dos. The menu item is the tasks screen, which every org has and the first tab; My work belongs to the notes module, so the strip shows only where
+  // that module runs.
+  { menu: 'tasks', tabs: [{ path: 'tasks', label: 'tasksTab' }, { path: 'my-work', label: 'myWorkTab' }] },
   // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
   { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }] },
   // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.
@@ -240,7 +243,7 @@ export function isHeadedGroup(id: AppGroupId): id is HeadedGroupId {
 
 // The job a Tài chính menu item is named by (lean nav F2, #4792), and so how Ctrl K lists it: "Bán hàng: Hóa đơn bán ra" starts with what the menu says and still holds the screen's own name, so typing
 // "Bán hàng" lands on this item before the Settings page of the same name, and the old name finds it as before.
-export const MENU_JOB_NAME: Partial<Record<NavLabel, NavMessage>> = { salesInvoices: 'sellMenu', vendors: 'buyMenu', journal: 'ledger' };
+export const MENU_JOB_NAME: Partial<Record<NavLabel, NavMessage>> = { salesInvoices: 'sellMenu', vendors: 'buyMenu', journal: 'ledger', tasks: 'tasksMenu' };
 // The name of a screen in Ctrl K: the screen's own, with its menu name before it where the menu names it differently.
 export function paletteName(label: NavLabel, name: (key: NavMessage) => string): string {
   const job = MENU_JOB_NAME[label];
@@ -257,6 +260,9 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   vendors: 'mua hang buy purchases chi tra tien nha cung cap supplier pay',
   bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',
+  // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
+  tasks: 'ca nhom team tasks',
+  myWork: 'cua toi mine my work',
   signTemplates: 'mau tai lieu mau hop dong template templates esign',
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',
   signSettings: 'chu ky so con dau ca vietqr api key stamp signature certificate esign',
