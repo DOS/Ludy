@@ -3,16 +3,25 @@
 // Every SECURITY DEFINER function in ludy_* schemas executable by ludy_app must appear either in CHECKED (enforcing real ludy_kernel.org_app_on
 // outside comments/dead branches plus ADR-0053 billing entitlement checks in TypeScript) or in EXEMPT with a concrete justification.
 // Any new unregistered SECURITY DEFINER executable by ludy_app fails CI. Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL.
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createDbClient, resolveDbIdentifiers, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { Runtime } from '@ludy/kernel-runtime';
+import { socialCommands, socialQueries } from '@ludy/mod-social';
+import { bioGo, bioView } from '../../src/bio-page.ts';
+import { publicPageAllowed } from '../../src/public-page-gate.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const SRC_DIR = new URL('../../src/', import.meta.url);
+const SHIPPED = ['kernel', 'social'] as const;
 const suite = ADMIN ? describe : describe.skip;
 
 type EntitlementMode = 'public_page_gate' | 'edge_entitlement' | 'worker_gate' | 'sql_helper';
@@ -27,6 +36,17 @@ interface CheckedDefiner {
   readonly secdef: boolean;
   readonly appExecutable: boolean;
 }
+
+interface PendingEntry {
+  readonly reason: string;
+  readonly expires: string;
+}
+
+// Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
+// so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
+// Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
@@ -498,8 +518,8 @@ function extractSqlBody(pgDef: string): string {
   return pgDef;
 }
 
-// Strips SQL line comments (--), nested block comments (/* ... */), and single-quoted literals
-// except exact short module identifiers matching `allowedApp` so dummy comments or strings cannot satisfy checks.
+// Strips SQL line comments (--), nested block comments (/* ... */), single-quoted literals, and dollar-quoted
+// string literals ($tag$...$tag$) except exact module identifiers matching `allowedApp`.
 function stripSqlCommentsAndNonAppLiterals(sql: string, allowedApp?: string): string {
   let out = '';
   let i = 0;
@@ -549,16 +569,32 @@ function stripSqlCommentsAndNonAppLiterals(sql: string, allowedApp?: string): st
       out += allowedApp !== undefined && lit === allowedApp ? `'${allowedApp}'` : `''`;
       continue;
     }
+    if (ch === '$') {
+      const tagMatch = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const close = sql.indexOf(tag, i + tag.length);
+        if (close !== -1) {
+          const lit = sql.slice(i + tag.length, close);
+          i = close + tag.length;
+          out += allowedApp !== undefined && lit === allowedApp ? `'${allowedApp}'` : `''`;
+          continue;
+        }
+      }
+    }
     out += ch;
     i++;
   }
   return out;
 }
 
-// Strips TypeScript // and /* */ comments while preserving single, double, and backtick string literals.
+const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'await', 'yield', 'new', 'else', 'do']);
+
+// Strips TypeScript // and /* */ comments while preserving single, double, backtick string literals and RegExp literals.
 function stripTsComments(source: string): string {
   let out = '';
   let i = 0;
+  let lastSig = '';
   const n = source.length;
   while (i < n) {
     const ch = source[i]!;
@@ -578,6 +614,7 @@ function stripTsComments(source: string): string {
         i++;
         if (c === quote) break;
       }
+      lastSig = quote;
       continue;
     }
     if (ch === '/' && next === '/') {
@@ -593,15 +630,50 @@ function stripTsComments(source: string): string {
       out += ' ';
       continue;
     }
+    if (ch === '/') {
+      const trimmed = out.trimEnd();
+      const kwMatch = /([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(trimmed);
+      const startsRegex =
+        lastSig === '' ||
+        '([,{;:+-*%&|^~?!<>='.includes(lastSig) ||
+        (kwMatch !== null && REGEX_PRECEDING_KEYWORDS.has(kwMatch[1]!));
+      if (startsRegex) {
+        out += ch;
+        i++;
+        let inClass = false;
+        while (i < n) {
+          const rc = source[i]!;
+          out += rc;
+          if (rc === '\\' && i + 1 < n) {
+            out += source[i + 1]!;
+            i += 2;
+            continue;
+          }
+          if (rc === '[' && !inClass) inClass = true;
+          else if (rc === ']' && inClass) inClass = false;
+          else if (rc === '/' && !inClass) {
+            i++;
+            break;
+          } else if (rc === '\n') {
+            i++;
+            break;
+          }
+          i++;
+        }
+        lastSig = '/';
+        continue;
+      }
+    }
     out += ch;
+    if (!/\s/.test(ch)) lastSig = ch;
     i++;
   }
   return out;
 }
 
 const DEAD_BRANCH_WRAPPER_RE = /\b(?:IF|ELSIF|WHEN)\s+(?:false|NOT\s+true|1\s*=\s*0|0\s*=\s*1)\b[\s\S]{0,400}?\b(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\(/i;
-const DEAD_BOOLEAN_SHORT_CIRCUIT_RE = /\b(?:false\s+AND|1\s*=\s*0\s+AND|true\s+OR|1\s*=\s*1\s+OR)\s*(?:NOT\s+)?(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\(/i;
-const DEAD_BOOLEAN_TRAILING_RE = /\b(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\([^)]*\)\s*(?:AND\s+false|OR\s+true|OR\s+1\s*=\s*1|AND\s+1\s*=\s*0)\b/i;
+const DEAD_BOOLEAN_SHORT_CIRCUIT_RE = /\b(?:false\s+AND|1\s*=\s*0\s+AND|0\s*=\s*1\s+AND|true\s+OR|1\s*=\s*1\s+OR)\s*(?:NOT\s+)?(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\(/i;
+const DEAD_BOOLEAN_TRAILING_RE = /\b(?:ludy_kernel\.org_app_on|crove_kernel\.org_app_on)\s*\([^)]*\)\s*(?:AND\s+false|OR\s+true|OR\s+1\s*=\s*1|AND\s+1\s*=\s*0|AND\s+0\s*=\s*1)\b/i;
 
 function hasRealOrgAppOnCheck(pgDef: string, app: string): boolean {
   const body = extractSqlBody(pgDef);
@@ -621,13 +693,17 @@ function hasRealOrgAppOnCheck(pgDef: string, app: string): boolean {
     if (!arg || arg === 'null') continue;
     const alias = match[2];
     if (alias) {
-      // Selected into a column alias (e.g. api_key_*): verify the alias is actually tested in an active condition.
-      const aliasChecked = new RegExp(`\\b(?:IF|AND|OR|WHERE)\\b[\\s\\S]{0,1200}?\\b(?:NOT\\s+)?(?:[a-z_][a-z0-9_]*\\.)?${escapeRegex(alias)}\\b`, 'i');
-      if (aliasChecked.test(stripped.slice(match.index + match[0].length))) return true;
+      // Selected into a column alias (e.g. api_key_*): verify the alias is tested in an active IF/ELSIF/WHERE/AND/OR within one statement.
+      const after = stripped.slice(match.index + match[0].length, match.index + match[0].length + 1200);
+      const aliasChecked = new RegExp(`\\b(?:IF|ELSIF|WHERE|AND|OR)\\b[^;]{0,600}?\\b(?:NOT\\s+)?(?:[a-z_][a-z0-9_]*\\.)?${escapeRegex(alias)}\\b`, 'i');
+      if (aliasChecked.test(after)) return true;
       continue;
     }
-    const prefix = stripped.slice(Math.max(0, match.index - 80), match.index);
-    if (/\b(?:WHERE|AND|OR|ON|IF|ELSIF|NOT|WHEN)\b/i.test(prefix)) return true;
+    const lastSemi = stripped.lastIndexOf(';', match.index);
+    const stmtPrefix = stripped.slice(Math.max(lastSemi + 1, match.index - 120), match.index);
+    if (/\b(?:WHERE|AND|OR|ON|IF|ELSIF|NOT|WHEN)\b/i.test(stmtPrefix) && !/\bEND\s+IF\s*$/i.test(stmtPrefix.trimEnd())) {
+      return true;
+    }
   }
   return false;
 }
@@ -643,10 +719,28 @@ function hasRealDelegateCall(pgDef: string, delegateSig: string): boolean {
   const callPattern = `${schemaPattern}\\.${escapeRegex(name)}`;
   const body = extractSqlBody(pgDef);
   const stripped = stripSqlCommentsAndNonAppLiterals(body);
-  if (new RegExp(`\\b(?:IF|ELSIF|WHEN)\\s+(?:false|NOT\\s+true|1\\s*=\\s*0)\\b[\\s\\S]{0,300}?${callPattern}\\s*\\(`, 'i').test(stripped)) {
+  const deadWrapper = new RegExp(`\\b(?:IF|ELSIF|WHEN)\\s+(?:false|NOT\\s+true|1\\s*=\\s*0|0\\s*=\\s*1)\\b[\\s\\S]{0,400}?${callPattern}\\s*\\(`, 'i');
+  const deadShortCircuit = new RegExp(`\\b(?:false\\s+AND|1\\s*=\\s*0\\s+AND|0\\s*=\\s*1\\s+AND|true\\s+OR|1\\s*=\\s*1\\s+OR)\\s*(?:NOT\\s+)?${callPattern}\\s*\\(`, 'i');
+  if (deadWrapper.test(stripped) || deadShortCircuit.test(stripped)) {
     return false;
   }
   return new RegExp(`\\b${callPattern}\\s*\\(`, 'i').test(stripped);
+}
+
+interface TsFunctionBlock {
+  readonly name: string;
+  readonly exported: boolean;
+  readonly body: string;
+}
+
+// Splits comment-stripped TS source into top-level function blocks so entitlement gates are verified per handler function.
+function extractTopLevelFunctionBlocks(strippedSrc: string): TsFunctionBlock[] {
+  const headers = [...strippedSrc.matchAll(/^(export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_]+)/gm)];
+  return headers.map((h, idx) => {
+    const start = h.index ?? 0;
+    const end = idx + 1 < headers.length ? (headers[idx + 1]!.index ?? strippedSrc.length) : strippedSrc.length;
+    return { name: h[2]!, exported: Boolean(h[1]), body: strippedSrc.slice(start, end) };
+  });
 }
 
 function readStrippedSrc(file: string, cache: Map<string, string>): string {
@@ -658,10 +752,28 @@ function readStrippedSrc(file: string, cache: Map<string, string>): string {
   return stripped;
 }
 
+function assertValidPending(kind: string, fn: string, pending: PendingEntry): void {
+  expect(pending.reason, `${kind} ${fn} reason must cite a GitHub issue (#NNN)`).toMatch(/#\d+/);
+  expect(pending.expires, `${kind} ${fn} expires must be YYYY-MM-DD`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  const today = new Date().toISOString().slice(0, 10);
+  expect(today <= pending.expires, `${kind} ${fn} expired on ${pending.expires}; promote to CHECKED/EXEMPT or remove`).toBe(true);
+}
+
+async function resolveCanonicalSignature(client: pg.Client, fn: string, appRole: string): Promise<{ sig: string | null; exec: boolean | null }> {
+  const { rows } = await client.query<{ sig: string | null; exec: boolean | null }>(
+    `SELECT oid::text AS sig,
+            CASE WHEN oid IS NOT NULL THEN pg_catalog.has_function_privilege($2, oid, 'EXECUTE') ELSE NULL END AS exec
+     FROM (SELECT pg_catalog.to_regprocedure($1) AS oid) q`,
+    [fn, appRole],
+  );
+  return rows[0] ?? { sig: null, exec: null };
+}
+
 suite('the public definers carry the app check and catalog coverage (ADR-0053, #5852)', () => {
   const dbName = `ludy_test_public_definers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
+  let appPool: pg.Pool | undefined;
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -673,9 +785,15 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-  });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    const appConn = new URL(adminUrl);
+    appConn.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    appConn.password = 'test-app-pw';
+    appPool = createDbPool({ connectionString: appConn.toString(), max: 4 }, dbIds);
+  }, 120_000);
 
   afterAll(async () => {
+    await appPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -708,29 +826,62 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       );
       const discovered = new Set(catalog.rows.map((r) => r.sig));
 
-      const checkedSet = new Set<string>();
+      const checkedCanonical = new Set<string>();
+      const pendingKeys = new Set<string>();
+
       for (const entry of CHECKED) {
-        expect(checkedSet.has(entry.fn), `duplicate CHECKED entry: ${entry.fn}`).toBe(false);
-        checkedSet.add(entry.fn);
-        const resolved = await client.query<{ sig: string | null }>('SELECT pg_catalog.to_regprocedure($1)::text AS sig', [entry.fn]);
-        expect(resolved.rows[0]?.sig, `stale CHECKED entry: ${entry.fn}`).toBeTruthy();
-        if (entry.appExecutable) {
-          expect(discovered.has(resolved.rows[0]!.sig!), `${entry.fn} expected executable by ${appRole}`).toBe(true);
+        const { sig, exec } = await resolveCanonicalSignature(client, entry.fn, appRole);
+        expect(sig, `stale CHECKED entry: ${entry.fn}`).toBeTruthy();
+        expect(checkedCanonical.has(sig!), `duplicate CHECKED entry: ${entry.fn} (${sig})`).toBe(false);
+        checkedCanonical.add(sig!);
+        expect(exec, `${entry.fn} EXECUTE privilege for ${appRole} must match appExecutable=${entry.appExecutable}`).toBe(entry.appExecutable);
+        expect(discovered.has(sig!), `${entry.fn} catalog presence mismatch (secdef=${entry.secdef}, appExecutable=${entry.appExecutable})`).toBe(
+          entry.secdef && entry.appExecutable,
+        );
+      }
+
+      for (const entry of PENDING_CHECKED) {
+        assertValidPending('PENDING_CHECKED', entry.fn, entry);
+        const { sig, exec } = await resolveCanonicalSignature(client, entry.fn, appRole);
+        const key = sig ?? entry.fn;
+        expect(checkedCanonical.has(key), `PENDING_CHECKED already in CHECKED: ${entry.fn}`).toBe(false);
+        expect(pendingKeys.has(key), `duplicate PENDING_CHECKED entry: ${entry.fn}`).toBe(false);
+        pendingKeys.add(key);
+        if (sig !== null) {
+          expect(exec, `${entry.fn} EXECUTE privilege for ${appRole} must match appExecutable=${entry.appExecutable}`).toBe(entry.appExecutable);
+          expect(discovered.has(sig), `${entry.fn} catalog presence mismatch`).toBe(entry.secdef && entry.appExecutable);
+          checkedCanonical.add(sig);
         }
       }
 
-      const exemptSet = new Set<string>();
+      const exemptCanonical = new Set<string>();
       for (const [fn, reason] of EXEMPT) {
-        expect(exemptSet.has(fn), `duplicate EXEMPT entry: ${fn}`).toBe(false);
-        expect(checkedSet.has(fn), `entry in both CHECKED and EXEMPT: ${fn}`).toBe(false);
         expect(reason.trim().length, `empty EXEMPT justification for ${fn}`).toBeGreaterThanOrEqual(15);
-        exemptSet.add(fn);
-        const resolved = await client.query<{ sig: string | null }>('SELECT pg_catalog.to_regprocedure($1)::text AS sig', [fn]);
-        expect(resolved.rows[0]?.sig, `stale EXEMPT entry (missing in DB): ${fn}`).toBeTruthy();
-        expect(discovered.has(resolved.rows[0]!.sig!), `stale EXEMPT entry (no longer SECURITY DEFINER executable by ${appRole}): ${fn}`).toBe(true);
+        const { sig } = await resolveCanonicalSignature(client, fn, appRole);
+        expect(sig, `stale EXEMPT entry (missing in DB): ${fn}`).toBeTruthy();
+        expect(exemptCanonical.has(sig!), `duplicate EXEMPT entry: ${fn} (${sig})`).toBe(false);
+        expect(checkedCanonical.has(sig!), `entry in both CHECKED and EXEMPT: ${fn} (${sig})`).toBe(false);
+        expect(pendingKeys.has(sig!), `entry in both PENDING and EXEMPT: ${fn} (${sig})`).toBe(false);
+        exemptCanonical.add(sig!);
+        expect(discovered.has(sig!), `stale EXEMPT entry (no longer SECURITY DEFINER executable by ${appRole}): ${fn}`).toBe(true);
       }
 
-      const unregistered = [...discovered].filter((sig) => !checkedSet.has(sig) && !exemptSet.has(sig));
+      for (const [fn, exemption, pending] of PENDING_EXEMPT) {
+        expect(exemption.trim().length, `empty PENDING_EXEMPT justification for ${fn}`).toBeGreaterThanOrEqual(15);
+        assertValidPending('PENDING_EXEMPT', fn, pending);
+        const { sig } = await resolveCanonicalSignature(client, fn, appRole);
+        const key = sig ?? fn;
+        expect(checkedCanonical.has(key), `PENDING_EXEMPT already in CHECKED: ${fn}`).toBe(false);
+        expect(exemptCanonical.has(key), `PENDING_EXEMPT already in EXEMPT: ${fn}`).toBe(false);
+        expect(pendingKeys.has(key), `duplicate PENDING entry: ${fn}`).toBe(false);
+        pendingKeys.add(key);
+        if (sig !== null) {
+          expect(discovered.has(sig), `stale PENDING_EXEMPT entry (no longer SECURITY DEFINER executable by ${appRole}): ${fn}`).toBe(true);
+          exemptCanonical.add(sig);
+        }
+      }
+
+      const unregistered = [...discovered].filter((sig) => !checkedCanonical.has(sig) && !exemptCanonical.has(sig));
       expect(unregistered, 'unregistered SECURITY DEFINER functions executable by ludy_app must be added to CHECKED or EXEMPT').toEqual([]);
     } finally {
       await client.end();
@@ -738,14 +889,28 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
   });
 
   it('verifies every CHECKED definer enforces a real org_app_on check (not fooled by comments or dead branches)', async () => {
+    const appRole = dbIds ? dbIds.role('app') : 'ludy_app';
     const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
-      const checkedByFn = new Map(CHECKED.map((c) => [c.fn, c]));
+      const activeEntries: Array<{ entry: CheckedDefiner; canonicalSig: string }> = [];
       for (const entry of CHECKED) {
+        const { sig } = await resolveCanonicalSignature(client, entry.fn, appRole);
+        expect(sig, entry.fn).toBeTruthy();
+        activeEntries.push({ entry, canonicalSig: sig! });
+      }
+      for (const entry of PENDING_CHECKED) {
+        const { sig } = await resolveCanonicalSignature(client, entry.fn, appRole);
+        if (sig !== null) activeEntries.push({ entry, canonicalSig: sig });
+      }
+
+      const checkedBySig = new Map(activeEntries.map((item) => [item.canonicalSig, item.entry]));
+      const canonicalByInput = new Map(activeEntries.map((item) => [item.entry.fn, item.canonicalSig]));
+
+      for (const { entry, canonicalSig } of activeEntries) {
         const { rows } = await client.query<{ def: string; secdef: boolean }>(
           'SELECT pg_catalog.pg_get_functiondef($1::regprocedure) AS def, prosecdef AS secdef FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure',
-          [entry.fn],
+          [canonicalSig],
         );
         expect(rows[0], entry.fn).toBeTruthy();
         expect(rows[0]!.secdef, `${entry.fn} prosecdef`).toBe(entry.secdef);
@@ -753,58 +918,141 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
           expect(hasRealOrgAppOnCheck(rows[0]!.def, entry.app), `${entry.fn} must carry an active ludy_kernel.org_app_on(..., '${entry.app}') check`).toBe(true);
         } else {
           expect(entry.delegate, `${entry.fn} delegate missing`).toBeTruthy();
-          const delegateEntry = checkedByFn.get(entry.delegate!);
+          const delegateSig = canonicalByInput.get(entry.delegate!) ?? (await resolveCanonicalSignature(client, entry.delegate!, appRole)).sig;
+          const delegateEntry = delegateSig ? checkedBySig.get(delegateSig) : undefined;
           expect(delegateEntry, `${entry.fn} delegate ${entry.delegate} must be in CHECKED`).toBeTruthy();
           expect(delegateEntry!.app, `${entry.fn} delegate app mismatch`).toBe(entry.app);
           expect(hasRealDelegateCall(rows[0]!.def, entry.delegate!), `${entry.fn} must actively invoke ${entry.delegate}`).toBe(true);
+
+          // Verify delegate chain is acyclic and terminates at a direct org_app_on check.
+          const visited = new Set<string>([canonicalSig]);
+          let cur: CheckedDefiner | undefined = delegateEntry;
+          let curSig: string | null = delegateSig;
+          while (cur && cur.mode === 'delegate') {
+            expect(curSig && !visited.has(curSig), `delegate cycle involving ${entry.fn} -> ${cur.fn}`).toBe(true);
+            visited.add(curSig!);
+            expect(cur.delegate, `${cur.fn} delegate missing`).toBeTruthy();
+            curSig = canonicalByInput.get(cur.delegate!) ?? null;
+            cur = curSig ? checkedBySig.get(curSig) : undefined;
+          }
+          expect(cur?.mode, `${entry.fn} delegate chain must terminate at mode: 'direct'`).toBe('direct');
         }
       }
 
-      // Self-test the SQL parser against comment/string/dead-branch bypasses.
+      // Self-test the SQL parser against comment, string, dollar-quote, cross-statement, and dead-branch bypasses.
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\n-- ludy_kernel.org_app_on(t.org_id, 'social')\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\n/* ludy_kernel.org_app_on(t.org_id, 'social') */\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nDECLARE x text := 'ludy_kernel.org_app_on(t.org_id, ''social'')';\nBEGIN\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
+      expect(hasRealOrgAppOnCheck("AS $function$\nDECLARE x text := $q$ludy_kernel.org_app_on(t.org_id, 'social')$q$;\nBEGIN\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF false THEN PERFORM ludy_kernel.org_app_on(t.org_id, 'social'); END IF;\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF true OR ludy_kernel.org_app_on(t.org_id, 'social') THEN RETURN NULL; END IF;\nEND\n$function$", 'social')).toBe(false);
       expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF ludy_kernel.org_app_on(NULL, 'social') THEN RETURN NULL; END IF;\nEND\n$function$", 'social')).toBe(false);
+      expect(hasRealOrgAppOnCheck("AS $function$\nBEGIN\nIF true THEN NULL; END IF; PERFORM ludy_kernel.org_app_on(t.org_id, 'social');\nRETURN NULL;\nEND\n$function$", 'social')).toBe(false);
+      expect(
+        hasRealOrgAppOnCheck(
+          "AS $function$\nBEGIN\nSELECT ludy_kernel.org_app_on(t.org_id, 'social') AS app_on;\nIF true THEN NULL; END IF;\nRETURN app_on;\nEND\n$function$",
+          'social',
+        ),
+      ).toBe(false);
+      expect(hasRealDelegateCall("AS $function$\nBEGIN\nIF 0 = 1 THEN PERFORM ludy_social.public_page_org('bio', 's'); END IF;\nRETURN NULL;\nEND\n$function$", 'ludy_social.public_page_org(text,text)')).toBe(false);
+      expect(hasRealDelegateCall("AS $function$\nBEGIN\nIF true OR ludy_social.public_page_org('bio', 's') IS NOT NULL THEN RETURN NULL; END IF;\nEND\n$function$", 'ludy_social.public_page_org(text,text)')).toBe(false);
     } finally {
       await client.end();
     }
   });
 
-  it('proves ludy_kernel.org_app_on enforces apps_off live in PostgreSQL', async () => {
+  it('proves org_app_on, public definers, and publicPageAllowed enforce apps_off and billing entitlements live in PostgreSQL', async () => {
+    const db = createDb(appPool!);
+    let currentEntitlements: readonly string[] = ['social'];
+    const entitlements = async () => currentEntitlements;
+    const rt = new Runtime(db, { manifests: TEST_MANIFESTS, entitlements }).register({
+      commands: [...buildKernelCommands({ shippedModules: SHIPPED }), ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null, apps: { shipped: SHIPPED, deployment: SHIPPED, entitlements } }), ...socialQueries],
+    });
+
+    const ownerId = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `owner-${randomUUID().slice(0, 8)}@pubdef.test`,
+      name: 'Pub Definer Owner',
+    });
+    const actor = { type: 'user' as const, userId: ownerId, aal: 'aal1' as const };
+    const { orgId } = await createOrg(rt, actor, 'Public Definer Gate Test');
+
+    const slug = `gate-${randomUUID().slice(0, 10)}`;
+    await rt.execute(
+      'social.bio.save',
+      {
+        slug,
+        title: 'Gate Bio',
+        about: 'Testing SQL and entitlement gates',
+        buttons: [{ label: 'Site', url: 'https://example.com' }],
+        showPosts: false,
+        published: true,
+      },
+      { actor, orgId, idempotencyKey: randomUUID() },
+    );
+
+    const checkAppOn = async (app: string, targetOrg = orgId) => {
+      const { rows } = await appPool!.query<{ on: boolean }>('SELECT ludy_kernel.org_app_on($1::uuid, $2::text) AS on', [targetOrg, app]);
+      return rows[0]?.on ?? false;
+    };
+
+    expect(await checkAppOn('social')).toBe(true);
+    expect(await checkAppOn('kernel')).toBe(true);
+    expect(await checkAppOn('social', '00000000-0000-0000-0000-000000000000')).toBe(false);
+
+    const orgLookupOn = await appPool!.query<{ org_id: string | null }>("SELECT ludy_social.public_page_org('bio', $1) AS org_id", [slug]);
+    expect(orgLookupOn.rows[0]?.org_id).toBe(orgId);
+    expect(await publicPageAllowed(rt, { module: 'social', kind: 'bio' }, slug)).toBe(true);
+    expect(await bioView(rt, slug)).toMatchObject({ title: 'Gate Bio' });
+    expect(await bioGo(rt, slug, 'button:0', 'Mozilla/5.0')).toBe('https://example.com');
+
+    // Switch social off through the audited one-write-path command; SQL definers and TS gate must both return null/false.
+    await rt.execute('kernel.org.set_app', { module: 'social', enabled: false }, { actor, orgId, idempotencyKey: randomUUID() });
+    expect(await checkAppOn('social')).toBe(false);
+    expect(await checkAppOn('crm')).toBe(true);
+    expect(await checkAppOn('kernel')).toBe(true);
+
+    const rawViewOff = await appPool!.query<{ page: unknown }>('SELECT ludy_social.bio_page_view($1) AS page', [slug]);
+    const rawGoOff = await appPool!.query<{ url: string | null }>('SELECT ludy_social.bio_page_go($1, $2, true) AS url', [slug, 'button:0']);
+    expect(rawViewOff.rows[0]?.page).toBeNull();
+    expect(rawGoOff.rows[0]?.url).toBeNull();
+    expect(await publicPageAllowed(rt, { module: 'social', kind: 'bio' }, slug)).toBe(false);
+    expect(await bioView(rt, slug)).toBeNull();
+    expect(await bioGo(rt, slug, 'button:0', 'Mozilla/5.0')).toBeNull();
+
+    // Turn social back on, then drop billing entitlement: org_app_on is true, yet publicPageAllowed/bioView/bioGo still refuse.
+    await rt.execute('kernel.org.set_app', { module: 'social', enabled: true }, { actor, orgId, idempotencyKey: randomUUID() });
+    expect(await checkAppOn('social')).toBe(true);
+    currentEntitlements = [];
+    const orgLookupNoEnt = await appPool!.query<{ org_id: string | null }>("SELECT ludy_social.public_page_org('bio', $1) AS org_id", [slug]);
+    expect(orgLookupNoEnt.rows[0]?.org_id).toBe(orgId);
+    expect(await publicPageAllowed(rt, { module: 'social', kind: 'bio' }, slug)).toBe(false);
+    expect(await bioView(rt, slug)).toBeNull();
+    expect(await bioGo(rt, slug, 'button:0', 'Mozilla/5.0')).toBeNull();
+
+    // Restore entitlement and verify blocked calls recorded zero extra clicks.
+    currentEntitlements = ['social'];
+    const bioAfter = await rt.query<{ clicks: Record<string, number> }>('social.bio.get', {}, { actor, orgId });
+    expect(bioAfter.clicks['button:0']).toBe(1);
+    expect(await bioView(rt, slug)).toMatchObject({ title: 'Gate Bio' });
+  });
+
+  it('verifies every CHECKED definer enforces the ADR-0053 billing entitlement gate in its TypeScript caller', async () => {
+    const appRole = dbIds ? dbIds.role('app') : 'ludy_app';
+    const activeEntries: CheckedDefiner[] = [...CHECKED];
     const client = createDbClient({ connectionString: adminUrl }, dbIds);
     await client.connect();
     try {
-      await client.query('BEGIN');
-      const orgRes = await client.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.tenant (slug, name, status)
-         VALUES ('pub-definer-gate-test', 'Public Definer Gate Test', 'active')
-         RETURNING org_id AS id`,
-      );
-      const orgId = orgRes.rows[0]!.id;
-      const before = await client.query<{ on: boolean; kern: boolean }>(
-        `SELECT ludy_kernel.org_app_on($1, 'social') AS on, ludy_kernel.org_app_on($1, 'kernel') AS kern`,
-        [orgId],
-      );
-      expect(before.rows[0]).toEqual({ on: true, kern: true });
-
-      await client.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['social'], apps_version = 2 WHERE org_id = $1`, [orgId]);
-      const afterOff = await client.query<{ on: boolean; crm: boolean; kern: boolean; missing: boolean }>(
-        `SELECT ludy_kernel.org_app_on($1, 'social') AS on,
-                ludy_kernel.org_app_on($1, 'crm') AS crm,
-                ludy_kernel.org_app_on($1, 'kernel') AS kern,
-                ludy_kernel.org_app_on('00000000-0000-0000-0000-000000000000'::uuid, 'social') AS missing`,
-        [orgId],
-      );
-      expect(afterOff.rows[0]).toEqual({ on: false, crm: true, kern: true, missing: false });
-      await client.query('ROLLBACK');
+      for (const entry of PENDING_CHECKED) {
+        const { sig } = await resolveCanonicalSignature(client, entry.fn, appRole);
+        if (sig !== null) activeEntries.push(entry);
+      }
     } finally {
       await client.end();
     }
-  });
 
-  it('verifies every CHECKED definer enforces the ADR-0053 billing entitlement gate in its TypeScript caller', () => {
     const srcCache = new Map<string, string>();
     const gateSrc = readStrippedSrc('public-page-gate.ts', srcCache);
     expect(gateSrc).toMatch(/runtime\.appEntitled\s*\(\s*orgId\s*,\s*spec\.module\s*\)/);
@@ -814,10 +1062,10 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
     const marketplacePollSrc = readStrippedSrc('marketplace-poll-job.ts', srcCache);
     const meetingsImportSrc = readStrippedSrc('meetings-import-sweep.ts', srcCache);
 
-    for (const entry of CHECKED) {
+    for (const entry of activeEntries) {
       const bareName = entry.fn.slice(entry.fn.indexOf('.') + 1, entry.fn.indexOf('('));
       if (entry.entitlement === 'sql_helper') {
-        const callers = CHECKED.filter((c) => c.delegate === entry.fn);
+        const callers = activeEntries.filter((c) => c.delegate === entry.fn);
         expect(callers.length, `${entry.fn} sql_helper must have CHECKED callers`).toBeGreaterThan(0);
         for (const caller of callers) {
           expect(caller.entitlement, `${caller.fn} must have edge/public entitlement gate`).not.toBe('sql_helper');
@@ -827,37 +1075,52 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
 
       expect(entry.callerFile, `${entry.fn} missing callerFile`).toBeTruthy();
       const src = readStrippedSrc(entry.callerFile!, srcCache);
-      expect(src, `${entry.callerFile} must invoke ${bareName}`).toMatch(new RegExp(`\\b${escapeRegex(bareName)}\\s*\\(`));
+      const bareCallRe = new RegExp(`\\b${escapeRegex(bareName)}\\s*\\(`);
+      const fnBlocks = extractTopLevelFunctionBlocks(src).filter((b) => bareCallRe.test(b.body));
+      expect(fnBlocks.length, `${entry.callerFile} must invoke ${bareName} inside a top-level function`).toBeGreaterThan(0);
 
       if (entry.entitlement === 'public_page_gate') {
-        expect(src, `${entry.callerFile} must gate via publicPageAllowed for ${entry.app}`).toMatch(
+        const gateRe =
           entry.callerFile === 'public-page-gate.ts'
             ? /runtime\.appEntitled\s*\(\s*orgId\s*,\s*spec\.module\s*\)/
-            : new RegExp(`publicPageAllowed\\s*\\([^)]*module:\\s*'${escapeRegex(entry.app)}'`),
-        );
+            : new RegExp(`publicPageAllowed\\s*\\([^)]*module:\\s*'${escapeRegex(entry.app)}'`);
+        for (const block of fnBlocks) {
+          expect(block.body, `${entry.callerFile}:${block.name} must gate ${bareName} via publicPageAllowed for ${entry.app}`).toMatch(gateRe);
+        }
         continue;
       }
 
       if (entry.entitlement === 'edge_entitlement') {
+        const entitledRe = new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*[,)]`);
+        const appOnRe = new RegExp(`runtime\\.appOn\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*[,)]`);
+        expect(src, `${entry.callerFile} must enforce entitledTo(..., '${entry.app}')`).toMatch(entitledRe);
+
+        let blockGateRe: RegExp;
         if (entry.callerFile === 'sign-api-v1.ts') {
-          expect(src).toMatch(new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`));
-          if (bareName !== 'api_key_authenticate') {
-            expect(src).toMatch(/\bauthenticateApiKey\s*\(/);
-          }
+          blockGateRe = bareName === 'api_key_authenticate' ? entitledRe : /\bauthenticateApiKey\s*\(/;
         } else if (entry.callerFile === 'projects-public-roadmap.ts') {
-          expect(src).toMatch(new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`));
-          expect(src).toMatch(/\bisProjectsEntitled\s*\(|\bresolvePublicRoadmapBoard\s*\(/);
+          blockGateRe = /\b(?:isProjectsEntitled|resolvePublicRoadmapBoard)\s*\(/;
         } else if (entry.callerFile === 'hr-careers-http.ts') {
-          expect(src).toMatch(new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`));
-          expect(src).toMatch(new RegExp(`runtime\\.appOn\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\b`));
+          expect(src).toMatch(appOnRe);
+          blockGateRe = /\bisHrAllowedForOrg\s*\(/;
         } else if (entry.callerFile === 'projects-github-webhook.ts') {
-          expect(src).toMatch(new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`));
-          expect(src).toMatch(new RegExp(`runtime\\.appOn\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\b`));
+          expect(src).toMatch(appOnRe);
+          blockGateRe = appOnRe;
+        } else if (entry.callerFile === 'sign-link.ts') {
+          blockGateRe = /\b(?:isEntitled|resolvePublicToken)\s*\(/;
+        } else if (entry.callerFile === 'sign-direct-link.ts') {
+          blockGateRe = /\b(?:isEntitled|resolvePublicDirectLink)\s*\(/;
+        } else if (entry.callerFile === 'sign-public-hub.ts') {
+          blockGateRe = /\b(?:isEntitled|resolvePublicHubTemplate)\s*\(/;
         } else {
-          // sign-link.ts, sign-direct-link.ts, sign-public-hub.ts
-          expect(src, `${entry.callerFile} must enforce entitledTo(..., '${entry.app}')`).toMatch(
-            new RegExp(`entitledTo\\s*\\([^,]+,\\s*'${escapeRegex(entry.app)}'\\s*\\)`),
-          );
+          expect.unreachable(`unhandled edge_entitlement callerFile: ${entry.callerFile}`);
+        }
+
+        for (const block of fnBlocks) {
+          expect(block.body, `${entry.callerFile}:${block.name} must enforce entitlement gate before ${bareName}`).toMatch(blockGateRe);
+          if (entry.callerFile === 'projects-github-webhook.ts') {
+            expect(block.body, `${entry.callerFile}:${block.name} must enforce entitledTo before ${bareName}`).toMatch(entitledRe);
+          }
         }
         continue;
       }
@@ -873,6 +1136,8 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       } else if (bareName.startsWith('marketplace_')) {
         expect(workerSrc).toMatch(/\brunMarketplacePoll\s*\(/);
         expect(marketplacePollSrc).toMatch(/runtime\.(?:execute|query)\s*(?:<[^>]+>\s*)?\(\s*'finance\.marketplace_connection\./);
+      } else {
+        expect.unreachable(`unhandled worker_gate definer: ${entry.fn}`);
       }
     }
   });
