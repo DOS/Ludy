@@ -234,10 +234,8 @@ describe('module screens against the router (#1652)', () => {
       [
         'engage',
         [
-          ['inbox', ['social/inbox']],
-          ['crm', ['contacts', 'companies', 'deals', 'bookings']],
-          ['marketing', ['social', 'social/notifications', 'ads']],
-          ['reports', ['reports']],
+          ['engage', ['social/inbox', 'contacts', 'deals', 'social']],
+          ['more', ['bookings', 'ads', 'reports']],
         ],
       ],
       // The HR app (#2530, #4300, #4447): the staff list and attendance for owners and admins, plus self-service My HR portal for members.
@@ -251,7 +249,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'companies', 'deals', 'bookings', 'social', 'socialNotifications', 'ads', 'reports', 'employees', 'hrAttendance', 'recruiting', 'payroll', 'declarations', 'hrMy', 'signEnvelopes', 'signVerify', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'bankTemplates', 'adsCampaigns', 'myWork', 'signTemplates', 'signSettings',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'reports', 'employees', 'hrAttendance', 'recruiting', 'payroll', 'declarations', 'hrMy', 'signEnvelopes', 'signVerify', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork', 'signTemplates', 'signSettings',
     ]);
   });
 
@@ -309,11 +307,11 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     expect(appOfPath('/o/acme/guide')).toBe('finance');
   });
 
-  it('shows Ads as an item of the Marketing group of the Engage app, alone in it where Social is off, and not at all where Ads is off', () => {
+  it('shows Ads as an item of the "Thêm" group of the Engage app, alone with Báo cáo where Social is off, and not at all where Ads is off', () => {
     const groupsOf = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => g.id);
-    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['inbox', 'marketing', 'reports']);
-    expect(groupsOf(['kernel', 'ads'])).toEqual(['marketing', 'reports']);
-    expect(groupsOf(['kernel', 'social'])).toEqual(['inbox', 'marketing', 'reports']);
+    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['engage', 'more']);
+    expect(groupsOf(['kernel', 'ads'])).toEqual(['more']);
+    expect(groupsOf(['kernel', 'social'])).toEqual(['engage', 'more']);
     expect(groupsOf(['kernel'])).toBeUndefined();
     expect(appOfPath('/o/acme/ads')).toBe('engage');
   });
@@ -321,19 +319,17 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
   // The Engage app (#2435): each group and item shows only where its module runs, the reports item where any of the three modules does.
   it('shows the groups and items of the modules that run in the Engage app, and the reports item where any of its modules does', () => {
     const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
-    const SALES = ['contacts', 'companies', 'deals', 'bookings'];
+    // One list since lean nav F5 (#4795): Hội thoại, Liên hệ, Cơ hội, Bài đăng, then "Thêm": Lịch hẹn, Quảng cáo, Báo cáo.
     expect(menu(['kernel', 'social', 'crm', 'ads'])).toEqual([
-      ['inbox', ['socialInbox']],
-      ['crm', SALES],
-      ['marketing', ['social', 'socialNotifications', 'ads']],
-      ['reports', ['reports']],
+      ['engage', ['socialInbox', 'contacts', 'deals', 'social']],
+      ['more', ['bookings', 'ads', 'reports']],
     ]);
-    // Only crm: the CRM group and the reports item (its sales tab alone, tabs.test in reports.test.ts).
-    expect(menu(['kernel', 'crm'])).toEqual([['crm', SALES], ['reports', ['reports']]]);
-    // Only social: the inbox, the posts and the reports item.
-    expect(menu(['kernel', 'social'])).toEqual([['inbox', ['socialInbox']], ['marketing', ['social', 'socialNotifications']], ['reports', ['reports']]]);
-    // Only ads: Ads alone under Marketing.
-    expect(menu(['kernel', 'ads'])).toEqual([['marketing', ['ads']], ['reports', ['reports']]]);
+    // Only crm: the contacts and the deals, and in "Thêm" the bookings and the reports item (its sales tab alone, tabs.test in reports.test.ts).
+    expect(menu(['kernel', 'crm'])).toEqual([['engage', ['contacts', 'deals']], ['more', ['bookings', 'reports']]]);
+    // Only social: the inbox and the posts, and the reports item.
+    expect(menu(['kernel', 'social'])).toEqual([['engage', ['socialInbox', 'social']], ['more', ['reports']]]);
+    // Only ads: Ads and the reports item, both in "Thêm".
+    expect(menu(['kernel', 'ads'])).toEqual([['more', ['ads', 'reports']]]);
     // None of the three: no Engage app at all, whatever else runs, and the reports screen is not opened.
     expect(menu(['kernel', 'finance', 'notes'])).toBeUndefined();
     expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'engage', 'ai']);
