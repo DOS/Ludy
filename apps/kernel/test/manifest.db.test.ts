@@ -37,6 +37,8 @@ const CONTROL_PLANE: ModuleManifest = {
       // The keys of the blobs of deleted images (#2357), emptied by the worker once each object is gone: no tenant column, no personal data.
       conversation_blob_doomed: columns(['storage_key', 'queued_at', 'not_before', 'claimed_until', 'attempts']),
       conversation_deletion_request: columns(['code', 'requested_at', 'completed_at', 'connections', 'sibling_codes', 'next_attempt_at'], { user_hash: 'sensitive' }),
+      // Every signed_request hash that opened or joined a Meta conversations deletion request (replay refusal, #5508).
+      conversation_deletion_request_hash: columns(['code', 'seen_at'], { request_hash: 'sensitive', user_hash: 'sensitive' }),
       // Durable first-seen time of WhatsApp webhook events (#5085): only a SHA-256 key and a timestamp, no id, number or words.
       conversation_inbound_first_seen: columns(['key', 'first_seen_at']),
       conversation_inbound_pending: columns(['seq', 'provider', 'bucket_key', 'received_at', 'claimed_until', 'attempts'], { body: 'pii' }),
