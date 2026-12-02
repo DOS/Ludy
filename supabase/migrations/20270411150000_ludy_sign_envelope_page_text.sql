@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- eSign Slice 7c-4 (#6023): Full-text Contract Vault per-page PDF/DOCX indexing,
 -- functional metadata GIN indexes, and sealed-context search_vault_page_ids definer.
--- Idempotent; ludy_kernel.org_purge restatement lives in companion migration 20270411140000.
+-- Idempotent; ludy_kernel.org_purge restatement lives in companion migration 20270411160000.
 
 SET LOCAL lock_timeout = '2s';
 
