@@ -6,7 +6,7 @@ import { N, team } from './roster';
 export const en: Dictionary = {
   lang: 'en',
   meta: {
-    title: 'Ludy: the all-in-one Business OS with a built-in AI team',
+    title: 'Ludy: the all-in-one Business OS with an AI team for every department',
     description:
       `${N.gm} runs the team: ${N.finance} keeps your books, ${N.sales} works your inbox, customers and sales, ${N.marketing} runs marketing. You approve. Start free on Ludy Cloud or self-host under AGPL-3.0.`,
   },
@@ -31,7 +31,7 @@ export const en: Dictionary = {
     title: 'All-in-one Business OS',
     titlePrefix: 'Business OS:',
     titleWords: ['agentic', 'AI', 'all-in-one'],
-    tagline: 'with a built-in AI team.',
+    tagline: 'One operating system with an AI team for every department.',
     primary: 'Start free trial',
     secondary: 'Explore 6 apps',
   },
@@ -226,8 +226,8 @@ export const en: Dictionary = {
     ],
   },
   appCards: {
-    title: 'Six connected apps on one shared record',
-    lead: 'Start with the module you need. Every app shares the same customer ledger and approval gate.',
+    title: 'Replace six disconnected apps with one operating system',
+    lead: 'Stop stitching together separate tools that never share context. All six apps run on one live record and one approval gate.',
     more: 'See details',
     agentLabel: 'AI coworker',
     aiControlLabel: 'AI governance control center',
@@ -406,8 +406,8 @@ export const en: Dictionary = {
     },
     edgeLabel: 'AI proposes, you approve',
     team: {
-      title: 'AI coworkers with a manager, budget, and stop switch',
-      lead: `${N.gm} coordinates across apps while each coworker reports to a person with a strict monthly cap.`,
+      title: 'Real AI coworkers with a role and job description',
+      lead: 'Not a generic chat box. Each AI coworker owns a clear role, job description, monthly budget cap, and human manager in your org chart.',
       members: team('en'),
     },
     matrix: {

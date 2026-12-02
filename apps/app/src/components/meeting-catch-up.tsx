@@ -10,6 +10,9 @@ import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
+// A sensitive read that leaves an audit row: no refetch on focus or remount (#5792).
+const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+
 const CATCH_UP_RUN_CODES = [
   'CATCH_UP_UNPARSABLE',
   'CATCH_UP_TIMEOUT',
@@ -88,7 +91,7 @@ export function CatchUpResult({ answer }: { answer: CatchUpAnswer }) {
 /** Reader-only catch-up panel showing code-built "Việc của bạn" and Vy's cited summary. */
 export function MeetingCatchUp({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.catchUp');
-  const statusQuery = useQuery(orpc.meetings.catchUp.status.queryOptions({ input: { meetingId } }));
+  const statusQuery = useQuery({ ...orpc.meetings.catchUp.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const run = useMutation({ mutationFn: () => orpc.meetings.catchUp.write.call({ meetingId }) });
   const status: CatchUpStatus | undefined = statusQuery.data;
   if (!status) return null;
