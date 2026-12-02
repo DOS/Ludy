@@ -5,7 +5,7 @@
 // from the lines without a discount, and the stock move follows the click on "Đã giao" or "Hoàn giao" ("Chưa ghi kho" and a retry when it fails, the same key each time so a
 // retry never moves stock twice). Both show only when the finance module runs, and the screen never writes a finance table. The core works with AI off; the sales coworker
 // may suggest moving the deal, but never records a decision.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -628,22 +628,30 @@ export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boole
     enabled: confirmedIds.length > 0 && financeInstalled(),
     retry: false,
   });
-  const signEnvelopes = useQuery({
-    ...orpc.sign.envelope.by_source.queryOptions({
-      input: { sourceKind: 'crm_order', sourceIds: confirmedIds },
-    }),
-    enabled: confirmedIds.length > 0 && signEnabled,
-    retry: false,
-    refetchInterval: (query) => signEnvelopePollMs(query.state.data?.items),
+  const signEnvelopeQueries = useQueries({
+    queries:
+      signEnabled && confirmedIds.length > 0
+        ? [
+            {
+              ...orpc.sign.envelope.by_source.queryOptions({
+                input: { sourceKind: 'crm_order', sourceIds: confirmedIds },
+              }),
+              retry: false,
+              refetchInterval: (query: { state: { data: { items: SignEnvelopeBySourceItem[] } | undefined } }) =>
+                signEnabled ? signEnvelopePollMs(query.state.data?.items) : false,
+            },
+          ]
+        : [],
   });
-  const signByOrderId = new Map((signEnvelopes.data?.items ?? []).map((item) => [item.sourceId, item] as const));
+  const signEnvelopes = signEnvelopeQueries[0];
+  const signByOrderId = new Map((signEnvelopes?.data?.items ?? []).map((item) => [item.sourceId, item] as const));
   const asked = new Set(confirmedIds);
   const heldOf = (orderId: string): ReadonlyMap<number, 'draft' | 'issued'> | undefined => {
     // An order that was not asked (beyond the read's 50) is unknown, never "no draft".
     if (!states.data || !asked.has(orderId)) return undefined;
     return new Map((states.data.orders.find((x) => x.orderId === orderId)?.lines ?? []).map((l) => [l.lineNo, l.state] as const));
   };
-  const signLoading = signEnabled && confirmedIds.length > 0 && (signEnvelopes.isPending || signEnvelopes.isError);
+  const signLoading = signEnabled && confirmedIds.length > 0 && Boolean(signEnvelopes?.isPending || signEnvelopes?.isError);
   return (
     <section className="space-y-2" aria-label={t('title')} data-testid="deal-orders">
       <h4 className="text-sm font-medium text-foreground">{t('title')}</h4>

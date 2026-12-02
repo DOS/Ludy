@@ -29,6 +29,8 @@ import { Decimal, bankByCode } from '@ludy/l10n-vn';
 import {
   buildVietQrEmvcoPayload,
   hashSigningToken,
+  signAiCommands,
+  signAiQueries,
   signCommands,
   signManifest,
   signQueries,
@@ -348,11 +350,11 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
 
     runtime = new Runtime(appDb, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
-      .register({ commands: signCommands, queries: signQueries });
+      .register({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] });
 
     workerRuntime = new Runtime(workerDb, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
-      .register({ commands: signCommands, queries: signQueries });
+      .register({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] });
 
     userA = await upsertIdentity(appDb, {
       issuer: 'sign-inv7c1',
@@ -541,9 +543,7 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
       { actor: asUser(userA), orgId: orgA },
     );
     const token1 = sent.links.find((l) => l.signerId === s1.signerId)!.token;
-    const token2 = sent.links.find((l) => l.signerId === s2.signerId)!.token;
     const hash1 = hashSigningToken(token1);
-    const hash2 = hashSigningToken(token2);
 
     // After send: bank profile snapshot is frozen, but amount, emvcoPayload, and snapshot_vietqr_file_id MUST be NULL.
     const { rows: afterSendRows } = await adminPool!.query<{
@@ -597,6 +597,15 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
       { fieldId: fields.find((f) => f.fieldType === 'signature')!.id, signaturePngBase64: VALID_PNG_BASE64 },
     ]);
     expect(submit1).toMatchObject({ status: 'ok', completed: false });
+
+    // Sequential routing advances s2 to pending after s1 signs; mint s2's active signing link.
+    const link2 = await runtime.execute<{ token: string }>(
+      'sign.signer.create_link',
+      { envelopeId: envId, signerId: s2.signerId },
+      { actor: asUser(userA), orgId: orgA },
+    );
+    const token2 = link2.token;
+    const hash2 = hashSigningToken(token2);
 
     // Partial completion: Signer 1's used token MUST return NULL from public_record_view, AND Signer 2's unused link has deposit: null.
     const midView = await runtime.orgless(async (db) => {
