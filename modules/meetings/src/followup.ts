@@ -475,7 +475,7 @@ export const followupSend = defineCommand({
     }
 
     // The text is checked here, every time, whatever its origin. `fromVy` + `reviewed` is the recorder's statement that they read Vy's words;
-    // it adds a requirement and never removes a check.
+    // it adds a requirement and never removes a check, and the audit records it as a claim (fromVyClaimed, reviewedClaimed), not as where the text came from.
     if (input.fromVy && !input.reviewed) throw new DomainError('FOLLOWUP_NOT_REVIEWED', 409, 'Đọc lại phần Vy viết và chọn "Tôi đã đọc" trước khi gửi');
     const subject = followupClean(input.subject, true);
     const subjectProblem = followupSubjectProblem(subject);
@@ -561,7 +561,9 @@ export const followupSend = defineCommand({
       repeated: repeats.size,
       queued,
       suppressed,
-      fromVy: input.fromVy,
+      // What the client SAID about the text, never a fact the server knows (#5928): it cannot tell where a text came from, so the audit names the statements and not a provenance.
+      fromVyClaimed: input.fromVy,
+      reviewedClaimed: input.reviewed,
       style: input.style,
       stage: input.stage,
       ...(input.versionLanguage ? { versionLanguage: input.versionLanguage } : {}),
