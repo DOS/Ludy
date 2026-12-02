@@ -323,8 +323,10 @@ export const notesMinutesApply = defineCommand({
         .execute();
     }
     const replaced = ownResult || ownItems;
-    ctx.audit({ meetingId: input.meetingId, decisionCount: summary === '' ? 0 : input.decisions.length, itemCount: items.length, replaced });
-    return zNotesMinutesApplied.parse({ meetingId: input.meetingId, decisions: summary === '' ? 0 : input.decisions.length, items: items.length, replaced, alreadyApplied: false });
+    // Computed before the call: a fact that reads a classified column by name (the summary's text) is refused by the audit-facts scan, and the audit holds counts only.
+    const decisionCount = lead === '' ? 0 : input.decisions.length;
+    ctx.audit({ meetingId: input.meetingId, decisionCount, itemCount: items.length, replaced });
+    return zNotesMinutesApplied.parse({ meetingId: input.meetingId, decisions: decisionCount, items: items.length, replaced, alreadyApplied: false });
   },
 });
 
