@@ -20,7 +20,9 @@ import {
   type HrContractType,
   type HrCvExtractDraft,
   type HrDepartmentView,
+  type HrEmployeeSummary,
   type HrInterviewerOption,
+  type HrJdDraftResult,
   type HrOpeningView,
   type HrPayFunction,
   type HrRecruitingBriefResult,
@@ -38,9 +40,23 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { CvIntakePanel, EngageInvitePanel, FunnelAnalyticsSection } from '../components/hr-recruiting-stage5d.tsx';
+import {
+  CandidateCvAndConsentSummary,
+  InterviewScorecardsPanel,
+  JobOffersPanel,
+  PublicCareersLinkBar,
+} from '../components/hr-recruiting-stage7f.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 
-export { CvIntakePanel, EngageInvitePanel, FunnelAnalyticsSection };
+export {
+  CandidateCvAndConsentSummary,
+  CvIntakePanel,
+  EngageInvitePanel,
+  FunnelAnalyticsSection,
+  InterviewScorecardsPanel,
+  JobOffersPanel,
+  PublicCareersLinkBar,
+};
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
@@ -145,14 +161,17 @@ export function OpeningForm({
   opening,
   departments,
   entities,
+  orgSlug,
   onClose,
 }: {
   opening?: HrOpeningView;
   departments: readonly HrDepartmentView[];
   entities: readonly LegalEntity[];
+  orgSlug?: string | null;
   onClose: () => void;
 }) {
   const t = useTranslations('hrRecruiting');
+  const locale = useLocale();
   const defaultEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]?.id ?? '';
   const [legalEntityId, setLegalEntityId] = useState(opening?.legalEntityId ?? '');
   const targetEntityId = legalEntityId || defaultEntityId;
@@ -169,10 +188,32 @@ export function OpeningForm({
   const [budgetMinWage, setBudgetMinWage] = useState(opening?.budgetMinWage ?? '');
   const [budgetMaxWage, setBudgetMaxWage] = useState(opening?.budgetMaxWage ?? '');
   const [skillsText, setSkillsText] = useState(opening ? opening.requiredSkills.join(', ') : '');
+  const [publicEnabled, setPublicEnabled] = useState(opening?.publicEnabled ?? false);
+  const [workLocation, setWorkLocation] = useState(opening?.workLocation ?? '');
+  const [publicDescription, setPublicDescription] = useState(opening?.publicDescription ?? '');
+  const [jdProposal, setJdProposal] = useState<HrJdDraftResult | null>(null);
 
   const minOk = budgetMinWage.trim() === '' || WAGE_RE.test(budgetMinWage.trim());
   const maxOk = budgetMaxWage.trim() === '' || WAGE_RE.test(budgetMaxWage.trim());
   const canSave = title.trim().length > 0 && minOk && maxOk;
+
+  const draftJd = useMutation({
+    mutationFn: () =>
+      client.hr.recruiting.jdDraft({
+        ...(opening ? { openingId: opening.id } : {}),
+        title: title.trim(),
+        departmentName: departmentName.trim() || null,
+        contractType,
+        region,
+        workLocation: workLocation.trim() || null,
+        requiredSkills: parseSkillsInput(skillsText),
+        lang: locale === 'en' ? 'en' : 'vi',
+      }),
+    onSuccess: (res) => {
+      setJdProposal(res);
+      setPublicDescription(res.fullText);
+    },
+  });
 
   const save = useMutation({
     mutationFn: () => {
@@ -180,6 +221,8 @@ export function OpeningForm({
       const cleanDeptName = departmentName.trim() || null;
       const minVal = budgetMinWage.trim() || null;
       const maxVal = budgetMaxWage.trim() || null;
+      const cleanLocation = workLocation.trim() || null;
+      const cleanPublicDesc = publicDescription.trim() || null;
       if (opening) {
         return client.hr.recruiting.openings.edit({
           openingId: opening.id,
@@ -192,6 +235,9 @@ export function OpeningForm({
           budgetMinWage: minVal,
           budgetMaxWage: maxVal,
           requiredSkills: skills,
+          publicEnabled,
+          workLocation: cleanLocation,
+          publicDescription: cleanPublicDesc,
         });
       }
       return client.hr.recruiting.openings.add({
@@ -205,6 +251,9 @@ export function OpeningForm({
         ...(minVal ? { budgetMinWage: minVal } : {}),
         ...(maxVal ? { budgetMaxWage: maxVal } : {}),
         requiredSkills: skills,
+        publicEnabled,
+        ...(cleanLocation ? { workLocation: cleanLocation } : {}),
+        ...(cleanPublicDesc ? { publicDescription: cleanPublicDesc } : {}),
       });
     },
     onSuccess: async () => {
@@ -323,6 +372,70 @@ export function OpeningForm({
           <Label htmlFor="hr-open-skills">{t('fields.requiredSkills')}</Label>
           <Input id="hr-open-skills" value={skillsText} onChange={(e) => setSkillsText(e.target.value)} placeholder={t('skillsPlaceholder')} />
         </div>
+        <div className="space-y-1 sm:col-span-2">
+          <Label htmlFor="hr-open-location">{t('stage7f.workLocationLabel')}</Label>
+          <Input
+            id="hr-open-location"
+            maxLength={200}
+            className="max-md:min-h-11"
+            value={workLocation}
+            onChange={(e) => setWorkLocation(e.target.value)}
+            placeholder={t('stage7f.workLocationPlaceholder')}
+            data-testid="hr-opening-work-location"
+          />
+        </div>
+        <div className="flex items-end">
+          <label
+            htmlFor="hr-open-public-enabled"
+            className="flex min-h-11 cursor-pointer items-center gap-2 text-xs font-medium text-foreground"
+          >
+            <input
+              id="hr-open-public-enabled"
+              type="checkbox"
+              className="size-4 accent-primary"
+              checked={publicEnabled}
+              onChange={(e) => setPublicEnabled(e.target.checked)}
+              data-testid="hr-opening-public-enabled"
+            />
+            <span>{t('stage7f.publicEnabledLabel', { slug: orgSlug || 'doanh-nghiep' })}</span>
+          </label>
+        </div>
+        <div className="space-y-2 sm:col-span-2 lg:col-span-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Label htmlFor="hr-open-public-desc">{t('stage7f.publicDescriptionLabel')}</Label>
+              {jdProposal && <Badge variant="proposal">{t('stage7f.jdDraftProposalBadge')}</Badge>}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              disabled={title.trim().length === 0}
+              loading={draftJd.isPending}
+              onClick={() => draftJd.mutate()}
+              data-testid="hr-opening-ly-jd-draft"
+            >
+              {t('stage7f.jdDraftButton')}
+            </Button>
+          </div>
+          {jdProposal && (
+            <div className="rounded-md border border-dashed border-proposal/70 bg-proposal/10 p-2.5 text-xs">
+              <p className="font-medium text-foreground">{t('stage7f.jdDraftNotice')}</p>
+              <p className="mt-0.5 text-muted-foreground">{t(`stage7f.jdDraftAiStatus.${jdProposal.ai.reason}`)}</p>
+            </div>
+          )}
+          <Textarea
+            id="hr-open-public-desc"
+            rows={4}
+            maxLength={6000}
+            value={publicDescription}
+            onChange={(e) => setPublicDescription(e.target.value)}
+            placeholder={t('stage7f.publicDescriptionPlaceholder')}
+            data-testid="hr-opening-public-description"
+          />
+          {draftJd.error && <ErrorText>{errorMessage(draftJd.error)}</ErrorText>}
+        </div>
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex gap-2">
@@ -356,6 +469,12 @@ export function CandidateForm({
     candidate ? (candidate.openingId ?? '') : cvDraft ? (cvDraft.openingId ?? '') : (defaultOpeningId ?? ''),
   );
   const [source, setSource] = useState<HrCandidateSource>(candidate?.source ?? cvDraft?.suggestedSource ?? 'direct');
+  const [referredByEmployeeId, setReferredByEmployeeId] = useState(candidate?.referredByEmployeeId ?? '');
+  const employeesQuery = useQuery({
+    ...orpc.hr.payroll.employees.list.queryOptions({ input: { includeEnded: false } }),
+    ...ONCE,
+  });
+  const activeEmployees: readonly HrEmployeeSummary[] = employeesQuery.data ?? [];
   const [displayName, setDisplayName] = useState(candidate?.displayName ?? cvDraft?.displayName ?? '');
   const [email, setEmail] = useState(candidate?.email ?? cvDraft?.email ?? '');
   const [phone, setPhone] = useState(candidate?.phone ?? cvDraft?.phone ?? '');
@@ -390,11 +509,14 @@ export function CandidateForm({
       const cleanAgreed = agreedWage.trim() || null;
       const cleanStart = plannedStartOn.trim() || null;
       const cleanNotes = notes.trim() || null;
+      const cleanReferrer = referredByEmployeeId.trim() || null;
+      const effectiveSource: HrCandidateSource = cleanReferrer ? 'referral' : source;
       if (candidate) {
         return client.hr.recruiting.candidates.edit({
           candidateId: candidate.id,
           openingId: openingId || null,
-          source,
+          source: effectiveSource,
+          referredByEmployeeId: cleanReferrer,
           displayName: displayName.trim(),
           email: cleanEmail,
           phone: cleanPhone,
@@ -408,7 +530,8 @@ export function CandidateForm({
       }
       return client.hr.recruiting.candidates.add({
         ...(openingId ? { openingId } : {}),
-        source,
+        source: effectiveSource,
+        ...(cleanReferrer ? { referredByEmployeeId: cleanReferrer } : {}),
         displayName: displayName.trim(),
         ...(cleanEmail ? { email: cleanEmail } : {}),
         ...(cleanPhone ? { phone: cleanPhone } : {}),
@@ -475,6 +598,29 @@ export function CandidateForm({
             ))}
           </NativeSelect>
         </div>
+        {(source === 'referral' || Boolean(referredByEmployeeId) || activeEmployees.length > 0) && (
+          <div className="space-y-1">
+            <Label htmlFor="hr-cand-referrer">{t('stage7f.referrerLabel')}</Label>
+            <NativeSelect
+              id="hr-cand-referrer"
+              className="max-md:[&_select]:min-h-11"
+              value={referredByEmployeeId}
+              onChange={(e) => {
+                const nextRef = e.target.value;
+                setReferredByEmployeeId(nextRef);
+                if (nextRef) setSource('referral');
+              }}
+              data-testid="hr-candidate-referrer"
+            >
+              <NativeSelectOption value="">{t('stage7f.noReferrer')}</NativeSelectOption>
+              {activeEmployees.map((emp) => (
+                <NativeSelectOption key={emp.id} value={emp.id}>
+                  {emp.displayName}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        )}
         <div className="space-y-1">
           <Label htmlFor="hr-cand-email">{t('fields.email')}</Label>
           <Input id="hr-cand-email" type="email" maxLength={320} value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -1200,6 +1346,10 @@ export function CandidateDetailPanel({
   const [editing, setEditing] = useState(false);
   const [confirmErase, setConfirmErase] = useState(false);
   const opening = openings.find((o) => o.id === candidate.openingId) ?? null;
+  const interviewersQuery = useQuery({
+    ...orpc.hr.recruiting.interviewers.list.queryOptions(),
+    ...ONCE,
+  });
 
   const move = useMutation({
     mutationFn: (toStage: (typeof HR_CANDIDATE_TRANSITION_STAGES)[number]) =>
@@ -1301,6 +1451,8 @@ export function CandidateDetailPanel({
         )}
       </dl>
 
+      {candidate.erasedAt === null && <CandidateCvAndConsentSummary candidate={candidate} />}
+
       {candidate.erasedAt === null && candidate.stage !== 'hired' && (
         <section className="mt-4 border-t pt-4">
           <p className="mb-2 text-xs font-medium text-foreground">{t('pipeline.moveTo')}</p>
@@ -1343,6 +1495,8 @@ export function CandidateDetailPanel({
             candidateId={candidate.id}
             candidateVersion={`${candidate.updatedAt}:${candidate.openingId ?? ''}:${candidate.interviewEventId ?? ''}:${opening?.updatedAt ?? ''}:${candidate.openingTitle ?? ''}:${candidate.departmentName ?? ''}`}
           />
+          <InterviewScorecardsPanel candidate={candidate} interviewers={interviewersQuery.data ?? []} />
+          <JobOffersPanel candidate={candidate} opening={opening} />
           {candidate.stage !== 'hired' && candidate.stage !== 'rejected' && <EngageInvitePanel candidate={candidate} />}
           <HireCandidatePanel key={candidate.id} candidate={candidate} opening={opening} departments={departments} />
         </>
@@ -1488,8 +1642,24 @@ export function HrRecruitingPage() {
         }
       />
 
-      {addingOpening && <OpeningForm departments={departments} entities={entities} onClose={() => setAddingOpening(false)} />}
-      {editingOpening && <OpeningForm key={editingOpening.id} opening={editingOpening} departments={departments} entities={entities} onClose={() => setEditingOpening(null)} />}
+      {addingOpening && (
+        <OpeningForm
+          departments={departments}
+          entities={entities}
+          {...(org.data?.slug ? { orgSlug: org.data.slug } : {})}
+          onClose={() => setAddingOpening(false)}
+        />
+      )}
+      {editingOpening && (
+        <OpeningForm
+          key={editingOpening.id}
+          opening={editingOpening}
+          departments={departments}
+          entities={entities}
+          {...(org.data?.slug ? { orgSlug: org.data.slug } : {})}
+          onClose={() => setEditingOpening(null)}
+        />
+      )}
       {uploadingCv && (
         <CvIntakePanel
           openings={openings}
@@ -1520,6 +1690,10 @@ export function HrRecruitingPage() {
       )}
 
       {isManager && <FunnelAnalyticsSection {...(selectedOpeningId ? { selectedOpeningId } : {})} />}
+
+      {openings.some((o) => o.status === 'open' && o.publicEnabled) && (
+        <PublicCareersLinkBar orgSlug={org.data?.slug} />
+      )}
 
       <section className="mb-6 min-w-0">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -1557,6 +1731,11 @@ export function HrRecruitingPage() {
                     >
                       {o.title}
                     </button>
+                    {o.status === 'open' && o.publicEnabled && (
+                      <Badge className="ml-2" variant="outline">
+                        {t('stage7f.publicEnabledBadge')}
+                      </Badge>
+                    )}
                     {o.status === 'closed' && (
                       <Badge className="ml-2" variant="secondary">
                         {t('openingStatus.closed')}

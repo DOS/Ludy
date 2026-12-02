@@ -207,6 +207,8 @@ const ADS_SCREENS = {
 const HR_SCREENS = {
   // The bank templates of the salary file are the second tab of Bảng lương (#3225).
   routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
+  // Opt-in public careers portal (#5383 Stage 7F): /careers/$orgSlug, no account.
+  outside: [{ path: '/careers/$orgSlug', public: true }],
   nav: [
     { app: 'hr', group: 'people', path: 'hr/employees', label: 'employees' },
     { app: 'hr', group: 'people', path: 'hr/attendance', label: 'hrAttendance' },

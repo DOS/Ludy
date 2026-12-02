@@ -1,4 +1,4 @@
-import { MINUTES_PAGE_PATH, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, MINUTES_PAGE_PATH, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, notFound, redirect, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -143,6 +143,7 @@ import {
 } from './lib/sign-hash.ts';
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
+import { PublicCareersPage } from './routes/careers-public.tsx';
 
 async function requireSession() {
   await enforceSessionGuard({
@@ -353,6 +354,17 @@ const publicRoadmapRoute = createRoute({
   component: function PublicRoadmapRouteView() {
     const { orgSlug, boardSlug } = publicRoadmapRoute.useParams();
     return <PublicRoadmapPage orgSlug={orgSlug} boardSlug={boardSlug} />;
+  },
+});
+
+// Opt-in public HR careers portal (#5383, Stage 7F, ADR-0053): /careers/$orgSlug, no account and zero CAPTCHA.
+const publicCareersRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: `${CAREERS_PAGE_PREFIX}/$orgSlug`,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicCareersRouteView() {
+    const { orgSlug } = publicCareersRoute.useParams();
+    return <PublicCareersPage orgSlug={orgSlug} />;
   },
 });
 
@@ -857,6 +869,7 @@ const routeTree = rootRoute.addChildren([
   signDirectRoute,
   signPublicHubRoute,
   publicRoadmapRoute,
+  publicCareersRoute,
   shareRoute,
   socialPlanPrintRoute,
   meetingMinutesRoute,

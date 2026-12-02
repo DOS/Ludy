@@ -93,6 +93,9 @@ export const zHrOpeningView = z.strictObject({
   budgetMinWage: zHrWage.nullable(),
   budgetMaxWage: zHrWage.nullable(),
   requiredSkills: z.array(z.string()),
+  publicEnabled: z.boolean(),
+  publicDescription: z.string().nullable(),
+  workLocation: z.string().nullable(),
   status: z.enum(HR_JOB_OPENING_STATUSES),
   closedAt: zInstant.nullable(),
   candidateCount: z.number().int().nonnegative(),
@@ -120,6 +123,9 @@ export const zHrOpeningAdd = z
     budgetMinWage: zHrWage.nullable().optional(),
     budgetMaxWage: zHrWage.nullable().optional(),
     requiredSkills: zSkills.default([]),
+    publicEnabled: z.boolean().default(false),
+    publicDescription: z.string().trim().min(1).max(8000).nullable().optional(),
+    workLocation: z.string().trim().min(1).max(200).nullable().optional(),
   })
   .refine(
     (v) =>
@@ -142,6 +148,9 @@ export const zHrOpeningEdit = z
     budgetMinWage: zHrWage.nullable().optional(),
     budgetMaxWage: zHrWage.nullable().optional(),
     requiredSkills: zSkills.optional(),
+    publicEnabled: z.boolean().optional(),
+    publicDescription: z.string().trim().min(1).max(8000).nullable().optional(),
+    workLocation: z.string().trim().min(1).max(200).nullable().optional(),
   })
   .refine(
     (v) =>
@@ -177,6 +186,13 @@ export const zHrCandidateView = z.strictObject({
   phone: z.string().nullable(),
   stage: z.enum(HR_CANDIDATE_STAGES),
   source: zHrCandidateSource,
+  referredByEmployeeId: zId.nullable(),
+  referredByEmployeeName: z.string().nullable(),
+  appliedViaCareers: z.boolean(),
+  pdplConsentedAt: zInstant.nullable(),
+  hasCv: z.boolean(),
+  cvFilename: z.string().nullable(),
+  cvSizeBytes: z.number().int().positive().nullable(),
   yearsExperience: z.number().int().nullable(),
   matchedSkills: z.array(z.string()),
   expectedWage: zHrWage.nullable(),
@@ -214,6 +230,7 @@ export const zHrCandidateAdd = z.strictObject({
   legalEntityId: zId.optional(),
   openingId: zId.nullable().optional(),
   source: zHrCandidateSource.default('direct'),
+  referredByEmployeeId: zId.nullable().optional(),
   displayName: z.string().trim().min(1).max(200),
   email: zEmail.nullable().optional(),
   phone: z.string().trim().min(1).max(40).nullable().optional(),
@@ -230,6 +247,7 @@ export const zHrCandidateEdit = z.strictObject({
   candidateId: zId,
   openingId: zId.nullable().optional(),
   source: zHrCandidateSource.optional(),
+  referredByEmployeeId: zId.nullable().optional(),
   displayName: z.string().trim().min(1).max(200).optional(),
   email: zEmail.nullable().optional(),
   phone: z.string().trim().min(1).max(40).nullable().optional(),

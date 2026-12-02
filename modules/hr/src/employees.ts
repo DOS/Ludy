@@ -834,6 +834,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'recurring_allowance', ['active', 'label', 'note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['status', 'title', 'note', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['referred_by_employee_id', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -1116,6 +1117,12 @@ export const employeeErase = defineCommand({
       .where('employee_id', '=', input.employeeId)
       .where((eb) => eb.or([eb('dispute_reason', 'is not', null), eb('resolution_note', 'is not', null)]))
       .returning('id')
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.candidate')
+      .set({ referred_by_employee_id: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('referred_by_employee_id', '=', input.employeeId)
       .execute();
     const erasedTripExpenses = await ctx.trx
       .updateTable('ludy_hr.business_trip_expense')
