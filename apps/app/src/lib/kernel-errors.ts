@@ -731,6 +731,13 @@ export const KERNEL_ERROR_CODES = [
   'TEMPLATE_SUGGEST_NOT_NEEDED',
   // Vy listing what a meeting left open (#4768).
   'OPEN_POINTS_BUSY',
+  // Vy writing a procedure from a meeting and the recorder's save of it (#5888).
+  'PROCEDURE_BUSY',
+  'PROCEDURE_STEP_REFUSED',
+  'PROCEDURE_STALE',
+  'PROCEDURE_RESULT_GONE',
+  'PROCEDURE_RESULT_INVALID',
+  'PROCEDURE_ALREADY_SAVED',
   // Catch-up summary for a member who missed a meeting (#5130).
   'CATCH_UP_OFF',
   'CATCH_UP_BUSY',
