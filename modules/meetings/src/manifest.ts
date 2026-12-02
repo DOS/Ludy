@@ -116,7 +116,7 @@ export const meetingsManifest = defineModule({
       // The labels of a meeting (#4955): a short plain text the recorder typed, and who typed it; no transcript text. A label may still name a person, so it is personal data (#4964): the finder and the erasure reach it.
       meeting_label: columns(['org_id', 'id', 'meeting_id', 'created_by', 'created_at'], { label: 'pii' }),
       // Links of a meeting to a party, a deal, a calendar event and a project (L1, #2587, #5887): ids and a time, no text.
-      meeting_link: columns(['org_id', 'id', 'meeting_id', 'party_id', 'deal_id', 'calendar_event_id', 'project_id', 'created_by', 'created_at']),
+      meeting_link: columns(['org_id', 'id', 'meeting_id', 'party_id', 'deal_id', 'calendar_event_id', 'created_by', 'created_at', 'project_id']),
       // The recorder's own rough notes of a meeting (A5, #3163): read, written and deleted by the recorder alone. Free text, personal data.
       meeting_note: columns(['org_id', 'id', 'meeting_id', 'created_at', 'updated_at'], { body: 'pii' }),
       meeting_reader: columns(['org_id', 'id', 'meeting_id', 'user_id', 'created_at']),
