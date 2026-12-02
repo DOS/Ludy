@@ -20,6 +20,7 @@ import { fakeMediaMeasurer } from './fake-media.ts';
 import { installJsonLogs } from '../src/log.ts';
 import { MEDIA_TICKET_KEY_LABEL, signMediaTicket, type MediaTicketPayload } from '../src/media-ticket.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -224,12 +225,15 @@ suite('meeting video tickets (#2703)', () => {
     const db = createDb(pool);
     const config = loadConfig({ DATABASE_URL: appUrl.toString(), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
 
-    // A session source that can revoke: the runtime asks it in the transaction of every query, as it asks the database in production.
+    // A session source that can revoke: the runtime asks it in the transaction of every query, as it asks the database in production,
+    // and ends in the real 'off' check so the session is recorded (#1822).
+    const off = createSessionStatusSource('off');
     const sessions: SessionStatusSource = {
       mode: 'off',
       liveCheckForR3: false,
-      async check(_trx, actor) {
+      async check(trx, actor, org) {
         if (revokedSessions.has(actor.sessionId)) throw new DomainError('SESSION_REVOKED', 401, 'The session was revoked');
+        await off.check(trx, actor, org);
       },
     };
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions, stepUp: 'required' }).register({

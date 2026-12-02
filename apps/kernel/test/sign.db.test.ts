@@ -30,6 +30,7 @@ import { createSessionStatusSource } from '../src/sessions.ts';
 import { signMailTemplates } from '../src/sign-mail.ts';
 import { SIGN_ACTOR, runSignPdfInspectJob, runSignPdfSealJob, sweepSignCleanup, sweepSignExpire, sweepSignPendingWork } from '../src/sign-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -611,7 +612,7 @@ suite('eSign Slice 1a core on PostgreSQL (#3323)', () => {
     const appClient = await pool.connect();
     try {
       await appClient.query('BEGIN');
-      await appClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [owner.userId, org.orgId]);
+      await enterUser(appClient, owner.userId, org.orgId);
       await expect(appClient.query('SELECT id FROM ludy_sign.signing_token')).rejects.toThrow();
       await expect(appClient.query('SELECT id FROM ludy_sign.signing_otp')).rejects.toThrow();
     } finally {
@@ -628,7 +629,7 @@ suite('eSign Slice 1a core on PostgreSQL (#3323)', () => {
     const guardClient = await pool.connect();
     try {
       await guardClient.query('BEGIN');
-      await guardClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [member.userId, org.orgId]);
+      await enterUser(guardClient, member.userId, org.orgId);
       const expectGuardFailure = async (sqlText: string, params: unknown[], pattern: RegExp) => {
         await guardClient.query('SAVEPOINT sign_guard');
         await expect(guardClient.query(sqlText, params)).rejects.toThrow(pattern);
@@ -840,7 +841,7 @@ suite('eSign Slice 1a core on PostgreSQL (#3323)', () => {
     const appendClient = await pool.connect();
     try {
       await appendClient.query('BEGIN');
-      await appendClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [owner.userId, org.orgId]);
+      await enterUser(appendClient, owner.userId, org.orgId);
       await expect(
         appendClient.query("UPDATE ludy_sign.signing_event SET payload_json = '{\"tampered\":true}'::jsonb WHERE org_id = $1 AND envelope_id = $2", [org.orgId, envelopeId]),
       ).rejects.toThrow();
@@ -1069,7 +1070,7 @@ suite('eSign Slice 1a core on PostgreSQL (#3323)', () => {
     const adminClient = await pool.connect();
     try {
       await adminClient.query('BEGIN');
-      await adminClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [adminUser.userId, org.orgId]);
+      await enterUser(adminClient, adminUser.userId, org.orgId);
       await adminClient.query('SAVEPOINT sp_erase_otp');
       await expect(adminClient.query("SELECT ludy_sign.personal_erase_otp('signer-erase@sign.test')")).rejects.toThrow(/SIGN_FORBIDDEN/);
       await adminClient.query('ROLLBACK TO SAVEPOINT sp_erase_otp');
@@ -1334,7 +1335,7 @@ suite('eSign Slice 1a core on PostgreSQL (#3323)', () => {
       const c = await pool.connect();
       try {
         await c.query('BEGIN');
-        await c.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [owner.userId, regOrgId]);
+        await enterUser(c, owner.userId, regOrgId);
         await expect(c.query(sqlText, params)).rejects.toThrow(pattern);
       } finally {
         await c.query('ROLLBACK').catch(() => {});

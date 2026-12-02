@@ -35,6 +35,7 @@ import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { runSignDocxConvertJob, runSignDocxMergeJob, type SignDocxMergeJob } from '../src/sign-docx-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -344,7 +345,7 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
     const tenantClient = await pool.connect();
     try {
       await tenantClient.query('BEGIN');
-      await tenantClient.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [o.member, o.orgId]);
+      await enterUser(tenantClient, o.member, o.orgId);
       await tenantClient.query('SET LOCAL ROLE ludy_tenant');
       await expect(
         tenantClient.query(
