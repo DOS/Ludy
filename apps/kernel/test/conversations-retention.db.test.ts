@@ -1060,8 +1060,8 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(finalReerase?.external_user_id).toBe(priorReeraseHash);
     expect(finalReerase?.erased_at.getTime()).toBeGreaterThan(Date.now() + 60_000);
 
-    // Re-erasing from a returned plain-key conversation when both the returned row and the prior k1 tombstone carry erased_at
-    // cleans up both sides and preserves the maximum erased_at watermark across both rows.
+    // Starting erase_contact from an older k1 conversation when a returned plain-key identity also exists erases both conversations/identities,
+    // and when both rows have erased_at (with the prior k1 watermark later), preserves the maximum erased_at across both.
     const bothHash = await orgHash('sandbox', 'u-both-erased');
     const oldK1ConvId = await thread(o, 'old-k1-conv', 'Tin k1 cũ', 'u-both-placeholder');
     const oldK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, oldK1ConvId]))[0]?.identity_id as string;
@@ -1076,17 +1076,19 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       o.orgId,
       newPlainIdentId,
     ]);
-    const fromNewErased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: newPlainConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
-    expect(fromNewErased).toEqual({ threads: 2, messages: 2 });
+    const fromOldErased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: oldK1ConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(fromOldErased).toEqual({ threads: 2, messages: 2 });
     expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, newPlainIdentId])).length).toBe(0);
     const keptBoth = (await rows<{ external_user_id: string; erased_at: Date }>('SELECT external_user_id, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, oldK1IdentId]))[0];
     expect(keptBoth?.external_user_id).toBe(bothHash);
     expect(keptBoth?.erased_at.getTime()).toBeGreaterThan(Date.now() + 90_000);
 
-    // Sub-millisecond precision: a message sent 400us after an erasure watermark keeps full microsecond sent_at and can be edited later without ms truncation.
+    // Sub-millisecond precision + non-PostgreSQL timezone offsets (+16:00): normalizeIsoUtc preserves microsecond sent_at without throwing on offset casts.
     const subMsHash = await orgHash('sandbox', 'u-subms-check');
     const subMsBaseSec = Math.floor((Date.now() - 10_000) / 1000) * 1000;
-    const subMsPrefix = new Date(subMsBaseSec).toISOString().slice(0, 19);
+    const subMsDate = new Date(subMsBaseSec);
+    const subMsPrefix = subMsDate.toISOString().slice(0, 19);
+    const plus16Prefix = new Date(subMsBaseSec + 16 * 3_600_000).toISOString().slice(0, 19);
     await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, $3::timestamptz)", [
       o.orgId,
       subMsHash,
@@ -1097,7 +1099,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       {
         connectionId: o.connectionId,
         events: [
-          { kind: 'comment_thread', threadId: 't-subms', postId: 'p-1', messageId: 'm-subms', direction: 'in', contact: { id: 'u-subms-check', name: 'Khách us' }, text: 'Sau xóa 400us', at: `${subMsPrefix}.100500Z` },
+          { kind: 'comment_thread', threadId: 't-subms', postId: 'p-1', messageId: 'm-subms', direction: 'in', contact: { id: 'u-subms-check', name: 'Khách us' }, text: 'Sau xóa 400us', at: `${plus16Prefix}.100500+16:00` },
         ],
       },
       { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
@@ -1107,7 +1109,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       {
         connectionId: o.connectionId,
         events: [
-          { kind: 'comment_thread', threadId: 't-subms', postId: 'p-1', messageId: 'm-subms', direction: 'in', contact: { id: 'u-subms-check', name: 'Khách us' }, text: 'Đã sửa microgiây', edited: true, at: `${subMsPrefix}.100900Z` },
+          { kind: 'comment_thread', threadId: 't-subms', postId: 'p-1', messageId: 'm-subms', direction: 'in', contact: { id: 'u-subms-check', name: 'Khách us' }, text: 'Đã sửa microgiây', edited: true, at: `${plus16Prefix}.100900+16:00` },
         ],
       },
       { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },

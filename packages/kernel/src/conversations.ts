@@ -516,6 +516,17 @@ function isoToEpochNanos(value: string): bigint | null {
   return BigInt(wholeSecondMs) * 1_000_000n + BigInt(frac);
 }
 
+// Normalize ISO-8601 timestamps (including offsets beyond PostgreSQL's +/-15:59 limit) to UTC while preserving microsecond precision.
+function normalizeIsoUtc(value: string): string {
+  const match = ISO_DATETIME.exec(value);
+  if (!match) return new Date(value).toISOString();
+  const wholeSecondMs = Date.parse(`${match[1]}T${match[2]}${match[4]}`);
+  if (!Number.isFinite(wholeSecondMs)) return new Date(value).toISOString();
+  const utcBase = new Date(wholeSecondMs).toISOString().slice(0, 19);
+  const microFrac = (match[3] ?? '').slice(0, 6).padEnd(6, '0');
+  return `${utcBase}.${microFrac}Z`;
+}
+
 async function ingestEvents(
   ctx: CommandContext,
   connectionId: string,
@@ -897,7 +908,8 @@ async function ingestEvent(
     original.kind === 'email'
       ? { ...original, threadId: await emailThreadId(ctx, connectionId, original) }
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
-  const sentAtSql = sql<Date>`${original.at}::timestamptz`;
+  const normalizedAt = normalizeIsoUtc(original.at);
+  const sentAtSql = sql<Date>`${normalizedAt}::timestamptz`;
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message as m')
     .leftJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'm.org_id').onRef('i.id', '=', 'm.author_identity_id'))
@@ -912,7 +924,7 @@ async function ingestEvent(
       'm.sender_verified',
       'i.external_user_id as author_external_user_id',
       sql<string>`pg_catalog.to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('sent_at_iso'),
-      sql<boolean>`i.erased_at IS NOT NULL AND (${event.at}::timestamptz <= i.erased_at OR m.sent_at <= i.erased_at)`.as('author_erased_blocked'),
+      sql<boolean>`i.erased_at IS NOT NULL AND (${normalizedAt}::timestamptz <= i.erased_at OR m.sent_at <= i.erased_at)`.as('author_erased_blocked'),
     ])
     .where('m.org_id', '=', ctx.orgId)
     .where('m.channel_connection_id', '=', connectionId)
@@ -962,7 +974,7 @@ async function ingestEvent(
         .where('provider', '=', provider)
         .where('external_user_id', 'in', [...new Set(checkKeys)])
         .where('erased_at', 'is not', null)
-        .where(sql<boolean>`(${event.at}::timestamptz <= erased_at OR ${existing.sent_at_iso}::timestamptz <= erased_at)`)
+        .where(sql<boolean>`(${normalizedAt}::timestamptz <= erased_at OR ${existing.sent_at_iso}::timestamptz <= erased_at)`)
         .limit(1)
         .executeTakeFirst();
       if (blocked) return 'ignored';
@@ -1039,7 +1051,7 @@ async function ingestEvent(
     .where('provider', '=', provider)
     .where('external_user_id', 'in', [tombstoneKey, event.contact.id])
     .where('erased_at', 'is not', null)
-    .where(sql<boolean>`${event.at}::timestamptz <= erased_at`)
+    .where(sql<boolean>`${normalizedAt}::timestamptz <= erased_at`)
     .limit(1)
     .executeTakeFirst();
   if (tomb) return 'ignored';
@@ -3389,8 +3401,8 @@ export const conversationEraseContact = defineCommand({
       }
       await lockCustomerKeys(ctx, subjectRow.provider, lockKeys);
     }
-    // Re-read and lock both the k1 tombstone row and plain-key identity row in O(1) via FOR UPDATE (legacy referenced k1 rows paired with
-    // a plain row were consolidated once in migration 20270411120000).
+    // Re-read and lock both the k1 tombstone row and any plain-key identity row with FOR UPDATE so concurrent purge jobs cannot drop a
+    // prior tombstone mid-erasure and starting from either row cleans up both sides symmetrically without self-aliasing.
     const k1Row =
       subjectRow && tombstoneKey
         ? TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)
@@ -3411,15 +3423,27 @@ export const conversationEraseContact = defineCommand({
               .executeTakeFirst()
         : undefined;
     const plainRow =
-      subjectRow && tombstoneKey && !TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)
-        ? await ctx.trx
-            .selectFrom('ludy_kernel.conversation_identity')
-            .select(['id'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', subjectRow.id)
-            .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-            .forUpdate()
-            .executeTakeFirst()
+      subjectRow && tombstoneKey
+        ? TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select(['id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('provider', '=', subjectRow.provider)
+              .where('id', '<>', subjectRow.id)
+              .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+              .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
+              .limit(1)
+              .forUpdate()
+              .executeTakeFirst()
+          : await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select(['id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', subjectRow.id)
+              .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+              .forUpdate()
+              .executeTakeFirst()
         : undefined;
     const targetIds = [...new Set([k1Row?.id, plainRow?.id, subject].filter((id): id is string => Boolean(id)))];
     const erased =
