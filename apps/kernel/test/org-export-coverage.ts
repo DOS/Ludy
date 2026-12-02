@@ -57,6 +57,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_projects.github_webhook_notice': 'transient raw GitHub webhook buffers deleted on worker claim and 10-minute sweep: definer-only machinery',
   'ludy_projects.github_sync_delivery': 'idempotent inbound/outbound GitHub sync delivery metadata ledger: definer-only operational machinery',
   'ludy_hr.attendance_qr_config': 'office attendance QR check-in SHA-256 secret hashes: operational credential config',
+  'ludy_hr.interview_booking_link': '1-time candidate interview slot-picker token hashes: credentials',
   'ludy_hr.pulse_participation': 'keyed HMAC participation tokens preventing duplicate pulse eNPS submissions: definer-only privacy machinery',
   'ludy_hr.pulse_response': 'de-identified anonymous pulse eNPS responses: never exported as individual rows to preserve < 5 respondent anonymity and prevent audit-timestamp correlation',
   'ludy_hr.pulse_survey_secret': 'per-survey 256-bit HMAC keys for anonymous pulse participation tokens: definer-only credential machinery',

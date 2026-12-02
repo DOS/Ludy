@@ -169,6 +169,7 @@ describe('reviewCandidateProfile', () => {
             'C1 đã tiếp cận Docker hoặc container khi triển khai dịch vụ như thế nào?',
             'C1 dự kiến lộ trình nắm bắt Docker trong giai đoạn đầu nhận việc ra sao?',
           ],
+          returningDeltaSummary: null,
         },
         usage: { inputTokens: 120, outputTokens: 65 },
       };
@@ -240,6 +241,7 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       // URL / address leak
       {
@@ -247,6 +249,7 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       // Autonomous hire directive
       {
@@ -254,6 +257,7 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       // Vietnamese autonomous reject directive
       {
@@ -261,6 +265,7 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       // Passive and variant hire/reject directives
       {
@@ -268,18 +273,21 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       {
         summary: 'C1 should be rejected.',
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       {
         summary: 'C1 đã bị loại.',
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       // Monetary claim reusing yearsExperience digit (4 VND)
       {
@@ -287,6 +295,7 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       // Forbidden PII echoed by model
       {
@@ -294,6 +303,7 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       // Wrong alias (C2)
       {
@@ -301,6 +311,7 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+        returningDeltaSummary: null,
       },
       // Too few interview questions (< 3)
       {
@@ -308,6 +319,7 @@ describe('reviewCandidateProfile', () => {
         strengths: ['Strong Node.js skills'],
         risks: ['Needs Docker'],
         interviewQuestions: ['Only one question?', 'Only two?'],
+        returningDeltaSummary: null,
       },
       // Summary too long (> 360 chars)
       {
@@ -315,6 +327,7 @@ describe('reviewCandidateProfile', () => {
         strengths: [],
         risks: [],
         interviewQuestions: ['Question A?', 'Question B?', 'Question C?'],
+        returningDeltaSummary: null,
       },
     ];
 
@@ -342,6 +355,7 @@ describe('reviewCandidateProfile', () => {
           strengths: [],
           risks: [],
           interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+          returningDeltaSummary: null,
         },
       }),
     });
@@ -354,6 +368,7 @@ describe('reviewCandidateProfile', () => {
           strengths: [],
           risks: [],
           interviewQuestions: ['Q1?', 'Q2?', 'Q3?'],
+          returningDeltaSummary: null,
         },
       }),
     });
@@ -413,6 +428,60 @@ describe('reviewCandidateProfile', () => {
     expect(seenPrompt).not.toContain('25k');
     expect(seenPrompt).not.toContain('20m');
   });
+
+  it('computes pseudonymized C1 delta summary for returning candidates with AI off and AI on, never auto-rejecting', async () => {
+    const returningInput = sampleInput({
+      yearsExperience: 6,
+      matchedSkills: ['TypeScript', 'Node.js', 'PostgreSQL', 'Docker'],
+      missingSkills: [],
+      returningApplicant: {
+        priorApplicationCount: 1,
+        previousOpeningTitle: 'Kỹ sư Backend',
+        previousStage: 'rejected',
+        previousAppliedDate: '2026-08-10',
+        previousYearsExperience: 4,
+        previousMatchedSkills: ['TypeScript', 'Node.js'],
+        previousScorecardCount: 2,
+        previousRecommendations: ['yes', 'neutral'],
+        previousAverageScore: '3.75',
+        previousNotes: ['Cần bổ sung Docker và PostgreSQL; email nguyen.binh@example.com'],
+      },
+    });
+
+    const offDelta = await reviewCandidateProfile(returningInput, { aiDisabledReason: 'off', forbidden: FORBIDDEN_PII });
+    expect(offDelta.autoRejected).toBe(false);
+    expect(offDelta.returningDelta).toMatchObject({
+      previousApplicationsCount: 1,
+      previousOpeningTitle: 'Kỹ sư Backend',
+      experienceDeltaYears: 2,
+      newSkills: ['PostgreSQL', 'Docker'],
+      previousScorecardCount: 2,
+      previousAverageScore: '3.75',
+    });
+    expect(offDelta.returningDelta?.deltaSummary).toContain('C1');
+
+    let seenPrompt = '';
+    const onDelta = await reviewCandidateProfile(returningInput, {
+      forbidden: FORBIDDEN_PII,
+      generate: async ({ prompt }) => {
+        seenPrompt = prompt;
+        return {
+          output: {
+            summary: 'C1 phù hợp với vị trí Kỹ sư Backend (Node.js) với 6 năm kinh nghiệm.',
+            strengths: ['Đã bổ sung PostgreSQL và Docker.'],
+            risks: [],
+            interviewQuestions: ['Câu hỏi 1?', 'Câu hỏi 2?', 'Câu hỏi 3?'],
+            returningDeltaSummary: 'So với kỳ trước tại Kỹ sư Backend, C1 tăng 2 năm kinh nghiệm và bổ sung PostgreSQL, Docker.',
+          },
+        };
+      },
+    });
+    expect(seenPrompt).toContain('Returning applicant prior count: 1');
+    expect(seenPrompt).not.toContain('nguyen.binh@example.com');
+    expect(onDelta.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(onDelta.autoRejected).toBe(false);
+    expect(onDelta.returningDelta?.deltaSummary).toContain('tăng 2 năm kinh nghiệm');
+  });
 });
 
 describe('InboxReader.recruitingBrief & hr.recruiting_brief meter', () => {
@@ -455,6 +524,7 @@ describe('InboxReader.recruitingBrief & hr.recruiting_brief meter', () => {
                       'C1 đã làm việc với Docker hoặc quy trình đóng gói ứng dụng nào chưa?',
                       'Thời gian dự kiến C1 có thể bắt đầu nhận việc là khi nào?',
                     ],
+                    returningDeltaSummary: null,
                   }),
                 },
                 finish_reason: 'stop',

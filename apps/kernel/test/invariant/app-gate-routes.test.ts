@@ -107,6 +107,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_resolve_opening + public_careers_submit_application gate org_app_on + entitlement -> opaque 404)' },
   // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) moved /view to 'sql'; Slice 2 (#5894) moves /otp/* and /feedback to 'sql'.
   '/api/projects/portal/view': { app: 'projects', gate: 'sql', why: '#5893 (ADR-0062 client portal view gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_link_view -> 404)' },
+  // #6012 (HR Stage 9D S9-4, 1-time candidate interview slot picker): public_interview_booking_* definers + edge entitlement gate -> opaque 404.
+  '/api/hr/interview-booking/view': { app: 'hr', gate: 'sql', why: '#6012 Stage 9D S9-4 (ludy_hr.public_interview_booking_resolve + public_interview_booking_view gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/interview-booking/book': { app: 'hr', gate: 'sql', why: '#6012 Stage 9D S9-4 (ludy_hr.public_interview_booking_resolve + public_interview_booking_consume gate org_app_on + entitlement -> opaque 404)' },
   '/api/projects/portal/otp/request': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal OTP request pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp -> 404)' },
   '/api/projects/portal/otp/verify': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal OTP verify pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp -> 404)' },
   '/api/projects/portal/feedback': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal feedback pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_feedback -> 404)' },

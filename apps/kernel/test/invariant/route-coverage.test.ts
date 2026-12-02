@@ -121,6 +121,10 @@ const PUBLIC: Record<string, string> = {
     'public careers portal application submit (#5383, Stage 7F, opt-in): zero CAPTCHA, checks org_app_on + entitlement with identical opaque 404, per-IP rate limit, mandatory Vietnam PDPL (91/2025/QH15) consent, body and mime caps on the CV upload, and zero cross-org or internal leakage',
   '/api/projects/portal/view':
     'public Projects client portal view (#2603 / #5893 Slice 1, ADR-0062): 43-char 256-bit capability token in POST JSON body (stored only as SHA-256 token_hash), enforces org_app_on + entitlement opaque 404, rate limit, no-store/no-referrer headers, and strict allowlisted portal_task projection',
+  '/api/hr/interview-booking/view':
+    'public 1-time candidate interview slot-picker view (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-erased link with opaque 404, no-store/no-referrer headers, and zero candidate/interviewer PII',
+  '/api/hr/interview-booking/book':
+    'public 1-time candidate interview slot-picker confirmation (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body, checks org_app_on + entitlement with opaque 404, atomic single-use consume under candidate/host/link locks sharing host calendar lock with CRM, writes role-only calendar_event + audit_event, and cancels remaining active links',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed

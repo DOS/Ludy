@@ -1,4 +1,4 @@
-import { CAREERS_PAGE_PREFIX, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, notFound, redirect, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -145,6 +145,7 @@ import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boo
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
 import { PublicPortalPage } from './routes/portal.$token.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
+import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
 
 async function requireSession() {
   await enforceSessionGuard({
@@ -378,6 +379,14 @@ const publicCareersRoute = createRoute({
     const { orgSlug } = publicCareersRoute.useParams();
     return <PublicCareersPage orgSlug={orgSlug} />;
   },
+});
+
+// 1-time candidate interview slot-picker page (#6012, Stage 9D): /-/interview#<token>, no account and zero CAPTCHA.
+const publicInterviewBookingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: HR_INTERVIEW_BOOKING_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: InterviewBookingPublicPage,
 });
 
 // Accept links are /-/invite#<token>. The token is moved from the address bar to storage before the sign-in
@@ -883,6 +892,7 @@ const routeTree = rootRoute.addChildren([
   publicRoadmapRoute,
   publicPortalRoute,
   publicCareersRoute,
+  publicInterviewBookingRoute,
   shareRoute,
   socialPlanPrintRoute,
   meetingMinutesRoute,

@@ -46,6 +46,11 @@ import {
   JobOffersPanel,
   PublicCareersLinkBar,
 } from '../components/hr-recruiting-stage7f.tsx';
+import {
+  InterviewBookingLinksPanel,
+  ReturningApplicantBadge,
+  ReturningApplicantHistoryPanel,
+} from '../components/hr-recruiting-stage9d.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 
 export {
@@ -53,9 +58,12 @@ export {
   CvIntakePanel,
   EngageInvitePanel,
   FunnelAnalyticsSection,
+  InterviewBookingLinksPanel,
   InterviewScorecardsPanel,
   JobOffersPanel,
   PublicCareersLinkBar,
+  ReturningApplicantBadge,
+  ReturningApplicantHistoryPanel,
 };
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -815,6 +823,20 @@ export function RecruitingBriefPanel({
               </ul>
             </div>
           )}
+          {brief.returningDelta && (
+            <div className="mt-2 rounded-md border border-border bg-card p-2.5 text-xs" data-testid="hr-recruiting-ly-returning-delta">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-medium text-foreground">{t('stage9d.lyDeltaTitle')}</p>
+                <Badge variant="outline">{t('stage9d.humanDecisionBadge')}</Badge>
+              </div>
+              <p className="mt-1 text-foreground">{brief.returningDelta.deltaSummary}</p>
+              {brief.returningDelta.newSkills.length > 0 && (
+                <p className="mt-1 text-muted-foreground">
+                  {t('stage9d.lyDeltaNewSkills', { skills: brief.returningDelta.newSkills.join(', ') })}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -1377,9 +1399,10 @@ export function CandidateDetailPanel({
     <Card className="mb-6 block p-4" data-testid="hr-candidate-detail">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-foreground">{candidate.displayName}</h2>
             <Badge variant="outline">{t(`stages.${candidate.stage}`)}</Badge>
+            <ReturningApplicantBadge count={candidate.returningCount} />
           </div>
           <p className="text-xs text-muted-foreground">
             {candidate.openingTitle ?? t('fields.noOpening')}
@@ -1452,6 +1475,7 @@ export function CandidateDetailPanel({
       </dl>
 
       {candidate.erasedAt === null && <CandidateCvAndConsentSummary candidate={candidate} />}
+      {candidate.erasedAt === null && <ReturningApplicantHistoryPanel candidate={candidate} />}
 
       {candidate.erasedAt === null && candidate.stage !== 'hired' && (
         <section className="mt-4 border-t pt-4">
@@ -1490,6 +1514,10 @@ export function CandidateDetailPanel({
           <InterviewSchedulePanel
             key={`${candidate.id}-${candidate.interviewStartsAt ?? 'none'}-${candidate.interviewerUserId ?? 'none'}`}
             candidate={candidate}
+          />
+          <InterviewBookingLinksPanel
+            candidate={candidate}
+            interviewers={interviewersQuery.data ?? []}
           />
           <RecruitingBriefPanel
             candidateId={candidate.id}
@@ -1807,7 +1835,10 @@ export function HrRecruitingPage() {
             <DataTable head={[t('fields.candidateName'), t('fields.opening'), t('sourceLabel'), t('fields.stage'), t('fields.expectedWage'), t('fields.interview'), '']} numeric={[4]}>
               {candidates.map((c) => (
                 <TableRow key={c.id} data-testid="hr-candidate-row">
-                  <TableCell className="font-medium">{c.displayName}</TableCell>
+                  <TableCell className="font-medium">
+                    <span>{c.displayName}</span>
+                    {c.erasedAt === null && <ReturningApplicantBadge count={c.returningCount} />}
+                  </TableCell>
                   <TableCell>{c.openingTitle ?? '-'}</TableCell>
                   <TableCell>
                     <Badge variant="outline">{t(`sources.${c.source}`)}</Badge>

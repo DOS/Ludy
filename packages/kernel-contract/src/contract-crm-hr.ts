@@ -544,6 +544,14 @@ import {
   zHrRecruitingBriefAsk,
   zHrRecruitingBriefResult,
 } from './hr-recruiting.ts';
+import {
+  zHrCandidateReturningHistory,
+  zHrInterviewBookingLinkCancel,
+  zHrInterviewBookingLinkCancelled,
+  zHrInterviewBookingLinkCreate,
+  zHrInterviewBookingLinkCreated,
+  zHrInterviewBookingLinkItem,
+} from './hr-stage9d.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -1051,6 +1059,12 @@ export const hrContract = {
       hire: oc.input(zHrCandidateHire).output(zHrCandidateHireResult),
       erase: oc.input(zHrCandidateRef).output(zHrCandidateEraseResult),
       cvDownload: oc.input(zHrCandidateRef).output(zHrCandidateCvResult),
+      returningHistory: oc.input(zHrCandidateRef).output(zHrCandidateReturningHistory),
+    },
+    interviewBookings: {
+      list: oc.input(zHrCandidateRef).output(z.array(zHrInterviewBookingLinkItem)),
+      create: oc.input(zHrInterviewBookingLinkCreate).output(zHrInterviewBookingLinkCreated),
+      cancel: oc.input(zHrInterviewBookingLinkCancel).output(zHrInterviewBookingLinkCancelled),
     },
     scorecards: {
       list: oc.input(zHrScorecardList).output(z.array(zHrScorecardView)),

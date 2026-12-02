@@ -137,11 +137,10 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'ludy_email.dkim_key',
   'ludy_email.sender_domain',
-  // Stage 9 (#6009, #6010, #6012, step 0): self-service attendance corrections, OT comp-off ledger, dependent registration drafts, and 1-time candidate interview booking links (org_id, le_scope, apply_tenant_rls).
+  // Stage 9 (#6009, #6010, step 0): self-service attendance corrections, OT comp-off ledger, and dependent registration drafts (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.attendance_correction_request',
   'ludy_hr.comp_off_entry',
   'ludy_hr.dependent_request',
-  'ludy_hr.interview_booking_link',
   // #5914 (Slice A, ADR-0063): frozen HR copy of published meeting minutes on a candidate or employee record (org_id, le_scope, apply_tenant_rls, owner_admin).
   'ludy_hr.record_minutes',
   // #5914 (Slice A, ADR-0063): id-only marker on an attendees-only meeting that published minutes were attached to HR (org_id, apply_tenant_rls, recorder and owner/admin only).
@@ -2718,7 +2717,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
   // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
-  // Lands in PENDING_TABLES before its Stage 9D migration.
   'ludy_hr.interview_booking_link': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

@@ -41,6 +41,33 @@ export const RECRUITING_QUESTION_MAX = 200;
 export const RECRUITING_QUESTIONS_MIN = 3;
 export const RECRUITING_QUESTIONS_MAX = 5;
 
+export interface RecruitingBriefReturningApplicant {
+  priorApplicationCount: number;
+  previousOpeningTitle: string | null;
+  previousStage: RecruitingStage;
+  previousAppliedDate: string;
+  previousYearsExperience: number | null;
+  previousMatchedSkills: readonly string[];
+  previousScorecardCount: number;
+  previousRecommendations: readonly ('strong_yes' | 'yes' | 'neutral' | 'no')[];
+  previousAverageScore: string | null;
+  previousNotes?: readonly string[];
+}
+
+export interface RecruitingBriefReturningDelta {
+  previousApplicationsCount: number;
+  previousStage: RecruitingStage;
+  previousOpeningTitle: string | null;
+  previousAppliedDate: string;
+  newSkills: string[];
+  removedSkills: string[];
+  experienceDeltaYears: number | null;
+  previousScorecardCount: number;
+  previousAverageScore: string | null;
+  previousRecommendations: ('strong_yes' | 'yes' | 'neutral' | 'no')[];
+  deltaSummary: string;
+}
+
 export interface RecruitingBriefInput {
   language: 'vi' | 'en';
   openingTitle: string;
@@ -57,6 +84,7 @@ export interface RecruitingBriefInput {
   startDate?: string | null;
   hasScheduledInterview?: boolean | null;
   notes?: readonly string[];
+  returningApplicant?: RecruitingBriefReturningApplicant | null;
 }
 
 export interface RecruitingBriefResult {
@@ -65,6 +93,8 @@ export interface RecruitingBriefResult {
   strengths: string[];
   risks: string[];
   interviewQuestions: string[];
+  returningDelta?: RecruitingBriefReturningDelta | null;
+  autoRejected?: false;
   ai: {
     ok: boolean;
     reason: RecruitingBriefAiReason;
@@ -88,6 +118,10 @@ export const zRecruitingBriefAiOut = z.object({
     .min(RECRUITING_QUESTIONS_MIN)
     .max(RECRUITING_QUESTIONS_MAX)
     .describe(`${RECRUITING_QUESTIONS_MIN} to ${RECRUITING_QUESTIONS_MAX} specific interview focus questions`),
+  returningDeltaSummary: z
+    .string()
+    .nullable()
+    .describe(`When returningApplicant context is present, 1 to 2 plain sentences comparing what changed since C1's prior application (at most ${RECRUITING_SUMMARY_MAX} chars, never auto-reject; null when returningApplicant is absent)`),
 });
 export type RecruitingBriefAiOutput = z.infer<typeof zRecruitingBriefAiOut>;
 
@@ -452,12 +486,92 @@ function computeReadinessForBrief(input: RecruitingBriefInput): {
   };
 }
 
+function computeReturningDelta(
+  input: RecruitingBriefInput,
+  matchedSkills: readonly string[],
+): RecruitingBriefReturningDelta | null {
+  const prev = input.returningApplicant;
+  if (!prev) return null;
+  const prevSkills = cleanSkillList(prev.previousMatchedSkills).slice(0, RECRUITING_SKILLS_MAX);
+  const prevLower = new Set(prevSkills.map((s) => s.toLowerCase()));
+  const curLower = new Set(matchedSkills.map((s) => s.toLowerCase()));
+  const newSkills = matchedSkills.filter((s) => !prevLower.has(s.toLowerCase()));
+  const removedSkills = prevSkills.filter((s) => !curLower.has(s.toLowerCase()));
+
+  const curExp =
+    input.yearsExperience !== undefined && input.yearsExperience !== null && Number.isFinite(input.yearsExperience)
+      ? Math.max(0, Math.trunc(input.yearsExperience))
+      : null;
+  const prevExp =
+    prev.previousYearsExperience !== null && Number.isFinite(prev.previousYearsExperience)
+      ? Math.max(0, Math.trunc(prev.previousYearsExperience))
+      : null;
+  const experienceDeltaYears = curExp !== null && prevExp !== null ? curExp - prevExp : null;
+
+  const vi = input.language === 'vi';
+  const prevRole = oneLine(prev.previousOpeningTitle ?? '') || (vi ? 'vị trí trước đó' : 'prior role');
+  const stageLabel = STAGE_LABELS[input.language][prev.previousStage];
+  const expDeltaPart =
+    experienceDeltaYears === null
+      ? ''
+      : experienceDeltaYears > 0
+        ? vi
+          ? `; tăng ${experienceDeltaYears} năm kinh nghiệm`
+          : `; +${experienceDeltaYears} yrs experience`
+        : experienceDeltaYears === 0
+          ? vi
+            ? '; số năm kinh nghiệm giữ nguyên'
+            : '; unchanged years of experience'
+          : vi
+            ? `; chênh lệch ${experienceDeltaYears} năm kinh nghiệm`
+            : `; ${experienceDeltaYears} yrs experience difference`;
+  const skillsPart =
+    newSkills.length > 0
+      ? vi
+        ? `; kỹ năng mới bổ sung: ${newSkills.slice(0, 5).join(', ')}`
+        : `; newly added skills: ${newSkills.slice(0, 5).join(', ')}`
+      : vi
+        ? '; chưa có kỹ năng mới bổ sung'
+        : '; no new skills added';
+  const scorecardPart =
+    prev.previousScorecardCount > 0
+      ? vi
+        ? `; kỳ trước có ${prev.previousScorecardCount} phiếu đánh giá${prev.previousAverageScore ? ` (điểm TB ${prev.previousAverageScore}/5)` : ''}`
+        : `; ${prev.previousScorecardCount} prior scorecard(s)${prev.previousAverageScore ? ` (avg ${prev.previousAverageScore}/5)` : ''}`
+      : vi
+        ? '; kỳ trước chưa có phiếu đánh giá'
+        : '; no prior scorecards';
+
+  const deltaSummary = cut(
+    vi
+      ? `Ứng viên ${RECRUITING_ALIAS} đã ứng tuyển ${prev.priorApplicationCount} lần trước đó (gần nhất ngày ${prev.previousAppliedDate} cho vị trí ${prevRole}, trạng thái ${stageLabel})${expDeltaPart}${skillsPart}${scorecardPart}. Nhân sự xem xét và quyết định bước tiếp theo.`
+      : `Candidate ${RECRUITING_ALIAS} applied ${prev.priorApplicationCount} time(s) previously (latest ${prev.previousAppliedDate} for ${prevRole}, stage ${stageLabel})${expDeltaPart}${skillsPart}${scorecardPart}. Human review required.`,
+    RECRUITING_SUMMARY_MAX,
+  );
+
+  return {
+    previousApplicationsCount: prev.priorApplicationCount,
+    previousStage: prev.previousStage,
+    previousOpeningTitle: prev.previousOpeningTitle,
+    previousAppliedDate: prev.previousAppliedDate,
+    newSkills,
+    removedSkills,
+    experienceDeltaYears,
+    previousScorecardCount: prev.previousScorecardCount,
+    previousAverageScore: prev.previousAverageScore,
+    previousRecommendations: [...prev.previousRecommendations],
+    deltaSummary,
+  };
+}
+
 function buildPromptText(
   input: RecruitingBriefInput,
   readiness: CandidateReadinessResult,
   matchedSkills: readonly string[],
   missingSkills: readonly string[],
   sanitizedNotes: readonly string[],
+  returningDelta: RecruitingBriefReturningDelta | null,
+  sanitizedPrevNotes: readonly string[],
 ): string {
   const opening = cut(fenced(oneLine(input.openingTitle.replace(/\p{Cf}/gu, '').replace(UNTRUSTED_FENCE_TAG_RE, ' '))), 120);
   const department = input.departmentName?.trim()
@@ -479,11 +593,41 @@ function buildPromptText(
     `Skill match count: ${readiness.skillsMatchedCount} of ${readiness.skillsRequiredCount}`,
     `Wage comparison: ${readiness.wageComparison}`,
     `Deterministic readiness flags: ${readiness.flags.length > 0 ? readiness.flags.join(', ') : 'none'}`,
-    '[UNTRUSTED_NOTES]',
-    ...(sanitizedNotes.length > 0 ? sanitizedNotes.map((n) => `- ${n}`) : ['none']),
-    '[/UNTRUSTED_NOTES]',
-    'Summarize role fit, strengths, risks, and 3 to 5 interview focus questions for alias C1.',
   ];
+
+  if (returningDelta && input.returningApplicant) {
+    const prevOpening = cut(
+      fenced(oneLine((returningDelta.previousOpeningTitle ?? '').replace(/\p{Cf}/gu, '').replace(UNTRUSTED_FENCE_TAG_RE, ' '))),
+      120,
+    );
+    lines.push(
+      `Returning applicant prior count: ${returningDelta.previousApplicationsCount}`,
+      `Previous opening: ${prevOpening || 'unspecified'}`,
+      `Previous applied date: ${returningDelta.previousAppliedDate}`,
+      `Previous stage: ${returningDelta.previousStage}`,
+      `Previous years of experience: ${input.returningApplicant.previousYearsExperience ?? 'unspecified'}`,
+      `Newly added skills since prior application: ${returningDelta.newSkills.length > 0 ? returningDelta.newSkills.join(', ') : 'none'}`,
+      `Previous scorecard count: ${returningDelta.previousScorecardCount}`,
+      `Previous scorecard average: ${returningDelta.previousAverageScore ?? 'none'}`,
+    );
+  }
+
+  lines.push('[UNTRUSTED_NOTES]');
+  if (sanitizedNotes.length > 0) {
+    lines.push(...sanitizedNotes.map((n) => `- ${n}`));
+  } else {
+    lines.push('none');
+  }
+  if (sanitizedPrevNotes.length > 0) {
+    lines.push('Prior application notes:');
+    lines.push(...sanitizedPrevNotes.map((n) => `- ${n}`));
+  }
+  lines.push(
+    '[/UNTRUSTED_NOTES]',
+    returningDelta
+      ? 'Summarize role fit, strengths, risks, 3 to 5 interview focus questions, and returningDeltaSummary comparing prior vs current application for alias C1.'
+      : 'Summarize role fit, strengths, risks, and 3 to 5 interview focus questions for alias C1.',
+  );
   return lines.join('\n');
 }
 
@@ -555,13 +699,22 @@ function checkRecruitingBriefOutput(
   missingSkills: readonly string[],
   output: RecruitingBriefAiOutput | null,
   forbidden: readonly string[],
-): { ok: true; summary: string; strengths: string[]; risks: string[]; interviewQuestions: string[] } | { ok: false } {
+  returningDelta: RecruitingBriefReturningDelta | null,
+): { ok: true; summary: string; strengths: string[]; risks: string[]; interviewQuestions: string[]; returningDeltaSummary: string | null } | { ok: false } {
   if (!output) return { ok: false };
   const expText =
     input.yearsExperience !== undefined && input.yearsExperience !== null && Number.isFinite(input.yearsExperience)
       ? String(Math.max(0, Math.trunc(input.yearsExperience)))
       : '';
-  const trustedAliasSource = [input.openingTitle, input.departmentName ?? '', ...matchedSkills, ...missingSkills].join(' ');
+  const prev = input.returningApplicant;
+  const trustedAliasSource = [
+    input.openingTitle,
+    input.departmentName ?? '',
+    ...matchedSkills,
+    ...missingSkills,
+    prev?.previousOpeningTitle ?? '',
+    ...(prev?.previousMatchedSkills ?? []),
+  ].join(' ');
   const allowedNumberFacts = [
     input.openingTitle,
     input.departmentName ?? '',
@@ -570,6 +723,20 @@ function checkRecruitingBriefOutput(
     expText,
     String(readiness.skillsMatchedCount),
     String(readiness.skillsRequiredCount),
+    ...(prev
+      ? [
+          prev.previousOpeningTitle ?? '',
+          ...prev.previousMatchedSkills,
+          prev.previousAppliedDate,
+          String(prev.priorApplicationCount),
+          prev.previousYearsExperience !== null ? String(prev.previousYearsExperience) : '',
+          String(prev.previousScorecardCount),
+          prev.previousAverageScore ?? '',
+          returningDelta?.experienceDeltaYears !== null && returningDelta?.experienceDeltaYears !== undefined
+            ? String(Math.abs(returningDelta.experienceDeltaYears))
+            : '',
+        ]
+      : []),
   ].filter((v) => v !== '');
 
   const summary = verifyCandidateTextItem(
@@ -633,7 +800,21 @@ function checkRecruitingBriefOutput(
     interviewQuestions.push(verified);
   }
 
-  return { ok: true, summary, strengths, risks, interviewQuestions };
+  let returningDeltaSummary: string | null = null;
+  if (returningDelta && typeof output.returningDeltaSummary === 'string' && output.returningDeltaSummary.trim() !== '') {
+    const verifiedDelta = verifyCandidateTextItem(
+      output.returningDeltaSummary,
+      RECRUITING_SUMMARY_MAX,
+      3,
+      allowedNumberFacts,
+      trustedAliasSource,
+      forbidden,
+    );
+    if (verifiedDelta === null) return { ok: false };
+    returningDeltaSummary = verifiedDelta;
+  }
+
+  return { ok: true, summary, strengths, risks, interviewQuestions, returningDeltaSummary };
 }
 
 const STAGE_LABELS: Record<'vi' | 'en', Record<RecruitingStage, string>> = {
@@ -821,20 +1002,33 @@ export async function reviewCandidateProfile(
 ): Promise<RecruitingBriefResult> {
   const { readiness, matchedSkills, missingSkills, rawNotes } = computeReadinessForBrief(input);
   const fallback = deterministicRecruitingBrief(input, readiness, matchedSkills, missingSkills);
+  const returningDelta = computeReturningDelta(input, matchedSkills);
 
   if (options.aiDisabledReason) {
-    return { readiness, ...fallback, ai: { ok: false, reason: options.aiDisabledReason } };
+    return { readiness, ...fallback, returningDelta, autoRejected: false, ai: { ok: false, reason: options.aiDisabledReason } };
   }
   if (!options.generate) {
-    return { readiness, ...fallback, ai: { ok: false, reason: 'off' } };
+    return { readiness, ...fallback, returningDelta, autoRejected: false, ai: { ok: false, reason: 'off' } };
   }
 
   const forbidden = options.forbidden ?? [];
   const sanitizedNotes = rawNotes
     .map((n) => sanitizeCandidateTextForPrompt(n, forbidden))
     .filter((n) => n !== '');
+  const sanitizedPrevNotes = (input.returningApplicant?.previousNotes ?? [])
+    .slice(0, RECRUITING_NOTES_MAX)
+    .map((n) => sanitizeCandidateTextForPrompt(n, forbidden))
+    .filter((n) => n !== '');
 
-  const prompt = buildPromptText(input, readiness, matchedSkills, missingSkills, sanitizedNotes);
+  const prompt = buildPromptText(
+    input,
+    readiness,
+    matchedSkills,
+    missingSkills,
+    sanitizedNotes,
+    returningDelta,
+    sanitizedPrevNotes,
+  );
   if (forbidden.length > 0) {
     const skeletonInput: RecruitingBriefInput = {
       language: input.language,
@@ -852,9 +1046,10 @@ export async function reviewCandidateProfile(
       startDate: input.startDate ?? null,
       hasScheduledInterview: input.hasScheduledInterview ?? null,
       notes: [],
+      returningApplicant: null,
     };
     const skeletonReadiness = computeReadinessForBrief(skeletonInput).readiness;
-    const staticSkeleton = buildPromptText(skeletonInput, skeletonReadiness, [], [], []);
+    const staticSkeleton = buildPromptText(skeletonInput, skeletonReadiness, [], [], [], null, []);
     const staticHits = new Set(findForbiddenLeaks(staticSkeleton, forbidden));
     if (findForbiddenLeaks(prompt, forbidden).some((hit) => !staticHits.has(hit))) {
       throw new PayrollPromptLeakError();
@@ -867,7 +1062,7 @@ export async function reviewCandidateProfile(
   } catch (error: unknown) {
     if (error instanceof PayrollPromptLeakError) throw error;
     if (error instanceof AiBudgetExhaustedError) {
-      return { readiness, ...fallback, ai: { ok: false, reason: 'budget' } };
+      return { readiness, ...fallback, returningDelta, autoRejected: false, ai: { ok: false, reason: 'budget' } };
     }
     if (
       classifyAiError(error).kind === 'rate_limit' ||
@@ -877,16 +1072,31 @@ export async function reviewCandidateProfile(
           (error as { statusCode?: unknown }).statusCode === 429 ||
           (error as { code?: unknown }).code === 'RATE_LIMITED'))
     ) {
-      return { readiness, ...fallback, ai: { ok: false, reason: 'rate_limited' } };
+      return { readiness, ...fallback, returningDelta, autoRejected: false, ai: { ok: false, reason: 'rate_limited' } };
     }
-    return { readiness, ...fallback, ai: { ok: false, reason: 'unavailable' } };
+    return { readiness, ...fallback, returningDelta, autoRejected: false, ai: { ok: false, reason: 'unavailable' } };
   }
   if (generated.usage) options.onUsage?.(generated.usage);
 
-  const verified = checkRecruitingBriefOutput(input, readiness, matchedSkills, missingSkills, generated.output, forbidden);
+  const verified = checkRecruitingBriefOutput(
+    input,
+    readiness,
+    matchedSkills,
+    missingSkills,
+    generated.output,
+    forbidden,
+    returningDelta,
+  );
   if (!verified.ok) {
-    return { readiness, ...fallback, ai: { ok: false, reason: 'refused' } };
+    return { readiness, ...fallback, returningDelta, autoRejected: false, ai: { ok: false, reason: 'refused' } };
   }
+
+  const finalDelta: RecruitingBriefReturningDelta | null = returningDelta
+    ? {
+        ...returningDelta,
+        deltaSummary: verified.returningDeltaSummary ?? returningDelta.deltaSummary,
+      }
+    : null;
 
   return {
     readiness,
@@ -894,6 +1104,8 @@ export async function reviewCandidateProfile(
     strengths: verified.strengths,
     risks: verified.risks,
     interviewQuestions: verified.interviewQuestions,
+    returningDelta: finalDelta,
+    autoRejected: false,
     ai: { ok: true, reason: 'ok' },
   };
 }
