@@ -31,7 +31,10 @@ import type { SignBilling } from './sign-link.ts';
 
 export const CAREERS_PUBLIC_VIEWS_PER_MINUTE = 60;
 export const CAREERS_PUBLIC_APPLIES_PER_MINUTE = 10;
-export const CAREERS_OPENING_APPLIES_PER_MINUTE = 20;
+// Intentional global per-opening surge cap alongside per-IP careersApplyLimit (10/min per clientBucket) and the
+// per-email PostgreSQL cap (5/hour per opening+email): bounds distributed multi-IP botnet CV floods without CAPTCHA
+// (#203) while giving legitimate bursts (such as a career-fair QR scan for an SME role) 60 applies/min of headroom.
+export const CAREERS_OPENING_APPLIES_PER_MINUTE = 60;
 export const CAREERS_CV_MAX_BYTES = 10 * 1024 * 1024;
 export const CAREERS_JSON_MAX_BYTES = 16 * 1024;
 
@@ -266,6 +269,17 @@ export async function runPublicCareersApply(
     throw new DomainError('VALIDATION', 422, 'Thông tin ứng tuyển chứa ký tự không hợp lệ');
   }
 
+  const cleanDisplayName = stripNulAndEmDash(data.displayName);
+  const cleanEmail = data.email.trim().toLowerCase();
+  if (
+    cleanDisplayName.length < 1 ||
+    cleanDisplayName.length > 200 ||
+    cleanEmail.length < 1 ||
+    cleanEmail.length > 320
+  ) {
+    throw new DomainError('VALIDATION', 422, 'Họ tên và email ứng tuyển không hợp lệ');
+  }
+
   let expectedWageNumeric: string | null = null;
   if (data.expectedWage !== undefined && data.expectedWage !== null) {
     const dec = money(data.expectedWage);
@@ -282,7 +296,6 @@ export async function runPublicCareersApply(
     sha256: string;
     storageKey: string;
     storageGeneration: string;
-    alreadyReferenced: boolean;
   } | null = null;
 
   if (rawInput.cv) {
@@ -299,12 +312,10 @@ export async function runPublicCareersApply(
     }
     const sha256 = sha256Hex(rawInput.cv.bytes);
     const storageKey = fileKey(orgId, sha256);
-    const alreadyReferenced = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ ref: boolean }>`
-        SELECT ludy_hr.public_careers_cv_referenced(${orgId}::uuid, ${storageKey}) AS ref
-      `.execute(db);
-      return Boolean(rows[0]?.ref);
-    });
+    // Content-addressed org/<org_id>/<sha256> blobs are never deleted synchronously in HTTP error paths (#5009,
+    // retention.ts): concurrent identical-hash uploads across applicants or /api/files may still be uncommitted under
+    // READ COMMITTED. Unreferenced blobs are swept after ORG_ORPHAN_MAX_AGE_HOURS by sweepOrgOrphanBlobs via
+    // ludy_kernel.org_referenced_blobs (which checks both ludy_kernel.file and ludy_hr.candidate.cv_storage_key).
     const generation = await putFile(store, storageKey, rawInput.cv.bytes, detectedMime, sha256);
     cvMeta = {
       filename: cleanName,
@@ -313,73 +324,47 @@ export async function runPublicCareersApply(
       sha256,
       storageKey,
       storageGeneration: generation,
-      alreadyReferenced,
     };
   }
-
-  const cleanupNewCvIfOrphaned = async () => {
-    if (!cvMeta || cvMeta.alreadyReferenced) return;
-    const target = cvMeta;
-    const stillRef = await runtime
-      .orgless(async (db) => {
-        const { rows } = await sql<{ ref: boolean }>`
-          SELECT ludy_hr.public_careers_cv_referenced(${orgId}::uuid, ${target.storageKey}) AS ref
-        `.execute(db);
-        return Boolean(rows[0]?.ref);
-      })
-      .catch(() => true);
-    if (!stillRef) {
-      await store.delete(target.storageKey).catch(() => {});
-    }
-  };
 
   const normalizedSkills = [
     ...new Set(data.matchedSkills.map((s) => stripNulAndEmDash(s)).filter((s) => s.length > 0)),
   ];
   const consentedAt = new Date();
 
-  let res: SqlApplyRow | null = null;
-  try {
-    res = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ out: SqlApplyRow | null }>`
-        SELECT ludy_hr.public_careers_submit_application(
-          ${slug},
-          ${openingId}::uuid,
-          ${stripNulAndEmDash(data.displayName)},
-          ${data.email.trim().toLowerCase()},
-          ${data.phone ? stripNulAndEmDash(data.phone) : null},
-          ${data.yearsExperience ?? null}::int,
-          ${normalizedSkills}::text[],
-          ${expectedWageNumeric}::numeric,
-          ${data.notes ? stripNulAndEmDash(data.notes) : null},
-          ${data.referredByEmployeeId ?? null}::uuid,
-          ${consentedAt},
-          ${HR_PDPL_CONSENT_VERSION},
-          ${cvMeta?.filename ?? null},
-          ${cvMeta?.mimeType ?? null},
-          ${cvMeta?.sizeBytes ?? null}::int,
-          ${cvMeta?.sha256 ?? null},
-          ${cvMeta?.storageKey ?? null},
-          ${cvMeta?.storageGeneration ?? null}
-        ) AS out
-      `.execute(db);
-      return rows[0]?.out ?? null;
-    });
-  } catch (error) {
-    await cleanupNewCvIfOrphaned();
-    throw error;
-  }
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ out: SqlApplyRow | null }>`
+      SELECT ludy_hr.public_careers_submit_application(
+        ${slug},
+        ${openingId}::uuid,
+        ${cleanDisplayName},
+        ${cleanEmail},
+        ${data.phone ? stripNulAndEmDash(data.phone) : null},
+        ${data.yearsExperience ?? null}::int,
+        ${normalizedSkills}::text[],
+        ${expectedWageNumeric}::numeric,
+        ${data.notes ? stripNulAndEmDash(data.notes) : null},
+        ${data.referredByEmployeeId ?? null}::uuid,
+        ${consentedAt},
+        ${HR_PDPL_CONSENT_VERSION},
+        ${cvMeta?.filename ?? null},
+        ${cvMeta?.mimeType ?? null},
+        ${cvMeta?.sizeBytes ?? null}::int,
+        ${cvMeta?.sha256 ?? null},
+        ${cvMeta?.storageKey ?? null},
+        ${cvMeta?.storageGeneration ?? null}
+      ) AS out
+    `.execute(db);
+    return rows[0]?.out ?? null;
+  });
 
   if (!res || res.status === 'not_found') {
-    await cleanupNewCvIfOrphaned();
     return { status: 'not_found' };
   }
   if (res.status === 'rate_limited') {
-    await cleanupNewCvIfOrphaned();
     return { status: 'rate_limited', retryAfterSeconds: res.retryAfterSeconds };
   }
   if (res.status === 'error') {
-    await cleanupNewCvIfOrphaned();
     throw new DomainError(
       res.code ?? 'VALIDATION',
       toErrorStatus(res.httpStatus),

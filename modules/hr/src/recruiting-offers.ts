@@ -138,9 +138,6 @@ const OFFER_UPDATE_COLUMNS = [
   'start_on',
   'expires_on',
   'notes',
-  'status',
-  'approved_by',
-  'approved_at',
   'updated_at',
 ] as const;
 
@@ -878,16 +875,23 @@ export const offerUpdate = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw offerNotFound();
-    if (existing.status !== 'draft' && existing.status !== 'approved') {
+    if (existing.status !== 'draft') {
       throw new DomainError(
         'HR_OFFER_IMMUTABLE',
         409,
-        'Chỉ chỉnh sửa được thư mời nhận việc ở trạng thái bản nháp hoặc chờ gửi',
+        'Chỉ chỉnh sửa được thư mời nhận việc đang ở trạng thái bản nháp',
       );
     }
 
     const candidate = await lockCandidate(ctx, existing.candidate_id);
     if (candidate.erased_at !== null) throw candidateErased();
+    if (candidate.stage === 'rejected') {
+      throw new DomainError(
+        'HR_OFFER_CANDIDATE_REJECTED',
+        409,
+        'Không thể chỉnh sửa thư mời nhận việc cho ứng viên đã từ chối',
+      );
+    }
 
     const set: Partial<{
       offer_number: string;
@@ -901,9 +905,6 @@ export const offerUpdate = defineCommand({
       start_on: string;
       expires_on: string | null;
       notes: string | null;
-      status: HrJobOfferStatus;
-      approved_by: string | null;
-      approved_at: Date | null;
       updated_at: Date;
     }> = {};
     const changed: string[] = [];
@@ -965,14 +966,6 @@ export const offerUpdate = defineCommand({
       changed.push('notes');
     }
 
-    const wasApproved = existing.status === 'approved' && changed.length > 0;
-    const nextStatus: HrJobOfferStatus = wasApproved ? 'draft' : existing.status;
-    if (wasApproved) {
-      set.status = 'draft';
-      set.approved_by = null;
-      set.approved_at = null;
-    }
-
     if (changed.length > 0) {
       set.updated_at = ctx.now;
       await ctx.trx
@@ -988,8 +981,7 @@ export const offerUpdate = defineCommand({
       offerId: existing.id,
       candidateId: existing.candidate_id,
       legalEntityId: existing.legal_entity_id,
-      offerStatus: nextStatus,
-      resetApproval: wasApproved,
+      offerStatus: 'draft',
       changed,
     });
 
@@ -997,7 +989,7 @@ export const offerUpdate = defineCommand({
       offerId: existing.id,
       candidateId: existing.candidate_id,
       offerNumber: nextOfferNumber,
-      status: nextStatus,
+      status: 'draft',
     };
   },
 });

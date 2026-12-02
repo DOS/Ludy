@@ -418,7 +418,50 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     expect(adminCv.body.filename).toBe('Vo-Minh-Anh-CV.pdf');
     expect(Buffer.from(adminCv.body.cvBase64, 'base64').equals(validPdfBytes)).toBe(true);
 
-    // Move candidate to 'rejected' and run PDPL erasure via RPC -> scrubs PII AND deletes CV blob from BlobStore.
+    // Concurrent identical-CV upload where one request is rejected in DB (hourly per-email cap) never deletes the shared content-addressed blob (#5009).
+    for (let i = 0; i < 5; i++) {
+      await o.exec(o.admin, 'hr.recruiting.candidate.add', {
+        openingId: pubOpening.openingId,
+        displayName: 'Ung Vien Gioi Han',
+        email: 'capped@hr.test',
+      });
+    }
+    const sharedPdfText = '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n%%EOF\n';
+    const sharedPdfBytes = Buffer.from(sharedPdfText, 'utf8');
+    const makeSharedCvForm = (displayName: string, email: string) => {
+      const f = new FormData();
+      f.set('payload', JSON.stringify({ displayName, email, pdplConsent: true }));
+      f.set('cv', new File([sharedPdfText], 'Shared-CV.pdf', { type: 'application/pdf' }));
+      return f;
+    };
+    const [resCappedApply, resConcurrentApply] = await Promise.all([
+      app.request(`/api/hr/careers/${o.slug}/${pubOpening.openingId}/apply`, {
+        method: 'POST',
+        body: makeSharedCvForm('Ung Vien Gioi Han', 'capped@hr.test'),
+      }),
+      app.request(`/api/hr/careers/${o.slug}/${pubOpening.openingId}/apply`, {
+        method: 'POST',
+        body: makeSharedCvForm('Tran Song Song', 'concurrent@hr.test'),
+      }),
+    ]);
+    expect(resCappedApply.status).toBe(429);
+    expect(resConcurrentApply.status).toBe(201);
+    const concurrentApplied = (await resConcurrentApply.json()) as HrPublicCareersApplyResult;
+    const concurrentCv = await rpc<HrCandidateCvResult>('hr/recruiting/candidates/cvDownload', o.admin, {
+      candidateId: concurrentApplied.candidateId,
+    });
+    expect(concurrentCv.status).toBe(200);
+    expect(Buffer.from(concurrentCv.body.cvBase64, 'base64').equals(sharedPdfBytes)).toBe(true);
+
+    // Move candidates to 'rejected' and run PDPL erasure via RPC -> scrubs PII AND deletes CV blobs from BlobStore.
+    await o.exec(o.admin, 'hr.recruiting.candidate.move_stage', {
+      candidateId: concurrentApplied.candidateId,
+      toStage: 'rejected',
+    });
+    const eraseConcurrentRes = await rpc<HrCandidateEraseResult>('hr/recruiting/candidates/erase', o.owner, {
+      candidateId: concurrentApplied.candidateId,
+    });
+    expect(eraseConcurrentRes.status).toBe(200);
     await o.exec(o.admin, 'hr.recruiting.candidate.move_stage', {
       candidateId: applied.candidateId,
       toStage: 'rejected',
@@ -662,7 +705,15 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     expect(offerCreated.body.status).toBe('draft');
     expect(offerCreated.body.offerNumber.length).toBeGreaterThan(2);
 
-    // Exporting Offer Letter PDF or marking 'sent' before human approval is refused with 409 HR_OFFER_APPROVAL_REQUIRED.
+    // Draft offers can be edited; exporting Offer Letter PDF or marking 'sent' before human approval is refused with 409 HR_OFFER_APPROVAL_REQUIRED.
+    const draftUpdated = await rpcWithAi<HrJobOfferWritten>('hr/recruiting/offers/update', o.admin, {
+      offerId: offerCreated.body.offerId,
+      offeredBaseWage: '18500000',
+      notes: 'Phu cap an trua, gui xe va dien thoai hang thang.',
+    });
+    expect(draftUpdated.status).toBe(200);
+    expect(draftUpdated.body.status).toBe('draft');
+
     const prematurePdf = await rpcWithAi('hr/recruiting/offers/pdf', o.admin, {
       offerId: offerCreated.body.offerId,
       includeSignTags: true,
@@ -683,6 +734,14 @@ suite('HR Stage 7F careers portal, referrals, interview scorecards, Offer PDF, a
     });
     expect(approvedOffer.status).toBe(200);
     expect(approvedOffer.body.status).toBe('approved');
+
+    // Editing an already-approved offer is refused with 409 HR_OFFER_IMMUTABLE so candidate agreedWage/plannedStartOn never drift.
+    const approvedEditRefused = await rpcWithAi('hr/recruiting/offers/update', o.admin, {
+      offerId: offerCreated.body.offerId,
+      offeredBaseWage: '22000000',
+    });
+    expect(approvedEditRefused.status).toBe(409);
+    expect((approvedEditRefused.body as { code?: string }).code).toBe('HR_OFFER_IMMUTABLE');
 
     const candAfterOffer = await o.query<HrCandidateView>(o.owner, 'hr.recruiting.candidate.get', { candidateId });
     expect(candAfterOffer.stage).toBe('offer');
