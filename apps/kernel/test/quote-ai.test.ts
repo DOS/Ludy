@@ -155,6 +155,29 @@ describe('minutesOfDeal', () => {
   });
 });
 
+describe('the ticket of a suggestion that made no model call', () => {
+  const budgetWith = () => {
+    const calls = { release: 0, refund: 0 };
+    const budget = { take: () => ({ allowed: true as const, release: () => void (calls.release += 1), refund: () => void (calls.refund += 1) }) } as unknown as DraftBudget;
+    return { calls, budget };
+  };
+
+  it('is refunded as well as released when the minutes cannot be read, and when there is nothing to read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failing = budgetWith();
+    const ai = quoteAi({ quoteLines: async () => PROPOSAL }, failing.budget);
+    expect(await suggestQuoteLines(ai, ORG, USER, SOURCE, async () => Promise.reject(new Error('boom')))).toEqual({ ai: 'failed', lines: [] });
+    expect(failing.calls).toEqual({ release: 1, refund: 1 });
+    const empty = budgetWith();
+    expect(await suggestQuoteLines(quoteAi({ quoteLines: async () => PROPOSAL }, empty.budget), ORG, USER, { ...SOURCE, messages: [] }, async () => [])).toEqual({ ai: 'no_text', lines: [] });
+    expect(empty.calls).toEqual({ release: 1, refund: 1 });
+    // A call that was made is released and never refunded.
+    const used = budgetWith();
+    expect(await suggestQuoteLines(quoteAi({ quoteLines: async () => PROPOSAL }, used.budget), ORG, USER, SOURCE, async () => [])).toMatchObject({ ai: 'used' });
+    expect(used.calls).toEqual({ release: 1, refund: 0 });
+  });
+});
+
 describe('suggestQuoteForDeal (the route)', () => {
   const ACTOR = { userId: USER } as unknown as UserActor;
   const route = (source: QuoteSuggestSource, ai: QuoteAi) => {
@@ -178,6 +201,13 @@ describe('suggestQuoteForDeal (the route)', () => {
     expect(await run()).toMatchObject({ ai: 'used' });
     expect(names).toEqual(['crm.quote.suggest_source', 'meetings.deal.minutes_excerpt']);
     expect(asked[0]?.minutes).toEqual(['Chốt 20 bộ']);
+  });
+
+  it('makes no query for minutes while the member is busy', async () => {
+    const busy = quoteAi({ quoteLines: async () => PROPOSAL }, { take: () => ({ allowed: false, retryAfterSeconds: 5, reason: 'user' }) } as unknown as DraftBudget);
+    const { names, run } = route(SOURCE, busy);
+    expect(await run()).toEqual({ ai: 'busy', lines: [] });
+    expect(names).toEqual(['crm.quote.suggest_source']);
   });
 
   it('makes no query for minutes while the org\'s switch is off or the deployment has no model', async () => {

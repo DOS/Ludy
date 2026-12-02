@@ -62,6 +62,8 @@ export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: stri
   if (source.messages.length === 0 && readMinutes === undefined) return answer('no_text');
   const ticket = ai.budget.take(orgId, userId);
   if (!ticket.allowed) return answer('busy');
+  // Whether the model was asked: a read of minutes that fails before that made no model call, so its ticket is given back.
+  let asked = false;
   try {
     // The minutes are read only now: a busy coworker, an org with its switch off and a deployment without a model never read or audit them (#5889).
     const minutes = readMinutes === undefined ? [] : await readMinutes();
@@ -78,6 +80,7 @@ export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: stri
       earlier: source.earlier,
       ...(minutes.length > 0 ? { minutes } : {}),
     };
+    asked = true;
     const result = await ask(request);
     if (result.kind === 'none') {
       console.error(`[quote-ai] suggestion refused: ${result.code}`);
@@ -85,6 +88,7 @@ export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: stri
     }
     return answer('used', result.lines);
   } catch (error: unknown) {
+    if (!asked) ticket.refund?.();
     if (error instanceof AiBudgetExhaustedError) return answer('budget');
     console.error('[quote-ai] suggestion failed', error instanceof Error ? error.name : typeof error);
     return answer('failed');
