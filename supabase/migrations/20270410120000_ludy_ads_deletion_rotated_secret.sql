@@ -85,8 +85,9 @@ BEGIN
 END $$;
 
 -- Checks whether a verified signed_request hash already opened or joined a request for p_user_hash within 24 h 5 min (API login only).
+-- Must remain VOLATILE so the SELECT takes a fresh post-advisory-lock READ COMMITTED snapshot inside the single-statement enqueue CTE.
 CREATE OR REPLACE FUNCTION ludy_ads.deletion_request_replay(p_user_hash text, p_request_hash text)
-RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_code text;
 BEGIN
