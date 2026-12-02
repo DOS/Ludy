@@ -672,26 +672,22 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision invariants (#6022)', () =>
     expect(listedAfterResolve.comments.find((c) => c.id === commentId)?.canReply).toBe(false);
 
     // Direct tenant SQL UPDATE cannot tamper with resolved_by or resolved_at once resolved
-    const memberToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
-      userId: memberId,
-      orgId,
-      sessionId: null,
-      aal: 'aal1',
-      mfaAt: null,
-    });
-    const appClient = await appPool!.connect();
+    const resolveCheckClient = await appPool!.connect();
     try {
-      await appClient.query('BEGIN');
-      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, memberToken]);
+      await resolveCheckClient.query('BEGIN');
+      await resolveCheckClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgId,
+        memberCtxToken,
+      ]);
       await expect(
-        appClient.query(
+        resolveCheckClient.query(
           'UPDATE ludy_sign.envelope_comment SET resolved_by = $1::uuid WHERE org_id = $2::uuid AND id = $3::uuid',
           [ownerId, orgId, commentId],
         ),
       ).rejects.toThrow(/SIGN_COMMENT_IMMUTABLE/);
-      await appClient.query('ROLLBACK');
+      await resolveCheckClient.query('ROLLBACK');
     } finally {
-      appClient.release();
+      resolveCheckClient.release();
     }
   });
 
