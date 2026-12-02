@@ -24,6 +24,7 @@ const suite = ADMIN ? describe : describe.skip;
 const ZONE = 'Asia/Ho_Chi_Minh';
 const UPSERT = 'ludy_meetings.morning_brief_lines_upsert(uuid,uuid,uuid,jsonb,timestamptz)';
 const WINDOW = 'ludy_meetings.morning_briefing_window(date)';
+const SNAPSHOT = 'ludy_meetings.morning_brief_source_snapshot(uuid,uuid,uuid,uuid,uuid)';
 
 suite('morning briefing definers (#5882)', () => {
   const dbName = `ludy_test_briefing_definers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -88,6 +89,37 @@ suite('morning briefing definers (#5882)', () => {
   const storedLines = (who: string, meetingId: string) =>
     sqlAdmin<{ lines: string[] }>(`SELECT lines FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2 AND meeting_id = $3`, [orgId, users[who], meetingId]).then((r) => r.rows);
 
+  async function snapshotAsWorker(
+    who: string,
+    meetingId: string,
+    sourceMeetingId: string | null = null,
+    partyId: string | null = null,
+  ): Promise<{ error: { code?: string; message?: string } | null; rowCount: number }> {
+    const client = createDbClient({ connectionString: workerUrl }, dbIds);
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      try {
+        const res = await client.query(
+          `SELECT * FROM ludy_meetings.morning_brief_source_snapshot($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid)`,
+          [orgId, users[who], meetingId, sourceMeetingId, partyId],
+        );
+        await client.query('COMMIT');
+        return { error: null, rowCount: res.rowCount ?? res.rows.length };
+      } catch (error) {
+        await client.query('ROLLBACK');
+        const e = error as { code?: string; message?: string };
+        return {
+          error: { ...(e.code !== undefined ? { code: e.code } : {}), ...(e.message !== undefined ? { message: e.message } : {}) },
+          rowCount: 0,
+        };
+      }
+    } finally {
+      await client.end();
+    }
+  }
+
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -136,7 +168,7 @@ suite('morning briefing definers (#5882)', () => {
 
   it('pins both definers: SECURITY DEFINER, a pinned search_path, and EXECUTE for the worker login alone', async () => {
     const worker = dbIds ? dbIds.role('worker') : 'ludy_worker';
-    for (const signature of [UPSERT, WINDOW]) {
+    for (const signature of [UPSERT, WINDOW, SNAPSHOT]) {
       const fn = await sqlAdmin<{ prosecdef: boolean; proconfig: string[] | null }>(`SELECT prosecdef, proconfig FROM pg_catalog.pg_proc WHERE oid = pg_catalog.to_regprocedure($1)::oid`, [signature]);
       expect(fn.rows, signature).toHaveLength(1);
       expect(fn.rows[0]?.prosecdef, signature).toBe(true);
@@ -159,7 +191,7 @@ suite('morning briefing definers (#5882)', () => {
     const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
     await adminClient.connect();
     try {
-      for (const signature of [UPSERT, WINDOW]) {
+      for (const signature of [UPSERT, WINDOW, SNAPSHOT]) {
         const { rows, activeAllowed } = await auditRoleFunctionExecute(adminClient, dbIds, signature, ['crove_worker'], 'non_system');
         expect(rows.some((r) => r.rolname === activeAllowed[0] && r.ok), `active role ${activeAllowed[0]} executes ${signature}`).toBe(true);
         expect(rows.filter((r) => r.ok !== r.expected), `${signature}: a role whose EXECUTE is not the worker's`).toEqual([]);
@@ -175,6 +207,7 @@ suite('morning briefing definers (#5882)', () => {
     try {
       await expect(client.query(`SELECT ludy_meetings.morning_brief_lines_upsert($1::uuid, $2::uuid, $3::uuid, '[]'::jsonb, now() + interval '1 hour')`, [orgId, users.reader, randomUUID()])).rejects.toThrow(/permission denied/i);
       await expect(client.query(`SELECT * FROM ludy_meetings.morning_briefing_window(current_date)`)).rejects.toThrow(/permission denied/i);
+      await expect(client.query(`SELECT * FROM ludy_meetings.morning_brief_source_snapshot($1::uuid, $2::uuid, $3::uuid, NULL::uuid, NULL::uuid)`, [orgId, users.reader, randomUUID()])).rejects.toThrow(/permission denied/i);
     } finally {
       await client.end();
     }
@@ -196,5 +229,21 @@ suite('morning briefing definers (#5882)', () => {
     // Nor does the reader of the other meeting get a line for this one.
     expect((await upsertAsWorker('reader', hidden))?.message).toMatch(/BRIEF_LINES_MEETING_NOT_READABLE/);
     expect(await storedLines('reader', hidden)).toEqual([]);
+
+    // morning_brief_source_snapshot enforces the same readability on both the target meeting and source meeting (#5924).
+    const readableSnap = await snapshotAsWorker('reader', readable, readable, null);
+    expect(readableSnap).toEqual({ error: null, rowCount: 1 });
+
+    const hiddenTargetSnap = await snapshotAsWorker('outsider', hidden, null, null);
+    expect(hiddenTargetSnap.error?.code).toBe('42501');
+    expect(hiddenTargetSnap.error?.message).toMatch(/BRIEF_LINES_MEETING_NOT_READABLE/);
+
+    const hiddenSourceSnap = await snapshotAsWorker('reader', readable, hidden, null);
+    expect(hiddenSourceSnap.error?.code).toBe('42501');
+    expect(hiddenSourceSnap.error?.message).toMatch(/BRIEF_LINES_MEETING_NOT_READABLE/);
+
+    const missingSourceSnap = await snapshotAsWorker('reader', readable, randomUUID(), null);
+    expect(missingSourceSnap.error?.code).toBe('22023');
+    expect(missingSourceSnap.error?.message).toMatch(/BRIEF_LINES_MEETING_MISSING/);
   });
 });

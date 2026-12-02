@@ -9,8 +9,8 @@ import { metered } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, PipelineStage } from '@ludy/kernel-contract';
-import { DomainError, Runtime } from '@ludy/kernel-runtime';
+import type { DailyBriefFacts, Deal, PipelineStage } from '@ludy/kernel-contract';
+import { DomainError, Runtime, memberVyRuntime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import {
@@ -21,6 +21,7 @@ import {
   type MeetingsBriefWriter,
 } from '../src/meetings-brief-daily.ts';
 import { createMeetingsBriefWriter } from '../src/member-vy-ports.ts';
+import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -67,10 +68,28 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     injection: '',
     revokeMidRun: '',
     killMidRun: '',
+    eraseDecisionMidRun: '',
+    erasePartyMidRun: '',
+    staleDirect: '',
+    lockOrderA: '',
+    lockOrderB: '',
   };
 
   const conns: Record<string, string> = {};
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+  const roleUrl = (role: 'ludy_app' | 'ludy_worker') => {
+    const u = new URL(adminUrl);
+    u.username = role;
+    u.password = role === 'ludy_app' ? 'test-app-pw' : 'test-worker-pw';
+    return u.toString();
+  };
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = new pg.Client({ connectionString: adminUrl });
@@ -764,7 +783,15 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     await expectCode(
       app.execute(
         'meetings.brief.store_lines',
-        { userId: users.eligible, meetingId: mRecorded, lines: [validLine1], expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
+        {
+          userId: users.eligible,
+          meetingId: mRecorded,
+          sourceMeetingId: null,
+          customerPartyId: null,
+          sourceKey: '0'.repeat(64),
+          lines: [validLine1],
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
         { actor: asUser(users.owner), orgId },
       ),
       'FORBIDDEN',
@@ -772,7 +799,15 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     await expectCode(
       worker.execute(
         'meetings.brief.store_lines',
-        { userId: users.eligible, meetingId: mRecorded, lines: ['z'.repeat(241)], expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
+        {
+          userId: users.eligible,
+          meetingId: mRecorded,
+          sourceMeetingId: null,
+          customerPartyId: null,
+          sourceKey: '0'.repeat(64),
+          lines: ['z'.repeat(241)],
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
         { actor: SYSTEM, orgId },
       ),
       'VALIDATION',
@@ -1105,6 +1140,463 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
       await admin(async (c) => {
         await c.query(`DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1 AND id = $2`, [orgId, killId]);
       });
+    }
+  });
+
+  it('drops lines and stores nothing when kernel.personal_data.erase runs between facts read and store (#5924)', async () => {
+    const decisionPii = 'erase-decision@example.test';
+    const partyPii = 'erase-party@example.test';
+    const partyName = 'Cong ty An Khang Erasure';
+    const seriesDecision = randomUUID();
+    const meetingPartyOnly = randomUUID();
+    const eventTimeSql = `('${daytimeDay}'::timestamp + interval '20 hours') AT TIME ZONE '${daytimeZone}'`;
+
+    await app.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(users.owner), orgId });
+    const partyId = (
+      await app.execute<{ partyId: string }>(
+        'kernel.party.create',
+        { kind: 'organization', name: partyName, email: partyPii },
+        { actor: asUser(users.owner), orgId },
+      )
+    ).partyId;
+    await app.execute<Deal>(
+      'crm.deal.create',
+      { partyId, title: 'Goi tu van An Khang', amount: '18000000', expectedClose: '2026-12-31', ownerUserId: users.erasePartyMidRun },
+      { actor: asUser(users.owner), orgId },
+    );
+
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_meetings.morning_notice SET enabled = false WHERE org_id = $1`, [orgId]);
+
+      await seedNoticePref(c, users.eraseDecisionMidRun, { sendMinute: daytimeMinute + 5 });
+      await seedMeetingWithFacts(c, {
+        recorderId: users.owner,
+        seriesId: seriesDecision,
+        title: 'Hop co PII quyet dinh',
+        startedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+        decision: `Chot lien he ${decisionPii} cho hop dong moi.`,
+      });
+      await seedAgendaEvent(c, {
+        connectionId: conns.eraseDecisionMidRun!,
+        userId: users.eraseDecisionMidRun,
+        startsAtSql: eventTimeSql,
+        seriesId: seriesDecision,
+      });
+
+      await seedNoticePref(c, users.erasePartyMidRun, { sendMinute: daytimeMinute + 5 });
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting (
+           org_id, id, recorder_user_id, visibility, title, language, status,
+           started_at, ended_at, length_seconds, consent_method,
+           consent_confirmed_by, consent_confirmed_at, consent_notice_version,
+           audio_retention_date, text_retention_date
+         )
+         VALUES (
+           $1, $2, $3, 'org', 'Hop lien ket khach hang', 'vi', 'ready',
+           now(), now() + interval '30 minutes', 1800, 'told_at_start',
+           $3, now(), '1.0',
+           current_date + 30, current_date + 365
+         )`,
+        [orgId, meetingPartyOnly, users.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [orgId, randomUUID(), meetingPartyOnly, partyId, users.owner],
+      );
+      await seedAgendaEvent(c, {
+        connectionId: conns.erasePartyMidRun!,
+        userId: users.erasePartyMidRun,
+        startsAtSql: eventTimeSql,
+        meetingId: meetingPartyOnly,
+      });
+    });
+
+    const decisionEraseWriter: MeetingsBriefWriter = {
+      writeDailyBrief: async () => {
+        await app.execute(
+          'kernel.personal_data.erase',
+          { value: decisionPii },
+          { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
+        );
+        return { sentences: [`Lien he ${decisionPii} cho hop dong moi.`], dropped: 0 };
+      },
+    };
+    const decisionSweep = await runMeetingsBriefDailySweep({
+      runtime: worker,
+      workerDb,
+      writer: decisionEraseWriter,
+      orgId,
+      userId: users.eraseDecisionMidRun,
+      day: daytimeDay,
+    });
+    expect(decisionSweep).toEqual({ found: 1, prepared: 1, skipped: 0, failures: 0 });
+
+    const partyEraseWriter: MeetingsBriefWriter = {
+      writeDailyBrief: async () => {
+        await app.execute(
+          'kernel.personal_data.erase',
+          { value: partyPii },
+          { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
+        );
+        return { sentences: [`${partyName} dang theo doi goi mo.`], dropped: 0 };
+      },
+    };
+    const partySweep = await runMeetingsBriefDailySweep({
+      runtime: worker,
+      workerDb,
+      writer: partyEraseWriter,
+      orgId,
+      userId: users.erasePartyMidRun,
+      day: daytimeDay,
+    });
+    expect(partySweep).toEqual({ found: 1, prepared: 1, skipped: 0, failures: 0 });
+
+    await admin(async (c) => {
+      const decisionRows = await c.query(
+        `SELECT lines FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2`,
+        [orgId, users.eraseDecisionMidRun],
+      );
+      expect(decisionRows.rows).toEqual([]);
+
+      const partyRows = await c.query(
+        `SELECT lines FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2`,
+        [orgId, users.erasePartyMidRun],
+      );
+      expect(partyRows.rows).toEqual([]);
+
+      const decisionRes = await c.query<{ body: string }>(
+        `SELECT body FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND member_user_id = $2 AND feature = 'meetings.brief_daily' ORDER BY created_at DESC LIMIT 1`,
+        [orgId, users.eraseDecisionMidRun],
+      );
+      expect(JSON.parse(decisionRes.rows[0]!.body)).toMatchObject({ lines: 0, dropped: 1 });
+
+      const partyRes = await c.query<{ body: string }>(
+        `SELECT body FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND member_user_id = $2 AND feature = 'meetings.brief_daily' ORDER BY created_at DESC LIMIT 1`,
+        [orgId, users.erasePartyMidRun],
+      );
+      expect(JSON.parse(partyRes.rows[0]!.body)).toMatchObject({ lines: 0, dropped: 1 });
+    });
+  });
+
+  it('refuses direct meetings.brief.store_lines with BRIEF_SOURCE_STALE (409) when sourceKey is stale and writes nothing (#5924)', async () => {
+    const stalePii = 'stale-direct@example.test';
+    const seriesId = randomUUID();
+    const eventTimeSql = `('${daytimeDay}'::timestamp + interval '21 hours') AT TIME ZONE '${daytimeZone}'`;
+    let prevMeetingId = '';
+    let currMeetingId = '';
+
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_meetings.morning_notice SET enabled = false WHERE org_id = $1`, [orgId]);
+      await seedNoticePref(c, users.staleDirect, { sendMinute: daytimeMinute + 5 });
+      prevMeetingId = await seedMeetingWithFacts(c, {
+        recorderId: users.owner,
+        seriesId,
+        title: 'Hop cu stale direct',
+        startedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+        decision: `Chot lien he ${stalePii}.`,
+      });
+      currMeetingId = await seedMeetingWithFacts(c, {
+        recorderId: users.owner,
+        seriesId,
+        title: 'Hop moi stale direct',
+        startedAt: new Date().toISOString(),
+        decision: 'Chot ke hoach.',
+      });
+      await seedAgendaEvent(c, {
+        connectionId: conns.staleDirect!,
+        userId: users.staleDirect,
+        startsAtSql: eventTimeSql,
+        meetingId: currMeetingId,
+        seriesId,
+      });
+    });
+
+    const started = await worker.execute<{ agentId: string; runId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: users.staleDirect, feature: 'meetings.brief_daily' },
+      { actor: SYSTEM, orgId },
+    );
+    try {
+      const vy = memberVyRuntime(worker, orgId, started);
+      const from = new Date(Date.now() - 12 * 3_600_000).toISOString();
+      const to = new Date(Date.now() + 12 * 3_600_000).toISOString();
+      const facts = await vy.query<DailyBriefFacts>('meetings.brief.daily_facts', {
+        from,
+        to,
+        connectionIds: [conns.staleDirect!],
+      });
+      expect(facts.items).toHaveLength(1);
+      const item = facts.items[0]!;
+      expect(item.brief.previous?.meetingId).toBe(prevMeetingId);
+
+      const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+      let mismatchedErr: unknown;
+      try {
+        await worker.execute(
+          'meetings.brief.store_lines',
+          {
+            userId: users.staleDirect,
+            meetingId: currMeetingId,
+            sourceMeetingId: prevMeetingId,
+            customerPartyId: null,
+            sourceKey: 'a'.repeat(64),
+            lines: ['Dong chuan bi gia'],
+            expiresAt,
+          },
+          { actor: SYSTEM, orgId },
+        );
+      } catch (err) {
+        mismatchedErr = err;
+      }
+      expect(mismatchedErr).toBeInstanceOf(DomainError);
+      expect((mismatchedErr as DomainError).code).toBe('BRIEF_SOURCE_STALE');
+      expect((mismatchedErr as DomainError).status).toBe(409);
+
+      // Erase source PII after daily_facts was read, then call store_lines with the pre-erase sourceKey.
+      await app.execute(
+        'kernel.personal_data.erase',
+        { value: stalePii },
+        { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
+      );
+
+      let postEraseErr: unknown;
+      try {
+        await worker.execute(
+          'meetings.brief.store_lines',
+          {
+            userId: users.staleDirect,
+            meetingId: currMeetingId,
+            sourceMeetingId: prevMeetingId,
+            customerPartyId: null,
+            sourceKey: item.sourceKey,
+            lines: [`Lien he ${stalePii}`],
+            expiresAt,
+          },
+          { actor: SYSTEM, orgId },
+        );
+      } catch (err) {
+        postEraseErr = err;
+      }
+      expect(postEraseErr).toBeInstanceOf(DomainError);
+      expect((postEraseErr as DomainError).code).toBe('BRIEF_SOURCE_STALE');
+      expect((postEraseErr as DomainError).status).toBe(409);
+
+      await admin(async (c) => {
+        const stored = await c.query(
+          `SELECT lines FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2`,
+          [orgId, users.staleDirect],
+        );
+        expect(stored.rows).toEqual([]);
+      });
+    } finally {
+      await worker.execute(
+        'kernel.member_vy.run.finish',
+        { runId: started.runId, errorCode: null },
+        { actor: SYSTEM, orgId },
+      );
+    }
+  });
+
+  it('serializes concurrent morning_brief_lines_erase and store_lines/upsert in both lock orders (#5924)', async () => {
+    const piiA = 'lockorder-a@example.test';
+    const piiB = 'lockorder-b@example.test';
+    const seriesA = randomUUID();
+    const seriesB = randomUUID();
+    const eventTimeSql = `('${daytimeDay}'::timestamp + interval '22 hours') AT TIME ZONE '${daytimeZone}'`;
+    let mPrevA = '';
+    let mCurrA = '';
+    let mPrevB = '';
+    let mCurrB = '';
+
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_meetings.morning_notice SET enabled = false WHERE org_id = $1`, [orgId]);
+
+      await seedNoticePref(c, users.lockOrderA, { sendMinute: daytimeMinute + 5 });
+      mPrevA = await seedMeetingWithFacts(c, {
+        recorderId: users.owner,
+        seriesId: seriesA,
+        title: 'Hop A truoc',
+        startedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+        decision: `Lien he ${piiA} cho hop A.`,
+      });
+      mCurrA = await seedMeetingWithFacts(c, {
+        recorderId: users.owner,
+        seriesId: seriesA,
+        title: 'Hop A sau',
+        startedAt: new Date().toISOString(),
+        decision: 'Chot A.',
+      });
+      await seedAgendaEvent(c, {
+        connectionId: conns.lockOrderA!,
+        userId: users.lockOrderA,
+        startsAtSql: eventTimeSql,
+        meetingId: mCurrA,
+        seriesId: seriesA,
+      });
+
+      await seedNoticePref(c, users.lockOrderB, { sendMinute: daytimeMinute + 5 });
+      mPrevB = await seedMeetingWithFacts(c, {
+        recorderId: users.owner,
+        seriesId: seriesB,
+        title: 'Hop B truoc',
+        startedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+        decision: `Lien he ${piiB} cho hop B.`,
+      });
+      mCurrB = await seedMeetingWithFacts(c, {
+        recorderId: users.owner,
+        seriesId: seriesB,
+        title: 'Hop B sau',
+        startedAt: new Date().toISOString(),
+        decision: 'Chot B.',
+      });
+    });
+
+    // Obtain pre-erase sourceKey for Order A.
+    const startedA = await worker.execute<{ agentId: string; runId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: users.lockOrderA, feature: 'meetings.brief_daily' },
+      { actor: SYSTEM, orgId },
+    );
+    let preEraseKeyA = '';
+    try {
+      const vyA = memberVyRuntime(worker, orgId, startedA);
+      const factsA = await vyA.query<DailyBriefFacts>('meetings.brief.daily_facts', {
+        from: new Date(Date.now() - 12 * 3_600_000).toISOString(),
+        to: new Date(Date.now() + 12 * 3_600_000).toISOString(),
+        connectionIds: [conns.lockOrderA!],
+      });
+      expect(factsA.items).toHaveLength(1);
+      preEraseKeyA = factsA.items[0]!.sourceKey;
+    } finally {
+      await worker.execute(
+        'kernel.member_vy.run.finish',
+        { runId: startedA.runId, errorCode: null },
+        { actor: SYSTEM, orgId },
+      );
+    }
+
+    // Order A: tx1 holds exclusive meetings.brief_lines lock + erases decision while tx2 runs meetings.brief.store_lines.
+    const eraseClientA = new pg.Client({ connectionString: roleUrl('ludy_app') });
+    await eraseClientA.connect();
+    let txAOpen = false;
+    try {
+      await eraseClientA.query('BEGIN');
+      txAOpen = true;
+      await enterUser(eraseClientA, users.owner, orgId);
+      await eraseClientA.query(`SELECT ludy_meetings.morning_brief_lines_erase('email', $1)`, [piiA]);
+      await eraseClientA.query(`SELECT * FROM ludy_meetings.personal_erase('email', $1)`, [piiA]);
+
+      let storeSettled = false;
+      const storePromise = worker
+        .execute(
+          'meetings.brief.store_lines',
+          {
+            userId: users.lockOrderA,
+            meetingId: mCurrA,
+            sourceMeetingId: mPrevA,
+            customerPartyId: null,
+            sourceKey: preEraseKeyA,
+            lines: [`Dong chuan bi ${piiA}`],
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          },
+          { actor: SYSTEM, orgId },
+        )
+        .then(
+          (v) => {
+            storeSettled = true;
+            return v;
+          },
+          (err) => {
+            storeSettled = true;
+            throw err;
+          },
+        );
+
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(storeSettled).toBe(false);
+
+      await eraseClientA.query('COMMIT');
+      txAOpen = false;
+
+      let caughtA: unknown;
+      try {
+        await storePromise;
+      } catch (err) {
+        caughtA = err;
+      }
+      expect(caughtA).toBeInstanceOf(DomainError);
+      expect((caughtA as DomainError).code).toBe('BRIEF_SOURCE_STALE');
+      expect((caughtA as DomainError).status).toBe(409);
+
+      await admin(async (c) => {
+        const rowsA = await c.query(
+          `SELECT lines FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2 AND meeting_id = $3`,
+          [orgId, users.lockOrderA, mCurrA],
+        );
+        expect(rowsA.rows).toEqual([]);
+      });
+    } finally {
+      if (txAOpen) await eraseClientA.query('ROLLBACK').catch(() => undefined);
+      await eraseClientA.end();
+    }
+
+    // Order B: tx1 holds shared lock (snapshot + upsert) while tx2 waits on morning_brief_lines_erase, then deletes the newly committed row.
+    const workerClientB = new pg.Client({ connectionString: roleUrl('ludy_worker') });
+    const eraseClientB = new pg.Client({ connectionString: roleUrl('ludy_app') });
+    await workerClientB.connect();
+    await eraseClientB.connect();
+    let txWorkerOpen = false;
+    let txEraseOpen = false;
+    try {
+      await workerClientB.query('BEGIN');
+      txWorkerOpen = true;
+      await workerClientB.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      await workerClientB.query(
+        `SELECT * FROM ludy_meetings.morning_brief_source_snapshot($1::uuid, $2::uuid, $3::uuid, $4::uuid, NULL::uuid)`,
+        [orgId, users.lockOrderB, mCurrB, mPrevB],
+      );
+      await workerClientB.query(
+        `SELECT ludy_meetings.morning_brief_lines_upsert($1::uuid, $2::uuid, $3::uuid, $4::jsonb, now() + interval '12 hours')`,
+        [orgId, users.lockOrderB, mCurrB, JSON.stringify([`Lien he ${piiB} truoc cuoc hop`])],
+      );
+
+      await eraseClientB.query('BEGIN');
+      txEraseOpen = true;
+      await enterUser(eraseClientB, users.owner, orgId);
+
+      let eraseSettled = false;
+      const erasePromise = eraseClientB
+        .query<{ erased: string }>(`SELECT ludy_meetings.morning_brief_lines_erase('email', $1)::text AS erased`, [piiB])
+        .then((res) => {
+          eraseSettled = true;
+          return res;
+        });
+
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(eraseSettled).toBe(false);
+
+      await workerClientB.query('COMMIT');
+      txWorkerOpen = false;
+
+      const eraseRes = await erasePromise;
+      await eraseClientB.query('COMMIT');
+      txEraseOpen = false;
+
+      expect(Number(eraseRes.rows[0]?.erased ?? 0)).toBe(1);
+
+      await admin(async (c) => {
+        const rowsB = await c.query(
+          `SELECT lines FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2 AND meeting_id = $3`,
+          [orgId, users.lockOrderB, mCurrB],
+        );
+        expect(rowsB.rows).toEqual([]);
+      });
+    } finally {
+      if (txWorkerOpen) await workerClientB.query('ROLLBACK').catch(() => undefined);
+      if (txEraseOpen) await eraseClientB.query('ROLLBACK').catch(() => undefined);
+      await workerClientB.end();
+      await eraseClientB.end();
     }
   });
 });

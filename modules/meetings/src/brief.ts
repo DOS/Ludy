@@ -9,7 +9,7 @@
 // meetings.brief.status   whether Vy may write the few sentences now (the same switches as asking across meetings); the facts above work with AI off.
 // meetings.brief.start    starts the member's own Vy run for one brief (the kernel's run.start checks vy.use, the kill switches and the budget).
 // The model call, the checks of its sentences and the counts-only result row are in apps/kernel (member-vy-ports.ts) and packages/agent (member-vy/meeting-brief.ts).
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   AGENDA_LIST_MAX,
@@ -91,8 +91,11 @@ export async function briefFactsOf(ctx: { trx: Trx; orgId: string; query: QueryC
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', previous.id)
       .where('stage', '=', 'published')
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(1)
       .executeTakeFirst();
-    decisions = (Array.isArray(result?.decisions) ? (result.decisions as unknown[]) : []).filter((d): d is string => typeof d === 'string' && d.trim() !== '').slice(0, BRIEF_DECISIONS_MAX);
+    decisions = normalizeSourceDecisions(result?.decisions);
     items = (await openItemsOf(ctx.trx, ctx.orgId, previous.id)).slice(0, BRIEF_ITEMS_MAX);
   }
   const { customer, deals } = await customerOf(ctx, target.meetingId, previous?.id ?? null, stageNames);
@@ -200,6 +203,75 @@ export const briefStart = defineCommand({
 
 const DAILY_BRIEF_SCAN_MAX = 20;
 
+type SourceItemTuple = readonly [string, string, string, string, string];
+
+function parseJsonbValue(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSourceDecisions(raw: unknown): string[] {
+  const parsed = parseJsonbValue(raw);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((d): d is string => typeof d === 'string' && d.trim() !== '').slice(0, BRIEF_DECISIONS_MAX);
+}
+
+function normalizeSourceItems(raw: unknown): SourceItemTuple[] {
+  const parsed = parseJsonbValue(raw);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((entry) => {
+    const tuple = Array.isArray(entry) ? entry : [];
+    return [
+      String(tuple[0] ?? ''),
+      String(tuple[1] ?? ''),
+      String(tuple[2] ?? ''),
+      String(tuple[3] ?? ''),
+      String(tuple[4] ?? ''),
+    ];
+  });
+}
+
+/** Computes a deterministic SHA-256 key over the DB-backed brief source state (#5924). */
+export function computeBriefDbSourceKey(input: {
+  previousMeetingId: string | null;
+  customerPartyId: string | null;
+  decisions: readonly string[];
+  items: readonly SourceItemTuple[];
+  partyName: string | null;
+}): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        input.previousMeetingId,
+        input.customerPartyId,
+        input.decisions,
+        input.items,
+        input.partyName,
+      ]),
+    )
+    .digest('hex');
+}
+
+function mapBriefLinesDefinerError(error: unknown): never {
+  const msg = (error as { message?: string } | null)?.message ?? '';
+  if (msg.includes('BRIEF_LINES_NOT_ELIGIBLE')) {
+    throw new DomainError('BRIEF_LINES_NOT_ELIGIBLE', 403, 'Thành viên không còn đủ điều kiện nhận gợi ý buổi sáng');
+  }
+  // A meeting the member cannot read (#5799) answers like one that is missing: no word says which.
+  if (msg.includes('BRIEF_LINES_MEETING_MISSING') || msg.includes('BRIEF_LINES_MEETING_NOT_READABLE')) {
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp');
+  }
+  if (msg.includes('BRIEF_LINES_INVALID') || msg.includes('BRIEF_LINES_EXPIRY_INVALID')) {
+    const code = msg.includes('BRIEF_LINES_EXPIRY_INVALID') ? 'BRIEF_LINES_EXPIRY_INVALID' : 'BRIEF_LINES_INVALID';
+    throw new DomainError(code, 422, 'Dữ liệu dòng chuẩn bị buổi sáng không hợp lệ');
+  }
+  throw error;
+}
+
 const agendaLinkRank = (row: { meeting_id: string | null; series_id: string | null }): number =>
   row.meeting_id !== null ? 2 : row.series_id !== null ? 1 : 0;
 
@@ -225,6 +297,9 @@ export const briefDailyFacts = defineQuery({
       .where('starts_at', '<', new Date(input.to));
     if (input.connectionIds !== undefined) {
       query = query.where('connection_id', 'in', input.connectionIds);
+    }
+    if (input.agendaId !== undefined) {
+      query = query.where('id', '=', input.agendaId);
     }
     const rows = await query.orderBy('starts_at').orderBy('id').limit(AGENDA_LIST_MAX).execute();
 
@@ -255,11 +330,54 @@ export const briefDailyFacts = defineQuery({
         throw error;
       }
       if (brief.empty) continue;
+
+      let sourceDecisions: string[] = [];
+      let sourceItems: SourceItemTuple[] = [];
+      if (brief.previous !== null) {
+        const resultRow = await ctx.trx
+          .selectFrom('ludy_meetings.meeting_result')
+          .select('decisions')
+          .where('org_id', '=', ctx.orgId)
+          .where('meeting_id', '=', brief.previous.meetingId)
+          .where('stage', '=', 'published')
+          .orderBy('created_at')
+          .orderBy('id')
+          .limit(1)
+          .executeTakeFirst();
+        sourceDecisions = normalizeSourceDecisions(resultRow?.decisions);
+        const itemRows = await ctx.trx
+          .selectFrom('ludy_meetings.action_item')
+          .select(['id', 'title', 'who_drafted', 'when_drafted', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('meeting_id', '=', brief.previous.meetingId)
+          .where('stage', '=', 'published')
+          .orderBy(sql`transcript_seconds NULLS LAST`)
+          .orderBy('created_at')
+          .orderBy('id')
+          .execute();
+        sourceItems = itemRows.map((itemRow) => [
+          itemRow.id,
+          itemRow.title,
+          itemRow.who_drafted ?? '',
+          itemRow.when_drafted ?? '',
+          itemRow.status,
+        ]);
+      }
+
+      const sourceKey = computeBriefDbSourceKey({
+        previousMeetingId: brief.previous?.meetingId ?? null,
+        customerPartyId: brief.customer?.partyId ?? null,
+        decisions: sourceDecisions,
+        items: sourceItems,
+        partyName: brief.customer?.name ?? null,
+      });
+
       items.push({
         agendaId: row.id,
         meetingId: row.meeting_id,
         startsAt: row.starts_at.toISOString(),
         brief,
+        sourceKey,
       });
     }
     return zDailyBriefFacts.parse({ items });
@@ -277,6 +395,33 @@ export const briefStoreLines = defineCommand({
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới lưu được dòng chuẩn bị buổi sáng');
     }
+    let snapshotRow: { decisions: unknown; items: unknown; party_name: string | null } | undefined;
+    try {
+      const { rows } = await sql<{ decisions: unknown; items: unknown; party_name: string | null }>`
+        SELECT decisions, items, party_name
+        FROM ludy_meetings.morning_brief_source_snapshot(
+          ${ctx.orgId}::uuid,
+          ${input.userId}::uuid,
+          ${input.meetingId}::uuid,
+          ${input.sourceMeetingId}::uuid,
+          ${input.customerPartyId}::uuid
+        )`.execute(ctx.trx);
+      snapshotRow = rows[0];
+    } catch (error: unknown) {
+      mapBriefLinesDefinerError(error);
+    }
+
+    const actualKey = computeBriefDbSourceKey({
+      previousMeetingId: input.sourceMeetingId,
+      customerPartyId: input.customerPartyId,
+      decisions: normalizeSourceDecisions(snapshotRow?.decisions),
+      items: normalizeSourceItems(snapshotRow?.items),
+      partyName: snapshotRow?.party_name ?? null,
+    });
+    if (actualKey !== input.sourceKey) {
+      throw new DomainError('BRIEF_SOURCE_STALE', 409, 'Nguồn dữ liệu chuẩn bị buổi sáng đã thay đổi');
+    }
+
     try {
       await sql`
         SELECT ludy_meetings.morning_brief_lines_upsert(
@@ -287,19 +432,7 @@ export const briefStoreLines = defineCommand({
           ${input.expiresAt}::timestamptz
         )`.execute(ctx.trx);
     } catch (error: unknown) {
-      const msg = (error as { message?: string } | null)?.message ?? '';
-      if (msg.includes('BRIEF_LINES_NOT_ELIGIBLE')) {
-        throw new DomainError('BRIEF_LINES_NOT_ELIGIBLE', 403, 'Thành viên không còn đủ điều kiện nhận gợi ý buổi sáng');
-      }
-      // A meeting the member cannot read (#5799) answers like one that is missing: no word says which.
-      if (msg.includes('BRIEF_LINES_MEETING_MISSING') || msg.includes('BRIEF_LINES_MEETING_NOT_READABLE')) {
-        throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp');
-      }
-      if (msg.includes('BRIEF_LINES_INVALID') || msg.includes('BRIEF_LINES_EXPIRY_INVALID')) {
-        const code = msg.includes('BRIEF_LINES_EXPIRY_INVALID') ? 'BRIEF_LINES_EXPIRY_INVALID' : 'BRIEF_LINES_INVALID';
-        throw new DomainError(code, 422, 'Dữ liệu dòng chuẩn bị buổi sáng không hợp lệ');
-      }
-      throw error;
+      mapBriefLinesDefinerError(error);
     }
     ctx.audit({ lineCount: input.lines.length });
     return { stored: true, lineCount: input.lines.length };

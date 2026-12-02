@@ -205,6 +205,9 @@ export type MorningBriefingContent = z.infer<typeof zMorningBriefingContent>;
 export const zDailyBriefStoreLinesInput = z.strictObject({
   userId: zId,
   meetingId: zId,
+  sourceMeetingId: zId.nullable(),
+  customerPartyId: zId.nullable(),
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/),
   lines: z.array(zBoundedText(MORNING_BRIEFING_CAPS.vyLineTextMax, 1)).min(1).max(MORNING_BRIEFING_CAPS.vyLinesPerMeetingMax),
   expiresAt: z.iso.datetime({ offset: true }).max(64),
 });
