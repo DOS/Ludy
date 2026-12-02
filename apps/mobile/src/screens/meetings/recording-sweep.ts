@@ -20,6 +20,10 @@ import {
 
 // A file no entry names might be a recording held in memory when the app was killed: it gets this long before it goes.
 export const ORPHAN_RECORDING_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+// The file port reads the modified time as milliseconds since 1970, but the unit was not checked on a device and an older expo API returned seconds (about 1.7e9 today, which as milliseconds is a day in
+// January 1970). Below this a time is seconds or garbage, not a moment in milliseconds (1e11 ms is March 1973, and no file the recorder makes is older than the app): the file's age is unknown, and a file of
+// unknown age is never judged (#5987). Without this, a seconds value would lose the file's own age and the grace period would end seven days after the first run for every file.
+export const MIN_PLAUSIBLE_MODIFIED_MS = 1e11;
 // The audio files the recorder makes: nothing else in the folder (a receipt photo, a cache file) is ever judged. The adapter of #5869 also confines the listing to the recorder's
 // own folder; the extension check is the second wall.
 const RECORDER_FILE = /\.(m4a|mp4|aac|caf|wav|3gp|webm|ogg|mp3)$/i;
@@ -197,8 +201,8 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         for (const file of files) {
           if (deps.isBusy()) break;
           const at = file.modifiedMs;
-          // Unknown, or ahead of the clock (the clock is wrong now): never judged. Inside the grace period: kept.
-          if (at === null || !Number.isFinite(at) || at - now() > FUTURE_SLACK_MS) continue;
+          // Unknown (null, not a number, or a value too small to be milliseconds: seconds or garbage), or ahead of the clock (the clock is wrong now): never judged. Inside the grace period: kept.
+          if (at === null || !Number.isFinite(at) || at < MIN_PLAUSIBLE_MODIFIED_MS || at - now() > FUTURE_SLACK_MS) continue;
           // The grace counts from the file's own time or from the day this version first ran, whichever is later: no file is deleted before seven days after the first run.
           if (now() - Math.max(at, epoch) <= ORPHAN_RECORDING_GRACE_MS) continue;
           if (named.has(fileKeyOf(file.uri))) continue;

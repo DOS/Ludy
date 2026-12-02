@@ -21,6 +21,7 @@ import {
   type IpcFrameLike,
   type IpcTargetWindowLike,
 } from '../src/capture/ui-bundle.ts';
+import { parseCaptureHeld } from '../src/server-api.ts';
 import { CAPTURE_UI_SPECS } from '../src/capture/desktop-capture.ts';
 import { bootConsentUi, type ConsentViewState } from '../src/capture/ui/consent-ui.ts';
 
@@ -80,6 +81,17 @@ describe('formatCaptureAlreadyRunning', () => {
     expect(formatCaptureAlreadyRunning({ kind: 'desktop', since }, 'en')).toContain('Ludy Desktop has been recording this meeting since ');
     expect(formatCaptureAlreadyRunning({ kind: 'extension', since }, 'en')).toContain('The Ludy extension has been recording this meeting since ');
     expect(formatCaptureAlreadyRunning({ kind: 'app', since }, 'en')).toContain('The Ludy app has been recording this meeting since ');
+  });
+
+  it("tells the recorder's own other capture as theirs, with the restart hint only for a desktop one (#5917)", () => {
+    const since = '2026-12-02T07:02:00.000Z';
+    expect(formatCaptureAlreadyRunning({ kind: 'extension', since, own: true }, 'en')).toContain('You are already recording a meeting (The Ludy extension, since ');
+    expect(formatCaptureAlreadyRunning({ kind: 'extension', since, own: true }, 'en')).not.toContain('90 seconds');
+    expect(formatCaptureAlreadyRunning({ kind: 'app', since, own: true }, 'vi')).toContain('Bạn đang ghi một cuộc họp bằng Ứng dụng Ludy từ ');
+    expect(formatCaptureAlreadyRunning({ kind: 'desktop', since, own: true }, 'en')).toContain('about 90 seconds');
+    expect(formatCaptureAlreadyRunning({ kind: 'desktop', since, own: true }, 'vi')).toContain('khoảng 90 giây');
+    expect(parseCaptureHeld({ kind: 'app', since, own: true })).toEqual({ kind: 'app', since, own: true });
+    expect(parseCaptureHeld({ kind: 'app', since, own: false })).toEqual({ kind: 'app', since });
   });
 
   it('falls back cleanly when details are missing or invalid', () => {

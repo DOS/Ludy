@@ -155,6 +155,8 @@ export const AI_FEATURES = {
   'meetings.template_suggest': 'meetings',
   // The recorder's Vy listing what a meeting left open (#4768): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.open_points': 'meetings',
+  // The recorder's Vy drafting a written procedure (a title and cited steps) from a meeting's transcript (#5888): one call over the transcript, the recorder waiting for it, through their own meter.
+  'meetings.procedure': 'meetings',
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130): one call over published minutes only, through their own meter.
   'meetings.catch_up': 'meetings',
   // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129): one call over typed notes only, through their own meter.
@@ -249,6 +251,8 @@ export const AI_FEATURES = {
   'sign.addendum_draft': 'sign',
   // Vy (the general manager) suggesting conditional visibility rules and decimal.js pricing/VAT formulas for placed draft fields (#5695, Slice 7b-2).
   'sign.logic_suggest': 'sign',
+  // Vy (the general manager) summarizing pre-export tax/audit readiness across caller-permitted envelopes (#5965, Slice 7c-5): zero tools, <<< >>> fenced data, grounded strictly to returned candidate IDs and deterministic counts.
+  'sign.audit_readiness': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.
@@ -365,6 +369,31 @@ function inputPart(expected: AiUsage): AiUsage {
   return input;
 }
 
+// What a text call is projected to use when its caller did not say (#5823). The prompt is not known at admit (the call is a thunk that builds it), so admit reserves against a typical call:
+// DEFAULT_PROJECTED_INPUT_TOKENS in and a full DEFAULT_MAX_OUTPUT_TOKENS out, the cap chatModel puts on a call that names none. Without it the budget check priced the call at zero and could
+// not refuse it. Priced by the meter (aiCost) and never more than a ceiling: a successful call still records what the provider reported.
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
+const DEFAULT_PROJECTED_INPUT_TOKENS = 4_000;
+
+// A call that is not a call to the deployment's chat model keeps its own rule and is projected at nothing unless its caller says: `kernel.coworker_chat` goes to the operator's external agent
+// gateway (external-agent-http.ts), whose output is bounded by the stream's byte cap (maxOutputBytes) and its timeout, whose usage is what the remote agent reports in the stream, and whose
+// cost Ludy has no price for; a cut-off turn is released to zero and named in the log. `meetings.transcribe` is priced by audio seconds, which its caller always passes as `expected`.
+const OWN_RULE = new Set<AiFeature>(['kernel.coworker_chat', 'meetings.transcribe']);
+
+/** What the meter reserves against before a call: what the caller expects, else the default for a text call, else nothing (a call on its own rule). */
+export function projectedUsage(call: Pick<AiCall, 'feature' | 'expected'>): AiUsage | undefined {
+  if (call.expected) return call.expected;
+  return OWN_RULE.has(call.feature) ? undefined : { inputTokens: DEFAULT_PROJECTED_INPUT_TOKENS, outputTokens: DEFAULT_MAX_OUTPUT_TOKENS };
+}
+
+// The `metered` call a model request belongs to, so the chat model (call-bounds.ts) can tell it the request went out and how big the prompt was, with no change at the call site.
+const requests = new AsyncLocalStorage<(inputTokens: number) => void>();
+
+/** Called by the chat model at the point a request leaves, with the tokens its prompt is estimated to hold: the call counts as sent and, if a deadline then cuts it off, is settled at that input. */
+export function noteModelRequest(inputTokens: number): void {
+  requests.getStore()?.(inputTokens);
+}
+
 /** Called by a call at the point its request goes out. A call cut off before that (a signal already aborted, a cancel before sending) never reached the provider and is not settled. */
 export type AiSent = () => void;
 
@@ -416,20 +445,28 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
   };
   let result: R;
   let requestSent = false;
+  const noted: { promptTokens?: number } = {};
+  const sent: AiSent = () => {
+    requestSent = true;
+  };
   try {
-    result = await call(() => {
-      requestSent = true;
-    });
+    result = await requests.run((inputTokens) => {
+      noted.promptTokens = inputTokens;
+      sent();
+    }, () => call(sent));
   } catch (error: unknown) {
-    const cutOffUsage = isCutOff(error) && requestSent ? (cutOff ?? (expected ? inputPart(expected) : undefined)) : undefined;
+    // The caller's cut-off, else the input of what it expected, else the prompt the chat model sent (its estimated size), else the input of the default projection: a text call that went out is never settled at zero (#5823).
+    const projected = projectedUsage(info);
+    const fallback = noted.promptTokens !== undefined ? { inputTokens: noted.promptTokens, outputTokens: 0 } : projected ? inputPart(projected) : undefined;
+    const cutOffUsage = isCutOff(error) && requestSent ? (cutOff ?? (expected ? inputPart(expected) : undefined) ?? fallback) : undefined;
     if (NoObjectGeneratedError.isInstance(error) && error.usage) {
       await settle(tokens(error.usage));
     } else if (cutOffUsage) {
       await settle(cutOffUsage);
     } else {
       // A call cut off with nothing to settle at is released to zero: named here (the feature key only, never a prompt or an answer) so a feature that still passes neither `cutOff` nor `expected` shows up (#5816).
-      // A call that passes neither never says it was sent, so it is named whenever it is cut off; one that passes one of them is named only when its request went out.
-      if (isCutOff(error) && (requestSent || (!cutOff && !expected))) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
+      // Named when its request went out with nothing to settle at (a call on its own rule that passed no usage), and when a call on its own rule that passes neither is cut off, since it never says it was sent.
+      if (isCutOff(error) && (requestSent || (!cutOff && !expected && OWN_RULE.has(feature)))) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
       await release();
     }
     throw error;

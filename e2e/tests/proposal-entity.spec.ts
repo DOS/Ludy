@@ -8,6 +8,7 @@ import { sql } from '../lib/db.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openMoreItem } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -71,7 +72,7 @@ test('an invoice uploaded in an entity stays there and posts in its books', asyn
     );
     expect(rows).toEqual([{ entity: BRANCH }]);
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Bút toán' }).click();
+    await openMoreItem(page, 'Sổ sách');
     await expect(switcher.locator('option:checked')).toHaveText(BRANCH);
     await expect(page.getByText(SELLER).first()).toBeVisible();
     await switcher.selectOption({ label: ORG });

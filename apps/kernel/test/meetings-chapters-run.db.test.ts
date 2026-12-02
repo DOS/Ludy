@@ -11,7 +11,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled, transcriptSourceKey } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -106,10 +106,22 @@ suite('the recorder\'s Vy chapters of a meeting (#3844, step 3)', () => {
     await root.end();
   });
 
+  // The key a run's result holds, as the route stores it (#5922): of the lines the recorder reads (the draft while one exists) and, for an expansion of their notes, the notes.
+  async function keyFor(meetingId: string, withNotes: boolean): Promise<string> {
+    const lines = (await sqlAdmin<{ s: string; e: string; label: string; text: string; stage: string }>(`SELECT start_seconds::text AS s, end_seconds::text AS e, speaker_label AS label, text, stage FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2 ORDER BY start_seconds, id`, [orgId, meetingId])).rows;
+    const shown = lines.some((l) => l.stage === 'draft') ? lines.filter((l) => l.stage === 'draft') : lines;
+    const note = withNotes ? ((await sqlAdmin<{ body: string }>(`SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId])).rows[0]?.body ?? '') : null;
+    return transcriptSourceKey(shown.map((l) => ({ startSeconds: Number(l.s), endSeconds: Number(l.e), speakerLabel: l.label, text: l.text })), note);
+  }
+  // A body an object without its key gets the key of the text as it is now; a string (a body the test means to be unreadable) is stored as it is.
+  async function withKey(meetingId: string, body: unknown): Promise<unknown> {
+    if (typeof body !== 'object' || body === null || 'sourceKey' in body) return body;
+    return { ...body, sourceKey: await keyFor(meetingId, 'enhanced' in body) };
+  }
   // A finished run of `who`'s Vy for the meeting, its result stored as the route stores it.
   async function finishedRun(who: string, meetingId: string, body: unknown, feature = 'meetings.chapters'): Promise<string> {
     const started = await exec<{ runId: string }>(who, 'kernel.member_vy.run.start', { feature, subjectType: 'meeting', subjectId: meetingId });
-    await exec(who, 'kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: typeof body === 'string' ? body : JSON.stringify(body) } });
+    await exec(who, 'kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: typeof body === 'string' ? body : JSON.stringify(await withKey(meetingId, body)) } });
     return started.runId;
   }
   const BODY = { chapters: [{ title: 'Mở đầu', startSeconds: 0 }, { title: 'Báo giá', startSeconds: 10 }, { title: 'Giao hàng', startSeconds: 300 }], dropped: 1 };
@@ -145,7 +157,7 @@ suite('the recorder\'s Vy chapters of a meeting (#3844, step 3)', () => {
     const view = await get('recorder', meetingId);
     expect(view.draft.map((c) => [c.position, c.title, c.startSeconds, c.tainted])).toEqual([[1, 'Mở đầu', 0, true], [2, 'Báo giá', 10, true], [3, 'Giao hàng', 300, true]]);
     expect((await sqlAdmin<{ source_run_id: string }>(`SELECT source_run_id FROM ludy_meetings.meeting_chapter WHERE meeting_id = $1`, [meetingId])).rows.every((r) => r.source_run_id === runId)).toBe(true);
-    expect(await get('reader', meetingId)).toEqual({ meetingId, draft: [], published: [] });
+    expect(await get('reader', meetingId)).toEqual({ meetingId, draft: [], published: [], draftVersion: '' });
     expect(await refuses(exec('recorder', 'meetings.chapters.copy_result', { meetingId, runId }))).toBe('CHAPTERS_ALREADY_COPIED');
     // The audit row of the copy holds counts, no title.
     const audit = await sqlAdmin<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.chapters.copy_result' ORDER BY id DESC LIMIT 1`, [orgId]);

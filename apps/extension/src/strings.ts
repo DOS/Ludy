@@ -140,6 +140,7 @@ const VI = {
     setup: 'Không bắt đầu được. Hãy thử lại.',
     captureRunning: '{kind} đang ghi cuộc họp này từ {time}. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
     captureRunningUnknown: 'Cuộc họp này đang được ghi ở một nơi khác. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
+    captureRunningOwn: 'Bạn đang ghi một cuộc họp bằng {kind} từ {time}. Hãy dừng bản ghi đó trước khi bắt đầu bản ghi mới.',
   },
 } as const;
 
@@ -287,6 +288,7 @@ export const ENGLISH: Strings = {
     setup: 'Could not start. Please try again.',
     captureRunning: '{kind} has been recording this meeting since {time}. Use that recording, or stop it before recording again.',
     captureRunningUnknown: 'This meeting is already being recorded somewhere else. Use that recording, or stop it before recording again.',
+    captureRunningOwn: 'You are already recording a meeting ({kind}, since {time}). Stop that recording before starting a new one.',
   },
 };
 

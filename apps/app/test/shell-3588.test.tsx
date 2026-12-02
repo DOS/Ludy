@@ -256,10 +256,10 @@ describe('SH-2: the phone drawer scrolls as one column', () => {
     expect(html).toContain('flex min-w-0 flex-1 max-md:min-h-full md:contents');
   });
 
-  it('lists every group of the Tài chính menu, the last one included', () => {
+  it('lists every item of the Tài chính menu, the last one (under "Thêm") included', () => {
     const html = shell('/o/acme/journal');
-    for (const group of ['Bán hàng', 'Mua hàng', 'Sổ sách &amp; Thuế']) expect(html).toContain(group);
-    for (const item of ['Thuế', 'Tài sản', 'Sổ sách', 'Bút toán']) expect(html).toContain(`>${item}</span>`);
+    for (const item of ['Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Thêm', 'Hàng hóa', 'Sổ sách']) expect(html).toContain(`>${item}</span>`);
+    expect(html).not.toContain('Sổ sách &amp; Thuế');
   });
 });
 
@@ -441,7 +441,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['documents', 'signSettings', 'signTemplates', 'signVerify', 'tax']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'journal', 'salesInvoices', 'signSettings', 'signTemplates', 'signVerify', 'tax', 'vendors']);
   });
 
   it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {
