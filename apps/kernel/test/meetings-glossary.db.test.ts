@@ -54,7 +54,9 @@ suite('the glossary an organization keeps (#4043)', () => {
     const client = await appPool.connect();
     try {
       await client.query('BEGIN');
-      await enterUser(client, users[who], org);
+      const userId = users[who];
+      if (!userId) throw new Error(`Unknown test user: ${who}`);
+      await enterUser(client, userId, org);
       await fn((statement, params = []) => client.query(statement, params));
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
