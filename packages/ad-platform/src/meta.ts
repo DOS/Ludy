@@ -13,6 +13,7 @@
 // on the Limited tier with `ads_read` [C]; its rate limits are low [C] (plan section 5.3), so a run reads each account
 // with a handful of calls, backs off for the time a rate limit names, and the app never retries in a loop.
 import { createHmac } from 'node:crypto';
+import { Decimal } from 'decimal.js';
 import type { AuthorizeInput, ConnectedAccount, ExchangeInput, Fetch, MetaAppConfig, OAuthConnector } from '@ludy/channel';
 import { ConnectorError, Graph, GraphError, MetaLogin, META_DEFAULT_GRAPH_VERSION, META_GRAPH_HOST, asProviderError } from '@ludy/channel';
 import { AdPlatformError, type AdDailyRow, type AdPlatform, type AdPlatformAccount, type AdPlatformCapabilities } from './index.ts';
@@ -44,11 +45,11 @@ const MAX_ACCOUNTS_LISTED = 1000;
 const PAGE_LIMIT = '500';
 // One read of a window is a few pages at most (a window is at most 31 days); a loop that runs on is an answer to refuse.
 const MAX_PAGES = 100;
-// How long a limit holds an account back when Meta's answer does not say: error codes 17 and 613 are the score cap of the
-// tier (a block of a few minutes, plan section 5.3), the others an hourly limit [C]. The Graph client does not hand back
-// the usage headers, so the delay is a fixed one per code [U on the exact times].
+// How long a limit holds an account back when Meta's answer does not name a Business Use Case regain wait: error codes
+// 17, 32 and 613 are the score cap of the tier (a block of a few minutes, plan section 5.3), the others an hourly limit [C].
 const SCORE_CAP_DELAY_MS = 10 * 60_000;
 const HOURLY_DELAY_MS = 60 * 60_000;
+const D = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
 
 interface AccountsAnswer {
   data?: Array<{ id?: unknown; name?: unknown; currency?: unknown; timezone_name?: unknown; account_status?: unknown }>;
@@ -93,10 +94,12 @@ export function metaAdsError(error: unknown, now: () => Date = () => new Date())
     const text = String(code ?? error.status);
     // A refused or expired token (190), a session that ended (102) or a token Meta invalidated (458 to 467 subcodes).
     if (code === 190 || code === 102 || error.subcode === 458 || error.subcode === 460 || error.subcode === 463 || error.subcode === 467) return new AdPlatformError('token_expired', text);
+    const retryMs = (fallbackMs: number): number => (error.retryAfterMs !== undefined && error.retryAfterMs > 0 ? error.retryAfterMs : fallbackMs);
     // The app-level Insights throttle (4), the score cap of the tier (17, 613, 32) and the per-ad-account limits (80000
-    // series): wait for the time the limit holds, then read again.
-    if (code === 4 || code === 17 || code === 32 || code === 613) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + (code === 4 ? HOURLY_DELAY_MS : SCORE_CAP_DELAY_MS)));
-    if (code === 80000 || code === 80003 || code === 80004 || code === 80014) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + HOURLY_DELAY_MS));
+    // series): wait for Meta's Business Use Case regain time when present, else the code's fixed delay.
+    if (code === 4 || code === 17 || code === 32 || code === 613) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + retryMs(code === 4 ? HOURLY_DELAY_MS : SCORE_CAP_DELAY_MS)));
+    if (code === 80000 || code === 80003 || code === 80004 || code === 80014) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + retryMs(HOURLY_DELAY_MS)));
+    if (error.status === 429) return new AdPlatformError('rate_limited', text, new Date(now().getTime() + retryMs(HOURLY_DELAY_MS)));
     // A missing permission or an account the grant does not reach.
     if (code === 10 || code === 3 || (code !== undefined && code >= 200 && code <= 299) || error.status === 403) return new AdPlatformError('permission', text);
     // Meta's own failure, or a call that may pass on a retry.
@@ -109,12 +112,12 @@ export function metaAdsError(error: unknown, now: () => Date = () => new Date())
   return new AdPlatformError('unknown');
 }
 
-// A decimal string of a platform's number, cut to `decimals` places, or null when it is not a non-negative decimal.
-function decimalOf(value: unknown, decimals: number): string | null {
+// A decimal string of a platform's number, rounded half-up to `decimals` places, or null when it is not a non-negative decimal.
+export function decimalOf(value: unknown, decimals: number): string | null {
   if (typeof value !== 'string' || !/^\d{1,16}(\.\d+)?$/.test(value)) return null;
-  const [whole, fraction = ''] = value.split('.') as [string, string?];
-  const kept = fraction.slice(0, decimals).replace(/0+$/, '');
-  return kept ? `${whole}.${kept}` : whole;
+  if (!Number.isInteger(decimals) || decimals < 0) return null;
+  const rounded = new D(value).toDecimalPlaces(decimals, D.ROUND_HALF_UP).toFixed();
+  return /^\d{1,16}(\.\d+)?$/.test(rounded) ? rounded : null;
 }
 
 function countOf(value: unknown): number | null {
@@ -128,16 +131,16 @@ function resultsOf(actions: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   if (!Array.isArray(actions)) return out;
   for (const [kind, types] of Object.entries(RESULT_ACTIONS)) {
-    let total = 0;
+    let total = new D(0);
     let seen = false;
     for (const action of actions as Array<{ action_type?: unknown; value?: unknown }>) {
       if (typeof action.action_type !== 'string' || !types.includes(action.action_type)) continue;
       const n = decimalOf(action.value, 0);
       if (n === null) continue;
-      total += Number(n);
+      total = total.plus(n);
       seen = true;
     }
-    if (seen && total > 0) out[kind] = String(total);
+    if (seen && total.greaterThan(0)) out[kind] = total.toFixed();
   }
   return out;
 }
@@ -289,6 +292,16 @@ export function platformUserHash(appSecret: string, userId: string): string {
 // Facebook Login for the ads_read permission, and the ad accounts the user granted: the OAuth connector of the channel layer
 // for a Meta ad account (ADR-0025, plan section 5.1). The user token never leaves here; each account's connection seals the
 // same long-lived token, which the sync reads with.
+//
+// Disconnect and shared-grant behavior (ADR-0025 amendment, ADR-0043, #2490):
+// - Disconnecting one `meta_ads` account drops only that connection's sealed credential in Ludy; sibling accounts from the
+//   same grant remain active and continue syncing.
+// - A read-only `meta_ads` connection (`ads_read` only, no spend scopes) does not retain a sealed copy for `DELETE /me/permissions`
+//   on disconnect, so the Meta user grant stays live at Meta until the person removes the app in Facebook settings (or until a
+//   spend-scoped `meta_ads` / `metawrite_ads` connection of the same grantor closes as the last live connection of that grant).
+// - When a spend-scoped `meta_ads` (`read_spend`) or `metawrite_ads` (`write`) connection closes, `ludy_ads.token_hold` holds a
+//   sealed copy and the `ads-revoke` sweep checks `ludy_ads.token_grant_shared`: while another live connection of the same grant
+//   exists it finishes as `shared_grant` without calling Meta, and when the last connection closes it calls `DELETE /me/permissions`.
 export class MetaAdsConnector implements OAuthConnector {
   readonly provider = META_ADS_PROVIDER;
   readonly pkce = false;

@@ -90,7 +90,7 @@ In the Facebook account's settings (Apps and Websites), remove the app, or wait 
 
 ### 10. Disconnect **[PERSON]**
 
-In the account's settings choose "Ngắt kết nối". The stored figures stay readable and the sync stops.
+In the account's settings choose "Ngắt kết nối". The stored figures stay readable and the sync stops. Disconnecting one Meta ad account drops only that connection's sealed token in Ludy; other ad accounts connected from the same Meta login stay active. For a read-only `meta_ads` connection (`ads_read` only, without spend permissions), the user grant at Meta stays live until you remove the app in your Facebook settings (or until a spend-capable connection of the same Meta login closes as the last live connection from that grant, when Ludy calls `DELETE /me/permissions`).
 
 ### 11. Delete the stored history **[PERSON]**
 
