@@ -499,6 +499,8 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
   const ask = useMutation({
     mutationFn: () => {
       setSuggestRun(null);
+      // The copy of the earlier run is over: the suggestions of this run show only after its own copy (#5922).
+      copy.reset();
       return orpc.meetings.results.summarize.call({ meetingId });
     },
     onSuccess: (r) => setSuggestRun(r.state === 'ready' ? r.runId : null),
