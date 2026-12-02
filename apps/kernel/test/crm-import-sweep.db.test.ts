@@ -65,7 +65,8 @@ suite('crm import staging sweep on PostgreSQL (#2251)', () => {
     const rows = (batchId: string) => admin((c) => c.query('SELECT 1 FROM ludy_crm.import_row WHERE org_id = $1 AND batch_id = $2', [orgId, batchId]).then((r) => r.rowCount ?? 0));
     const age = (batchId: string, days: number) => admin((c) => c.query(`UPDATE ludy_crm.import_batch SET created_at = now() - make_interval(days => $3) WHERE org_id = $1 AND id = $2`, [orgId, batchId, days]));
     const status = (batchId: string) => admin((c) => c.query<{ status: string }>('SELECT status FROM ludy_crm.import_batch WHERE org_id = $1 AND id = $2', [orgId, batchId]).then((r) => r.rows[0]?.status));
-    return { orgId, owner, stage, member, rows, age, status };
+    const filename = (batchId: string) => admin((c) => c.query<{ filename: string | null }>('SELECT filename FROM ludy_crm.import_batch WHERE org_id = $1 AND id = $2', [orgId, batchId]).then((r) => r.rows[0]?.filename));
+    return { orgId, owner, stage, member, rows, age, status, filename };
   }
 
   beforeAll(async () => {
@@ -144,7 +145,7 @@ suite('crm import staging sweep on PostgreSQL (#2251)', () => {
       await blocker.query("SELECT 1 FROM ludy_crm.import_batch WHERE org_id = $1 AND id = $2 FOR UPDATE", [o.orgId, old.batch.id]);
       const sweep = worker.execute<{ batches: number; rows: number }>('crm.import.expire', {}, { actor: SYSTEM, orgId: o.orgId });
       await new Promise((resolve) => setTimeout(resolve, 400));
-      await blocker.query("UPDATE ludy_crm.import_batch SET status = 'committed', created_rows = 1, decided_at = now() WHERE org_id = $1 AND id = $2", [o.orgId, old.batch.id]);
+      await blocker.query("UPDATE ludy_crm.import_batch SET status = 'committed', filename = NULL, created_rows = 1, decided_at = now() WHERE org_id = $1 AND id = $2", [o.orgId, old.batch.id]);
       await blocker.query('COMMIT');
       expect(await sweep).toEqual({ batches: 0, rows: 0 });
     } finally {
@@ -171,13 +172,18 @@ suite('crm import staging sweep on PostgreSQL (#2251)', () => {
     expect(await a.rows(old1.batch.id)).toBe(0);
     expect(await a.rows(old2.batch.id)).toBe(0);
     expect(await a.status(old1.batch.id)).toBe('expired');
+    expect(await a.filename(old1.batch.id)).toBeNull();
+    expect(await a.filename(old2.batch.id)).toBeNull();
     expect(await a.rows(young.batch.id)).toBe(1);
     expect(await a.status(young.batch.id)).toBe('staged');
-    // A committed batch stays committed, however old.
+    expect(await a.filename(young.batch.id)).toBe('lien-he.csv');
+    // A committed batch stays committed, however old, with its filename cleared.
     expect(await a.status(done.batch.id)).toBe('committed');
+    expect(await a.filename(done.batch.id)).toBeNull();
     // Another org's rows are untouched by this org's pass.
     expect(await b.rows(other.batch.id)).toBe(1);
     expect(await b.status(other.batch.id)).toBe('staged');
+    expect(await b.filename(other.batch.id)).toBe('lien-he.csv');
     // A second pass finds nothing.
     expect(await worker.execute('crm.import.expire', {}, { actor: SYSTEM, orgId: a.orgId })).toEqual({ batches: 0, rows: 0 });
     // The audit row holds counts only.

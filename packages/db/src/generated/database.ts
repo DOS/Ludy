@@ -756,7 +756,7 @@ export interface CrmEventTypeTable {
 export interface CrmImportBatchTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
-  filename: ColumnType<string, string, NotGranted>;
+  filename: string | null;
   status: Generated<string>;
   on_duplicate: Generated<string>;
   total_rows: Generated<number>;

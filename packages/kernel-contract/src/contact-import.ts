@@ -77,7 +77,8 @@ export const zImportPreviewQuery = z.strictObject({
 
 export interface ImportBatch {
   id: string;
-  filename: string;
+  // Cleared to null once the batch is committed, cancelled, expired, or erased (#2256).
+  filename: string | null;
   status: ImportStatus;
   onDuplicate: ImportOnDuplicate;
   totalRows: number;
@@ -127,7 +128,7 @@ export interface ImportCommitted {
 const zIso = z.string();
 export const zImportBatch = z.object({
   id: zId,
-  filename: z.string(),
+  filename: z.string().nullable(),
   status: z.enum(IMPORT_STATUSES),
   onDuplicate: z.enum(IMPORT_ON_DUPLICATE),
   totalRows: z.number().int(),
