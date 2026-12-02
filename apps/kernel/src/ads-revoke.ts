@@ -23,7 +23,7 @@ import { sql } from 'kysely';
 import { AdPlatformError, type AdRevoker } from '@ludy/ad-platform';
 import type { Db } from '@ludy/db';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import type { PauseBegin, PauseRecorded } from '@ludy/mod-ads';
+import { isLastRevokeTry, type PauseBegin, type PauseRecorded } from '@ludy/mod-ads';
 import { pauseWork } from './ads-pause-run.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'ads.revoke' };
@@ -68,7 +68,10 @@ const failed = (error: 'rate_limited' | 'transient' | 'permission' | 'bad_reques
 
 // The code of a failure that is not the platform's: a database or broker error is named by its class, never by its message (a message may carry a value).
 const codeOf = (error: unknown): string => {
-  if (error instanceof DomainError) return error.code.replace(/[^A-Za-z0-9_.]/g, '_').slice(0, 64);
+  if (error instanceof DomainError) {
+    const clean = error.code.replace(/[^A-Za-z0-9_.]/g, '_').slice(0, 64);
+    if (clean.length > 0) return clean;
+  }
   return 'ERROR';
 };
 const messageOf = (error: unknown): string | undefined => (error as { message?: unknown } | null)?.message as string | undefined;
@@ -83,14 +86,14 @@ async function sharedGrant(deps: AdsRevokeDeps, row: { orgId: string; id: string
 // context is entered in the same single statement, before the definer is called (the definer's argument reads the entering step's output, so the order
 // holds), and ends with it: nothing is left on the pooled connection. Null when the copy is gone: settled, past its age or its tries, or not claimed by
 // this sweep any more.
-async function openCopy(deps: AdsRevokeDeps, row: { orgId: string; id: string; leaseToken: string }): Promise<{ keyId: string; envelope: Buffer; provider: string; externalAccountId: string } | null> {
+async function openCopy(deps: AdsRevokeDeps, row: { orgId: string; id: string; leaseToken: string }): Promise<{ keyId: string; envelope: Buffer; provider: string; externalAccountId: string; attempts: number; createdAt: Date } | null> {
   try {
-    const { rows } = await sql<{ key_id: string; envelope: Buffer; provider: string; external_account_id: string }>`
+    const { rows } = await sql<{ key_id: string; envelope: Buffer; provider: string; external_account_id: string; attempts: number; created_at: Date }>`
       WITH entered AS (SELECT ludy_kernel.enter_system_context(${row.orgId}::uuid))
-      SELECT s.key_id, s.envelope, s.provider, s.external_account_id
+      SELECT s.key_id, s.envelope, s.provider, s.external_account_id, s.attempts, s.created_at
       FROM ludy_ads.token_seal_get((SELECT ${row.orgId}::uuid FROM entered), ${row.id}::uuid, ${row.leaseToken}::uuid) s`.execute(deps.workerDb);
     const sealed = rows[0];
-    return sealed ? { keyId: sealed.key_id, envelope: sealed.envelope, provider: sealed.provider, externalAccountId: sealed.external_account_id } : null;
+    return sealed ? { keyId: sealed.key_id, envelope: sealed.envelope, provider: sealed.provider, externalAccountId: sealed.external_account_id, attempts: sealed.attempts, createdAt: new Date(sealed.created_at) } : null;
   } catch (error) {
     const message = messageOf(error);
     if (message === 'ADS_SEAL_GONE' || message === 'ADS_SEAL_NOT_CLAIMED') return null;
@@ -104,13 +107,24 @@ async function openCopy(deps: AdsRevokeDeps, row: { orgId: string; id: string; l
 // (a run is in flight, the platform failed, or a create of the launch may still land): the revoke waits for the next try. A launch Ludy gives up on (the token is refused,
 // ten runs, seven days) does not hold the revoke, and its person is told to pause by hand. One try spends at most the pause budget before it begins a pause, and the
 // pauses it did not reach wait for the next try.
-export async function pausedFirst(deps: AdsRevokeDeps, row: { orgId: string; id: string }, secret: string, revoker: AdRevoker): Promise<boolean> {
+export async function pausedFirst(deps: AdsRevokeDeps, row: { orgId: string; id: string; lastChance?: boolean }, secret: string, revoker: AdRevoker, knownLastChance = false): Promise<boolean> {
   const options = { actor: SYSTEM, orgId: row.orgId };
   const now = deps.now ?? Date.now;
   const startedAt = now();
+  const providers = deps.revokers ? Object.keys(deps.revokers) : undefined;
+  const sealLastChance = knownLastChance || row.lastChance === true;
   // The launches of the account to pause now, and whether others wait on this obligation: more than one page of this account's, or a launch of another account the
   // same person granted that is not paused yet (the revoke is the person's, for the app: it would cut the token that account's launches still need).
-  const pending = await deps.runtime.query<{ launches: string[]; blocked: boolean; lastChance: boolean }>('ads.pause.pending', { revokeId: row.id }, options);
+  let pending: { launches: string[]; blocked: boolean; lastChance: boolean };
+  try {
+    pending = await deps.runtime.query<{ launches: string[]; blocked: boolean; lastChance: boolean }>('ads.pause.pending', { revokeId: row.id }, options);
+  } catch (error) {
+    // On the last try (known from token_seal_get without another query), a pending-lookup failure must not throw and leave the copy to be wiped unrevoked (#2622 item 6).
+    if (!sealLastChance) throw error;
+    console.warn(`[ads-revoke] a pause lookup failed on the last try of its revoke: ${codeOf(error)}`);
+    return false;
+  }
+  const lastChance = pending.lastChance || sealLastChance;
   let waiting = pending.blocked;
   // A few launches at a time: each pause may take minutes at a slow platform, and one account must not hold the sweep (the claims of the others run out in ten minutes).
   if (pending.launches.length > PAUSES_PER_TRY) waiting = true;
@@ -119,33 +133,39 @@ export async function pausedFirst(deps: AdsRevokeDeps, row: { orgId: string; id:
       waiting = true;
       break;
     }
+    let begun: { launchId: string; callKey: string } | null = null;
     try {
-      const work = await deps.runtime.execute<PauseBegin>('ads.pause.begin', { launchId, via: 'copy' }, options);
+      const work = await deps.runtime.execute<PauseBegin>('ads.pause.begin', { launchId, via: 'copy', ...(providers ? { providers } : {}) }, options);
       if (work.action === 'none') {
         // Another run holds the launch: its pause is not over, and this token must not be revoked under it.
         // (An activation call that may still land is the same: it could switch an object on after this pause, with no token left to stop it, W2-4b.)
         if (work.reason === 'in_flight' || work.reason === 'activation_in_flight') waiting = true;
         continue;
       }
+      begun = { launchId: work.launchId, callKey: work.callKey };
       const result = await pauseWork(revoker, secret, work);
       const recorded = await deps.runtime.execute<PauseRecorded>('ads.pause.record', { launchId, callKey: work.callKey, via: 'copy', result }, options);
       if (!recorded.recorded || recorded.state === 'pending') waiting = true;
     } catch (error) {
       // A failure of the pause (a database error, a record that is refused) is for the next try to find again, except on the obligation's last: a token must never be
-      // dropped unrevoked, so the revoke below is made whatever the pause came to. By code only; the launch is not wound down, and once the copy is gone its wind-down
-      // ends as `no_token`, which tells the person to pause by hand.
-      if (!pending.lastChance) throw error;
-      console.warn(`[ads-revoke] a pause failed on the last try of its revoke: ${codeOf(error)}`);
+      // dropped unrevoked, so the revoke below is made whatever the pause came to. By code only; when a run was begun, try once to audit {kind: 'blocked', code}
+      // so the failure is in the audit as well as the log (#2622 L3 residual).
+      if (!lastChance) throw error;
+      const code = codeOf(error);
+      console.warn(`[ads-revoke] a pause failed on the last try of its revoke: ${code}`);
+      if (begun) {
+        await deps.runtime.execute<PauseRecorded>('ads.pause.record', { launchId: begun.launchId, callKey: begun.callKey, via: 'copy', result: { kind: 'blocked', code } }, options).catch(() => undefined);
+      }
     }
   }
   // The obligation's last try revokes whatever the pause came to (see `lastChance` of ads.pause.pending): the permission is removed at the platform, and a launch still
   // not paused is told to the person by its wind-down, who pauses it by hand.
-  return pending.lastChance ? false : waiting;
+  return lastChance ? false : waiting;
 }
 
 // One try of one obligation: opens the copy, calls the revoker, and says what came of it, or null when there is nothing to record (the copy is gone).
 // Never throws a platform error and never returns or logs the secret.
-async function attempt(deps: AdsRevokeDeps, row: { orgId: string; id: string; provider: string; leaseToken: string }): Promise<Outcome | null> {
+async function attempt(deps: AdsRevokeDeps, row: { orgId: string; id: string; provider: string; leaseToken: string; lastChance?: boolean }): Promise<Outcome | null> {
   const revoker = Object.hasOwn(deps.revokers, row.provider) ? deps.revokers[row.provider] : undefined;
   // A deployment with no way to call the platform for this token (no app credentials, no credential key) is a configuration fault, not a finding about the
   // token: nothing is opened and nothing is recorded, so the copy stays pending, the claim runs out in ten minutes and it is claimed again once the
@@ -172,6 +192,7 @@ async function attempt(deps: AdsRevokeDeps, row: { orgId: string; id: string; pr
   }
   // What the account's launches made is paused first, with this same copy; the revoke waits for the next try while any is not (the policy's backoff and its ten tries and
   // seven days apply). A database failure here is thrown like one while opening the copy: the claim runs out and the obligation is claimed again.
+  row.lastChance = isLastRevokeTry(sealed.attempts, sealed.createdAt, new Date((deps.now ?? Date.now)()));
   if (await pausedFirst(deps, row, secret, revoker)) return failed('transient', 'PAUSE_PENDING');
   if (shared) return { kind: 'done', how: 'shared_grant' };
   try {

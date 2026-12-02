@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import { sql } from 'kysely';
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AdPlatformError, MetaAdsPlatform, SandboxAdActivator, SandboxAdManager, SandboxAdWriter, adActivators, adLaunchWriters, adPausers, adPlatforms, adStateReaders, launchWriterOf, managerOf, platformUserHash, revokerOf, sandboxWriteLogin, type AdManager, type AdPlatform, type AdStateReader, type LaunchWriter, type sandboxAdPlatform } from '@ludy/ad-platform';
 import { ConnectorError, type Fetch, type OAuthConnector } from '@ludy/channel';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -2840,18 +2840,49 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect(revokedWhen).toEqual([true, true]);
             });
 
-            it('refuses to delete an account\'s history while a launch is not wound down, and says what the platform\'s own deletion request leaves behind', async () => {
+            it('allows figures-only delete while connected, refuses account removal while a launch is open or still holds a standing commitment, and records given-up objects in delete_history and erase audits (#2622)', async () => {
               const w = new SandboxAdWriter();
               const { launch, account } = await startedNow('Xóa lịch sử khi đang chạy', w);
+              // Figures-only delete (read connection active -> account row stays) is never blocked by launches.
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: false } });
+              expect(await launchNow(launch.id)).toMatchObject({ state: 'launching' });
+              // Once the read connection is revoked, delete_history removes the account row (and cascades ad_launch), so open launches and standing commitments block it.
+              const accConn = (await row<{ channel_connection_id: string }>(`SELECT channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, account]))[0]?.channel_connection_id as string;
+              expect((await callAs(owner, 'channels/disconnect', { connectionId: accConn, idempotencyKey: key() })).status).toBe(200);
               const refusal = await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() });
               expect(refusal).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_NOT_WOUND_DOWN' } });
               expect((await stopAs(owner, launch.id)).status).toBe(200);
-              expect((await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).status).toBe(409);
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_NOT_WOUND_DOWN' } });
+              // Wound down today: its commitment (today) still stands, so removing the account row is refused until the commitment window passes.
               expect(await pauseRun(w, launch.id)).toEqual({ ran: true, ended: 'done' });
-              expect((await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).status).toBe(200);
-              // The platform's request is not refused: the account and its launches go, and the audit row lists what was left running, by its platform ids.
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
+              // Once the commitment window passes, account removal succeeds.
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, launch.id, inDays(-5), inDays(-1)]);
+              await row(`UPDATE ludy_ads.ad_launch SET wound_down_at = now() - interval '2 days' WHERE org_id = $1 AND id = $2`, [orgId, launch.id]);
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+
+              // A given-up launch whose commitment window passed can be deleted, and its audit row lists the platform ids left behind (L1).
+              const wGiven = new SandboxAdWriter();
+              const given = await startedNow('Bỏ cuộc rồi xóa', wGiven);
+              await stopAs(owner, given.launch.id);
+              wGiven.inject({ level: 'campaign', when: 'status', error: new AdPlatformError('token_expired', 'TOKEN') });
+              expect(await pauseRun(wGiven, given.launch.id)).toEqual({ ran: true, ended: 'gave_up' });
+              const givenIds = [...wGiven.objects.values()].filter((o) => ['campaign', 'ad_set', 'ad'].includes(o.level)).map((o) => o.id).sort();
+              const givenConn = (await row<{ channel_connection_id: string }>(`SELECT channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, given.account]))[0]?.channel_connection_id as string;
+              expect((await callAs(owner, 'channels/disconnect', { connectionId: givenConn, idempotencyKey: key() })).status).toBe(200);
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: given.account, idempotencyKey: key() })).toMatchObject({ status: 409, body: { code: 'ADS_LAUNCH_COMMITTED' } });
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, given.launch.id, inDays(-5), inDays(-1)]);
+              expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: given.account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+              const delAudit = await row<{ detail: { launchesNotWoundDown?: number; objects?: Array<{ level: string; id: string }> } }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.account.delete_history' AND detail ->> 'adAccountId' = $2 ORDER BY id DESC LIMIT 1`, [orgId, given.account]);
+              expect(delAudit[0]?.detail.launchesNotWoundDown).toBe(1);
+              expect((delAudit[0]?.detail.objects ?? []).map((o) => o.id).sort()).toEqual(givenIds);
+
+              // The platform's request is not refused: the account and its launches (including given-up ones) go, and the audit row lists what was left unpaused (L1).
               const other = new SandboxAdWriter();
               const left = await startedNow('Nền tảng yêu cầu xóa', other);
+              await stopAs(owner, left.launch.id);
+              other.inject({ level: 'campaign', when: 'status', error: new AdPlatformError('token_expired', 'TOKEN') });
+              expect(await pauseRun(other, left.launch.id)).toEqual({ ran: true, ended: 'gave_up' });
               const ids = [...other.objects.values()].filter((o) => ['campaign', 'ad_set', 'ad'].includes(o.level)).map((o) => o.id).sort();
               await worker.execute('ads.account.erase', { adAccountId: left.account }, { actor: SYSTEM, orgId });
               eraseAuditsBefore += 1;
@@ -2859,6 +2890,137 @@ suite('ads on PostgreSQL (#2217)', () => {
               expect(audited[0]?.detail.launchesNotWoundDown).toBe(1);
               expect((audited[0]?.detail.objects ?? []).map((o) => o.id).sort()).toEqual(ids);
               expect(await launchNow(left.launch.id)).toBeUndefined();
+            });
+
+            it('does not claim a wind-down run when the deployment has no pauser for the provider (#2622 item 3)', async () => {
+              const w = new SandboxAdWriter();
+              const { launch } = await startedNow('Thiếu pauser', w);
+              await stopAs(owner, launch.id);
+              expect(await runAdsPause({ runtime: worker, broker: vault, pausers: {} }, { orgId, launchId: launch.id })).toEqual({ ran: false, ended: 'no_pauser' });
+              expect(await windDown(launch.id)).toMatchObject({ wind_down_tries: 0, wound_down_at: null, wind_down_code: null });
+              expect(await pauseCalls(launch.id)).toEqual([]);
+            });
+
+            it('stops started launches when link_write replaces the write connection, and requeues forgotten or expired write-connection launches (#2622 item 1)', async () => {
+              const w = new SandboxAdWriter();
+              const { launch, account } = await startedNow('Thay kết nối viết', w);
+              const replacement = await callAs(owner, 'ads/connectSandboxWrite', { adAccountId: account, idempotencyKey: key() });
+              expect(replacement.status).toBe(200);
+              expect(await launchNow(launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'connection_closed' });
+              expect(await pauseRun(w, launch.id)).toEqual({ ran: true, ended: 'done' });
+
+              // An expired write token (no ad_token_revoke row) is queued by wind_down_requeue and stopped by ads.pause.begin.
+              const w2 = new SandboxAdWriter();
+              const exp = await startedNow('Token hết hạn', w2);
+              const writeConn = (await row<{ write_connection_id: string }>(`SELECT write_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, exp.account]))[0]?.write_connection_id as string;
+              await worker.execute('kernel.channel.mark_expired', { connectionId: writeConn, reason: 'token_expired' }, { actor: SYSTEM, orgId });
+              await row(`UPDATE ludy_ads.ad_launch SET updated_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2`, [orgId, exp.launch.id]);
+              const { rows: requeuedRows } = await sql<{ n: number }>`SELECT ludy_ads.wind_down_requeue(100) AS n`.execute(workerDb);
+              expect(requeuedRows[0]?.n ?? 0).toBeGreaterThanOrEqual(1);
+              expect(await row(`SELECT 1 FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.pause.queued' AND payload ->> 'launchId' = $2`, [orgId, exp.launch.id])).toHaveLength(1);
+              expect(await pauseRun(w2, exp.launch.id)).toEqual({ ran: false, ended: 'gave_up' });
+              expect(await launchNow(exp.launch.id)).toMatchObject({ state: 'stopped', stop_reason: 'connection_closed' });
+              expect(await windDown(exp.launch.id)).toMatchObject({ wind_down_code: 'no_token' });
+            });
+
+            it('keeps commitment through a delayed wind-down day in launch_commitments (L2) and enforces cross-org pause wait and read-no-hash independence (#2622 items 4-7)', async () => {
+              const w = new SandboxAdWriter();
+              const { launch, account } = await startedNow('Tạm dừng trễ L2', w, { dailyBudget: '150000' });
+              // Flight ran 4 days ago to 4 days ahead; stopped 2 days ago (commit_until = inDays(-2)), wound down today (inDays(0)).
+              await edit(`UPDATE ludy_ads.ad_launch SET start_on = $3, end_on = $4, commit_until = $5, state = 'stopped', stop_reason = 'stopped', finished_at = now() - interval '2 days', wound_down_at = now() WHERE org_id = $1 AND id = $2`, [
+                orgId,
+                launch.id,
+                inDays(-4),
+                inDays(4),
+                inDays(-2),
+              ]);
+              // Commitment holds through today (inDays(0), the wound-down day), while future days (inDays(1)..) are freed.
+              const todayPlan = await saved(owner, account, plan({ name: 'Trùng ngày wound down', dailyBudget: '60000', startOn: inDays(0), endOn: inDays(0) }));
+              expect(await submit(owner, todayPlan.id)).toMatchObject({ status: 409, body: { code: 'ADS_SPEND_CAP' } });
+              const tomorrowPlan = await saved(owner, account, plan({ name: 'Sau ngày wound down', dailyBudget: '150000', startOn: inDays(1), endOn: inDays(2) }));
+              expect((await submit(owner, tomorrowPlan.id)).status).toBe(200);
+
+              // Cross-org pause wait (#2622 item 4) and read obligation with no grantor_hash (#2622 item 5).
+              const hash = createHash('sha256').update(randomUUID()).digest('hex');
+              const wCross = new SandboxAdWriter();
+              const orgALaunch = await startedNow('Chờ tổ chức khác', wCross);
+              await callAs(owner, 'ads/writeDisable', { idempotencyKey: key() });
+              expect(await pauseRun(wCross, orgALaunch.launch.id)).toEqual({ ran: false, ended: 'revoke_path' });
+              // Second org (otherOrgId) has a stopped non-wound-down launch for the same grantor_hash.
+              const otherAcc = randomUUID();
+              const otherConn = randomUUID();
+              const otherDraft = randomUUID();
+              const otherLaunch = randomUUID();
+              const otherRevoke = randomUUID();
+              await admin(async (c) => {
+                await c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, status, connected_by) VALUES ($1, $2, 'sandbox_ads', 'sbx-cross-1', 'Cross', '{}', 'active', $3)`, [otherOrgId, otherConn, outsider.userId]);
+                await c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, write_granted_by_hash) VALUES ($1, $2, $3, 'sandbox_ads', 'sbx-cross-1', 'Cross', '2025-10-01', 'VND', $4)`, [otherOrgId, otherAcc, otherConn, hash]);
+                await c.query(`INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Cross', 'traffic', $4)`, [otherOrgId, otherDraft, otherAcc, outsider.userId]);
+                await c.query(`INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, started_at, finished_at) VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7, $8, '300000', $7, $9, 'stopped', now() - interval '1 hour', now())`, [otherOrgId, otherLaunch, otherAcc, otherDraft, randomUUID(), `sha256:${'b'.repeat(64)}`, inDays(0), inDays(2), outsider.userId]);
+                // Set grantor_hash on org A's pending write obligation and add a read_spend obligation with NULL grantor_hash in org A.
+                await c.query('ALTER TABLE ludy_ads.ad_token_revoke DISABLE TRIGGER ad_token_revoke_guard');
+                try {
+                  await c.query(`UPDATE ludy_ads.ad_token_revoke SET grantor_hash = $3 WHERE org_id = $1 AND ad_account_id = $2 AND kind = 'write'`, [orgId, orgALaunch.account, hash]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_token_revoke ENABLE ALWAYS TRIGGER ad_token_revoke_guard');
+                }
+                const readLogin = sandboxWriteLogin({ externalAccountId: 'sbx-nohash-read', currency: 'VND' });
+                const readSeal = vault.seal(readLogin.secret, { orgId, provider: readLogin.provider, externalAccountId: readLogin.externalAccountId });
+                await c.query(`INSERT INTO ludy_ads.ad_token_revoke (org_id, id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by) VALUES ($1, $2, $3, $4, $5, $6, 'read_spend', 'disconnected', NULL, $7)`, [orgId, otherRevoke, randomUUID(), orgALaunch.account, readLogin.provider, readLogin.externalAccountId, owner.userId]);
+                await c.query(`INSERT INTO ludy_ads.ad_token_seal (org_id, revoke_id, key_id, envelope) VALUES ($1, $2, $3, $4)`, [orgId, otherRevoke, readSeal.keyId, readSeal.envelope]);
+              });
+              const orgARevoke = (await row<{ id: string }>(`SELECT id FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND ad_account_id = $2 AND kind = 'write' ORDER BY created_at DESC LIMIT 1`, [orgId, orgALaunch.account]))[0]?.id as string;
+              // Org A's write obligation is blocked by otherOrgId's non-wound-down launch; read_spend with NULL grantor_hash waits for nothing.
+              expect(await worker.query('ads.pause.pending', { revokeId: orgARevoke }, { actor: SYSTEM, orgId })).toMatchObject({ blocked: true });
+              expect(await worker.query('ads.pause.pending', { revokeId: otherRevoke }, { actor: SYSTEM, orgId })).toEqual({ launches: [], blocked: false, lastChance: false });
+              // Once otherOrgId's launch is wound down, org A is unblocked.
+              await admin(async (c) => {
+                await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+                try {
+                  await c.query(`UPDATE ludy_ads.ad_launch SET wound_down_at = now() WHERE org_id = $1 AND id = $2`, [otherOrgId, otherLaunch]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+                }
+              });
+              expect(await worker.query('ads.pause.pending', { revokeId: orgARevoke }, { actor: SYSTEM, orgId })).toMatchObject({ blocked: false });
+              // Clean up the synthetic cross-org rows and settle org A's revoke so later tests start clean.
+              await runAdsRevoke({ runtime: worker, workerDb, broker: vault, revokers: { sandboxwrite_ads: revokerOf(wCross) } });
+              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND id = $2`, [orgId, otherRevoke]));
+              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [otherOrgId, otherLaunch]));
+              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND id = $2`, [otherOrgId, otherDraft]));
+              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [otherOrgId, otherAcc]));
+              await admin((c) => c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [otherOrgId, otherConn]));
+            });
+
+            it('revokes on the 10th try even when ads.pause.pending throws, instead of wiping the copy unrevoked (#2622 item 6)', async () => {
+              const w = new SandboxAdWriter();
+              const { account } = await startedNow('Lần mười lỗi pending', w);
+              await callAs(owner, 'ads/writeDisable', { idempotencyKey: key() });
+              const revokeId = (await row<{ id: string }>(`SELECT id FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND ad_account_id = $2 AND kind = 'write' ORDER BY created_at DESC LIMIT 1`, [orgId, account]))[0]?.id as string;
+              await admin((c) => c.query(`UPDATE ludy_ads.ad_token_revoke SET attempts = 9, next_attempt_at = now() WHERE org_id = $1 AND id = $2`, [orgId, revokeId]));
+              const failingQuery = new Proxy(worker, {
+                get: (target, prop) => {
+                  if (prop === 'query') {
+                    return async (name: string, input: never, options: never) => {
+                      if (name === 'ads.pause.pending') throw new Error('simulated db blip');
+                      return target.query(name, input, options);
+                    };
+                  }
+                  const m = Reflect.get(target, prop, target) as unknown;
+                  return typeof m === 'function' ? (m as (...args: unknown[]) => unknown).bind(target) : m;
+                },
+              });
+              const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+              try {
+                await runAdsRevoke({ runtime: failingQuery, workerDb, broker: vault, revokers: { sandboxwrite_ads: revokerOf(w) } });
+              } finally {
+                warn.mockRestore();
+              }
+              expect((await row<{ state: string; how_done: string | null; attempts: number }>(`SELECT state, how_done, attempts FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND id = $2`, [orgId, revokeId]))[0]).toMatchObject({
+                state: 'done',
+                how_done: 'sandbox',
+                attempts: 10,
+              });
             });
           });
 

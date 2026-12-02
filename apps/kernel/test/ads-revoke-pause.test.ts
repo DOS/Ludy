@@ -37,28 +37,37 @@ interface Setup {
   failOn?: string;
 }
 
-function setup(s: Setup) {
+function setup(s: Setup & { failingPending?: boolean; failRecordOnce?: boolean; knownLastChance?: boolean }) {
   let clock = 1_000_000;
   const begins: string[] = [];
-  const records: string[] = [];
-  const execute = vi.fn(async (name: string, input: { launchId: string }) => {
-    if (name === s.failing && (!s.failOn || s.failOn === input.launchId)) throw new Error('database says: secret-ish detail');
+  const records: Array<{ launchId: string; result: unknown }> = [];
+  let recordFailures = 0;
+  const execute = vi.fn(async (name: string, input: { launchId: string; result?: unknown }) => {
+    if (name === s.failing && (!s.failOn || s.failOn === input.launchId)) {
+      if (!(name === 'ads.pause.record' && s.failRecordOnce && recordFailures++ > 0)) {
+        throw new Error('database says: secret-ish detail');
+      }
+    }
     if (name === 'ads.pause.begin') {
       begins.push(input.launchId);
       if (s.leftAlone) return { action: 'none', reason: s.leftAlone } satisfies PauseBegin;
       return begun(input.launchId);
     }
-    records.push(input.launchId);
+    records.push({ launchId: input.launchId, result: input.result });
     return { recorded: true, state: 'done' };
   });
-  const runtime = { query: vi.fn(async () => ({ launches: s.launches, blocked: s.blocked ?? false, lastChance: s.lastChance ?? false })), execute } as unknown as Runtime;
+  const query = vi.fn(async () => {
+    if (s.failingPending) throw new Error('db timeout');
+    return { launches: s.launches, blocked: s.blocked ?? false, lastChance: s.lastChance ?? false };
+  });
+  const runtime = { query, execute } as unknown as Runtime;
   const pauseLaunch = vi.fn(async () => {
     clock += s.pauseTakes ?? 0;
     return { listed: { campaign: { ok: true as const }, ad_set: { ok: true as const }, ad: { ok: true as const } }, found: [], paused: [], failed: [], notTried: [], tokenRefused: false, retryAt: null };
   });
   const revoker = { pauseLaunch, revokeToken: vi.fn() } as unknown as AdRevoker;
   const deps = { runtime, now: () => clock } as unknown as AdsRevokeDeps;
-  return { run: () => pausedFirst(deps, OBLIGATION, 'secret', revoker), begins, records, pauseLaunch, revoker };
+  return { run: () => pausedFirst(deps, OBLIGATION, 'secret', revoker, s.knownLastChance), begins, records: records.map((r) => r.launchId), rawRecords: records, pauseLaunch, revoker };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -118,10 +127,22 @@ describe('the pause before a revoke: a failure of the pause', () => {
     expect(String(warn.mock.calls[0]?.[0])).toBe('[ads-revoke] a pause failed on the last try of its revoke: ERROR');
   });
 
-  it('does not stop the revoke when it is the record that fails on the last try', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it('does not stop the revoke when it is the record that fails on the last try, and audits blocked when a run was begun', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const t = setup({ launches: launchIds(1), lastChance: true, failing: 'ads.pause.record' });
     expect(await t.run()).toBe(false);
     expect(t.pauseLaunch).toHaveBeenCalledTimes(1);
+    // When a run was begun and the record (or pause) fails once on the last try, it records {kind: 'blocked', code} once so the audit keeps the failure (L3 residual).
+    const audited = setup({ launches: launchIds(1), lastChance: true, failing: 'ads.pause.record', failRecordOnce: true });
+    expect(await audited.run()).toBe(false);
+    expect(audited.rawRecords).toEqual([{ launchId: launchIds(1)[0], result: { kind: 'blocked', code: 'ERROR' } }]);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('does not stop the revoke on the last try when ads.pause.pending itself throws, and rethrows on earlier tries (#2622 item 6)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(setup({ launches: [], failingPending: true, knownLastChance: false }).run()).rejects.toThrow('db timeout');
+    expect(await setup({ launches: [], failingPending: true, knownLastChance: true }).run()).toBe(false);
+    expect(warn).toHaveBeenCalledWith('[ads-revoke] a pause lookup failed on the last try of its revoke: ERROR');
   });
 });

@@ -170,14 +170,60 @@ export async function hasOpenLaunch(ctx: Db, adAccountId: string): Promise<boole
   return rows[0]?.open === true;
 }
 
-// What an account's deletion would leave running at the platform: the launches that are not wound down and, bounded, the platform ids of what they made, so the audit
-// row of a deletion Ludy cannot refuse (the platform's own data deletion request) lets the person pause those by hand.
+// Whether an account has a launch that still holds a spend commitment on today or a future day (in the account's own zone):
+// removing the account row cascades to ad_launch and would otherwise drop that commitment from launch_commitments.
+export async function hasStandingCommitment(ctx: Db, adAccountId: string): Promise<boolean> {
+  const { rows } = await sql<{ committed: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_ads.ad_launch l
+      JOIN ludy_ads.ad_account a ON a.org_id = l.org_id AND a.id = l.ad_account_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.ad_account_id = ${adAccountId}::uuid
+        AND l.commit_until IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_ads.ad_manage_change x
+          WHERE x.org_id = l.org_id AND x.launch_id = l.id AND x.kind = 'archive' AND x.state = 'applied' AND x.slot IN ('campaign', 'ad_set')
+            AND x.settled_on < ludy_ads.launch_today(a.time_zone)
+        )
+        AND (
+          CASE
+            WHEN l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NULL THEN GREATEST(
+              l.commit_until,
+              l.end_on,
+              COALESCE((SELECT pg_catalog.max(c.to_end_on) FROM ludy_ads.ad_manage_change c WHERE c.org_id = l.org_id AND c.launch_id = l.id AND c.kind = 'schedule_extend' AND c.state IN ('queued', 'applied', 'unclear')), l.end_on)
+            )
+            WHEN l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NOT NULL THEN GREATEST(
+              l.commit_until,
+              LEAST(
+                GREATEST(
+                  l.end_on,
+                  COALESCE((SELECT pg_catalog.max(c.to_end_on) FROM ludy_ads.ad_manage_change c WHERE c.org_id = l.org_id AND c.launch_id = l.id AND c.kind = 'schedule_extend' AND c.state IN ('queued', 'applied', 'unclear')), l.end_on)
+                ),
+                ludy_ads.launch_day_at(a.time_zone, l.wound_down_at)
+              )
+            )
+            WHEN l.state IN ('stopped', 'failed', 'cancelled') THEN l.commit_until
+            ELSE GREATEST(
+              l.commit_until,
+              l.end_on,
+              COALESCE((SELECT pg_catalog.max(c.to_end_on) FROM ludy_ads.ad_manage_change c WHERE c.org_id = l.org_id AND c.launch_id = l.id AND c.kind = 'schedule_extend' AND c.state IN ('queued', 'applied', 'unclear')), l.end_on)
+            )
+          END
+        ) >= ludy_ads.launch_today(a.time_zone)
+    ) AS committed`.execute(ctx.trx);
+  return rows[0]?.committed === true;
+}
+
+// What an account's deletion would leave unpaused at the platform: the launches that are not confirmed wound down (open, or
+// stopped and given up on, since their objects may still be unpaused at the platform) and, bounded, the platform ids of
+// what they made, so the audit row of a deletion or erasure lets the person pause those by hand at the platform.
 export async function openLaunchObjects(ctx: Db, adAccountId: string): Promise<{ launches: number; objects: Array<{ level: string; id: string }> }> {
   const { rows } = await sql<{ launches: number; level: string | null; external_id: string | null }>`
     WITH open AS (
       SELECT l.id FROM ludy_ads.ad_launch l
       WHERE l.org_id = ${ctx.orgId}::uuid AND l.ad_account_id = ${adAccountId}::uuid
-        AND (l.state IN ('launching', 'needs_attention', 'live') OR (l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NULL AND l.wind_down_code IS NULL))
+        AND (l.state IN ('launching', 'needs_attention', 'live') OR (l.state = 'stopped' AND l.started_at IS NOT NULL AND l.wound_down_at IS NULL))
     )
     SELECT (SELECT count(*)::int FROM open) AS launches, o.level, o.external_id
     FROM (SELECT 1) one

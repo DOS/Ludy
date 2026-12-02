@@ -19632,6 +19632,7 @@ export const vi = {
       ADS_LAUNCH_NOT_RUNNING: 'Lần chạy này chưa bắt đầu, đã dừng hoặc đã kết thúc nên không dừng được nữa.',
       ADS_LAUNCH_NOT_RETRYABLE: 'Chỉ chạy lại được lần chạy đang chờ người xem xét.',
       ADS_LAUNCH_NOT_WOUND_DOWN: 'Tài khoản này còn một lần chạy quảng cáo chưa dừng hẳn. Hãy dừng nó và chờ các quảng cáo được tạm dừng trước khi xóa lịch sử.',
+      ADS_LAUNCH_COMMITTED: 'Tài khoản này vẫn còn lần chạy đang giữ chỗ hạn mức chi tiêu. Chỉ có thể xóa tài khoản sau khi hết ngày giữ chỗ.',
       ADS_BOOST_OFF: 'Việc chạy quảng cáo đang tắt cho tổ chức nên chưa đẩy bài được. Chủ sở hữu bật lại ở phần Cài đặt quảng cáo.',
       ADS_BOOST_ACCOUNT_OFF: 'Tài khoản quảng cáo này chưa được phép chạy quảng cáo. Chủ sở hữu cho phép ở phần Cài đặt quảng cáo.',
       ADS_BOOST_BLOCKED: 'Việc chạy quảng cáo đang bị chặn. Chủ sở hữu cần mở lại ở phần Cài đặt quảng cáo trước khi đẩy bài.',
