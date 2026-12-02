@@ -6250,6 +6250,14 @@ export const vi = {
       },
       chip: '{title}, {date}, {time}',
     },
+    // Ô trên trang liên hệ và trang thương vụ (#5980): cùng Vy với "hỏi về các cuộc họp", chỉ trong các cuộc họp gắn với khách này mà bạn được đọc.
+    askCustomer: {
+      label: 'Hỏi về các cuộc họp của khách này',
+      placeholder: 'Ví dụ: Họ đã hỏi gì về giá?',
+      hint: 'Vy chỉ đọc các dòng bản ghi của những cuộc họp gắn ở đây mà bạn được đọc (tối đa 40 dòng từ 8 cuộc họp), gửi tới nhà cung cấp AI của hệ thống. Câu trả lời chỉ mình bạn thấy và không được lưu.',
+      plainNote: 'Không có Vy, ô này liệt kê những dòng của các cuộc họp gắn ở đây có các từ chính của câu hỏi.',
+      none: 'Không thấy gì trong các cuộc họp gắn ở đây mà bạn được đọc',
+    },
     askThis: {
       label: 'Hỏi về cuộc họp này',
       placeholder: 'Ví dụ: Khách A chốt giá bao nhiêu?',
