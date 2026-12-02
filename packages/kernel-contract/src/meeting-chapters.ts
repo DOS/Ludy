@@ -54,6 +54,8 @@ export type Chapters = z.infer<typeof zChapters>;
 export const zChaptersResult = z.strictObject({
   chapters: z.array(z.strictObject({ title: z.string().min(1).max(CHAPTER_TITLE_MAX), startSeconds: z.number().int().min(0).max(CHAPTER_SECOND_MAX) })).min(1).max(CHAPTERS_MAX),
   dropped: z.number().int().min(0),
+  // A hash of the transcript lines the run was made from, set by the route that stores the result (#5922); the copy refuses a run made from text that is not the transcript as it is now.
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type ChaptersResult = z.infer<typeof zChaptersResult>;
 

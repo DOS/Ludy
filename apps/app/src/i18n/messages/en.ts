@@ -19801,6 +19801,8 @@ export const en = {
       SUMMARY_ALREADY_COPIED: 'This summary was already copied into your draft.',
       SUMMARY_OFF: 'Summaries by Vy are not turned on on this system. Type the summary by hand.',
       SUMMARY_RESULT_INVALID: 'The summary result cannot be read. Ask Vy to summarize again.',
+      SUMMARY_SOURCE_CHANGED: 'The transcript or notes changed since Vy wrote this. Ask Vy again.',
+      TRANSCRIPT_ALREADY_COPIED: 'This transcription was already copied into the draft. Ask Vy to transcribe again.',
       SUMMARY_RESULT_NOT_FOUND: 'There is no summary result for this meeting.',
       SUMMARY_RESULT_NOT_READY: 'Vy has not finished the summary yet.',
       SUMMARY_REQUIRED: 'Write at least one section before saving.',
