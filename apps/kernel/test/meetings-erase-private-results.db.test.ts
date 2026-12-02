@@ -9,7 +9,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { encodeTranscriptResult, meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -145,5 +145,21 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
     expect(await stored(meetingId)).toEqual([]);
     // Another recorder's meeting, whose notes the erasure did not touch, keeps its result.
     expect(await stored(other)).toHaveLength(1);
+  });
+
+  it('refuses to copy a transcription run after the erasure even when the lines it made are gone: copy run B, erase, then run A (#5922)', async () => {
+    const value = 'xoa.5950.d@erase.test';
+    const meetingId = await seedMeeting('owner', []);
+    const said = [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: `Liên hệ ${value} nhé` }];
+    // Two finished transcription runs of the same audio, each holding the words.
+    const runA = await finishedRun('owner', meetingId, encodeTranscriptResult(said), 'meetings.transcribe');
+    const runB = await finishedRun('owner', meetingId, encodeTranscriptResult(said), 'meetings.transcribe');
+    await exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runB });
+    await eraseValue(value);
+    // The erasure rewrote the lines run B made and dropped every private result of the meeting, so run A is not there to copy: the lines carry no mark that could be lost, the result is gone.
+    expect(await refuses(exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runA }))).toBe('RESULT_NOT_FOUND');
+    expect(await refuses(exec('owner', 'meetings.transcript.copy_result', { meetingId, runId: runB }))).toBe('RESULT_NOT_FOUND');
+    const lines = await sqlAdmin<{ text: string }>('SELECT text FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+    expect(lines.rows.every((l) => !l.text.includes(value))).toBe(true);
   });
 });
