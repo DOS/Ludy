@@ -10,8 +10,8 @@ import { SiteFooter } from './site-footer';
 import { SiteHeader } from './site-header';
 import { Trust } from './trust';
 
-// The landing page (7 visual sections): Hero with interactive workspace shell, 6-app visual Bento grid,
-// 3-step approval flow + keyboard shortcuts, interactive AI org chart + safety rails, open-source proof,
+// The landing page (7 visual sections): Hero with rotating headline and interactive OrgChart, 6-app visual Bento grid,
+// 3-step approval flow + keyboard shortcuts, AI team roster + safety rails, open-source proof,
 // Cloud-first Pricing + in-page self-host dock, and concise FAQ + closing CTA.
 export function Landing({ dict }: { dict: Dictionary }) {
   return (
