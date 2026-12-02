@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Morning briefing hardening (#5799, #5790; findings of the audit of #5080). Each function is restated whole from its only previous body (20270330040000, 20270331040000), with one change:
 --   1. morning_brief_lines_upsert refuses a meeting the member cannot read (BRIEF_LINES_MEETING_NOT_READABLE, #5799).
---   2. morning_briefing_window refuses a day outside yesterday .. tomorrow in the member's zone (BRIEFING_DAY_OUT_OF_RANGE, #5790).
+--   2. morning_briefing_window refuses a day outside two days ago .. tomorrow in the member's zone (BRIEFING_DAY_OUT_OF_RANGE, #5790).
 -- Signatures, owners, search_path, grants and revokes are unchanged (CREATE OR REPLACE keeps them). Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
 
@@ -122,9 +122,9 @@ BEGIN
   IF NOT FOUND THEN
     RETURN;
   END IF;
-  -- Only yesterday, today and tomorrow in the member's zone (#5790): a mail is queued for the member's day and rendered within hours, so a day further off is not a briefing this mail was written for.
+  -- Only two days ago .. tomorrow in the member's zone (#5790): a mail is queued for the member's day D and may be rendered up to 36 hours after it was queued (the entry's limit), which can be as late as the end of D + 1 and a few hours into D + 2; a day further off is not a briefing this mail was written for. Tomorrow covers a member who moved zone.
   v_today := (pg_catalog.now() AT TIME ZONE v_tz)::date;
-  IF p_day < v_today - 1 OR p_day > v_today + 1 THEN
+  IF p_day < v_today - 2 OR p_day > v_today + 1 THEN
     RAISE EXCEPTION 'BRIEFING_DAY_OUT_OF_RANGE' USING ERRCODE = '22023';
   END IF;
   RETURN QUERY
