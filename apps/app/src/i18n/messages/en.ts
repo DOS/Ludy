@@ -14371,6 +14371,7 @@ export const en = {
       gridLabel: 'Weekly team workload grid',
       colMember: 'Member & Capacity',
       colOverdue: 'Overdue',
+      colOverdueHint: "Overdue tasks due in the current week also count toward that week's load for accurate overload tracking.",
       weekLabel: 'Week {week}',
       weekRange: '{start} - {end}',
       capacityDefaultHint: 'Default {hours}h / {tasks} tasks',

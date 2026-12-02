@@ -418,6 +418,45 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
     });
     expect(estUpdated.estimatedMinutes).toBe(600);
 
+    // Zero-migration estimate CAS (#5771): stale expectedEstimatedMinutes rejects with 409 TASK_STALE_REVISION
+    // for both projects.task.set_estimate and projects.workload.rebalance (even when kernel task revision is unchanged).
+    await expect(
+      exec(memberA.userId, org.orgId, 'projects.task.set_estimate', {
+        projectId: projA,
+        taskId: tA1,
+        estimatedMinutes: 900,
+        expectedEstimatedMinutes: 1500,
+      }),
+    ).rejects.toMatchObject({ code: 'TASK_STALE_REVISION', status: 409 });
+
+    const estCasMatched = await exec<ProjectTaskSetEstimateResult>(memberA.userId, org.orgId, 'projects.task.set_estimate', {
+      projectId: projA,
+      taskId: tA1,
+      estimatedMinutes: 720,
+      expectedEstimatedMinutes: 600,
+    });
+    expect(estCasMatched.estimatedMinutes).toBe(720);
+
+    const currentRevA1 = rowA.weeks[0]!.tasks.find((t) => t.id === tA1)!.revision;
+    await expect(
+      exec(memberA.userId, org.orgId, 'projects.workload.rebalance', {
+        projectId: projA,
+        taskId: tA1,
+        estimatedMinutes: 480,
+        expectedRevision: currentRevA1,
+        expectedEstimatedMinutes: 600,
+      }),
+    ).rejects.toMatchObject({ code: 'TASK_STALE_REVISION', status: 409 });
+
+    const rebalancedEstCas = await exec<ProjectWorkloadRebalanceResult>(memberA.userId, org.orgId, 'projects.workload.rebalance', {
+      projectId: projA,
+      taskId: tA1,
+      estimatedMinutes: 600,
+      expectedRevision: currentRevA1,
+      expectedEstimatedMinutes: 720,
+    });
+    expect(rebalancedEstCas.estimatedMinutes).toBe(600);
+
     await expect(
       exec(memberA.userId, org.orgId, 'projects.workload.rebalance', {
         projectId: projA,
@@ -607,6 +646,9 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
       { horizon: '2w', timeZone: 'Asia/Ho_Chi_Minh' },
     );
     expect(viewerAssistSource.aiAllowed).toBe(false);
+    expect(viewerAssistSource.members).toEqual([]);
+    expect(viewerAssistSource.seats).toEqual([]);
+    expect(viewerAssistSource.tasks).toEqual([]);
     const viewerAssist = await prepareProjectWorkloadRebalanceAssist(
       projectWorkloadAi(null, new DraftBudget()),
       org.orgId,
