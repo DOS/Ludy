@@ -1059,7 +1059,8 @@ export class S3BlobStore implements BlobStore {
 
   // How long the read-back of a staged object of this size may take in all.
   private stagedVerifyDeadlineMs(size: number): number {
-    return this.verifyTotalTimeoutMs ?? Math.max(FETCH_VERIFY_TIMEOUT_MS, Math.ceil(size / VERIFY_MIN_BYTES_PER_SECOND) * 1000);
+    // Capped at what setTimeout can hold (2^31 - 1 ms): past it the timer fires at once and the read would be aborted before it began.
+    return this.verifyTotalTimeoutMs ?? Math.min(2_147_483_647, Math.max(FETCH_VERIFY_TIMEOUT_MS, Math.ceil(size / VERIFY_MIN_BYTES_PER_SECOND) * 1000));
   }
 
   // The sha256 of the object now under the key, streamed so it is never held whole, refusing one over maxBytes.
