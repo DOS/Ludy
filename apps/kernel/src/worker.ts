@@ -2665,7 +2665,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
 
   if (conversationPublishers && conversationBroker) {
-    await boss.work<ConversationJob | ConversationSyncJob | ConversationAttachmentJob | ConversationChatJob>(QUEUES.conversationsReply, { batchSize: 1 }, async ([job]) => {
+    await boss.work<ConversationJob | ConversationSyncJob | ConversationAttachmentJob | ConversationChatJob>(QUEUES.conversationsReply, { batchSize: 1, includeMetadata: true }, async ([job]) => {
       if (!job) return;
       // Telegram bot chats switched on or off (#3132): the webhook is set or deleted with the bot token only this worker opens; ids only in the job. The
       // webhook's address is the API's own origin (PUBLIC_URL, where webhooks are answered), not the web app's.
@@ -2695,7 +2695,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (deps.nativePush) void nativePushSweep(job.data.orgId);
         return;
       }
-      const outcome = await runConversationJob(sendDeps, job.data);
+      const jobParts = 'singletonKey' in job && typeof job.singletonKey === 'string' ? job.singletonKey.split(':') : null;
+      const hideEventId =
+        job.data.action === 'hide' &&
+        jobParts?.length === 5 &&
+        jobParts[1] === QUEUES.conversationsReply &&
+        jobParts[2] === 'hide' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobParts[4] ?? '')
+          ? jobParts[4]
+          : undefined;
+      const outcome = await runConversationJob(sendDeps, { ...job.data, ...(hideEventId ? { hideEventId } : {}) });
       console.log(`[conversations] ${job.data.action} ${job.data.messageId}: ${outcome}`);
     });
   }
@@ -4222,7 +4231,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   });
                 } else {
                   // No channel to send through here: the message fails visibly instead of waiting for a job that will never exist.
-                  await failUnsendable(deps.runtime, job);
+                  await failUnsendable(deps.runtime, { ...job, ...(action === 'hide' ? { hideEventId: row.event_id } : {}) });
                 }
               }
               // A visitor's booking (#1318): the worker confirms or refuses it as the system.

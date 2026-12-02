@@ -100,4 +100,28 @@ describe.skipIf(!ADMIN)('conversation worker definers: security, search_path, an
     await expect(appPool.query('SELECT * FROM ludy_kernel.conversation_inbound_claim(10, 120)')).rejects.toMatchObject({ code: '42501' });
     await expect(appPool.query('SELECT * FROM ludy_kernel.conversation_stale_hides(10)')).rejects.toMatchObject({ code: '42501' });
   });
+
+  it('clamps p_limit to 1..1000 in conversation_inbound_claim so NULL or negative inputs cannot claim unbounded rows (#2331 item 1)', async () => {
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds.roleName('ludy_worker');
+    workerUrl.password = 'test-worker-pw';
+    const workerClient = new pg.Client({ connectionString: workerUrl.toString() });
+    await workerClient.connect();
+    try {
+      await adminClient.query('DELETE FROM ludy_kernel.conversation_inbound_pending');
+      await adminClient.query("INSERT INTO ludy_kernel.conversation_inbound_pending (provider, body) SELECT 'sandbox', 'x'::bytea FROM generate_series(1, 5)");
+
+      const nullClaim = await workerClient.query<{ seq: string }>('SELECT seq FROM ludy_kernel.conversation_inbound_claim(NULL, 60)');
+      expect(nullClaim.rows).toHaveLength(1);
+
+      const negClaim = await workerClient.query<{ seq: string }>('SELECT seq FROM ludy_kernel.conversation_inbound_claim(-5, 60)');
+      expect(negClaim.rows).toHaveLength(1);
+
+      const maxClaim = await workerClient.query<{ seq: string }>('SELECT seq FROM ludy_kernel.conversation_inbound_claim(5000, 60)');
+      expect(maxClaim.rows).toHaveLength(3);
+    } finally {
+      await adminClient.query('DELETE FROM ludy_kernel.conversation_inbound_pending').catch(() => undefined);
+      await workerClient.end().catch(() => undefined);
+    }
+  });
 });

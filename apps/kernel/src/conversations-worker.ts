@@ -373,12 +373,19 @@ export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; no
   let settled = 0;
   for (const row of rows) {
     if (!row.org_id || !row.message_id || row.hide_attempt === null) continue;
-    const res = await deps.runtime.execute<{ settled: boolean }>(
-      'kernel.conversation.hide_stale',
-      { messageId: row.message_id, hideAttempt: row.hide_attempt, ...(row.dead_lettered ? { force: true } : {}) },
-      { actor: SYSTEM, orgId: row.org_id },
-    );
-    if (res.settled) settled++;
+    try {
+      const res = await deps.runtime.execute<{ settled: boolean }>(
+        'kernel.conversation.hide_stale',
+        { messageId: row.message_id, hideAttempt: row.hide_attempt, ...(row.dead_lettered ? { force: true } : {}) },
+        { actor: SYSTEM, orgId: row.org_id },
+      );
+      if (res.settled) settled++;
+    } catch (error) {
+      if (error instanceof DomainError && (error.code === 'MESSAGE_NOT_FOUND' || error.code === 'FORBIDDEN' || error.status === 404)) {
+        continue;
+      }
+      throw error;
+    }
   }
   return settled;
 }
@@ -392,7 +399,11 @@ export async function failUnsendable(runtime: Runtime, job: ConversationJob): Pr
   if (job.action === 'hide') {
     const work = await runtime.execute<{ action: string; callKey?: string }>(
       'kernel.conversation.hide_begin',
-      { messageId: job.messageId, ...(job.hideAttempt !== undefined ? { hideAttempt: job.hideAttempt } : {}) },
+      {
+        messageId: job.messageId,
+        ...(job.hideAttempt !== undefined ? { hideAttempt: job.hideAttempt } : {}),
+        ...(job.hideEventId ? { eventId: job.hideEventId } : {}),
+      },
       options,
     );
     if (work.action === 'call' && work.callKey) await runtime.execute('kernel.conversation.hide_record', { messageId: job.messageId, callKey: work.callKey, result }, options);
@@ -1191,6 +1202,7 @@ export interface ConversationJob {
   connectionId: string;
   action: 'reply' | 'hide';
   hideAttempt?: number;
+  hideEventId?: string;
 }
 
 export interface SendDeps {
@@ -1288,7 +1300,11 @@ async function runHide(deps: SendDeps, job: ConversationJob): Promise<string> {
   const options = { actor: SYSTEM, orgId: job.orgId };
   const work = await deps.runtime.execute<HideWork>(
     'kernel.conversation.hide_begin',
-    { messageId: job.messageId, ...(job.hideAttempt !== undefined ? { hideAttempt: job.hideAttempt } : {}) },
+    {
+      messageId: job.messageId,
+      ...(job.hideAttempt !== undefined ? { hideAttempt: job.hideAttempt } : {}),
+      ...(job.hideEventId ? { eventId: job.hideEventId } : {}),
+    },
     options,
   );
   if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionId || !work.connectionVersion || !work.externalMessageId || work.hidden === undefined) return 'none';

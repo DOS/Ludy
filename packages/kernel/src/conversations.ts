@@ -228,11 +228,13 @@ interface MessageRow {
   hide_error_code: string | null;
   hide_uncertain: boolean;
   hide_uncertain_at: Date | null;
+  hide_requested_at: Date | null;
+  hide_event_id: string | null;
   platform_removed_at: Date | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'platform_removed_at',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_requested_at', 'hide_event_id', 'platform_removed_at',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -894,7 +896,7 @@ async function ingestEvent(
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_uncertain', 'hide_uncertain_at', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
+    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_uncertain', 'hide_uncertain_at', 'hide_requested_at', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
@@ -922,9 +924,22 @@ async function ingestEvent(
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
       }
-      if (event.hidden !== undefined && existing.direction === 'in' && existing.hide_request === null) {
+      if (event.hidden !== undefined && existing.direction === 'in') {
         const hiddenChanged = event.hidden ? existing.hidden_at === null : existing.hidden_at !== null;
-        if (!existing.hide_uncertain) {
+        if (existing.hide_request !== null) {
+          // Record an observed platform state change without cancelling the pending hide/unhide request, ignoring
+          // history sync snapshots that predate when the request was created.
+          const requestedAtMs = existing.hide_requested_at?.getTime() ?? 0;
+          if (hiddenChanged && (observedAtMs === null || observedAtMs > requestedAtMs)) {
+            await ctx.trx
+              .updateTable('ludy_kernel.conversation_message')
+              .set({ hidden_at: event.hidden ? ctx.now : null, ...(event.hidden ? {} : { hidden_by: null }) })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', existing.id)
+              .where('hide_attempt', '=', existing.hide_attempt)
+              .execute();
+          }
+        } else if (!existing.hide_uncertain) {
           if (hiddenChanged) {
             await ctx.trx
               .updateTable('ludy_kernel.conversation_message')
@@ -2589,7 +2604,7 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
   const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
   return defineCommand({
     name: 'kernel.conversation.hide_begin',
-    input: z.strictObject({ messageId: zId, hideAttempt: z.number().int().positive().optional() }),
+    input: z.strictObject({ messageId: zId, hideAttempt: z.number().int().positive().optional(), eventId: zId.optional() }),
     risk: 'R2',
     sideEffect: 'external',
     access: 'system',
@@ -2599,6 +2614,9 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       const message = await lockMessage(ctx, input.messageId);
       if (!message.hide_request || !message.external_message_id) return { action: 'none' };
       if (input.hideAttempt !== undefined && input.hideAttempt !== message.hide_attempt) return { action: 'none' };
+      if (input.hideAttempt === undefined && input.eventId !== undefined && message.hide_event_id !== null && input.eventId !== message.hide_event_id) {
+        return { action: 'none' };
+      }
       const callKey = hideCallKey(message.id, message.hide_attempt);
       const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
       const connection = await connectionOf(ctx, message.channel_connection_id);
@@ -2615,12 +2633,10 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
           .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now })
           .execute();
       } else if (call.state === 'started' || call.state === 'ambiguous') {
-        // Made again after an unknown outcome or crashed worker before hide_record: mark hide_uncertain so even if
-        // this retry is deterministically rejected, the thread still warns that the earlier attempt may have applied.
+        // Made again after an unknown outcome or crashed worker before hide_record: refresh hide_uncertain_at
+        // unconditionally so a sync started before this retry cannot wrongly clear uncertainty later.
         await ctx.trx.updateTable('ludy_kernel.external_call').set({ state: 'started', calls: call.calls + 1, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
-        if (!message.hide_uncertain) {
-          await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_uncertain: true, hide_uncertain_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-        }
+        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_uncertain: true, hide_uncertain_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
       } else {
         return { action: 'none' };
       }
