@@ -7283,6 +7283,7 @@ export const vi = {
         NOTES_MINUTES_HAS_TRANSCRIPT: 'Cuộc họp này đã có bản ghi lời nói nên không dùng tính năng này.',
         NOTES_MINUTES_NO_NOTES: 'Chưa có dòng ghi chú nào được lưu.',
         NOTES_MINUTES_REDACTED: 'Ghi chú đang có đoạn đã ẩn hoặc đã xóa nên chưa dùng Vy tại đây.',
+        NOTES_MINUTES_PUBLISHED: 'Biên bản của cuộc họp này đã được công bố nên Vy không soạn lại từ ghi chú được nữa.',
         AI_BUDGET_EXHAUSTED: 'Vy đang tạm dừng hoặc đã hết ngân sách tháng này.',
         AI_STOPPED: 'Lần chạy đã dừng giữa chừng nên không hiển thị kết quả.',
         VY_NOT_ALLOWED: 'Bạn chưa được phép làm việc với Vy.',

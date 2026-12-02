@@ -252,7 +252,6 @@ export const speakerSuggestions = defineQuery({
   },
 });
 
-
 // The recorder's own click that copies a finished chapters run (#3844) into their DRAFT chapters: each chapter is the model's text (tainted, with the run it came from) until the recorder reads it
 // (meetings.draft.review) and only then can it be published. Code, not the model, decides what is kept: the run's result is read back strictly, every start second must still be the start of a real
 // line of the transcript as it is now (a line replaced since drops its chapter) and every title passes the same checks as one the recorder types. One copy of a run; the earlier model-written draft
@@ -306,7 +305,6 @@ export const chaptersCopyResult = defineCommand({
     return zChaptersCopied.parse({ meetingId: input.meetingId, chapters: kept.length, dropped: body.dropped + (body.chapters.length - kept.length) });
   },
 });
-
 
 // The proposal a notes-minutes run stored, read strictly (the body is the model's, checked once by the agent package, and never trusted for its shape). The codes are the notes-minutes ones:
 // a run of another meeting or feature, one past its expiry, one not finished and one that is not the recorder's are the same "gone" whoever asks.
@@ -476,7 +474,6 @@ export const notesMinutesApply = defineCommand({
     return zNotesMinutesApplied.parse({ meetingId: input.meetingId, decisions: decisionCount, items: items.length, replaced, alreadyApplied: false });
   },
 });
-
 
 export const summaryCommands = [summaryCopyResult, chaptersCopyResult, notesMinutesApply];
 export const summaryQueries = [notesPreview, summaryAttendees, speakerSuggestions];

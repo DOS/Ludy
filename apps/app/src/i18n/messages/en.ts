@@ -7285,6 +7285,7 @@ export const en = {
         NOTES_MINUTES_HAS_TRANSCRIPT: 'This meeting already has a transcript, so use the transcript summary instead.',
         NOTES_MINUTES_NO_NOTES: 'No saved typed note lines were found yet.',
         NOTES_MINUTES_REDACTED: 'These notes contain redacted or erased details, so Vy is unavailable here.',
+        NOTES_MINUTES_PUBLISHED: 'The minutes of this meeting are already published, so Vy cannot draft them from the notes.',
         AI_BUDGET_EXHAUSTED: 'Vy is paused or this month\'s AI budget is spent.',
         AI_STOPPED: 'The run stopped mid-way, so nothing is shown.',
         VY_NOT_ALLOWED: 'You do not have permission to work with Vy.',
