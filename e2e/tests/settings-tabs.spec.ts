@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Settings in the left sidebar (ST-1, ST-8, #3589, #4499): eleven sub-pages in the secondary sidebar, each with its own address and under 1200 px at 1440 wide;
+// Settings in the left sidebar (ST-1, ST-8, #3589, #4499; merged to eight in lean nav F9, #4799): eight sub-pages in the secondary sidebar, each with its own address and under 1200 px at 1440 wide;
 // no horizontal tab strip above the Settings header; an old link to the single page still lands on its card; and on a phone tapping Cài đặt keeps the drawer open
 // to pick a sub-page with >= 44px touch targets.
 import { expect, test } from '@playwright/test';
-import { openSettingsTab, SETTINGS_TAB } from '../lib/settings.ts';
+import { openSettingsSection, openSettingsTab, SETTINGS_TAB } from '../lib/settings.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 
-const TAB_PATHS = { org: '', members: '/members', apps: '/apps', bookings: '/bookings', sales: '/sales', quotes: '/quotes', accounting: '/accounting', connections: '/connections', notifications: '/notifications', security: '/security', data: '/data' } as const;
+const TAB_PATHS = { org: '', members: '/members', apps: '/apps', sales: '/sales', accounting: '/accounting', connections: '/connections', security: '/security', data: '/data' } as const;
 
 test('every sub-page of Settings sits in the left sidebar, has its own address, and stays under 1200 px at 1440', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -40,8 +40,9 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
     expect.soft(height, `${tab} tab is ${height} px tall`).toBeLessThan(1200);
   }
 
-  // One column: the cards of the bookings sub-page sit under each other, not beside.
-  await openSettingsTab(page, 'bookings');
+  // One column: the cards of a section of the merged Bán hàng page sit under each other, not beside.
+  await openSettingsTab(page, 'sales');
+  await openSettingsSection(page, 'bookings');
   const boxes = await page.getByRole('main').locator('div.grid.max-w-4xl > *').evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().left));
   expect(new Set(boxes.map((x) => Math.round(x))).size).toBe(1);
 });
@@ -50,7 +51,8 @@ test('an old link to a card of the single Settings page lands on the sub-page th
   await signUp(page, newEmail('settings-links'));
   const slug = await createOrg(page, 'Công ty giữ liên kết cũ');
   await page.goto(`/o/${slug}/settings#booking-settings`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/bookings#booking-settings$`));
+  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#booking-settings$`));
+  // The card sits in a collapsible section that is closed until the address names it: the link opens it.
   await expect(page.getByLabel('Giờ bắt đầu Thứ Hai')).toBeVisible();
 
   await page.goto(`/o/${slug}/settings#integrations`);
@@ -60,6 +62,44 @@ test('an old link to a card of the single Settings page lands on the sub-page th
   await page.goto(`/o/${slug}/settings?invite=ke.toan%40example.test`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/members\\?invite=`));
   await expect(page.getByPlaceholder('email@congty.vn')).toHaveValue('ke.toan@example.test');
+});
+
+// The three pages merged in lean nav F9 (#4799) keep their addresses: each lands on the page that holds its cards, with the card it held, and opens the section of that card.
+test('the old addresses of the merged pages land on their card, with the section open and the search kept', async ({ page }) => {
+  await signUp(page, newEmail('settings-merged'));
+  const slug = await createOrg(page, 'Công ty trang gộp');
+
+  await page.goto(`/o/${slug}/settings/bookings`);
+  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#booking-settings$`));
+  await expect(page.getByTestId('settings-section-bookings')).toHaveAttribute('open', '');
+  await expect(page.getByLabel('Giờ bắt đầu Thứ Hai')).toBeVisible();
+
+  await page.goto(`/o/${slug}/settings/quotes`);
+  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#quote-settings$`));
+  await expect(page.getByTestId('settings-section-quotes')).toHaveAttribute('open', '');
+  await expect(page.getByTestId('quote-settings')).toBeVisible();
+
+  await page.goto(`/o/${slug}/settings/notifications?todayMail=off`);
+  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/security\\?todayMail=off#notification-settings$`));
+  await expect(page.getByTestId('settings-section-notifications')).toHaveAttribute('open', '');
+  await expect(page.getByTestId('settings-section-security')).toHaveAttribute('open', '');
+});
+
+test('a section of a merged page opens and closes from the keyboard, and keeps the focus on its summary', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signUp(page, newEmail('settings-sections'));
+  const slug = await createOrg(page, 'Công ty phần gập');
+  await page.goto(`/o/${slug}/settings/sales`);
+  const quotes = page.getByTestId('settings-section-quotes');
+  const summary = quotes.locator('summary');
+  await expect(quotes).not.toHaveAttribute('open', '');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(quotes).toHaveAttribute('open', '');
+  await expect(summary).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(quotes).not.toHaveAttribute('open', '');
+  await expect(summary).toBeFocused();
 });
 
 test.describe('on a phone', () => {

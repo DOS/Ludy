@@ -11,6 +11,8 @@ const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack
 const modules = vi.hoisted(() => ({ current: ['kernel', 'finance', 'social', 'crm', 'meetings'] as string[] }));
 // Whether the deployment runs the MCP endpoint: the connections of other AI tools show in Kết nối only then (lean nav F8, #4798).
 const mcp = vi.hoisted(() => ({ enabled: false }));
+// The #fragment of the address, which opens the collapsible section that holds the card it names (lean nav F9, #4799).
+const loc = vi.hoisted(() => ({ hash: '' }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -30,7 +32,7 @@ vi.mock('../src/lib/auth.ts', async (importOriginal) => ({ ...(await importOrigi
 vi.mock('../src/lib/org-modules.ts', () => ({ installedModules: () => modules.current, useModulesVersion: () => 0 }));
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useLocation: () => ({ hash: '' }),
+  useLocation: () => ({ hash: loc.hash }),
   useSearch: () => ({}),
   Link: ({ to, hash, children }: { to: string; hash?: string; children: unknown }) => <a href={`${to}${hash ? `#${hash}` : ''}`}>{children as never}</a>,
 }));
@@ -61,6 +63,7 @@ vi.mock('../src/routes/misa-goods-codes.tsx', () => ({ MisaGoodsCodesCard: stub(
 vi.mock('../src/routes/working-hours.tsx', () => ({ WorkingHoursCard: stub('working-hours') }));
 vi.mock('../src/routes/settings/members-card.tsx', () => ({ MembersCard: stub('members') }));
 vi.mock('../src/routes/settings/offboarding.tsx', () => ({ Offboarding: stub('offboarding') }));
+vi.mock('../src/routes/settings/notifications-card.tsx', () => ({ NotificationPreferences: stub('notification-preferences') }));
 
 const pages = await import('../src/routes/settings/pages.tsx');
 
@@ -119,20 +122,59 @@ describe('which cards each tab of Settings holds', () => {
     expect(cardsOf(render('SettingsAppsPage'))).toEqual(['org-apps', 'conversation-retention', 'minutes-templates']);
   });
 
-  it('Lịch hẹn: the working hours and the booking event types', () => {
-    expect(cardsOf(render('SettingsBookingsPage'))).toEqual(['working-hours', 'event-types']);
+  // Bán hàng holds the pages Bán hàng, Báo giá and Lịch hẹn as three collapsible sections (lean nav F9, #4799).
+  const sections = (html: string) => [...html.matchAll(/<details([^>]*)data-testid="settings-section-(\w+)"([^>]*)>/g)].map((m) => ({ id: m[2] as string, open: /\bopen=""/.test(`${m[1]}${m[3]}`) }));
+
+  it('Bán hàng: the deal board and the quotes for owners and admins, and the working hours and the booking event types, in three sections of which the first is open', () => {
+    const html = render('SettingsSalesPage');
+    expect(cardsOf(html)).toEqual(['sales-process', 'engage-wake-rules', 'quote-settings', 'working-hours', 'event-types']);
+    expect(sections(html)).toEqual([
+      { id: 'sales', open: true },
+      { id: 'quotes', open: false },
+      { id: 'bookings', open: false },
+    ]);
+    // The summary is the keyboard control of a section: a native disclosure, 44 px high on a phone.
+    expect(html).toMatch(/<summary[^>]*class="[^"]*\bmin-h-11\b/);
   });
 
-  it('Báo giá: the letterhead of the quotes, for owners and admins', () => {
-    expect(cardsOf(render('SettingsQuotesPage'))).toEqual(['quote-settings']);
-    expect(cardsOf(render('SettingsQuotesPage', 'member'))).toEqual([]);
+  it('Bán hàng: a member gets the working hours and the event types, and is told why the rest holds nothing for them', () => {
+    const member = render('SettingsSalesPage', 'member');
+    expect(cardsOf(member)).toEqual(['working-hours', 'event-types']);
+    expect(sections(member)).toEqual([{ id: 'bookings', open: true }]);
+    expect(member).toContain('Chỉ chủ sở hữu và quản trị viên thay đổi được các mục này.');
   });
 
-  it('Bán hàng: the deal board, for owners and admins', () => {
-    expect(cardsOf(render('SettingsSalesPage'))).toEqual(['sales-process', 'engage-wake-rules']);
-    expect(cardsOf(render('SettingsSalesPage', 'member'))).toEqual([]);
-    // A member opens the tab and is told why it holds nothing for them, not an empty page.
-    expect(render('SettingsSalesPage', 'member')).toContain('Chỉ chủ sở hữu và quản trị viên thay đổi được các mục này.');
+  it('Bán hàng: an address that names a card opens the section that holds it', () => {
+    for (const [hash, opened] of [
+      ['#quote-settings', ['sales', 'quotes']],
+      ['#booking-event-types', ['sales', 'bookings']],
+      ['#booking-settings', ['sales', 'bookings']],
+      ['#sales-process', ['sales']],
+    ] as const) {
+      loc.hash = hash;
+      try {
+        expect(sections(render('SettingsSalesPage')).filter((s) => s.open).map((s) => s.id), hash).toEqual(opened);
+      } finally {
+        loc.hash = '';
+      }
+    }
+  });
+
+  it('Tài khoản của tôi: the security cards, open, and the notification preferences, which the address of a notification card opens', () => {
+    const html = render('SettingsSecurityPage');
+    expect(cardsOf(html).at(-1)).toBe('notification-preferences');
+    expect(sections(html)).toEqual([
+      { id: 'security', open: true },
+      { id: 'notifications', open: false },
+    ]);
+    for (const hash of ['#notification-settings', '#daily-brief-mail']) {
+      loc.hash = hash;
+      try {
+        expect(sections(render('SettingsSecurityPage')).map((s) => s.open), hash).toEqual([true, true]);
+      } finally {
+        loc.hash = '';
+      }
+    }
   });
 
   it('Kế toán và thuế: the master data of the books', () => {
@@ -174,8 +216,8 @@ describe('which cards each tab of Settings holds', () => {
   });
 
   it('Bảo mật tài khoản: the person\'s own second factor and devices, and the team\'s devices for an admin', () => {
-    expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices', 'org-extension-devices']);
-    expect(cardsOf(render('SettingsSecurityPage', 'member'))).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices']);
+    expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices', 'org-extension-devices', 'notification-preferences']);
+    expect(cardsOf(render('SettingsSecurityPage', 'member'))).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices', 'notification-preferences']);
   });
 
   it('Dữ liệu và xóa tổ chức: the owner deletes the org, others are told who can', () => {
@@ -195,12 +237,10 @@ describe('which cards each tab of Settings holds', () => {
     modules.current = ['kernel'];
     try {
       expect(cardsOf(render('SettingsAppsPage'))).toEqual(['org-apps']);
-      expect(cardsOf(render('SettingsBookingsPage'))).toEqual(['working-hours']);
-      expect(cardsOf(render('SettingsSalesPage'))).toEqual([]);
-      expect(cardsOf(render('SettingsQuotesPage'))).toEqual([]);
+      expect(cardsOf(render('SettingsSalesPage'))).toEqual(['working-hours']);
       expect(cardsOf(render('SettingsOrgPage'))).toEqual([]);
       // The connected devices are not tied to an app: Ludy Desktop is a general client (ADR-0055 slice 2, #4515), so they stay while Meetings is off.
-      expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'extension-devices', 'org-extension-devices']);
+      expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'extension-devices', 'org-extension-devices', 'notification-preferences']);
       expect(cardsOf(render('SettingsConnectionsPage'))).toEqual([]);
     } finally {
       modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings'];
@@ -210,7 +250,7 @@ describe('which cards each tab of Settings holds', () => {
 
 describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
   it('lists the cards of a tab in one column, never a two-column grid', () => {
-    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsBookingsPage', 'SettingsQuotesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
+    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsSalesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
       const html = render(page);
       expect(html, page).toContain('class="grid max-w-4xl gap-6"');
       expect(html, page).not.toContain('lg:grid-cols-2');

@@ -31,13 +31,13 @@ import { LegalEntitiesCard } from '../legal-entities.tsx';
 import { MisaGoodsCodesCard } from '../misa-goods-codes.tsx';
 import { WorkingHoursCard } from '../working-hours.tsx';
 import { AddressField, ContactEmailField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
-import { Anchor, SettingsFrame } from './frame.tsx';
+import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
 import { Offboarding } from './offboarding.tsx';
 import { SETTINGS_CARD } from './tabs.ts';
 
-// The eleven tabs of Settings (ST-1, #3589; #3592), one screen each. A tab lists its cards in one column and stays under 1200 px at 1440 wide, which decides what sits together. The cards owned by another
+// The eight tabs of Settings (ST-1, #3589; #3592; merged from eleven in lean nav F9, #4799), one screen each. A tab lists its cards in one column and stays under 1200 px at 1440 wide, which decides what sits together. The cards owned by another
 // app (the booking and quote cards of Engage, the minutes templates of the meetings) have tabs of their own or sit under "Ứng dụng" until a later issue moves them into their own app's settings.
 // A new card is one line in the page of its tab.
 
@@ -143,60 +143,48 @@ export function SettingsAppsPage() {
   );
 }
 
-// Lịch hẹn: the member's working hours and the booking pages' event types.
-export function SettingsBookingsPage() {
-  return (
-    <SettingsFrame>
-      {({ org, me, modules }) => (
-        <>
-          {/* The member's own working hours and days off (#1313). */}
-          <WorkingHoursCard key={`working-hours:${org.slug}`} canEdit={org.role !== 'viewer'} />
-          {/* The booking pages' event types (#1314), with the crm module. */}
-          {modules.includes('crm') && me && <EventTypesCard key={`event-types:${org.slug}`} slug={org.slug} members={org.members} me={me.userId} role={org.role} />}
-        </>
-      )}
-    </SettingsFrame>
-  );
-}
-
-// Bán hàng, with the crm module: the deal board's stages and the reminder for forgotten deals; owners and admins.
+// Bán hàng (lean nav F9, #4799): the pages Bán hàng, Báo giá and Lịch hẹn in one, as three collapsible sections. The first the person can open starts open; a link to a card (#fragment) opens the section that holds it. The sales
+// process and the quotes are owners' and admins', with the crm module (the wake rules also with social); the member's own working hours and the booking pages' event types (crm) are everyone's.
 export function SettingsSalesPage() {
   const t = useTranslations('settings');
+  const root = useTranslations();
   return (
     <SettingsFrame>
-      {({ org, canManage, modules }) => (
-        <>
-          {!canManage && (
-            <Card className="block p-4">
-              <p className="text-sm text-muted-foreground">{t('adminOnlyTab')}</p>
-            </Card>
-          )}
-          {/* The deal board's stages and the reminder for forgotten deals (#3647), with the crm module; owners and admins. */}
-          {modules.includes('crm') && canManage && <SalesProcessCard key={`sales-process:${org.slug}`} />}
-          {/* When the inbox and the CRM raise work (Engage's wake rules, #3862): the hours and days after which Home and an AI coworker are told; owners and admins. Here, with the other follow-up rules, not on the crowded Apps tab (the tabs stay under 1200 px). */}
-          {(modules.includes('social') || modules.includes('crm')) && canManage && <EngageWakeRulesCard key={`engage-wake-rules:${org.slug}`} />}
-        </>
-      )}
-    </SettingsFrame>
-  );
-}
-
-// Báo giá, with the crm module: the letterhead, bank note, defaults and logo of the org's quotes; owners and admins.
-export function SettingsQuotesPage() {
-  const t = useTranslations('settings');
-  return (
-    <SettingsFrame>
-      {({ org, canManage, modules }) => (
-        <>
-          {!canManage && (
-            <Card className="block p-4">
-              <p className="text-sm text-muted-foreground">{t('adminOnlyTab')}</p>
-            </Card>
-          )}
-          {/* The letterhead, bank note, defaults and logo of the org's quotes (#3645), with the crm module; owners and admins. */}
-          {modules.includes('crm') && canManage && <QuoteSettingsCard key={`quote-settings:${org.slug}`} />}
-        </>
-      )}
+      {({ org, me, canManage, modules }) => {
+        const crm = modules.includes('crm');
+        const showSales = canManage && (crm || modules.includes('social'));
+        const showQuotes = canManage && crm;
+        const first = showSales ? 'sales' : showQuotes ? 'quotes' : 'bookings';
+        return (
+          <>
+            {crm && !canManage && (
+              <Card className="block p-4">
+                <p className="text-sm text-muted-foreground">{t('adminOnlyTab')}</p>
+              </Card>
+            )}
+            {showSales && (
+              <SettingsSection id="sales" title={root('nav.settingsSales')} cards={[SETTINGS_CARD.salesProcess]} defaultOpen={first === 'sales'}>
+                {/* The deal board's stages and the reminder for forgotten deals (#3647), with the crm module; owners and admins. */}
+                {crm && <SalesProcessCard key={`sales-process:${org.slug}`} />}
+                {/* When the inbox and the CRM raise work (Engage's wake rules, #3862): the hours and days after which Home and an AI coworker are told; owners and admins. Here, with the other follow-up rules, not on the crowded Apps tab. */}
+                <EngageWakeRulesCard key={`engage-wake-rules:${org.slug}`} />
+              </SettingsSection>
+            )}
+            {showQuotes && (
+              <SettingsSection id="quotes" title={root('nav.settingsQuotes')} cards={[SETTINGS_CARD.quoteSettings]} defaultOpen={first === 'quotes'}>
+                {/* The letterhead, bank note, defaults and logo of the org's quotes (#3645), with the crm module; owners and admins. */}
+                <QuoteSettingsCard key={`quote-settings:${org.slug}`} />
+              </SettingsSection>
+            )}
+            <SettingsSection id="bookings" title={root('nav.settingsBookings')} cards={[SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes]} defaultOpen={first === 'bookings'}>
+              {/* The member's own working hours and days off (#1313). */}
+              <WorkingHoursCard key={`working-hours:${org.slug}`} canEdit={org.role !== 'viewer'} />
+              {/* The booking pages' event types (#1314), with the crm module. */}
+              {crm && me && <EventTypesCard key={`event-types:${org.slug}`} slug={org.slug} members={org.members} me={me.userId} role={org.role} />}
+            </SettingsSection>
+          </>
+        );
+      }}
     </SettingsFrame>
   );
 }
@@ -298,41 +286,41 @@ export function SettingsConnectionsPage() {
   );
 }
 
-// Thông báo của tôi (NT-1, #3592): which notices the member gets and the daily brief by email, theirs alone; moved from the bottom of the bell's screen.
-export function SettingsNotificationsPage() {
-  return (
-    <SettingsFrame>
-      {({ org }) => <NotificationPreferences key={`notification-preferences:${org.slug}`} />}
-    </SettingsFrame>
-  );
-}
-
-// Bảo mật tài khoản: the person's own second factor, devices and meeting platform connections; the team's extension devices for owners and admins.
+// Tài khoản của tôi (lean nav F9, #4799): the person's own account in two collapsible sections, the security of the account (second factor, devices, meeting platform connections; the team's extension devices for owners and
+// admins) and the notice preferences (NT-1, #3592: which notices the member gets and the daily brief by email, theirs alone). The security section starts open; a link to a notification card (#fragment, the daily brief mail's
+// turn-off link) opens the other.
 export function SettingsSecurityPage() {
+  const t = useTranslations('settings');
+  const root = useTranslations();
   return (
     <SettingsFrame>
       {({ org, me, canManage, modules }) => (
         <>
-          <Anchor id={SETTINGS_CARD.twoFactor}>
-            <TwoFactorCard />
-          </Anchor>
-          {me && (
-            <Anchor id={SETTINGS_CARD.sessions}>
-              <MySessions userId={me.userId} />
+          <SettingsSection id="security" title={t('accountSecurity')} cards={[SETTINGS_CARD.twoFactor, SETTINGS_CARD.sessions, SETTINGS_CARD.meetingPlatforms]} defaultOpen>
+            <Anchor id={SETTINGS_CARD.twoFactor}>
+              <TwoFactorCard />
             </Anchor>
-          )}
-          {/* The member's own meeting platform connections (C1, #3173): the recordings they hold are suggested on the Meetings tab. */}
-          {modules.includes('meetings') && (
-            <Anchor id={SETTINGS_CARD.meetingPlatforms}>
-              <MeetingPlatforms canConnect={org.role !== 'viewer'} />
-            </Anchor>
-          )}
-          {/* Connected devices (the extension, and Ludy Desktop since ADR-0055 slice 2, #4515): not tied to the meetings module, the desktop app is a general client. */}
-          <ExtensionDevices />
-          {/* The other members' connected devices (#2868); owners and admins. */}
-          {canManage && me && (org.role === 'owner' || org.role === 'admin') && (
-            <OrgExtensionDevices key={`org-extension-devices:${org.slug}`} members={org.members} viewerRole={org.role} me={me.userId} />
-          )}
+            {me && (
+              <Anchor id={SETTINGS_CARD.sessions}>
+                <MySessions userId={me.userId} />
+              </Anchor>
+            )}
+            {/* The member's own meeting platform connections (C1, #3173): the recordings they hold are suggested on the Meetings tab. */}
+            {modules.includes('meetings') && (
+              <Anchor id={SETTINGS_CARD.meetingPlatforms}>
+                <MeetingPlatforms canConnect={org.role !== 'viewer'} />
+              </Anchor>
+            )}
+            {/* Connected devices (the extension, and Ludy Desktop since ADR-0055 slice 2, #4515): not tied to the meetings module, the desktop app is a general client. */}
+            <ExtensionDevices />
+            {/* The other members' connected devices (#2868); owners and admins. */}
+            {canManage && me && (org.role === 'owner' || org.role === 'admin') && (
+              <OrgExtensionDevices key={`org-extension-devices:${org.slug}`} members={org.members} viewerRole={org.role} me={me.userId} />
+            )}
+          </SettingsSection>
+          <SettingsSection id="notifications" title={root('nav.settingsNotifications')} cards={[SETTINGS_CARD.notifications, SETTINGS_CARD.todayMail]}>
+            <NotificationPreferences key={`notification-preferences:${org.slug}`} />
+          </SettingsSection>
         </>
       )}
     </SettingsFrame>
