@@ -26,7 +26,7 @@ import { draftPlanOf } from './campaign-draft.ts';
 import { todayIn } from './domain.ts';
 import { activationCallKey, activationLevel, activationSlots, activationStep, slotOfActivationStep, type ActivationLevel } from './launch-activation.ts';
 import { lockedLaunch, stopRunningLaunch } from './launch-ledger.ts';
-import { launchAccountOf, callErrorKind, launchCapsProblems, launchSelect, needAttention, reasonOf, requireSystem, setLaunch, stopConditionOf, type Db } from './launch-run.ts';
+import { applyConnectionNote, callErrorKind, launchAccountOf, launchCapsProblems, launchSelect, needAttention, reasonOf, requireSystem, setLaunch, stopConditionOf, zConnectionNote, type Db } from './launch-run.ts';
 import { LAUNCH_STEP_PAUSED, STARTED_STALE_SECONDS, UNCLEAR_GIVE_UP_SECONDS, UNCLEAR_MAX_CALLS, parseLaunchCallKey, stepAction, unsettledEarlier, zoneKnown } from './launch-steps.ts';
 import { currentSetting, lockedSetting } from './write.ts';
 
@@ -84,6 +84,7 @@ export type ActivateBegin =
       level: ActivationLevel;
       objectId: string;
       connectionId: string;
+      connectionUpdatedAt: string;
       provider: string;
       account: { externalAccountId: string; currency: string };
     };
@@ -316,6 +317,7 @@ export const adsActivateBegin = defineCommand({
       level: activationLevel(next),
       objectId: idOf.get(next) as string,
       connectionId: connection.id,
+      connectionUpdatedAt: connection.updated_at.toISOString(),
       provider: connection.provider,
       account: { externalAccountId: account.external_account_id, currency: launch.currency },
     };
@@ -324,7 +326,7 @@ export const adsActivateBegin = defineCommand({
 
 export const adsActivateRecord = defineCommand({
   name: 'ads.activate.record',
-  input: z.strictObject({ launchId: zId, callKey: z.string().min(1).max(200), phase: z.enum(['call', 'reconcile']), result: zActivateResult }),
+  input: z.strictObject({ launchId: zId, callKey: z.string().min(1).max(200), phase: z.enum(['call', 'reconcile']), result: zActivateResult, connection: zConnectionNote.optional() }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -387,6 +389,7 @@ export const adsActivateRecord = defineCommand({
       const code = result.code ?? 'UNKNOWN';
       await settle({ state: 'ambiguous', error_kind: result.kind === 'unknown' ? result.error : 'unknown', error_code: code });
       ctx.audit({ launchId, adAccountId: launch.ad_account_id, step: parsed.step, attempt: parsed.attempt, phase: input.phase, outcome: result.kind, code });
+      if (input.connection) await applyConnectionNote(ctx, found.connection, result, input.connection);
       return { recorded: true, state: 'launching', step: launch.step, next: 'stop' };
     }
     // The rest ends this run: the platform refused the change, the token is refused, or the call was not made. Nothing is on that was not already, and the person decides.
@@ -400,6 +403,7 @@ export const adsActivateRecord = defineCommand({
       await settle({ state: 'failed', error_kind: callErrorKind(result.code.toLowerCase()), error_code: result.code, finished_at: ctx.now });
       await needAttention(ctx, launch.id, reasonOf(result.code));
     }
+    await applyConnectionNote(ctx, found.connection, result, input.connection);
     ctx.audit({ launchId, adAccountId: launch.ad_account_id, step: parsed.step, attempt: parsed.attempt, phase: input.phase, outcome: result.kind });
     return { recorded: true, state: 'needs_attention', step: launch.step, next: 'stop' };
   },

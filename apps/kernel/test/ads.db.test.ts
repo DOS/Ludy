@@ -2253,16 +2253,31 @@ suite('ads on PostgreSQL (#2217)', () => {
             expect(w.received).toEqual(['campaign', 'ad_set']);
           });
 
-          it('ends the run as needs attention before any create when the token is refused or cannot run ads, and says why', async () => {
+          it('ends the run as needs attention before any create when the token is refused or cannot run ads, marks the write connection expired, and says why', async () => {
             const w = new SandboxAdWriter();
             const refusing = (verify: LaunchWriter['verify']) => ({ sandboxwrite_ads: launchWriterOf({ ...launchWriterOf(w), verify }) });
+            const writeConnStatus = async (accountId: string) =>
+              (
+                await row<{ status: string; status_reason: string | null }>(
+                  `SELECT c.status, c.status_reason FROM ludy_ads.ad_account a JOIN ludy_kernel.channel_connection c ON c.org_id = a.org_id AND c.id = a.write_connection_id WHERE a.org_id = $1 AND a.id = $2`,
+                  [orgId, accountId],
+                )
+              )[0];
             const first = await queued('Token bị từ chối');
             expect(await run(refusing(async () => { throw new AdPlatformError('token_expired', '190'); }), first.launch.id)).toEqual({ steps: 1, ended: 'token' });
             expect(await launchNow(first.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'token_expired' });
             expect((await calls(first.launch.id))[0]).toMatchObject({ step: 'campaign', state: 'failed', error_kind: 'token_expired', error_code: '190' });
+            expect(await writeConnStatus(first.account)).toEqual({ status: 'expired', status_reason: 'token_expired' });
             const second = await queued('Không chạy được quảng cáo');
             expect(await run(refusing(async () => ({ canRunAds: false, scopes: ['ads_read'] })), second.launch.id)).toEqual({ steps: 1, ended: 'cannot_run_ads' });
             expect(await launchNow(second.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'cannot_run_ads' });
+            expect(await writeConnStatus(second.account)).toEqual({ status: 'expired', status_reason: 'cannot_run_ads' });
+            expect((await callAs(owner, 'ads/connectSandboxWrite', { adAccountId: second.account, idempotencyKey: key() })).status).toBe(200);
+            expect((await callAs(owner, 'ads/retryLaunch', { launchId: second.launch.id, idempotencyKey: key() })).status).toBe(200);
+            expect(await run(refusing(async () => { throw new AdPlatformError('permission', '200'); }), second.launch.id)).toEqual({ steps: 1, ended: 'rejected' });
+            expect(await launchNow(second.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'platform_refused' });
+            expect((await calls(second.launch.id)).at(-1)).toMatchObject({ step: 'campaign', state: 'failed', error_kind: 'permission', error_code: '200' });
+            expect(await writeConnStatus(second.account)).toEqual({ status: 'expired', status_reason: '200' });
             expect(w.received).toEqual([]);
           });
 
@@ -2545,7 +2560,7 @@ suite('ads on PostgreSQL (#2217)', () => {
 
           it('verifies the token before a reconcile call and before a create following missing, keeping the call ambiguous so a retry still reconciles without duplicates (#2560)', async () => {
             const w = new SandboxAdWriter();
-            const { launch } = await queued('Kiểm tra token trước đối soát');
+            const { account, launch } = await queued('Kiểm tra token trước đối soát');
             // Campaign succeeds; ad set is created at the platform and its answer is lost.
             w.inject({ level: 'ad_set', when: 'after' });
             expect(await run(w, launch.id)).toEqual({ steps: 2, ended: 'unknown' });
@@ -2574,7 +2589,8 @@ suite('ads on PostgreSQL (#2217)', () => {
             expect(await launchNow(launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'token_expired' });
             // The attempt-1 ad_set call stays ambiguous (never failed), so a retry still reconciles by tag first.
             expect((await calls(launch.id))[1]).toMatchObject({ key: `ads.launch:${launch.id}:1:ad_set`, state: 'ambiguous', error_kind: 'token_expired', error_code: '190' });
-            // After fixing the token, an owner retries: attempt 2 verifies, reconciles attempt 1's ambiguous row, finds the existing ad set (no duplicate), and completes.
+            // After fixing the token, an owner reconnects and retries: attempt 2 verifies, reconciles attempt 1's ambiguous row, finds the existing ad set (no duplicate), and completes.
+            expect((await callAs(owner, 'ads/connectSandboxWrite', { adAccountId: account, idempotencyKey: key() })).status).toBe(200);
             expect((await callAs(owner, 'ads/retryLaunch', { launchId: launch.id, idempotencyKey: key() })).status).toBe(200);
             let retryVerifyCalls = 0;
             const countingRetry = {

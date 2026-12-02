@@ -201,6 +201,9 @@ export const zMeetingBriefDraftSaveInput = z.strictObject({
   targetId: zId,
   partyId: zId,
   body: z.string().trim().min(1).max(MEETING_BRIEF_DRAFT_MAX),
+  // The `updatedAt` of the draft the form loaded (null when there was none): a save over a draft that has changed since, or one that was removed, is refused, DRAFT_STALE (#5926). Left out, the save
+  // replaces the draft as it always did.
+  basedOn: z.string().max(40).nullable().optional(),
 });
 export type MeetingBriefDraftSaveInput = z.infer<typeof zMeetingBriefDraftSaveInput>;
 
