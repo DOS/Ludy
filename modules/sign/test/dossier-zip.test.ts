@@ -334,7 +334,16 @@ describe('computeDossierReadiness deterministic checks (#5965)', () => {
       },
       formulaFields: [{ fieldKey: 'tong_thanh_toan', label: 'Tong thanh toan', valueText: '10800000' }],
       taxCodeFields: [],
-      kycChecks: [{ status: 'matched', findingsJson: { extractedTaxCodes: ['0109998887'] } }],
+      kycChecks: [
+        {
+          status: 'matched',
+          findingsJson: {
+            documentKind: 'dkkd',
+            extractedTaxCodes: ['0109998887'],
+            deterministicChecks: [{ category: 'tax_code', status: 'matched' }],
+          },
+        },
+      ],
       hasChildFollowup: true,
       deposit: {
         memoToken: 'CK-MEMO9999',
@@ -348,5 +357,45 @@ describe('computeDossierReadiness deterministic checks (#5965)', () => {
     expect(res.issues).toEqual([]);
     expect(res.missingItems).toEqual([]);
     expect(res.taxCode).toBe('0109998887');
+  });
+
+  it('requires corporate DKKD/tax_code verification (not CCCD alone) and extracts Vietnamese "Mã số thuế" labels', () => {
+    const res = computeDossierReadiness({
+      envelopeId: '01900000-0000-7000-8000-000000000013',
+      title: 'Hop dong chi moi xac minh CCCD',
+      status: 'completed',
+      sealStatus: 'sealed',
+      certificateCode: 'CS-3333-4444-5555',
+      sourceKind: 'standalone',
+      parentEnvelopeId: null,
+      sentAt: '2026-07-01T00:00:00.000Z',
+      completedAt: '2026-07-02T00:00:00.000Z',
+      obligation: {
+        status: 'confirmed',
+        counterpartyName: 'Cong ty D',
+        contractValue: '5000000',
+        currency: 'VND',
+        effectiveDate: '2026-07-01',
+        expiryDate: '2026-12-31',
+      },
+      formulaFields: [],
+      taxCodeFields: [{ fieldKey: null, label: 'Mã số thuế', valueText: '0301234567' }],
+      kycChecks: [
+        {
+          status: 'matched',
+          findingsJson: {
+            documentKind: 'cccd',
+            deterministicChecks: [{ category: 'national_id', status: 'matched' }],
+          },
+        },
+      ],
+      hasChildFollowup: true,
+      deposit: null,
+    });
+
+    expect(res.taxCode).toBe('0301234567');
+    expect(res.kycStatus).toBeNull();
+    expect(res.readinessStatus).toBe('incomplete');
+    expect(res.issues.map((i) => i.code)).toEqual(['kyc_missing']);
   });
 });

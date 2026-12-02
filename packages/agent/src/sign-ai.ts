@@ -6012,7 +6012,6 @@ export function checkSignAuditReadiness(
     String(request.readyCount),
     String(request.incompleteCount),
     String(request.attentionCount),
-    '0 1 2 3 4 5 6 7 8 9 10',
   ];
 
   const appendDecimalVariants = (target: string[], rawVal: string | null, cur: string) => {
@@ -6032,7 +6031,6 @@ export function checkSignAuditReadiness(
   for (const c of request.candidates.slice(0, 50)) {
     candidateById.set(c.envelopeId, c);
     const perCandidateChunks: string[] = [
-      '0 1 2 3 4 5 6 7 8 9 10',
       c.envelopeId,
       c.title,
       c.status,
@@ -6063,7 +6061,6 @@ export function checkSignAuditReadiness(
   const sourceAddresses = new Set(extractAddressTokens(normalizeAddressText(sourceRaw)));
   const sourceNumbers = buildSourceNumberContext(sourceRaw);
   const isUnsafeText = createSignOutputTextChecker([sourceRaw]);
-  const maxSmallCount = Math.max(50, request.totalMatched);
 
   let droppedCount = 0;
   let summaryText: string | null = null;
@@ -6074,7 +6071,7 @@ export function checkSignAuditReadiness(
       !cleaned ||
       hasPromptMarkupLeak(raw.summaryText) ||
       hasUnsourcedLinkOrEmail(cleaned, sourceAddresses) ||
-      hasInventedNumbers(cleaned, sourceNumbers, maxSmallCount) ||
+      hasInventedNumbers(cleaned, sourceNumbers, 0) ||
       isUnsafeText(cleaned)
     ) {
       droppedCount += 1;
@@ -6108,8 +6105,8 @@ export function checkSignAuditReadiness(
       hasPromptMarkupLeak(item.recommendation) ||
       hasUnsourcedLinkOrEmail(title, candGrounding.addresses) ||
       hasUnsourcedLinkOrEmail(recommendation, candGrounding.addresses) ||
-      hasInventedNumbers(title, candGrounding.numbers, 10) ||
-      hasInventedNumbers(recommendation, candGrounding.numbers, 10) ||
+      hasInventedNumbers(title, candGrounding.numbers, 0) ||
+      hasInventedNumbers(recommendation, candGrounding.numbers, 0) ||
       candGrounding.isUnsafe(title) ||
       candGrounding.isUnsafe(recommendation)
     ) {

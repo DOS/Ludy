@@ -32,9 +32,21 @@ import {
 import { SIGN_READERS } from './shared.ts';
 
 const CONFIDENTIAL_SOURCE_KINDS = ['hr_contract', 'meeting_minutes'] as const;
-const FORMULA_TOTAL_EXCLUDE_RE = /(?:sub_?total|tam_?tinh|chua_?thue|pre_?tax|vat|thue|\btax\b|discount|chiet_?khau)/i;
-const FORMULA_TOTAL_KEY_RE = /(?:grand_?total|contract_?value|total_?amount|tong_?cong|tổng\s*cộng|tong_?gia_?tri|tổng\s*giá\s*trị|gia_?tri_?hop_?dong|giá\s*trị\s*hợp\s*đồng|tong_?thanh_?toan|tổng\s*thanh\s*toán|thanh_?tien|thành\s*tiền|\btong\b|\btotal\b)/i;
-const MST_FIELD_RE = /(?:mst|tax_code|ma_so_thue|taxcode)/i;
+const FORMULA_TOTAL_EXCLUDE_RE = /\b(?:sub\s*total|tam\s*tinh|chua\s*thue|pre\s*tax|vat|thue|tax|discount|chiet\s*khau)\b/i;
+const FORMULA_TOTAL_KEY_RE = /\b(?:grand\s*total|contract\s*value|total\s*amount|tong\s*cong|tong\s*gia\s*tri|gia\s*tri\s*hop\s*dong|tong\s*thanh\s*toan|thanh\s*tien|tong|total)\b/i;
+const MST_FIELD_RE = /(?:^|[\s.])(?:mst|tax\s*code|ma\s*so\s*thue|taxcode)(?:$|[\s.])/i;
+
+function normalizeLabelText(value: string | null | undefined): string {
+  if (!value) return '';
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
 
 export type SignDossierFileKind =
   | 'sealed'
@@ -209,8 +221,13 @@ export function buildAuditDossierReadme(input: {
     '- Linux:       sha256sum <duong-dan-tep>',
     '- Windows PS:  Get-FileHash <duong-dan-tep> -Algorithm SHA256',
     '- Ludy Web:    Mo muc "Xac minh tep" (/sign/verify) va tai len tep PDF da niem phong',
-    '               cung tep certificate.json de doi chieu chuoi su kien va ma bam.',
-    '               (Open Verify PDF in Ludy and upload the sealed PDF + certificate.json).',
+    '               cung tep certificate.json de so khop ma bam SHA-256 cua PDF voi gia tri',
+    '               trong certificate.json. De xac thuc toan bo chuoi su kien va nguon goc',
+    '               chung chi, kiem tra truc tiep trong ho so Ludy hoac doi chieu chuoi su kien',
+    '               ben trong certificate.json.',
+    '               (Open Verify PDF in Ludy with the sealed PDF + certificate.json to verify',
+    '               the PDF SHA-256 matches the hash stored in certificate.json; full event',
+    '               chain and certificate authenticity require checking the Ludy record).',
     '',
     '2. ARCHIVE FILES / DANH SACH TEP TRONG HO SO NEN',
     '-------------------------------------------------',
@@ -285,6 +302,28 @@ function extractTaxCodeFromKycFindings(findingsJson: unknown): string | null {
   return null;
 }
 
+function parseKycCheckEvidence(findingsJson: unknown): {
+  readonly taxCode: string | null;
+  readonly isCorporateEvidence: boolean;
+} {
+  if (!findingsJson || typeof findingsJson !== 'object') {
+    return { taxCode: null, isCorporateEvidence: false };
+  }
+  const obj = findingsJson as Record<string, unknown>;
+  const taxCode = extractTaxCodeFromKycFindings(obj);
+  const docKind = typeof obj.documentKind === 'string' ? obj.documentKind : 'other';
+  const deterministicChecks = Array.isArray(obj.deterministicChecks) ? obj.deterministicChecks : [];
+  const hasTaxCodeMatch = deterministicChecks.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const item = entry as Record<string, unknown>;
+    return item.category === 'tax_code' && item.status === 'matched';
+  });
+  return {
+    taxCode,
+    isCorporateEvidence: docKind === 'dkkd' || hasTaxCodeMatch,
+  };
+}
+
 export interface ComputeDossierReadinessInput {
   readonly envelopeId: string;
   readonly title: string;
@@ -335,11 +374,13 @@ function selectFormulaTotal(
   );
   if (numeric.length === 0) return null;
   const totalCandidates = numeric.filter((f) => {
-    const keyMatches = Boolean(f.fieldKey && FORMULA_TOTAL_KEY_RE.test(f.fieldKey) && !FORMULA_TOTAL_EXCLUDE_RE.test(f.fieldKey));
-    const labelMatches = Boolean(f.label && FORMULA_TOTAL_KEY_RE.test(f.label) && !FORMULA_TOTAL_EXCLUDE_RE.test(f.label));
+    const keyNorm = normalizeLabelText(f.fieldKey);
+    const labelNorm = normalizeLabelText(f.label);
+    const keyMatches = Boolean(keyNorm && FORMULA_TOTAL_KEY_RE.test(keyNorm) && !FORMULA_TOTAL_EXCLUDE_RE.test(keyNorm));
+    const labelMatches = Boolean(labelNorm && FORMULA_TOTAL_KEY_RE.test(labelNorm) && !FORMULA_TOTAL_EXCLUDE_RE.test(labelNorm));
     const excluded = Boolean(
-      (f.fieldKey && FORMULA_TOTAL_EXCLUDE_RE.test(f.fieldKey)) ||
-      (f.label && FORMULA_TOTAL_EXCLUDE_RE.test(f.label)),
+      (keyNorm && FORMULA_TOTAL_EXCLUDE_RE.test(keyNorm)) ||
+      (labelNorm && FORMULA_TOTAL_EXCLUDE_RE.test(labelNorm)),
     );
     return !excluded && (keyMatches || labelMatches);
   });
@@ -402,23 +443,27 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
 
   let kycStatus: SignDossierEnvelopeReadiness['kycStatus'] = null;
   let taxCode: string | null = null;
-  for (const k of input.kycChecks) {
-    taxCode = taxCode ?? extractTaxCodeFromKycFindings(k.findingsJson);
+  const parsedKyc = input.kycChecks.map((k) => ({
+    status: k.status,
+    ...parseKycCheckEvidence(k.findingsJson),
+  }));
+  for (const k of parsedKyc) {
+    taxCode = taxCode ?? k.taxCode;
   }
   if (!taxCode) {
     for (const f of input.taxCodeFields) {
-      if (
-        f.valueText &&
-        f.valueText.trim() &&
-        ((f.fieldKey && MST_FIELD_RE.test(f.fieldKey)) || (f.label && MST_FIELD_RE.test(f.label)))
-      ) {
+      if (!f.valueText || !f.valueText.trim()) continue;
+      const keyNorm = normalizeLabelText(f.fieldKey);
+      const labelNorm = normalizeLabelText(f.label);
+      if ((keyNorm && MST_FIELD_RE.test(keyNorm)) || (labelNorm && MST_FIELD_RE.test(labelNorm))) {
         taxCode = f.valueText.trim();
         break;
       }
     }
   }
 
-  if (input.kycChecks.some((k) => k.status === 'mismatch')) {
+  const hasCorporateMatch = parsedKyc.some((k) => k.status === 'matched' && k.isCorporateEvidence);
+  if (parsedKyc.some((k) => k.status === 'mismatch')) {
     kycStatus = 'mismatch';
     issues.push({
       code: 'kyc_mismatch',
@@ -426,7 +471,7 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
       detail: 'Chung tu DKKD/MST hoac danh tinh nguoi ky bi danh dau khong khop',
     });
     missingItems.push('Chung tu DKKD/MST khong khop');
-  } else if (input.kycChecks.some((k) => k.status === 'needs_review')) {
+  } else if (parsedKyc.some((k) => k.status === 'needs_review')) {
     kycStatus = 'needs_review';
     issues.push({
       code: 'kyc_needs_review',
@@ -434,7 +479,7 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
       detail: 'Chung tu DKKD/MST dang cho nguoi dung xac nhan doi chieu',
     });
     missingItems.push('Chung tu DKKD/MST cho xac nhan');
-  } else if (input.kycChecks.some((k) => k.status === 'pending')) {
+  } else if (parsedKyc.some((k) => k.status === 'pending')) {
     kycStatus = 'pending';
     issues.push({
       code: 'kyc_pending',
@@ -442,7 +487,7 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
       detail: 'Chung tu DKKD/MST dang duoc he thong kiem tra',
     });
     missingItems.push('Chung tu DKKD/MST dang kiem tra');
-  } else if (input.kycChecks.some((k) => k.status === 'matched')) {
+  } else if (hasCorporateMatch) {
     kycStatus = 'matched';
   } else if (commercial) {
     issues.push({

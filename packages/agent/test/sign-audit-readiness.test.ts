@@ -154,6 +154,14 @@ describe('sign.audit_readiness grounding & fencing (#5965)', () => {
       proposedByAi: true,
     });
     expect(res.droppedCount).toBe(3);
+
+    const hallucinatedCount = checkSignAuditReadiness(SAMPLE_REQUEST, {
+      summaryText: 'Co 9 ho so can ra soat gap.',
+      findings: [],
+    });
+    expect(hallucinatedCount.kind).toBe('none');
+    expect(hallucinatedCount.code).toBe('REFUSED');
+    expect(hallucinatedCount.droppedCount).toBe(1);
   });
 });
 

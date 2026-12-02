@@ -42,7 +42,7 @@ export interface SignDossierHttpDeps {
   readonly requireAppOn: (orgId: string, module: string) => Promise<boolean>;
   readonly brandName: string;
   readonly problem: (c: Context, error: unknown) => Response;
-  readonly held: (bytes: Uint8Array, release: () => void) => ReadableStream<Uint8Array>;
+  readonly held: (bytes: Uint8Array, release: () => void, c: Context) => ReadableStream<Uint8Array>;
 }
 
 const EXPORT_BUSY_RETRY_SECONDS = 2;
@@ -228,7 +228,7 @@ async function buildAndRespondZip(
     { actor, orgId },
   );
 
-  return new Response(deps.held(zipResult.bytes, release), {
+  return new Response(deps.held(zipResult.bytes, release, c), {
     headers: {
       'content-type': 'application/zip',
       'content-disposition': attachmentDisposition(orgSlug, options.filenameParts, 'zip'),

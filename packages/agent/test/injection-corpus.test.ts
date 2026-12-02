@@ -2752,6 +2752,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             currency: 'VND',
             depositMemo: null,
             depositAmount: null,
+            depositCurrency: null,
             hasDepositProof: false,
             kycStatus: null,
             hasChildFollowup: false,

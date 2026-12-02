@@ -24614,6 +24614,8 @@ export const en = {
       vyCheckButton: 'Vy readiness check',
       vySuggestionBadge: 'Suggested',
       vyOffNotice: 'Vy is turned off or over budget; deterministic readiness checks remain 100% available.',
+      vyFailedNotice: 'Vy could not summarize these envelopes right now; review the deterministic checklist below.',
+      vyEmptyNotice: 'Vy found no additional notes beyond the deterministic checklist below.',
       downloadZipButton: 'Download audit dossier ZIP (CSV + evidence)',
       downloadingToast: 'Downloaded audit dossier ZIP bundle.',
       singleDownloadToast: 'Downloaded envelope dossier ZIP.',

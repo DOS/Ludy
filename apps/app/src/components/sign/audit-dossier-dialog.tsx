@@ -3,7 +3,7 @@
 // Provides deterministic readiness checks (100% AI-off parity), optional Vy summary ('sign.audit_readiness'),
 // and 1-click ZIP export (formula-safe CSV + sealed PDFs + certificates + KYC/deposit proofs + README).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { SIGN_ENVELOPE_STATUSES } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -132,10 +132,18 @@ export function AuditDossierDialog({
   const [dateTo, setDateTo] = useState(initialQuarter.dateTo);
   const [status, setStatus] = useState<SignEnvelopeStatus | ''>('completed');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [includeConfidential, setIncludeConfidential] = useState(false);
   const [vyState, setVyState] = useState<{ key: string; result: SignAuditReadinessAiResult } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const filters: SignDossierFilterInput = {
     ...(dateFrom.trim() ? { dateFrom: dateFrom.trim() } : {}),
@@ -144,13 +152,20 @@ export function AuditDossierDialog({
     ...(search.trim() ? { search: search.trim() } : {}),
     ...(includeConfidential ? { includeConfidential: true } : {}),
   };
+  const debouncedFilters: SignDossierFilterInput = {
+    ...(dateFrom.trim() ? { dateFrom: dateFrom.trim() } : {}),
+    ...(dateTo.trim() ? { dateTo: dateTo.trim() } : {}),
+    ...(status ? { status } : {}),
+    ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
+    ...(includeConfidential ? { includeConfidential: true } : {}),
+  };
   const vyLanguage: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
   const vyRequestKey = JSON.stringify({ orgSlug: orgSlug ?? '', ...filters, language: vyLanguage });
   const vyResult = vyState?.key === vyRequestKey ? vyState.result : null;
 
   const readinessQuery = useQuery({
-    queryKey: ['sign', 'dossier', 'readiness', orgSlug ?? '', filters],
-    queryFn: () => signApi.getDossierReadiness(filters),
+    queryKey: ['sign', 'dossier', 'readiness', orgSlug ?? '', debouncedFilters],
+    queryFn: () => signApi.getDossierReadiness(debouncedFilters),
     enabled: open,
   });
 
@@ -335,7 +350,7 @@ export function AuditDossierDialog({
             </div>
           </div>
 
-          {canUseVy ? <AiMeter /> : null}
+          {canUseVy ? <AiMeter module="sign" /> : null}
 
           {readinessQuery.isError ? <ErrorText>{errorMessage(readinessQuery.error)}</ErrorText> : null}
           {downloadError ? <ErrorText>{downloadError}</ErrorText> : null}
@@ -374,18 +389,30 @@ export function AuditDossierDialog({
                       ) : null}
                       {vyResult.findings.length > 0 ? (
                         <ul className="space-y-2">
-                          {vyResult.findings.map((finding, idx) => (
-                            <li
-                              key={`${finding.envelopeId}-${idx}`}
-                              className="rounded-lg border border-border bg-card p-2.5 text-xs"
-                            >
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Badge variant={AI_SEVERITY_VARIANT[finding.severity]}>{finding.severity}</Badge>
-                                <span className="font-medium text-foreground">{finding.title}</span>
-                              </div>
-                              <p className="mt-1 text-muted-foreground">{finding.recommendation}</p>
-                            </li>
-                          ))}
+                          {vyResult.findings.map((finding, idx) => {
+                            const matchedEnvelope = vyResult.readiness.items.find(
+                              (item) => item.envelopeId === finding.envelopeId,
+                            );
+                            return (
+                              <li
+                                key={`${finding.envelopeId}-${idx}`}
+                                className="rounded-lg border border-border bg-card p-2.5 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Badge variant={AI_SEVERITY_VARIANT[finding.severity]}>{finding.severity}</Badge>
+                                  {matchedEnvelope ? (
+                                    <Badge variant="outline">
+                                      {matchedEnvelope.certificateCode
+                                        ? `${matchedEnvelope.certificateCode} - ${matchedEnvelope.title}`
+                                        : matchedEnvelope.title}
+                                    </Badge>
+                                  ) : null}
+                                  <span className="font-medium text-foreground">{finding.title}</span>
+                                </div>
+                                <p className="mt-1 text-muted-foreground">{finding.recommendation}</p>
+                              </li>
+                            );
+                          })}
                         </ul>
                       ) : null}
                     </div>
@@ -394,7 +421,15 @@ export function AuditDossierDialog({
                   <Alert>
                     <AlertDescription>{t('vyOffNotice')}</AlertDescription>
                   </Alert>
-                ) : null
+                ) : vyResult.ai === 'failed' ? (
+                  <Alert variant="destructive">
+                    <AlertDescription>{t('vyFailedNotice')}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <Alert>
+                    <AlertDescription>{t('vyEmptyNotice')}</AlertDescription>
+                  </Alert>
+                )
               ) : null}
 
               {readiness.items.length === 0 ? (

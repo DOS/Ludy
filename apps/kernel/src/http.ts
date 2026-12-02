@@ -5741,7 +5741,15 @@ export function createHttpApp(deps: HttpDeps) {
   // is held until the handler is done, the audit row included.
   const exportSlots = deps.exports ?? new ConcurrencyLimiter({ total: config.EXPORT_CONCURRENCY, perKey: Math.min(2, config.EXPORT_CONCURRENCY) });
   if (runtime.installed('sign')) {
-    registerSignDossierRoutes(app, { runtime, store, exportSlots, requireAppOn, brandName: config.BRAND_NAME, problem, held });
+    registerSignDossierRoutes(app, {
+      runtime,
+      store,
+      exportSlots,
+      requireAppOn,
+      brandName: config.BRAND_NAME,
+      problem,
+      held: (bytes, release, c) => releaseOnResponseClose(bytes, release, c),
+    });
   }
   // The org export's owner-run tables (#2676) take a slot too, held until their response has ended.
 

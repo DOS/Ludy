@@ -837,15 +837,21 @@ export async function downloadSignPdfBytes(fileId: string): Promise<Uint8Array> 
   return new Uint8Array(buffer);
 }
 
+const EXPORT_BUSY_DELAYS_MS = [2_000, 2_000, 4_000] as const;
+
 export async function downloadSignEnvelopeDossierZip(
   envelopeId: string,
   orgSlug?: string | null,
 ): Promise<Blob> {
-  const response = await retryWhileBusy(() =>
-    apiFetch(
-      `/api/sign/envelopes/${encodeURIComponent(envelopeId)}/dossier.zip`,
-      orgSlug === undefined ? {} : { orgSlug },
-    ),
+  const response = await retryWhileBusy(
+    () =>
+      apiFetch(
+        `/api/sign/envelopes/${encodeURIComponent(envelopeId)}/dossier.zip`,
+        orgSlug === undefined ? {} : { orgSlug },
+      ),
+    EXPORT_BUSY_DELAYS_MS,
+    undefined,
+    ['EXPORT_BUSY'],
   );
   return response.blob();
 }
@@ -862,8 +868,11 @@ export async function downloadSignAuditDossierZip(
   if (filters.includeConfidential === true) params.set('includeConfidential', 'true');
   const qs = params.toString();
   const path = qs ? `/api/sign/audit-dossier.zip?${qs}` : '/api/sign/audit-dossier.zip';
-  const response = await retryWhileBusy(() =>
-    apiFetch(path, orgSlug === undefined ? {} : { orgSlug }),
+  const response = await retryWhileBusy(
+    () => apiFetch(path, orgSlug === undefined ? {} : { orgSlug }),
+    EXPORT_BUSY_DELAYS_MS,
+    undefined,
+    ['EXPORT_BUSY'],
   );
   return response.blob();
 }

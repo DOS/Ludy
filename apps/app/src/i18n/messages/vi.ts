@@ -24614,6 +24614,8 @@ export const vi = {
       vyCheckButton: 'Vy kiểm tra sẵn sàng',
       vySuggestionBadge: 'Đề xuất',
       vyOffNotice: 'Vy đang tạm tắt hoặc vượt ngân sách; bảng kiểm tra đối chiếu hệ thống vẫn hoạt động đầy đủ.',
+      vyFailedNotice: 'Vy hiện chưa tóm tắt được bộ hồ sơ này; hãy dùng bảng đối chiếu hệ thống bên dưới.',
+      vyEmptyNotice: 'Vy không có ghi chú bổ sung nào ngoài bảng đối chiếu hệ thống bên dưới.',
       downloadZipButton: 'Tải bộ hồ sơ ZIP (CSV + chứng từ)',
       downloadingToast: 'Đã tải bộ hồ sơ kiểm toán ZIP.',
       singleDownloadToast: 'Đã tải trọn bộ hồ sơ ZIP.',
