@@ -875,6 +875,9 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
   handler: async (ctx, input): Promise<ProjectWorkloadRebalanceAssistSource> => {
     userOf(ctx.actor);
     if (ctx.role === 'viewer') {
+      if (input.projectId !== undefined) {
+        await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+      }
       const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
       const horizon = input.horizon ?? '2w';
       const today = zonedDate(timeZone, Date.now());
