@@ -105,6 +105,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
+    'ludy_meetings.bot_session_open(uuid,text,integer)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start, which refuses without the consent record, takes the capture first and keeps the feature behind its env flag',
+    { reason: 'Step 1 of 2 pre-registration for #6080 (L4b-2, ADR-0052: the definer that records a bot session and the SHA-256 of its single-use capture grant)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_meetings.erase_drop_private_results(uuid[],uuid[])',
     'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command',
     { reason: '#5950 the erasure drops the private Vy results of the meetings it rewrote', expires: '2026-12-31' },
