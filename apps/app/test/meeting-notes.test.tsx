@@ -25,7 +25,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingNotes, NotesPreviewPanel, notesSaveInput } = await import('../src/components/meeting-notes.tsx');
+const { MeetingNotes, NotesPreviewPanel, editNotes, notesSaveInput } = await import('../src/components/meeting-notes.tsx');
 
 function wrap(node: React.ReactNode) {
   return renderToStaticMarkup(
@@ -153,6 +153,14 @@ describe('saving the notes (#5786)', () => {
   it('sends the text trimmed with the updatedAt the notes were loaded from, null when there were none, so a note that changed since is refused and not overwritten', () => {
     expect(notesSaveInput('m1', '  báo giá khách A \n', '2026-12-02T03:00:00.123Z')).toEqual({ meetingId: 'm1', body: 'báo giá khách A', basedOn: '2026-12-02T03:00:00.123Z' });
     expect(notesSaveInput('m1', 'dòng đầu', null)).toEqual({ meetingId: 'm1', body: 'dòng đầu', basedOn: null });
+  });
+
+  it('keeps the stamp a draft started from while the notes are refetched under it, so the save of the older text is refused and not passed (#5786)', () => {
+    const first = editNotes(null, 'a', '2026-12-02T03:00:00.000Z');
+    // A carried line landed meanwhile: the cache now holds a newer stamp, and the next keystroke must not take it.
+    const next = editNotes(first, 'ab', '2026-12-02T03:05:00.000Z');
+    expect(next).toEqual({ text: 'ab', basedOn: '2026-12-02T03:00:00.000Z' });
+    expect(editNotes(null, 'x', null)).toEqual({ text: 'x', basedOn: null });
   });
 
   it('has words in both languages for the refusal and the button that loads the latest notes', async () => {

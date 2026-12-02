@@ -27,6 +27,12 @@ export function notesSaveInput(meetingId: string, text: string, loadedAt: string
   return { meetingId, body: text.trim(), basedOn: loadedAt };
 }
 
+/** A draft keeps the stamp of the notes it started from: a refetch that brings newer notes under an open draft must not move it, or the save would pass with the older text over the newer notes. */
+export type NotesDraft = { text: string; basedOn: string | null };
+export function editNotes(draft: NotesDraft | null, text: string, loadedAt: string | null): NotesDraft {
+  return { text, basedOn: draft ? draft.basedOn : loadedAt };
+}
+
 // `minutesTemplate` is the meeting's own copy of an organization's template (#3578): a custom run's section keys (s1, s2, ...) are headed by the titles in it, as text.
 export function NotesPreviewPanel({ meetingId, runId, onCopied, minutesTemplate = null }: { meetingId: string; runId: string; onCopied: () => void; minutesTemplate?: MinutesTemplateCopy | null }) {
   const t = useTranslations('meetings');
@@ -87,12 +93,13 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
   const tr = useTranslations('meetings.results');
   const notes = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const status = useQuery(orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }));
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<NotesDraft | null>(null);
+  const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const saved = notes.data?.body ?? '';
-  const text = draft ?? saved;
-  const dirty = draft !== null && draft.trim() !== saved.trim();
+  const text = draft?.text ?? saved;
+  const dirty = draft !== null && draft.text.trim() !== saved.trim();
   const save = useMutation({
-    mutationFn: () => orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, text, notes.data?.updatedAt ?? null)),
+    mutationFn: () => orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, text, draft ? draft.basedOn : (notes.data?.updatedAt ?? null))),
     onSuccess: (done) => {
       // The saved text goes into the cache before the draft is let go, so a keystroke right after the save starts from what was saved, not from the text before it.
       queryClient.setQueryData(orpc.meetings.results.notesGet.key(), { meetingId, body: done.saved ? text.trim() : '', updatedAt: done.updatedAt });
@@ -123,7 +130,7 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
         <CardDescription className="text-xs text-muted-foreground">{t('notes.private')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Textarea aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX} rows={6} onChange={(e) => setDraft(e.target.value)} />
+        <Textarea ref={areaRef} aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX} rows={6} onChange={(e) => setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null))} />
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
         {stale && (
           <Button
@@ -133,6 +140,8 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
               setDraft(null);
               save.reset();
               void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+              // The button goes away with the error: focus goes to the box, not to the page.
+              areaRef.current?.focus();
             }}
           >
             {t('notes.reloadLatest')}

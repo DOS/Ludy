@@ -8,7 +8,7 @@ import { NOTES_BODY_MAX, zMeetingRef, zNotes, zNotesSave, zNotesSaved, type Note
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { recorderMeeting } from './results.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 export const notesSave = defineCommand({
   name: 'meetings.notes.save',
@@ -23,7 +23,7 @@ export const notesSave = defineCommand({
     // The limit is in code points, as the contract's and put_to_notes' (#5785): an astral character is one.
     if (Array.from(body).length > NOTES_BODY_MAX) throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
     // The meeting row is held first, as put_to_notes holds it (brief-draft.ts): a save and a put run one after the other, never between the read and the write of the other (#5786).
-    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forUpdate().executeTakeFirst();
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (input.basedOn !== undefined) {
       // The note the editor loaded must still be the note: a put_to_notes (or another tab) wrote since, and a save from the older text would silently take that away. The stamp is read the way notes.get
       // reads and writes it (the text of the timestamp, to the millisecond), so the same value compares equal.
@@ -48,7 +48,7 @@ export const notesSave = defineCommand({
       .onConflict((oc) => oc.columns(['org_id', 'meeting_id']).doUpdateSet({ body, updated_at: ctx.now }))
       .returning(sql<string>`updated_at::text`.as('updated_at'))
       .executeTakeFirstOrThrow();
-    ctx.audit({ meetingId: input.meetingId, length: body.length });
+    ctx.audit({ meetingId: input.meetingId, length: Array.from(body).length });
     return zNotesSaved.parse({ meetingId: input.meetingId, saved: true, updatedAt: new Date(row.updated_at).toISOString() });
   },
 });
