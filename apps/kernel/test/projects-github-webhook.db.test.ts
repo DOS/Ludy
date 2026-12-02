@@ -3864,17 +3864,18 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
 
     // 2) Because RETRY_PENDING was released immediately, the next attempt claims immediately (without waiting 5m TTL),
     //    and a transient throw during isOutboundDeliveryActive also releases RETRY_PENDING immediately.
-    const throwActiveWorkerDb = new Proxy(workerDb, {
-      get(target, prop, receiver) {
-        if (prop === 'executeQuery') {
-          return async (compiledQuery: Parameters<Db['executeQuery']>[0]) => {
-            if ('sql' in compiledQuery && compiledQuery.sql.includes('github_outbound_delivery_is_active')) {
-              throw new Error('transient isOutboundDeliveryActive db error');
-            }
-            return target.executeQuery(compiledQuery);
-          };
+    const throwActiveWorkerDb = workerDb.withPlugin({
+      transformQuery(args) {
+        if (
+          args.node.kind === 'RawNode' &&
+          args.node.sqlFragments.some((fragment) => fragment.includes('github_outbound_delivery_is_active'))
+        ) {
+          throw new Error('transient isOutboundDeliveryActive db error');
         }
-        return Reflect.get(target, prop, receiver);
+        return args.node;
+      },
+      async transformResult(args) {
+        return args.result;
       },
     });
 
