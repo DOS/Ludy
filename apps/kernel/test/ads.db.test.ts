@@ -1195,6 +1195,9 @@ suite('ads on PostgreSQL (#2217)', () => {
         // A fresh request made against the newer cap id passes.
         expect((await approve(adminAccount, proposalId(await ask(owner, { ...base, amount: '500' })))).status).toBe(200);
         expect((await state()).caps.find((c) => c.adAccountId === account.adAccountId && c.period === 'daily')).toMatchObject({ amount: '500' });
+        // Remove the temporary account so the shared test org stays well below the 200-account list cap.
+        expect((await rpc('channels/disconnect', await tokenFor(owner), { connectionId: account.connectionId, idempotencyKey: key() })).status).toBe(200);
+        expect(await ok('ads/deleteHistory', owner, { adAccountId: account.adAccountId, idempotencyKey: key() })).toMatchObject({ removed: true });
       });
 
       it('refuses an account enable request made before an org-level stop, even after reopening and unblocking (#2352)', async () => {
@@ -1213,6 +1216,8 @@ suite('ads on PostgreSQL (#2217)', () => {
         const freshEnable = proposalId(await ask(owner, { change: 'account_enable', adAccountId: account.adAccountId }));
         expect((await approve(adminAccount, freshEnable)).status).toBe(200);
         expect(await view(owner, account.adAccountId)).toMatchObject({ writeEnabled: true });
+        expect((await rpc('channels/disconnect', await tokenFor(owner), { connectionId: account.connectionId, idempotencyKey: key() })).status).toBe(200);
+        expect(await ok('ads/deleteHistory', owner, { adAccountId: account.adAccountId, idempotencyKey: key() })).toMatchObject({ removed: true });
       });
 
       it('lowers a cap even when the database clock is behind the newest cap id, and the lowered cap is the latest', async () => {
