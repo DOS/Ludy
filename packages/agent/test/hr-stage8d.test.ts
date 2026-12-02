@@ -3,9 +3,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
+  AiBudgetExhaustedError,
   PayrollPromptLeakError,
   buildDeterministicOneOnOneSummary,
   buildDeterministicPulseSummary,
+  metered,
   summarizeOneOnOne,
   summarizePulseThemes,
   withAiScope,
@@ -65,12 +67,26 @@ describe('Stage 8D Ly coworkers (#5425)', () => {
     const detPulseLocked = buildDeterministicPulseSummary(samplePulse(4), 'vi');
     expect(detPulseLocked).toContain('4/5');
 
+    const detPulseOpen = buildDeterministicPulseSummary(
+      {
+        ...samplePulse(6),
+        promotersCount: null,
+        passivesCount: null,
+        detractorsCount: null,
+        enpsScore: null,
+        averageScore: null,
+        anonymizedComments: [],
+      },
+      'vi',
+    );
+    expect(detPulseOpen).toContain('đang mở');
+
     const detPulseUnlocked = buildDeterministicPulseSummary(samplePulse(6), 'vi');
     expect(detPulseUnlocked).toContain('eNPS 50');
     expect(detPulseUnlocked).toContain('8.5/10');
   });
 
-  it('strictly refuses pulse LLM calls when responseCount < 5 (zero model calls)', async () => {
+  it('strictly refuses pulse LLM calls when responseCount < 5 or survey is still open (zero model calls)', async () => {
     let called = false;
     const res = await summarizePulseThemes(samplePulse(4), {
       generate: async () => {
@@ -83,6 +99,33 @@ describe('Stage 8D Ly coworkers (#5425)', () => {
     });
     expect(called).toBe(false);
     expect(res).toEqual({
+      summary: null,
+      themes: [],
+      ai: { ok: false, reason: 'locked' },
+    });
+
+    const openSurveyRes = await summarizePulseThemes(
+      {
+        ...samplePulse(6),
+        promotersCount: null,
+        passivesCount: null,
+        detractorsCount: null,
+        enpsScore: null,
+        averageScore: null,
+        anonymizedComments: [],
+      },
+      {
+        generate: async () => {
+          called = true;
+          return {
+            output: { summary: 'Không được gọi', themes: ['Không được gọi'] },
+            usage: { inputTokens: 10, outputTokens: 10 },
+          };
+        },
+      },
+    );
+    expect(called).toBe(false);
+    expect(openSurveyRes).toEqual({
       summary: null,
       themes: [],
       ai: { ok: false, reason: 'locked' },
@@ -163,19 +206,22 @@ describe('Stage 8D Ly coworkers (#5425)', () => {
     const exhaustedMeter: AiMeter = {
       admit: async (c) => {
         calls.push(c);
-        return { allowed: false, reason: 'budget_exhausted' };
+        throw new AiBudgetExhaustedError('org', '2026-12-01T00:00:00Z');
       },
       record: async () => {},
     };
-    await withAiScope(exhaustedMeter, async () => {
+    await withAiScope({ orgId: 'org-1', meter: exhaustedMeter }, async () => {
       const res = await summarizePulseThemes(samplePulse(6), {
-        generate: async () => {
-          const { AiBudgetExhaustedError: BudgetErr } = await import('../src/meter.ts');
-          throw new BudgetErr('hr.pulse_summary');
-        },
+        generate: async () =>
+          metered('hr.pulse_summary', async () => ({
+            output: null,
+            usage: { inputTokens: 0, outputTokens: 0 },
+          })),
       });
       expect(res.ai).toEqual({ ok: false, reason: 'budget' });
     });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.feature).toBe('hr.pulse_summary');
     expect(PayrollPromptLeakError).toBeDefined();
   });
 });

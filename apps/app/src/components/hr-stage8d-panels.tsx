@@ -27,9 +27,10 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
+import { StepUpPrompt } from './two-factor.tsx';
 import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -215,6 +216,11 @@ export function HrOffboardingPanel({
   };
 
   const view = checklistQ.data;
+  const stepUpTarget = isStepUpRequired(revokeAccessMut.error)
+    ? 'revoke'
+    : isStepUpRequired(completeTerminationMut.error)
+      ? 'complete'
+      : null;
   const mutationError =
     bootstrapMut.error ??
     addTaskMut.error ??
@@ -563,7 +569,22 @@ export function HrOffboardingPanel({
         </>
       ) : null}
 
-      {mutationError && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
+      {stepUpTarget && (
+        <StepUpPrompt
+          action={t(stepUpTarget === 'revoke' ? 'stepUpRevokeAction' : 'stepUpCompleteAction')}
+          onVerified={() =>
+            stepUpTarget === 'revoke' ? revokeAccessMut.mutate() : completeTerminationMut.mutate()
+          }
+          onCancel={() => {
+            revokeAccessMut.reset();
+            completeTerminationMut.reset();
+          }}
+        />
+      )}
+
+      {mutationError && !isStepUpRequired(mutationError) && (
+        <ErrorText>{errorMessage(mutationError)}</ErrorText>
+      )}
     </Card>
   );
 }
@@ -1081,7 +1102,7 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
 
   const statusMut = useMutation({
     mutationFn: (vars: { surveyId: string; status: 'open' | 'closed' }) =>
-      client.hr.pulse.setStatus(vars),
+      client.hr.pulse.updateStatus(vars),
     onSuccess: () => void refresh(),
   });
 
@@ -1252,23 +1273,25 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
                         {t('lyThemeBtn')}
                       </Button>
                     )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className={PHONE_TARGET}
-                      aria-label={`${s.status === 'open' ? t('closeSurveyBtn') : t('reopenSurveyBtn')}: ${s.title}`}
-                      disabled={statusMut.isPending}
-                      onClick={() =>
-                        statusMut.mutate({
-                          surveyId: s.id,
-                          status: s.status === 'open' ? 'closed' : 'open',
-                        })
-                      }
-                      data-testid="hr-pulse-toggle-status"
-                    >
-                      {s.status === 'open' ? t('closeSurveyBtn') : t('reopenSurveyBtn')}
-                    </Button>
+                    {s.status !== 'closed' && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className={PHONE_TARGET}
+                        aria-label={`${s.status === 'open' ? t('closeSurveyBtn') : t('openSurveyBtn')}: ${s.title}`}
+                        disabled={statusMut.isPending}
+                        onClick={() =>
+                          statusMut.mutate({
+                            surveyId: s.id,
+                            status: s.status === 'open' ? 'closed' : 'open',
+                          })
+                        }
+                        data-testid="hr-pulse-toggle-status"
+                      >
+                        {s.status === 'open' ? t('closeSurveyBtn') : t('openSurveyBtn')}
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -1278,9 +1301,15 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
                     data-testid="hr-pulse-privacy-locked"
                   >
                     <Badge variant="warning" className="mr-2">
-                      {t('privacyLockBadge', { count: agg.responseCount, min: agg.minThreshold })}
+                      {s.status !== 'closed'
+                        ? t('openLockBadge', { count: agg.responseCount, min: agg.minThreshold })
+                        : t('privacyLockBadge', { count: agg.responseCount, min: agg.minThreshold })}
                     </Badge>
-                    <span>{t('privacyLockBody', { min: agg.minThreshold })}</span>
+                    <span>
+                      {s.status !== 'closed'
+                        ? t('openLockBody', { min: agg.minThreshold })
+                        : t('privacyLockBody', { min: agg.minThreshold })}
+                    </span>
                   </div>
                 ) : (
                   <div className="space-y-3" data-testid="hr-pulse-unlocked-results">

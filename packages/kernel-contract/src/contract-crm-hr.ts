@@ -953,7 +953,7 @@ export const hrContract = {
   pulse: {
     list: oc.input(zHrPulseSurveyListAsk).output(z.array(zHrPulseSurveyView)),
     create: oc.input(zHrPulseSurveyCreate).output(zHrPulseSurveyWriteResult),
-    setStatus: oc.input(zHrPulseSurveySetStatus).output(zHrPulseSurveyWriteResult),
+    updateStatus: oc.input(zHrPulseSurveySetStatus).output(zHrPulseSurveyWriteResult),
     results: oc.input(zHrPulseSurveyResultsAsk).output(zHrPulseAggregateView),
     themeSummary: oc.input(zHrPulseThemeSummaryAsk).output(zHrPulseThemeSummaryResult),
   },

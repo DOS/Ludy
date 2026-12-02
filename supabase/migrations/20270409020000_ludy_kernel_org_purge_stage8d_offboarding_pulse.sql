@@ -1,9 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Include Stage 8D HR tables (`ludy_hr.offboarding_task`, `ludy_hr.one_on_one_note`,
--- `ludy_hr.pulse_response`, `ludy_hr.pulse_survey`) in `ludy_kernel.org_purge` (#5425).
--- Restates `ludy_kernel.org_purge` from `20270408200000_ludy_kernel_org_purge_stage8b_geofence.sql`,
--- preserving `'ludy_hr.workplace_geofence'` in `v_kernel_first` and deleting the four Stage 8D
--- tables inside the `ludy.org_purge` block (children before referenced parents).
+-- Issue #5425 (HR Stage 8D / B4): restate ludy_kernel.org_purge from 20270409000000_ludy_kernel_org_purge_stage8a_trip_expense.sql
+-- preserving ludy_hr.workplace_geofence and ludy_hr.business_trip_expense, and deleting ludy_hr.offboarding_task,
+-- ludy_hr.one_on_one_note, ludy_hr.pulse_participation, ludy_hr.pulse_response, ludy_hr.pulse_survey_secret,
+-- and ludy_hr.pulse_survey in FK-safe child-before-parent order.
 -- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
 
@@ -50,7 +49,7 @@ DECLARE
     'ludy_sign.signing_otp', 'ludy_sign.signing_token', 'ludy_sign.ai_analysis', 'ludy_sign.field', 'ludy_sign.signer', 'ludy_sign.envelope_document', 'ludy_sign.envelope_deposit', 'ludy_sign.deposit_profile', 'ludy_sign.envelope',
     'ludy_kernel.member_vy_memory', 'ludy_kernel.member_vy_result',
     'ludy_hr.candidate', 'ludy_hr.job_opening',
-    'ludy_hr.payroll_bank_template', 'ludy_hr.payroll_dependent', 'ludy_hr.attendance_log', 'ludy_hr.attendance_qr_config', 'ludy_hr.workplace_geofence', 'ludy_hr.onboarding_submission', 'ludy_hr.overtime_request', 'ludy_hr.probation_review', 'ludy_hr.leave_request', 'ludy_hr.payroll_leave_entry', 'ludy_hr.employee_asset_handover', 'ludy_hr.okr_key_result', 'ludy_hr.okr_objective', 'ludy_hr.shift_swap_request', 'ludy_hr.shift_assignment', 'ludy_hr.shift_template', 'ludy_hr.payroll_employee', 'ludy_hr.department',
+    'ludy_hr.payroll_bank_template', 'ludy_hr.payroll_dependent', 'ludy_hr.attendance_log', 'ludy_hr.attendance_qr_config', 'ludy_hr.workplace_geofence', 'ludy_hr.onboarding_submission', 'ludy_hr.overtime_request', 'ludy_hr.probation_review', 'ludy_hr.leave_request', 'ludy_hr.payroll_leave_entry', 'ludy_hr.offboarding_task', 'ludy_hr.employee_asset_handover', 'ludy_hr.one_on_one_note', 'ludy_hr.okr_key_result', 'ludy_hr.okr_objective', 'ludy_hr.shift_swap_request', 'ludy_hr.shift_assignment', 'ludy_hr.shift_template', 'ludy_hr.pulse_participation', 'ludy_hr.pulse_response', 'ludy_hr.pulse_survey_secret', 'ludy_hr.pulse_survey', 'ludy_hr.payroll_employee', 'ludy_hr.department',
     'ludy_meetings.tracker_alert', 'ludy_meetings.tracker_term', 'ludy_meetings.glossary_term', 'ludy_meetings.minutes_template', 'ludy_meetings.chat_post_body', 'ludy_meetings.chat_post', 'ludy_meetings.chat_channel_target', 'ludy_meetings.chat_channel', 'ludy_meetings.morning_brief_lines', 'ludy_meetings.morning_notice', 'ludy_meetings.weekly_notice', 'ludy_meetings.calendar_agenda', 'ludy_meetings.capture_session', 'ludy_meetings.hook_delivery', 'ludy_meetings.member_hook', 'ludy_meetings.minutes_version', 'ludy_meetings.translation', 'ludy_meetings.meeting_brief_draft', 'ludy_meetings.meeting_note', 'ludy_meetings.media_key', 'ludy_meetings.minutes_link', 'ludy_meetings.meeting_label', 'ludy_meetings.action_item', 'ludy_meetings.meeting_result', 'ludy_meetings.transcript_segment', 'ludy_meetings.live_line', 'ludy_meetings.live_chunk', 'ludy_meetings.audio_segment', 'ludy_meetings.meeting_video', 'ludy_meetings.meeting_reader', 'ludy_meetings.meeting',
     'ludy_kernel.saved_reply', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
     'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_account',
@@ -135,6 +134,9 @@ BEGIN
   DELETE FROM ludy_hr.payroll_adjustment_item a WHERE a.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_adjustment_item', v_n);
+  DELETE FROM ludy_hr.business_trip_expense bte WHERE bte.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_expense', v_n);
   DELETE FROM ludy_hr.business_trip_request b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_request', v_n);
@@ -144,18 +146,6 @@ BEGIN
   DELETE FROM ludy_hr.policy_acknowledgement pa WHERE pa.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.policy_acknowledgement', v_n);
-  DELETE FROM ludy_hr.offboarding_task ot WHERE ot.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.offboarding_task', v_n);
-  DELETE FROM ludy_hr.one_on_one_note oon WHERE oon.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.one_on_one_note', v_n);
-  DELETE FROM ludy_hr.pulse_response prs WHERE prs.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.pulse_response', v_n);
-  DELETE FROM ludy_hr.pulse_survey psu WHERE psu.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.pulse_survey', v_n);
   DELETE FROM ludy_hr.payroll_line l WHERE l.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_line', v_n);

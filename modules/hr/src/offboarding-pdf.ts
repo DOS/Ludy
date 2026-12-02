@@ -311,5 +311,5 @@ export function renderOffboardingMinutesPdf(
 
   w.signatureColumns(doc.legalEntityName, doc.employeeName, doc.includeSignTags ?? true);
 
-  return pdf.build();
+  return pdf.toBytes();
 }

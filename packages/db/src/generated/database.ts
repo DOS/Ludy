@@ -150,7 +150,6 @@ export interface LudyHrSchema {
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
-  'ludy_hr.pulse_response': HrPulseResponseTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -2710,19 +2709,6 @@ export interface HrProbationReviewTable {
   ai_draft_note: string | null;
   decided_at: ColumnType<Date, Date | string | undefined, Date | string>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_hr.pulse_response */
-export interface HrPulseResponseTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  legal_entity_id: ColumnType<string, string, NotGranted>;
-  survey_id: ColumnType<string, string, NotGranted>;
-  employee_id: ColumnType<string, string, NotGranted>;
-  score: ColumnType<number, number, NotGranted>;
-  comment: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

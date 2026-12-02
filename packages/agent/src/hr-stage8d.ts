@@ -436,8 +436,13 @@ export function buildDeterministicPulseSummary(
 ): string {
   if (input.responseCount < STAGE8D_PULSE_MIN_RESPONSES) {
     return language === 'en'
-      ? `Privacy safeguard active: ${input.responseCount}/${STAGE8D_PULSE_MIN_RESPONSES} responses received. Aggregate eNPS and comments unlock at ${STAGE8D_PULSE_MIN_RESPONSES} responses.`
-      : `Đang khóa bảo mật danh tính: mới có ${input.responseCount}/${STAGE8D_PULSE_MIN_RESPONSES} phản hồi. Điểm eNPS và góp ý ẩn danh chỉ mở khi đủ từ ${STAGE8D_PULSE_MIN_RESPONSES} phản hồi trở lên.`;
+      ? `Privacy safeguard active: ${input.responseCount}/${STAGE8D_PULSE_MIN_RESPONSES} responses received. Aggregate eNPS and comments unlock once the survey is closed with at least ${STAGE8D_PULSE_MIN_RESPONSES} responses.`
+      : `Đang khóa bảo mật danh tính: mới có ${input.responseCount}/${STAGE8D_PULSE_MIN_RESPONSES} phản hồi. Điểm eNPS và góp ý ẩn danh chỉ mở sau khi đóng khảo sát và có từ ${STAGE8D_PULSE_MIN_RESPONSES} phản hồi trở lên.`;
+  }
+  if (input.promotersCount === null || input.enpsScore === null) {
+    return language === 'en'
+      ? `Privacy safeguard active while survey is open (${input.responseCount} responses collected). Close the survey to unlock aggregate eNPS and anonymous comments.`
+      : `Đang khóa bảo mật trong khi khảo sát đang mở (${input.responseCount} phản hồi đã ghi nhận). Hãy đóng khảo sát để mở kết quả tổng hợp eNPS và góp ý ẩn danh.`;
   }
   const enps = input.enpsScore ?? '0';
   const avg = input.averageScore ?? '0';
@@ -546,8 +551,8 @@ export async function summarizePulseThemes(
   input: HrPulseSummaryInput,
   options: SummarizePulseThemesOptions = {},
 ): Promise<HrPulseSummaryOutcome> {
-  // Defense-in-depth anonymity gate: never call a model unless at least 5 responses exist.
-  if (input.responseCount < STAGE8D_PULSE_MIN_RESPONSES) {
+  // Defense-in-depth anonymity gate: never call a model unless the survey is closed (aggregates unlocked) with >= 5 responses.
+  if (input.responseCount < STAGE8D_PULSE_MIN_RESPONSES || input.promotersCount === null || input.enpsScore === null) {
     return { summary: null, themes: [], ai: { ok: false, reason: 'locked' } };
   }
   if (options.aiDisabledReason) {

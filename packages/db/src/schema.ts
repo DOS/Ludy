@@ -1590,13 +1590,6 @@ export type HrPulseSurveyTable = Refine<
   },
   'legal_entity_id'
 >;
-export type HrPulseResponseTable = Refine<
-  G.HrPulseResponseTable,
-  {
-    legal_entity_id: LegalEntityColumn;
-  },
-  'legal_entity_id'
->;
 export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
@@ -2167,7 +2160,6 @@ type Refined = Tables<{
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
-  'ludy_hr.pulse_response': HrPulseResponseTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;

@@ -53,7 +53,7 @@ vi.mock('../src/lib/api.ts', async () => {
         },
         pulse: {
           create: vi.fn(),
-          setStatus: vi.fn(),
+          updateStatus: vi.fn(),
           themeSummary: vi.fn(),
         },
         self: {
@@ -199,10 +199,10 @@ describe('HR Stage 8D UI panels (#5425)', () => {
         questionPrompt: null,
         departmentId: null,
         departmentName: null,
-        status: 'open',
+        status: 'closed',
         opensOn: '2026-12-01',
         closesOn: '2026-12-31',
-        closedAt: null,
+        closedAt: '2026-12-31T10:00:00.000Z',
         createdBy: null,
         createdAt: '2026-12-01T00:00:00.000Z',
         updatedAt: '2026-12-01T00:00:00.000Z',

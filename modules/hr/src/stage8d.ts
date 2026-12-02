@@ -82,6 +82,8 @@ import {
 } from './offboarding-pdf.ts';
 import { isoDate as iso, monthEnd, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
 
+const OWNERS = ['owner'] as const;
+
 const sanitizeNoEmDash = (value: string): string =>
   sanitizeBaseNoEmDash(value).replace(/[\u2013\u2014]/gu, '-');
 
@@ -219,8 +221,9 @@ async function computeOffboardingSettlement(
   const unusedLeaveDays = unusedLeave.isInteger() ? unusedLeave.toFixed(0) : unusedLeave.toDecimalPlaces(2).toFixed();
 
   const currentTerm = termsInForceForMonth(termsAsc, asOfDate.slice(0, 7)) ?? firstTerm;
-  const dailyWageDec = money(currentTerm.base_wage).div(26).toDecimalPlaces(0);
-  const leavePayoutDec = unusedLeave.mul(dailyWageDec).toDecimalPlaces(0);
+  const rawDailyWage = money(currentTerm.base_wage).div(26);
+  const dailyWageDec = rawDailyWage.toDecimalPlaces(0);
+  const leavePayoutDec = rawDailyWage.mul(unusedLeave).toDecimalPlaces(0);
   const dailyBaseWage = toMoney(dailyWageDec);
   const estimatedLeavePayoutAmount = toMoney(leavePayoutDec);
 
@@ -768,18 +771,37 @@ export const offboardingTaskUpdate = defineCommand({
   },
 });
 
+async function revokeWorkspaceMembership(
+  ctx: Parameters<Parameters<typeof defineCommand>[0]['handler']>[0],
+  targetUserId: string,
+): Promise<void> {
+  await ctx.trx
+    .updateTable('ludy_hr.department')
+    .set({ manager_user_id: null, updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('manager_user_id', '=', targetUserId)
+    .execute();
+
+  const existingMember = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('user_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', targetUserId)
+    .executeTakeFirst();
+
+  if (existingMember) {
+    await ctx.run('kernel.member.remove', { userId: targetUserId });
+  }
+}
+
 export const offboardingRevokeAccess = defineCommand({
   name: 'hr.offboarding.revoke_access',
   input: zHrOffboardingRevokeAccess,
-  risk: 'R2',
+  risk: 'R3',
   sideEffect: 'internal',
-  access: MANAGERS,
+  access: OWNERS,
   permission: 'hr.payroll.run',
   target: empTarget,
-  writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['user_id', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'offboarding_task', ['status', 'note', 'completed_by', 'completed_at', 'updated_at']),
-  ],
   handler: async (ctx, input): Promise<HrOffboardingRevokeAccessResult> => {
     const actorUserId = userOf(ctx.actor);
     await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
@@ -801,6 +823,7 @@ export const offboardingRevokeAccess = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', empRow.id)
         .execute();
+      await revokeWorkspaceMembership(ctx, previousUserId);
     }
 
     const updatedAccessTasks = await ctx.trx
@@ -835,15 +858,11 @@ export const offboardingRevokeAccess = defineCommand({
 export const offboardingCompleteTermination = defineCommand({
   name: 'hr.offboarding.complete_termination',
   input: zHrOffboardingCompleteTermination,
-  risk: 'R2',
+  risk: 'R3',
   sideEffect: 'internal',
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: empTarget,
-  writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['status', 'ended_on', 'user_id', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'offboarding_task', ['status', 'completed_by', 'completed_at', 'updated_at']),
-  ],
   handler: async (ctx, input): Promise<HrOffboardingCompleteTerminationResult> => {
     const actorUserId = userOf(ctx.actor);
     await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
@@ -909,9 +928,24 @@ export const offboardingCompleteTermination = defineCommand({
       );
     }
 
+    await ctx.trx
+      .updateTable('ludy_hr.payroll_employee')
+      .set({
+        status: 'ended',
+        ended_on: input.endedOn,
+        ...(input.revokeWorkspaceAccess ? { user_id: null } : {}),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', employee.id)
+      .execute();
+
     let revokedUserId: string | null = null;
     if (input.revokeWorkspaceAccess) {
       revokedUserId = empLinkRow.user_id;
+      if (revokedUserId !== null) {
+        await revokeWorkspaceMembership(ctx, revokedUserId);
+      }
       await ctx.trx
         .updateTable('ludy_hr.offboarding_task')
         .set({
@@ -926,18 +960,6 @@ export const offboardingCompleteTermination = defineCommand({
         .where('status', '=', 'pending')
         .execute();
     }
-
-    await ctx.trx
-      .updateTable('ludy_hr.payroll_employee')
-      .set({
-        status: 'ended',
-        ended_on: input.endedOn,
-        ...(input.revokeWorkspaceAccess ? { user_id: null } : {}),
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', employee.id)
-      .execute();
 
     ctx.audit({
       employeeId: employee.id,
@@ -1177,8 +1199,7 @@ export const oneOnOneList = defineQuery({
     const notes: HrOneOnOneNoteView[] = noteRows.map((n) => {
       const part = participantsById.get(n.employee_id);
       const obj = n.okr_objective_id ? objectivesById.get(n.okr_objective_id) : undefined;
-      const isManagerOfNote =
-        isAdminOrOwner || n.manager_member_id === callerUserId || part?.manager_user_id === callerUserId;
+      const isManagerOfNote = isAdminOrOwner || part?.manager_user_id === callerUserId;
       const isSelf = selfEmployeeId !== null && n.employee_id === selfEmployeeId;
       return {
         id: n.id,
@@ -1394,9 +1415,11 @@ export const oneOnOneUpdate = defineCommand({
 
     const participant = participantRows.find((p) => p.id === existing.employee_id);
     const isAdminOrOwner = memberRow?.role === 'owner' || memberRow?.role === 'admin';
+    if (!isAdminOrOwner && !participant) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không còn quyền cập nhật ghi chú 1:1 của nhân sự này');
+    }
     const isManagerOrAuthor =
       isAdminOrOwner ||
-      existing.manager_member_id === callerUserId ||
       participant?.manager_user_id === callerUserId ||
       existing.created_by === callerUserId;
 
@@ -1470,7 +1493,7 @@ export const oneOnOneAiSource = defineQuery({
   sensitive: true,
   target: empTarget,
   handler: async (ctx, input): Promise<HrOneOnOneAiSource> => {
-    userOf(ctx.actor);
+    const callerUserId = userOf(ctx.actor);
     const { rows: participantRows } = await sql<VisibleParticipantRow>`
       SELECT id, legal_entity_id, department_id, department_name, manager_user_id, display_name, job_title, status
         FROM ludy_hr.one_on_one_visible_employees(${ctx.orgId}::uuid)
@@ -1481,18 +1504,36 @@ export const oneOnOneAiSource = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền tạo nháp 1:1 cho nhân sự này');
     }
 
-    const [{ aiStopped, aiBudgetSpent }, latestNote] = await Promise.all([
+    const profileIds = Array.from(
+      new Set([callerUserId, ...(participant.manager_user_id ? [participant.manager_user_id] : [])]),
+    );
+
+    const [{ aiStopped, aiBudgetSpent }, latestNote, profiles] = await Promise.all([
       checkAiAvailability(ctx),
       ctx.trx
         .selectFrom('ludy_hr.one_on_one_note')
-        .select(['action_items'])
+        .select(['action_items', 'manager_member_id'])
         .where('org_id', '=', ctx.orgId)
         .where('employee_id', '=', participant.id)
         .orderBy('note_date', 'desc')
         .orderBy('created_at', 'desc')
         .limit(1)
         .executeTakeFirst(),
+      memberProfiles(ctx.trx, profileIds),
     ]);
+
+    const extraProfiles =
+      latestNote?.manager_member_id && !profiles.has(latestNote.manager_member_id)
+        ? await memberProfiles(ctx.trx, [latestNote.manager_member_id])
+        : new Map();
+
+    const forbiddenNameSet = new Set<string>([participant.display_name]);
+    for (const p of [...profiles.values(), ...extraProfiles.values()]) {
+      const label = memberLabel(p)?.trim();
+      if (label && label.length >= 2 && !label.includes('@')) {
+        forbiddenNameSet.add(label);
+      }
+    }
 
     let objectiveTitle: string | null = null;
     let objectiveProgressPct: string | null = null;
@@ -1544,7 +1585,7 @@ export const oneOnOneAiSource = defineQuery({
       objectiveProgressPct,
       keyResults,
       recentActionItems: latestNote?.action_items ?? null,
-      forbiddenNames: [participant.display_name],
+      forbiddenNames: [...forbiddenNameSet],
       aiStopped,
       aiBudgetSpent,
     };
@@ -1561,6 +1602,15 @@ export const oneOnOneDraftAudit = defineCommand({
   writes: [],
   handler: async (ctx, input): Promise<{ recorded: true }> => {
     userOf(ctx.actor);
+    const { rows: visible } = await sql<{ id: string }>`
+      SELECT id
+        FROM ludy_hr.one_on_one_visible_employees(${ctx.orgId}::uuid)
+       WHERE id = ${input.employeeId}::uuid
+       LIMIT 1
+    `.execute(ctx.trx);
+    if (visible.length === 0) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền ghi nhật ký nháp 1:1 cho nhân sự này');
+    }
     ctx.audit({
       employeeId: input.employeeId,
       okrObjectiveId: input.okrObjectiveId,
@@ -1689,9 +1739,29 @@ export const pulseSurveyList = defineQuery({
     }
 
     const surveys = await q.execute();
-    const aggregates = await Promise.all(surveys.map((s) => readPulseAggregateFromSql(ctx, s.id)));
+    const surveyIds = surveys.map((s) => s.id);
+    const { rows: aggRows } =
+      surveyIds.length > 0
+        ? await sql<PulseAggregateSqlRow>`
+            SELECT
+              u.sid AS survey_id,
+              agg.response_count,
+              agg.min_threshold,
+              agg.privacy_locked,
+              agg.promoters_count,
+              agg.passives_count,
+              agg.detractors_count,
+              agg.enps_score::text AS enps_score,
+              agg.average_score::text AS average_score,
+              agg.anonymized_comments
+            FROM pg_catalog.unnest(${surveyIds}::uuid[]) WITH ORDINALITY AS u(sid, ord)
+            LEFT JOIN LATERAL ludy_hr.pulse_survey_aggregate(${ctx.orgId}::uuid, u.sid) agg ON true
+            ORDER BY u.ord ASC
+          `.execute(ctx.trx)
+        : { rows: [] };
+    const aggById = new Map(aggRows.map((r) => [r.survey_id, r]));
 
-    return surveys.map((s, idx) => ({
+    return surveys.map((s) => ({
       id: s.id,
       legalEntityId: s.legal_entity_id,
       title: s.title,
@@ -1706,7 +1776,7 @@ export const pulseSurveyList = defineQuery({
       createdBy: s.created_by,
       createdAt: isoTimestamp(s.created_at) ?? '',
       updatedAt: isoTimestamp(s.updated_at) ?? '',
-      aggregate: aggregates[idx]!,
+      aggregate: mapPulseAggregate(aggById.get(s.id), s.id),
     }));
   },
 });
@@ -1811,6 +1881,13 @@ export const pulseSurveySetStatus = defineCommand({
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('HR_PULSE_SURVEY_NOT_FOUND', 404, 'Không tìm thấy đợt khảo sát eNPS này');
+    }
+    if (existing.status === 'closed' && input.status !== 'closed') {
+      throw new DomainError(
+        'HR_PULSE_SURVEY_REOPEN_FORBIDDEN',
+        409,
+        'Đợt khảo sát eNPS đã đóng để tổng hợp kết quả ẩn danh nên không thể mở lại',
+      );
     }
 
     await ctx.trx
@@ -1918,16 +1995,9 @@ export const selfPulseSubmit = defineCommand({
   access: STAFF_ROLES,
   target: surveyTarget,
   writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'pulse_response', [
-      'id',
-      'legal_entity_id',
-      'survey_id',
-      'employee_id',
-      'score',
-      'comment',
-      'created_at',
-      'updated_at',
-    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'pulse_survey_secret', ['id', 'survey_id', 'hmac_key']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'pulse_participation', ['id', 'survey_id', 'participant_hmac']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'pulse_response', ['id', 'survey_id', 'score', 'comment']),
   ],
   handler: async (ctx, input): Promise<HrSelfPulseSubmitResult> => {
     const callerUserId = userOf(ctx.actor);
@@ -1935,31 +2005,52 @@ export const selfPulseSubmit = defineCommand({
 
     await lockEmployeeErasure(ctx.trx, ctx.orgId, selfEmp.id);
 
+    const cleanComment = input.comment ? sanitizeNoEmDash(input.comment) : null;
+    let submittedRow: { response_count: number; privacy_locked: boolean } | undefined;
+
     try {
-      await ctx.trx
-        .insertInto('ludy_hr.pulse_response')
-        .values({
-          org_id: ctx.orgId,
-          id: randomUUID(),
-          legal_entity_id: selfEmp.legal_entity_id,
-          survey_id: input.surveyId,
-          employee_id: selfEmp.id,
-          score: input.score,
-          comment: input.comment ? sanitizeNoEmDash(input.comment) : null,
-          created_at: ctx.now,
-          updated_at: ctx.now,
-        })
-        .execute();
+      const { rows } = await sql<{ response_count: number; privacy_locked: boolean }>`
+        SELECT response_count, privacy_locked
+          FROM ludy_hr.submit_pulse_response(
+            ${ctx.orgId}::uuid,
+            ${input.surveyId}::uuid,
+            ${input.score}::smallint,
+            ${cleanComment}::text
+          )
+      `.execute(ctx.trx);
+      submittedRow = rows[0];
     } catch (error) {
-      const pg = error as { code?: string; constraint?: string };
-      if (pg.code === '23505') {
+      const pg = error as { code?: string; message?: string };
+      const msg = pg.message ?? '';
+      if (pg.code === '23505' || msg.includes('HR_PULSE_ALREADY_SUBMITTED')) {
         throw new DomainError(
           'HR_PULSE_ALREADY_SUBMITTED',
           409,
           'Bạn đã gửi phản hồi cho đợt khảo sát eNPS này rồi',
         );
       }
-      if (pg.code === '42501') {
+      if (pg.code === 'P0002' || msg.includes('HR_PULSE_SURVEY_NOT_FOUND')) {
+        throw new DomainError('HR_PULSE_SURVEY_NOT_FOUND', 404, 'Không tìm thấy đợt khảo sát eNPS này');
+      }
+      if (msg.includes('HR_PULSE_SURVEY_NOT_STARTED')) {
+        throw new DomainError(
+          'HR_PULSE_SURVEY_NOT_STARTED',
+          409,
+          'Đợt khảo sát eNPS này chưa đến ngày mở nhận phản hồi',
+        );
+      }
+      if (msg.includes('HR_PULSE_SURVEY_EXPIRED')) {
+        throw new DomainError(
+          'HR_PULSE_SURVEY_EXPIRED',
+          409,
+          'Đợt khảo sát eNPS này đã quá hạn nhận phản hồi',
+        );
+      }
+      if (
+        pg.code === '42501' ||
+        msg.includes('HR_PULSE_SURVEY_NOT_OPEN') ||
+        msg.includes('HR_PULSE_SURVEY_WRONG_DEPARTMENT')
+      ) {
         throw new DomainError(
           'HR_PULSE_SURVEY_CLOSED_OR_OUT_OF_SCOPE',
           409,
@@ -1969,9 +2060,7 @@ export const selfPulseSubmit = defineCommand({
       throw error;
     }
 
-    const agg = await readPulseAggregateFromSql(ctx, input.surveyId);
-
-    // Record ONLY surveyId in audit_event (never score or comment) to preserve strict respondent anonymity.
+    // Record ONLY surveyId in audit_event (never score, comment, or response ID) to preserve strict respondent anonymity.
     ctx.audit({
       surveyId: input.surveyId,
     });
@@ -1979,8 +2068,8 @@ export const selfPulseSubmit = defineCommand({
     return {
       surveyId: input.surveyId,
       submitted: true,
-      responseCount: agg.responseCount,
-      privacyLocked: agg.privacyLocked,
+      responseCount: submittedRow?.response_count ?? 1,
+      privacyLocked: submittedRow?.privacy_locked ?? true,
     };
   },
 });
@@ -2040,12 +2129,32 @@ export const pulseThemeAudit = defineCommand({
   writes: [],
   handler: async (ctx, input): Promise<{ recorded: true }> => {
     userOf(ctx.actor);
+    const exists = await ctx.trx
+      .selectFrom('ludy_hr.pulse_survey')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.surveyId)
+      .executeTakeFirst();
+    if (!exists) {
+      throw new DomainError('HR_PULSE_SURVEY_NOT_FOUND', 404, 'Không tìm thấy đợt khảo sát eNPS này');
+    }
     ctx.audit({
       surveyId: input.surveyId,
       aiStatus: input.aiStatus,
       responseCount: input.responseCount,
     });
     return { recorded: true };
+  },
+});
+
+export const stage8dAiStatus = defineQuery({
+  name: 'hr.stage8d.ai_status',
+  input: zHrPulseSurveyListAsk.pick({}),
+  access: STAFF_ROLES,
+  handler: async (ctx): Promise<{ aiStopped: boolean }> => {
+    userOf(ctx.actor);
+    const { aiStopped } = await checkAiAvailability(ctx);
+    return { aiStopped };
   },
 });
 
@@ -2073,4 +2182,5 @@ export const hrStage8dQueries = [
   pulseSurveyResults,
   pulseThemeAiSource,
   selfPulseList,
+  stage8dAiStatus,
 ];

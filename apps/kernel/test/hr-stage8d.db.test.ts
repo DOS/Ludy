@@ -321,14 +321,19 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
       o1.exec(o1.admin, 'hr.offboarding.task.update', { taskId: assetTask.id, status: 'completed' }),
     ).rejects.toMatchObject({ code: 'HR_UNRETURNED_ASSETS' });
 
-    // Cannot complete termination without overrideNote while asset is unreturned.
+    // Cannot complete termination without overrideNote while asset is unreturned (R3 step-up required).
     await expect(
-      o1.exec(o1.admin, 'hr.offboarding.complete_termination', {
-        employeeId: o1.emp5,
-        endedOn: '2026-12-31',
-        confirmTermination: true,
-        revokeWorkspaceAccess: true,
-      }),
+      o1.exec(
+        o1.owner,
+        'hr.offboarding.complete_termination',
+        {
+          employeeId: o1.emp5,
+          endedOn: '2026-12-31',
+          confirmTermination: true,
+          revokeWorkspaceAccess: true,
+        },
+        asMfa(o1.owner),
+      ),
     ).rejects.toMatchObject({ code: 'HR_UNRETURNED_ASSETS' });
 
     // Return Stage 6C asset and complete remaining non-access tasks.
@@ -357,13 +362,59 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
     expect(Buffer.from(pdfRes.pdfBase64, 'base64').subarray(0, 8).toString('latin1')).toBe('%PDF-1.7');
     expect(pdfRes.filename).toContain('dang-gia-huy');
 
-    // Explicit workspace access revocation unlinks `user_id` and completes `access` tasks.
-    const revokeRes = await o1.exec<HrOffboardingRevokeAccessResult>(o1.admin, 'hr.offboarding.revoke_access', {
-      employeeId: o1.emp5,
-      confirmRevoke: true,
-    });
+    // Assign `staff5` as manager of a temporary department so we verify `revoke_access` clears `manager_user_id` too.
+    const deptTemp = (
+      await o1.exec<HrDepartmentWritten>(o1.owner, 'hr.department.add', {
+        name: 'Nhóm Dự Án Tạm',
+        code: 'TMP',
+      })
+    ).departmentId;
+    await o1.exec(o1.owner, 'hr.department.set_manager', { departmentId: deptTemp, managerUserId: o1.staff5 });
+
+    // `hr.offboarding.revoke_access` requires `owner` + MFA step-up (`R3`): refuses `aal1` owner and `aal2` admin.
+    await expect(
+      o1.exec(o1.owner, 'hr.offboarding.revoke_access', {
+        employeeId: o1.emp5,
+        confirmRevoke: true,
+      }),
+    ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
+    await expect(
+      o1.exec(
+        o1.admin,
+        'hr.offboarding.revoke_access',
+        {
+          employeeId: o1.emp5,
+          confirmRevoke: true,
+        },
+        asMfa(o1.admin),
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Explicit workspace access revocation as MFA owner unlinks `user_id`, removes `tenant_member`, clears dept manager, and completes `access` tasks.
+    const revokeRes = await o1.exec<HrOffboardingRevokeAccessResult>(
+      o1.owner,
+      'hr.offboarding.revoke_access',
+      {
+        employeeId: o1.emp5,
+        confirmRevoke: true,
+      },
+      asMfa(o1.owner),
+    );
     expect(revokeRes.revokedUserId).toBe(o1.staff5);
     expect(revokeRes.completedAccessTasks).toBeGreaterThanOrEqual(1);
+
+    const [memberAfterRevoke, deptAfterRevoke] = await Promise.all([
+      adminPool.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`,
+        [o1.orgId, o1.staff5],
+      ),
+      adminPool.query<{ manager_user_id: string | null }>(
+        `SELECT manager_user_id FROM ludy_hr.department WHERE org_id = $1 AND id = $2`,
+        [o1.orgId, deptTemp],
+      ),
+    ]);
+    expect(memberAfterRevoke.rows[0]?.c).toBe('0');
+    expect(deptAfterRevoke.rows[0]?.manager_user_id).toBeNull();
 
     const terminated = await o1.exec<HrOffboardingCompleteTerminationResult>(
       o1.admin,
@@ -374,6 +425,7 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
         confirmTermination: true,
         revokeWorkspaceAccess: true,
       },
+      asMfa(o1.admin),
     );
     expect(terminated.endedOn).toBe('2026-12-31');
 
@@ -428,7 +480,7 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
       employeeReflection: 'Cần thêm môi trường staging riêng để đo tải chính xác.',
     });
 
-    // Outsider peer `staff3` (in `deptB`) sees 0 notes of `emp1` and cannot create/update notes for `emp1`.
+    // Outsider peer `staff3` (in `deptB`) sees 0 notes of `emp1` and cannot create/update/audit notes for `emp1`.
     const outsiderNotes = await o1.query<HrOneOnOneListResult>(o1.staff3, 'hr.one_on_one.list', {
       employeeId: o1.emp1,
     });
@@ -440,15 +492,40 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
         summary: 'Ghi chú trái phép',
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      o1.exec(o1.staff3, 'hr.one_on_one.draft_audit', {
+        employeeId: o1.emp1,
+        okrObjectiveId: null,
+        aiStatus: 'used',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // Ly 1:1 draft orchestration: AI-off fallback + AI-on pseudonymized draft (`P1`, zero employee name leaked).
+    // B2: Reassigning `deptA` manager from `managerL1` to `admin` immediately revokes `managerL1`'s read/write/AI access on `emp1`'s 1:1 notes.
+    await o1.exec(o1.owner, 'hr.department.set_manager', { departmentId: o1.deptA, managerUserId: o1.admin });
+    const formerMgrNotes = await o1.query<HrOneOnOneListResult>(o1.managerL1, 'hr.one_on_one.list', {
+      employeeId: o1.emp1,
+    });
+    expect(formerMgrNotes.notes).toEqual([]);
+    await expect(
+      o1.exec(o1.managerL1, 'hr.one_on_one.update', {
+        noteId: noteCreated.noteId,
+        summary: 'Quản lý cũ không còn được sửa',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ONE_ON_ONE_NOT_FOUND' });
+    await expect(
+      o1.query<HrOneOnOneAiSource>(o1.managerL1, 'hr.one_on_one.ai_source', { employeeId: o1.emp1 }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // Restore `managerL1` on `deptA` for subsequent tests.
+    await o1.exec(o1.owner, 'hr.department.set_manager', { departmentId: o1.deptA, managerUserId: o1.managerL1 });
+
+    // Ly 1:1 draft orchestration: AI-off fallback + AI-on pseudonymized draft (`P1`, zero employee or manager name leaked).
     const stage8dPorts = (callerId: string): HrStage8dPorts => ({
       readOneOnOneSource: (inp) => o1.query<HrOneOnOneAiSource>(callerId, 'hr.one_on_one.ai_source', inp),
       recordOneOnOneAudit: (inp) => o1.exec(callerId, 'hr.one_on_one.draft_audit', inp),
       readPulseSource: (inp) => o1.query<HrPulseThemeAiSource>(callerId, 'hr.pulse.survey.ai_source', inp),
       recordPulseAudit: (inp) => o1.exec(callerId, 'hr.pulse.survey.theme_audit', inp),
       isAiStopped: async () =>
-        (await o1.query<{ aiStopped: boolean }>(callerId, 'hr.okr.ai_status', {})).aiStopped,
+        (await o1.query<{ aiStopped: boolean }>(callerId, 'hr.stage8d.ai_status', {})).aiStopped,
     });
 
     const aiOff = hrStage8dAi(null, new DraftBudget(), new DraftBudget());
@@ -475,6 +552,7 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
         hrOneOnOneSummary: async (inp, opts) => {
           capturedForbidden = opts?.forbidden ?? [];
           expect(JSON.stringify(inp)).not.toContain('Nguyễn Minh Khôi');
+          expect(JSON.stringify(inp)).not.toContain('Lê Hoàng Nam');
           return {
             summaryDraft: 'P1 hoàn thành 8 trên 10 mục kết quả then chốt quý 2026-Q4 (tiến độ 80%).',
             actionItemsDraft: 'Hoàn tất kiểm thử tải cho 1 kết quả then chốt trong kỳ tới.',
@@ -506,17 +584,35 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
     );
     expect(draftUsed.status).toBe('used');
     expect(capturedForbidden).toContain('Nguyễn Minh Khôi');
+    expect(capturedForbidden).toContain('Lê Hoàng Nam');
     expect(draftUsed.summaryDraft).toContain('P1');
 
     // =========================================================================
-    // 3. Anonymous Pulse eNPS Surveys + Strict >= 5 Privacy Lock + Ly Themes
+    // 3. Anonymous Pulse eNPS Surveys + Strict Closed >= 5 Privacy Lock + Ly Themes
     // =========================================================================
+    // Expired survey refuses submissions (`HR_PULSE_SURVEY_EXPIRED`).
+    const expiredSurvey = await o1.exec<HrPulseSurveyWriteResult>(o1.admin, 'hr.pulse.survey.create', {
+      title: 'Khảo sát đã hết hạn',
+      quarter: '2026-Q1',
+      opensOn: '2026-01-01',
+      closesOn: '2026-01-15',
+      status: 'open',
+    });
+    await expect(
+      o1.exec(o1.staff1, 'hr.self.pulse.submit', { surveyId: expiredSurvey.surveyId, score: 9 }),
+    ).rejects.toMatchObject({ code: 'HR_PULSE_SURVEY_EXPIRED' });
+
     const survey = await o1.exec<HrPulseSurveyWriteResult>(o1.admin, 'hr.pulse.survey.create', {
       title: 'Khảo sát gắn kết Quý 4',
       quarter: '2026-Q4',
-      closesOn: '2026-12-31',
+      closesOn: '2028-12-31',
       status: 'open',
     });
+
+    // Unlinked admin cannot submit a pulse response (`HR_SELF_EMPLOYEE_NOT_LINKED`).
+    await expect(
+      o1.exec(o1.admin, 'hr.self.pulse.submit', { surveyId: survey.surveyId, score: 10 }),
+    ).rejects.toMatchObject({ code: 'HR_SELF_EMPLOYEE_NOT_LINKED' });
 
     // Submit 4 responses (`staff1`, `staff2`, `staff3`, `staff4`): aggregate MUST stay locked (< 5)!
     await o1.exec<HrSelfPulseSubmitResult>(o1.staff1, 'hr.self.pulse.submit', {
@@ -581,14 +677,46 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
     expect(lockedTheme.privacyLocked).toBe(true);
     expect(pulseAiCalled).toBe(false);
 
-    // 5th respondent (`managerL1` via `empMgr`) unlocks aggregate eNPS & shuffled comments with ZERO respondent IDs!
+    // 5th respondent (`managerL1` via `empMgr`) reaches 5 responses, AND while `status = 'open'`,
+    // aggregate MUST STILL stay locked (`privacyLocked: true`) to defeat sequential diffing (`N -> N+1`)!
     const fifthSub = await o1.exec<HrSelfPulseSubmitResult>(o1.managerL1, 'hr.self.pulse.submit', {
       surveyId: survey.surveyId,
       score: 9,
       comment: 'Đội ngũ gắn kết tốt trong mùa cao điểm cuối năm',
     });
     expect(fifthSub.responseCount).toBe(5);
-    expect(fifthSub.privacyLocked).toBe(false);
+    expect(fifthSub.privacyLocked).toBe(true);
+
+    const openWithFiveAgg = await o1.query<HrPulseAggregateView>(o1.admin, 'hr.pulse.survey.results', {
+      surveyId: survey.surveyId,
+    });
+    expect(openWithFiveAgg.responseCount).toBe(5);
+    expect(openWithFiveAgg.privacyLocked).toBe(true);
+    expect(openWithFiveAgg.enpsScore).toBeNull();
+    expect(openWithFiveAgg.anonymizedComments).toEqual([]);
+
+    const openWithFiveTheme = await summarizePulseSurveyThemes(
+      spyPulseAi,
+      stage8dPorts(o1.admin),
+      rt,
+      o1.orgId,
+      asUser(o1.admin),
+      { surveyId: survey.surveyId, lang: 'vi' },
+    );
+    expect(openWithFiveTheme.status).toBe('locked');
+    expect(pulseAiCalled).toBe(false);
+
+    // Close the survey: reopening is forbidden (`HR_PULSE_SURVEY_REOPEN_FORBIDDEN`), and aggregate + Ly themes now unlock!
+    await o1.exec(o1.admin, 'hr.pulse.survey.set_status', {
+      surveyId: survey.surveyId,
+      status: 'closed',
+    });
+    await expect(
+      o1.exec(o1.admin, 'hr.pulse.survey.set_status', {
+        surveyId: survey.surveyId,
+        status: 'open',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PULSE_SURVEY_REOPEN_FORBIDDEN' });
 
     const unlockedSurveys = await o1.query<HrPulseSurveyView[]>(o1.admin, 'hr.pulse.survey.list', {
       status: 'all',
@@ -620,8 +748,9 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
     }
 
     const selfSurveysAfter = await o1.query<HrSelfPulseSurveyView[]>(o1.staff1, 'hr.self.pulse.list', {});
-    expect(selfSurveysAfter[0]?.hasSubmitted).toBe(true);
-    expect(selfSurveysAfter[0]?.privacyLocked).toBe(false);
+    const closedSelfView = selfSurveysAfter.find((s) => s.id === survey.surveyId)!;
+    expect(closedSelfView.hasSubmitted).toBe(true);
+    expect(closedSelfView.privacyLocked).toBe(false);
 
     const unlockedTheme = await summarizePulseSurveyThemes(
       aiOn,
@@ -635,7 +764,7 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
     expect(unlockedTheme.themes).toHaveLength(2);
 
     // =========================================================================
-    // 4. Direct SQL DELETE Refusal (`42501`), Cross-Tenant & `le_scope` Isolation
+    // 4. Direct SQL DELETE & Machinery Privilege Refusal (`42501`), Cross-Tenant & `le_scope` Isolation
     // =========================================================================
     const crossList = await o2.query<HrPulseSurveyView[]>(o2.admin, 'hr.pulse.survey.list', { status: 'all' });
     expect(crossList).toEqual([]);
@@ -646,7 +775,9 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
         'ludy_hr.offboarding_task',
         'ludy_hr.one_on_one_note',
         'ludy_hr.pulse_survey',
+        'ludy_hr.pulse_participation',
         'ludy_hr.pulse_response',
+        'ludy_hr.pulse_survey_secret',
       ]) {
         await rlsClient.query('BEGIN');
         await enterUser(rlsClient, o1.owner, o1.orgId);
@@ -656,7 +787,35 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
         await rlsClient.query('ROLLBACK');
       }
 
-      // Unlinked member & viewer read 0 rows across all 4 Stage 8D tables.
+      // Direct SQL SELECT on de-identified pulse machinery tables is strictly refused (`42501`) even for `owner` and `admin`.
+      for (const who of [o1.owner, o1.admin]) {
+        for (const tbl of [
+          'ludy_hr.pulse_participation',
+          'ludy_hr.pulse_response',
+          'ludy_hr.pulse_survey_secret',
+        ]) {
+          await rlsClient.query('BEGIN');
+          await enterUser(rlsClient, who, o1.orgId);
+          await expect(
+            rlsClient.query(`SELECT 1 FROM ${tbl} WHERE org_id = $1`, [o1.orgId]),
+          ).rejects.toMatchObject({ code: '42501' });
+          await rlsClient.query('ROLLBACK');
+        }
+      }
+
+      // Self-employee raw SQL INSERT into `one_on_one_note` naming a non-manager peer (`staff3`) as `manager_member_id` is refused (`42501`).
+      await rlsClient.query('BEGIN');
+      await enterUser(rlsClient, o1.staff1, o1.orgId);
+      await expect(
+        rlsClient.query(
+          `INSERT INTO ludy_hr.one_on_one_note (org_id, legal_entity_id, employee_id, manager_member_id, note_date, summary)
+           VALUES ($1, $2, $3, $4, '2026-12-02', 'Tự gắn đồng nghiệp không phải quản lý')`,
+          [o1.orgId, o1.defaultLeId, o1.emp1, o1.staff3],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await rlsClient.query('ROLLBACK');
+
+      // Unlinked member & viewer read 0 rows across all 3 tenant-granted Stage 8D tables.
       for (const who of [o1.unlinked, o1.viewer]) {
         await rlsClient.query('BEGIN');
         await enterUser(rlsClient, who, o1.orgId);
@@ -664,7 +823,6 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
           'ludy_hr.offboarding_task',
           'ludy_hr.one_on_one_note',
           'ludy_hr.pulse_survey',
-          'ludy_hr.pulse_response',
         ]) {
           const res = await rlsClient.query(`SELECT id FROM ${tbl} WHERE org_id = $1`, [o1.orgId]);
           expect(res.rowCount, `${tbl} for ${who}`).toBe(0);
@@ -697,7 +855,6 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
         'ludy_hr.offboarding_task',
         'ludy_hr.one_on_one_note',
         'ludy_hr.pulse_survey',
-        'ludy_hr.pulse_response',
       ]) {
         const scoped = await leClient.query(`SELECT id FROM ${tbl} WHERE org_id = $1`, [o1.orgId]);
         expect(scoped.rowCount, `le_scope ${tbl}`).toBe(0);
@@ -711,7 +868,7 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
     // 5. PDPL `hr.payroll.employee.erase` Scrub + `ludy_kernel.org_purge`
     // =========================================================================
     await o1.exec(o1.owner, 'hr.payroll.employee.end', { employeeId: o1.emp1, endedOn: '2026-12-31' });
-    // Add an offboarding task with a note on emp1 so we verify employeeErase scrubs offboarding_task + 1:1 + pulse_response!
+    // Add an offboarding task with a note on emp1 so we verify employeeErase scrubs offboarding_task + 1:1!
     await o1.exec(o1.admin, 'hr.offboarding.task.add', {
       employeeId: o1.emp1,
       title: 'Thu hồi thẻ từ ra vào tòa nhà',
@@ -736,17 +893,13 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
 
     await o1.exec(o1.owner, 'hr.payroll.employee.erase', { employeeId: o1.emp1 }, asMfa(o1.owner));
 
-    const [scrubbedOffb, scrubbed1on1, scrubbedPulse] = await Promise.all([
+    const [scrubbedOffb, scrubbed1on1] = await Promise.all([
       adminPool.query<{ status: string; note: string | null }>(
         `SELECT status, note FROM ludy_hr.offboarding_task WHERE org_id = $1 AND employee_id = $2`,
         [o1.orgId, o1.emp1],
       ),
       adminPool.query<{ summary: string; action_items: string | null; employee_reflection: string | null }>(
         `SELECT summary, action_items, employee_reflection FROM ludy_hr.one_on_one_note WHERE org_id = $1 AND employee_id = $2`,
-        [o1.orgId, o1.emp1],
-      ),
-      adminPool.query<{ score: number; comment: string | null }>(
-        `SELECT score, comment FROM ludy_hr.pulse_response WHERE org_id = $1 AND employee_id = $2`,
         [o1.orgId, o1.emp1],
       ),
     ]);
@@ -756,10 +909,8 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
       action_items: null,
       employee_reflection: null,
     });
-    expect(scrubbedPulse.rows[0]?.score).toBe(10);
-    expect(scrubbedPulse.rows[0]?.comment).toBeNull();
 
-    // `ludy_kernel.org_purge` deletes all 4 Stage 8D tables cleanly without FK or delete-guard errors.
+    // `ludy_kernel.org_purge` deletes all 6 Stage 8D tables cleanly without FK or delete-guard errors.
     const dayMs = 24 * 60 * 60 * 1000;
     const pClient = await adminPool.connect();
     try {
@@ -791,7 +942,9 @@ suite('HR Stage 8D offboarding, 1:1 OKR notes & anonymous pulse eNPS (#5425)', (
     for (const tbl of [
       'ludy_hr.offboarding_task',
       'ludy_hr.one_on_one_note',
+      'ludy_hr.pulse_participation',
       'ludy_hr.pulse_response',
+      'ludy_hr.pulse_survey_secret',
       'ludy_hr.pulse_survey',
     ]) {
       const left = (

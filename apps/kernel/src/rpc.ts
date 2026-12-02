@@ -1143,7 +1143,7 @@ export function createRpcHandler(
     recordOneOnOneAudit: (input) => runtime.execute('hr.one_on_one.draft_audit', input, { actor, orgId }),
     readPulseSource: (input) => runtime.query<HrPulseThemeAiSource>('hr.pulse.survey.ai_source', input, { actor, orgId }),
     recordPulseAudit: (input) => runtime.execute('hr.pulse.survey.theme_audit', input, { actor, orgId }),
-    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.okr.ai_status', {}, { actor, orgId })).aiStopped,
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
     (name: string) =>
@@ -2001,7 +2001,7 @@ export function createRpcHandler(
       pulse: {
         list: os.hr.pulse.list.handler(hrQuery('hr.pulse.survey.list')),
         create: os.hr.pulse.create.handler(hrCommand('hr.pulse.survey.create')),
-        setStatus: os.hr.pulse.setStatus.handler(hrCommand('hr.pulse.survey.set_status')),
+        updateStatus: os.hr.pulse.updateStatus.handler(hrCommand('hr.pulse.survey.set_status')),
         results: os.hr.pulse.results.handler(hrQuery('hr.pulse.survey.results')),
         themeSummary: os.hr.pulse.themeSummary.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
