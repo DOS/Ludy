@@ -563,7 +563,7 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
     expect(afterSendRow.amount).toBeNull();
     expect(afterSendRow.snapshot_vietqr_file_id).toBeNull();
     expect(afterSendRow.snapshot_emvco_payload).toBeNull();
-    expect(afterSendRow.snapshot_bank_code).toBe('vcb');
+    expect(afterSendRow.snapshot_bank_code).toBe('VCB');
 
     // Direct-SQL GUC spoofing by ludy_app in valid org/member transaction MUST be rejected by envelope_deposit_caller_guard!
     const spoofClient = await appPool!.connect();
