@@ -15,6 +15,7 @@ import { Runtime, type AgentActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -76,7 +77,7 @@ suite('minutes templates an organization writes (#3578)', () => {
     const client = await appPool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [users[who], org]);
+      await enterUser(client, users[who], org);
       await fn((statement, params = []) => client.query(statement, params));
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
