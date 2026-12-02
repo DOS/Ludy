@@ -6,11 +6,18 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   ITEM_TEXT_MAX,
+  ITEMS_PER_MEETING_MAX,
   NOTES_MINUTES_LINES_MAX,
+  parseStoredSections,
+  sectionsToText,
+  templateSections,
   zMeetingRef,
+  zNotesMinutesApplied,
+  zNotesMinutesApply,
   zNotesMinutesFacts,
   zNotesMinutesStarted,
   zNotesMinutesStatus,
+  type NotesMinutesApplied,
   type NotesMinutesFacts,
   type NotesMinutesStarted,
   type NotesMinutesStatus,
@@ -18,6 +25,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { hasRedactedMinutes } from './catch-up.ts';
+import { itemFlags, recorderMeeting } from './results.ts';
 import { attendeeNames } from './speaker.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -208,5 +216,107 @@ export const notesMinutesStart = defineCommand({
   },
 });
 
-export const notesMinutesCommands = [notesMinutesStart];
+// The recorder's click that puts a proposal they read into the draft (#5787, #5789). The text is the model's, so every row is born tainted: the recorder reads it
+// (meetings.draft.review) or rewrites it before anything is published, the "from Vy" badge shows, and the database refuses a tainted row at publish. It is one
+// transaction (the summary and every item, or nothing), and a draft of the recorder's own is replaced only when they confirmed it (`replace`). A retry of the same
+// proposal finds it already in the draft and writes nothing again. The proposal comes from the recorder's screen, not from a private result row (the run keeps counts only),
+// so this command is no sink of MEMBER_VY_SINKS; a forged text gains nothing, it is tainted like the real one. The rows name no run: the database only requires a run on a
+// row that is not tainted.
+export const notesMinutesApply = defineCommand({
+  name: 'meetings.notes_minutes.apply',
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  input: zNotesMinutesApply,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input): Promise<NotesMinutesApplied> => {
+    await recorderMeeting(ctx, input.meetingId, 'apply minutes drafted from notes');
+    // The meeting row first (the order a save, a copy and a publish take), so they serialize with this apply.
+    const row = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['summary_template', 'minutes_template_sections'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    // On a template the text goes under the first heading, as the recorder's own save does it; the headings are code's.
+    const copy = row.minutes_template_sections === null ? null : parseStoredSections(row.minutes_template_sections);
+    const defs = templateSections(row.summary_template, copy);
+    const lead = input.summary !== '' ? input.summary : (input.decisions[0] ?? '');
+    if (lead === '' && input.items.length === 0) throw new DomainError('NOTES_MINUTES_EMPTY', 422, 'There is nothing to apply');
+    const summary = lead === '' ? '' : defs.length === 0 ? lead : sectionsToText(row.summary_template, defs.map((d, i) => ({ key: d.key, text: i === 0 ? lead : '' })), copy);
+    if (lead !== '' && summary === '') throw new DomainError('SUMMARY_REQUIRED', 422, 'Write at least one section');
+    // An item the recorder drafted from a cue spoken to Vy (#4807) is not part of this and stays.
+    const items = input.items.map((i) => ({ title: i.title, who: itemFlags(i.who).length > 0 ? '' : i.who, when: itemFlags(i.when).length > 0 ? '' : i.when }));
+    const draft = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_result')
+      .select(['summary', 'decisions', 'tainted'])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .executeTakeFirst();
+    const drafted = await ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(['title', 'who_drafted', 'when_drafted', 'tainted'])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .where('status', '=', 'suggested')
+      .where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`)
+      .execute();
+    // The same proposal already in the draft, untouched since (still the model's text): a retry. Nothing is written again.
+    const key = (t: string, w: string, d: string) => JSON.stringify([t, w, d]);
+    const sameDecisions = draft !== undefined && Array.isArray(draft.decisions) && draft.decisions.length === input.decisions.length && draft.decisions.every((d, i) => d === input.decisions[i]);
+    const sameResult = summary === '' ? true : draft !== undefined && draft.tainted && draft.summary === summary && sameDecisions;
+    const wanted = items.map((i) => key(i.title, i.who, i.when)).sort();
+    const present = drafted.filter((i) => i.tainted).map((i) => key(i.title, i.who_drafted, i.when_drafted)).sort();
+    const sameItems = items.length === 0 ? true : drafted.every((i) => i.tainted) && present.length === wanted.length && present.every((k, i) => k === wanted[i]);
+    if (sameResult && sameItems && (summary !== '' || items.length > 0)) {
+      return zNotesMinutesApplied.parse({ meetingId: input.meetingId, decisions: summary === '' ? 0 : input.decisions.length, items: items.length, replaced: false, alreadyApplied: true });
+    }
+    // What would be lost: a summary draft or a draft item the recorder wrote or read and kept. The model's own earlier draft (still tainted) goes without asking, as a new run's copy does.
+    const ownResult = summary !== '' && draft !== undefined && !draft.tainted;
+    const ownItems = items.length > 0 && drafted.some((i) => !i.tainted);
+    if ((ownResult || ownItems) && !input.replace) throw new DomainError('DRAFT_EXISTS', 409, 'You already have a draft; confirm to replace it');
+    if (summary !== '') {
+      await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').execute();
+    }
+    if (items.length > 0) {
+      await ctx.trx.deleteFrom('ludy_meetings.action_item').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('status', '=', 'suggested').where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`).execute();
+      const kept = await ctx.trx.selectFrom('ludy_meetings.action_item').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).executeTakeFirstOrThrow();
+      if (kept.n + items.length > ITEMS_PER_MEETING_MAX) throw new DomainError('TOO_MANY_ITEMS', 422, 'A meeting holds at most 100 action items');
+    }
+    if (summary !== '') {
+      // The result's feature column only takes 'manual', 'meetings.summary' and 'meetings.live_notes'; the taint, not the feature, is what the gate and the badge read.
+      await ctx.trx
+        .insertInto('ludy_meetings.meeting_result')
+        .values({ org_id: ctx.orgId, meeting_id: input.meetingId, summary, decisions: sql`${JSON.stringify(input.decisions)}::jsonb`, feature: 'meetings.summary', stage: 'draft', tainted: true })
+        .execute();
+    }
+    for (const item of items) {
+      await ctx.trx
+        .insertInto('ludy_meetings.action_item')
+        .values({
+          org_id: ctx.orgId,
+          meeting_id: input.meetingId,
+          title: item.title,
+          who_drafted: item.who,
+          who_parsed: null,
+          when_drafted: item.when,
+          when_parsed: null,
+          transcript_seconds: null,
+          flags: sql`${JSON.stringify(itemFlags(item.title))}::jsonb`,
+          stage: 'draft',
+          status: 'suggested',
+          tainted: true,
+        })
+        .execute();
+    }
+    const replaced = ownResult || ownItems;
+    ctx.audit({ meetingId: input.meetingId, decisionCount: summary === '' ? 0 : input.decisions.length, itemCount: items.length, replaced });
+    return zNotesMinutesApplied.parse({ meetingId: input.meetingId, decisions: summary === '' ? 0 : input.decisions.length, items: items.length, replaced, alreadyApplied: false });
+  },
+});
+
+export const notesMinutesCommands = [notesMinutesStart, notesMinutesApply];
 export const notesMinutesQueries = [notesMinutesStatus, notesMinutesFacts];

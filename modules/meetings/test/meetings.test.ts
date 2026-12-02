@@ -127,6 +127,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.open_points.start',
       'meetings.catch_up.start',
       'meetings.notes_minutes.start',
+      'meetings.notes_minutes.apply',
       'meetings.sales_insight.start',
       'meetings.label.suggest_start',
       'meetings.summary.copy_result',

@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Drafts structured meeting minutes (summary, cited decisions, cited action items) from the recorder's typed notes when a meeting has no audio recording (#5129, L32).
 // Never auto-applies or auto-publishes; applying requires the recorder's explicit click on "Áp dụng vào bản nháp", and publishing stays a separate click.
+// The click is one server command (#5787, #5789): it writes the proposal as the model's text (tainted, so the recorder still reads it before it is shared), in one transaction,
+// and asks before it replaces a draft of the recorder's own.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import {
-  templateSections,
-  type MeetingSummaryTemplate,
-  type MinutesTemplateCopy,
-  type NotesMinutesAnswer,
-  type NotesMinutesStatus,
-} from '@ludy/kernel-contract';
+import type { NotesMinutesAnswer, NotesMinutesApply, NotesMinutesStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -35,25 +31,22 @@ const NOTES_MINUTES_RUN_CODES = [
 export const notesMinutesRunCodeOf = (code: string | null): (typeof NOTES_MINUTES_RUN_CODES)[number] | 'default' =>
   NOTES_MINUTES_RUN_CODES.find((c) => c === code) ?? 'default';
 
-export function buildApplySummaryPayload(
-  meetingId: string,
-  answer: NotesMinutesAnswer,
-  template: MeetingSummaryTemplate,
-  minutesTemplate: MinutesTemplateCopy | null,
-) {
-  const decisionList = answer.decisions.map((d) => d.text);
-  const summaryText = answer.summary.trim() || decisionList[0] || '';
-  if (summaryText === '') return null;
-  const defs = templateSections(template, minutesTemplate?.sections ?? null);
-  if (defs.length === 0) {
-    return { meetingId, summary: summaryText, decisions: decisionList };
-  }
+// What the apply command takes from the proposal: the text only (the note-line citations stay on the screen). Null when the proposal holds nothing to apply.
+export function buildApplyPayload(meetingId: string, answer: NotesMinutesAnswer, replace: boolean): NotesMinutesApply | null {
+  const decisions = answer.decisions.map((d) => d.text);
+  const summary = answer.summary.trim();
+  if (summary === '' && decisions.length === 0 && answer.items.length === 0) return null;
   return {
     meetingId,
-    sections: defs.map((def, idx) => ({ key: def.key, text: idx === 0 ? summaryText : '' })),
-    decisions: decisionList,
+    summary,
+    decisions,
+    items: answer.items.map((i) => ({ title: i.title, who: i.who, when: i.when })),
+    replace,
   };
 }
+
+// Whether the apply was refused because the recorder already has a draft of their own: the screen then asks before it replaces it.
+export const isDraftExists = (error: unknown): boolean => typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'DRAFT_EXISTS';
 
 export function NotesMinutesBody({
   meetingId,
@@ -76,12 +69,13 @@ export function NotesMinutesBody({
   applied: boolean;
   applyError: unknown;
   onRun: () => void;
-  onApply: (draft: NotesMinutesAnswer) => void;
+  onApply: (draft: NotesMinutesAnswer, replace: boolean) => void;
 }) {
   const t = useTranslations('meetings.notesMinutes');
   const estimate = status.estimate;
   const totalTokens = estimate ? estimate.inputTokens + estimate.outputTokens : 0;
   const estimateCost = estimate?.cost ?? null;
+  const replaceNeeded = isDraftExists(applyError);
 
   const blockedMessage =
     status.reason === 'no_notes'
@@ -129,7 +123,7 @@ export function NotesMinutesBody({
         </div>
 
         {Boolean(writeError) && <ErrorText>{errorMessage(writeError)}</ErrorText>}
-        {Boolean(applyError) && <ErrorText>{errorMessage(applyError)}</ErrorText>}
+        {Boolean(applyError) && !replaceNeeded && <ErrorText>{errorMessage(applyError)}</ErrorText>}
 
         {answer?.state === 'failed' && (
           <ErrorText>{`${t('failed')} ${t(`codes.${notesMinutesRunCodeOf(answer.errorCode)}`)}`}</ErrorText>
@@ -193,14 +187,20 @@ export function NotesMinutesBody({
               <p className="text-xs text-muted-foreground">{t('dropped', { count: answer.dropped })}</p>
             )}
 
+            {replaceNeeded && (
+              <p role="alert" className="text-sm text-destructive" data-testid="notes-minutes-replace-warning">
+                {t('replaceWarning')}
+              </p>
+            )}
             <Button
               type="button"
               className="min-h-11"
               loading={applying}
               disabled={applying || applied}
-              onClick={() => onApply(answer)}
+              variant={replaceNeeded ? 'destructive' : 'default'}
+              onClick={() => onApply(answer, replaceNeeded)}
             >
-              {t('applyButton')}
+              {replaceNeeded ? t('replaceButton') : t('applyButton')}
             </Button>
           </div>
         )}
@@ -209,15 +209,7 @@ export function NotesMinutesBody({
   );
 }
 
-export function MeetingNotesMinutes({
-  meetingId,
-  template,
-  minutesTemplate = null,
-}: {
-  meetingId: string;
-  template: MeetingSummaryTemplate;
-  minutesTemplate?: MinutesTemplateCopy | null;
-}) {
+export function MeetingNotesMinutes({ meetingId }: { meetingId: string }) {
   const [applied, setApplied] = useState(false);
   const status = useQuery(orpc.meetings.notesMinutes.status.queryOptions({ input: { meetingId } }));
   const write = useMutation({
@@ -234,23 +226,11 @@ export function MeetingNotesMinutes({
     }
   }, [isUnavailable]);
   const apply = useMutation({
-    mutationFn: async (draft: NotesMinutesAnswer) => {
+    mutationFn: async ({ draft, replace }: { draft: NotesMinutesAnswer; replace: boolean }) => {
+      const payload = buildApplyPayload(meetingId, draft, replace);
+      if (payload === null) return null;
       try {
-        const summaryPayload = buildApplySummaryPayload(meetingId, draft, template, minutesTemplate);
-        if (summaryPayload !== null) {
-          await orpc.meetings.results.saveSummary.call(summaryPayload);
-        }
-        for (const item of draft.items) {
-          await orpc.meetings.actionItems.create.call({
-            meetingId,
-            title: item.title,
-            who: item.who,
-            whoUserId: null,
-            when: item.when,
-            whenDate: null,
-            transcriptSeconds: null,
-          });
-        }
+        return await orpc.meetings.notesMinutes.apply.call(payload);
       } finally {
         await queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
         await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
@@ -274,8 +254,11 @@ export function MeetingNotesMinutes({
       applying={apply.isPending}
       applied={applied}
       applyError={apply.error}
-      onRun={() => write.mutate()}
-      onApply={(draft) => apply.mutate(draft)}
+      onRun={() => {
+        apply.reset();
+        write.mutate();
+      }}
+      onApply={(draft, replace) => apply.mutate({ draft, replace })}
     />
   );
 }

@@ -8,6 +8,8 @@ import {
   NOTES_MINUTES_SUMMARY_MAX,
   contract,
   zNotesMinutesAnswer,
+  zNotesMinutesApplied,
+  zNotesMinutesApply,
   zNotesMinutesFacts,
   zNotesMinutesStarted,
   zNotesMinutesStatus,
@@ -20,6 +22,7 @@ describe('meeting notes minutes contract (#5129)', () => {
   it('exposes the meetings.notesMinutes status and write procedures', () => {
     expect(contract.meetings.notesMinutes.status).toBeDefined();
     expect(contract.meetings.notesMinutes.write).toBeDefined();
+    expect(contract.meetings.notesMinutes.apply).toBeDefined();
     expect(NOTES_MINUTES_SUMMARY_MAX).toBe(1200);
     expect(NOTES_MINUTES_DECISIONS_MAX).toBe(20);
     expect(NOTES_MINUTES_ITEMS_MAX).toBe(20);
@@ -95,5 +98,25 @@ describe('meeting notes minutes contract (#5129)', () => {
     expect(facts.noteLines).toHaveLength(2);
     expect(() => zNotesMinutesFacts.parse({ ...facts, noteLines: [] })).toThrow();
     expect(zNotesMinutesStarted.parse({ meetingId: MEETING_ID, runId: RUN_ID })).toEqual({ meetingId: MEETING_ID, runId: RUN_ID });
+  });
+
+  it('validates the apply input strictly: the proposal text and the replace confirmation (#5787, #5789)', () => {
+    const base = {
+      meetingId: MEETING_ID,
+      summary: ' Chot gia Q4 ',
+      decisions: ['Chot gia Q4'],
+      items: [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
+    };
+    const parsed = zNotesMinutesApply.parse(base);
+    expect(parsed.summary).toBe('Chot gia Q4');
+    // Not confirmed unless the recorder said so.
+    expect(parsed.replace).toBe(false);
+    expect(zNotesMinutesApply.parse({ ...base, replace: true }).replace).toBe(true);
+    expect(() => zNotesMinutesApply.parse({ ...base, extra: 1 })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, summary: 'x'.repeat(NOTES_MINUTES_SUMMARY_MAX + 1) })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, decisions: Array.from({ length: NOTES_MINUTES_DECISIONS_MAX + 1 }, () => 'a') })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, items: Array.from({ length: NOTES_MINUTES_ITEMS_MAX + 1 }, () => ({ title: 'a', who: '', when: '' })) })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, items: [{ title: '', who: '', when: '' }] })).toThrow();
+    expect(zNotesMinutesApplied.parse({ meetingId: MEETING_ID, decisions: 1, items: 1, replaced: false, alreadyApplied: true }).alreadyApplied).toBe(true);
   });
 });

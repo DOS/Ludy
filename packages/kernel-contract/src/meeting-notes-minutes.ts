@@ -77,3 +77,33 @@ export const zNotesMinutesStarted = z.strictObject({
   runId: zId,
 });
 export type NotesMinutesStarted = z.infer<typeof zNotesMinutesStarted>;
+
+// What the recorder applies to the draft after reading the proposal (#5787, #5789): the proposal's text only (the note-line citations stay on the screen), one command, one
+// transaction. `replace` is the recorder's confirmation that a draft of their own may be replaced; without it such a draft blocks the apply.
+export const zNotesMinutesApply = z.strictObject({
+  meetingId: zId,
+  summary: z.string().trim().max(NOTES_MINUTES_SUMMARY_MAX),
+  decisions: z.array(z.string().trim().min(1).max(RESULT_DECISION_MAX)).max(NOTES_MINUTES_DECISIONS_MAX),
+  items: z
+    .array(
+      z.strictObject({
+        title: z.string().trim().min(1).max(ITEM_TITLE_MAX),
+        who: z.string().trim().max(ITEM_TEXT_MAX),
+        when: z.string().trim().max(ITEM_TEXT_MAX),
+      }),
+    )
+    .max(NOTES_MINUTES_ITEMS_MAX),
+  replace: z.boolean().default(false),
+});
+export type NotesMinutesApply = z.infer<typeof zNotesMinutesApply>;
+
+export const zNotesMinutesApplied = z.strictObject({
+  meetingId: zId,
+  decisions: z.number().int().min(0),
+  items: z.number().int().min(0),
+  // True when a draft of the recorder's own was replaced (they confirmed it).
+  replaced: z.boolean(),
+  // True when this exact proposal was already in the draft (a retry): nothing was written again.
+  alreadyApplied: z.boolean(),
+});
+export type NotesMinutesApplied = z.infer<typeof zNotesMinutesApplied>;

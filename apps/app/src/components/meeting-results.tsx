@@ -818,8 +818,6 @@ export function MeetingResults({
           <MeetingNotesMinutes
             key={`notes-minutes-${meetingId}-${effectiveRedactedEpoch}`}
             meetingId={meetingId}
-            template={template}
-            minutesTemplate={minutesTemplate}
           />
         )}
         {isRecorder && (

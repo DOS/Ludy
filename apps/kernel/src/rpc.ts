@@ -2445,6 +2445,7 @@ export function createRpcHandler(
         status: os.meetings.notesMinutes.status.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => notesMinutesStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
         ),
+        apply: os.meetings.notesMinutes.apply.handler(meetingsCommand('meetings.notes_minutes.apply')),
         write: os.meetings.notesMinutes.write.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingNotesMinutes({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingNotesMinutes, price: aiPrice }, orgId, actor, input.meetingId)),
         ),
