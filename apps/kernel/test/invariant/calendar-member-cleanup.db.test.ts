@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Security invariants for dropping a removed or disabled member's calendar connections (#2135, follow-up of #2132 / #2123):
+// - removing a member (kernel.member.remove) immediately drops their non-disconnecting calendar_connection rows in that
+//   org (cascading calendar_credential, calendar_event busy blocks, calendar_event_link, and calendar_agenda);
+// - disabling a user account (user_set_disabled, both 2-arg and 3-arg overloads) immediately drops their non-disconnecting
+//   calendar_connection rows across all orgs;
+// - other members in the same org, the removed member's connections in other orgs, and disconnecting connections (#2144)
+//   are left untouched;
+// - re-adding a removed member or re-enabling a disabled account does not restore the old connection or grant;
+// - calendar_connections_drop_for_member is a pinned definer executable only by ludy_app and ludy_worker, refusing
+//   non-owners, missing context, and attempts to drop a still-active enabled member's connections;
+// - calendar_connections_drop_orphans is a pinned worker-only definer (with SESSION_USER check) that sweeps orphaned
+//   active/expired connections (while preserving active members, demoted viewers, and disconnecting connections);
+// - calendar_credential_put refuses disabled accounts in user context.
+// Keep this directory self-contained: import package code under test, never helpers from outside test/invariant/.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, type Db } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type SealedCalendarCredential } from '@ludy/kernel';
+import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
+import { calendarConnectionsDropOrphans, syncCalendars } from '../../src/calendar-sync.ts';
+import { setUserDisabled } from '../../src/user-disable.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+import { contextToken } from './fixtures/context-token.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const ROLES = ['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'ludy_prober', 'ludy_reporter'];
+const SECRET = JSON.stringify({ accessToken: 'ya29.cleanup-access', refreshToken: '1//cleanup-refresh' });
+
+suite('removed or disabled member calendar connection cleanup on PostgreSQL (#2135)', () => {
+  const dbName = `ludy_test_cal_cleanup_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let appDb: Db;
+  let workerDb: Db;
+  let api: Runtime;
+  let worker: Runtime;
+  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+  const system = { type: 'system' as const, component: 'calendar-cleanup-test' };
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  const urlFor = (user: string, password: string) => {
+    const u = new URL(adminUrl);
+    u.username = dbIds ? dbIds.roleName(user) : user;
+    u.password = password;
+    return u.toString();
+  };
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function withRole<T>(role: 'ludy_app' | 'ludy_worker', fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const password = role === 'ludy_app' ? 'test-app-pw' : 'test-worker-pw';
+    const client = createDbClient({ connectionString: urlFor(role, password) }, dbIds);
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function asMemberSql<T extends pg.QueryResultRow>(userId: string, orgId: string, text: string, values: unknown[]): Promise<pg.QueryResult<T>> {
+    return withRole('ludy_app', async (client) => {
+      await client.query('BEGIN');
+      try {
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
+        return await client.query<T>(text, values);
+      } finally {
+        await client.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+  }
+
+  async function person(name: string) {
+    const email = `${name}-${randomUUID().slice(0, 8)}@calclean.test`;
+    const id = await upsertIdentity(appDb, { issuer: 'test', subject: randomUUID(), email, name: null });
+    return { id, email };
+  }
+
+  async function createOrgWithMembers(members: Array<{ id: string; role: 'admin' | 'member' | 'viewer' }>) {
+    const owner = await person('owner');
+    const { orgId } = await createOrg(api, asUser(owner.id), `Org ${randomUUID().slice(0, 6)}`);
+    for (const m of members) {
+      await admin((c) => c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, m.id, m.role]));
+    }
+    return { orgId, owner };
+  }
+
+  async function connect(
+    orgId: string,
+    userId: string,
+    provider: 'google' | 'microsoft' | 'caldav' = 'google',
+    account = `acct-${randomUUID().slice(0, 8)}@${provider}.test`,
+  ) {
+    const sealed = vault.seal(SECRET, { orgId, provider: `calendar:${provider}`, externalAccountId: account });
+    const done = await api.execute<{ connectionId: string }>(
+      'kernel.calendar.connect',
+      {
+        provider,
+        externalAccount: account,
+        displayName: account,
+        scopes: provider === 'caldav' ? ['caldav'] : ['https://www.googleapis.com/auth/calendar.freebusy'],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(userId), orgId },
+    );
+    return { connectionId: done.connectionId, account };
+  }
+
+  let seedSlot = 0;
+
+  async function seedDependents(orgId: string, userId: string, connectionId: string, provider: 'google' | 'microsoft' | 'caldav' = 'google') {
+    seedSlot += 1;
+    const baseMs = Date.now() + seedSlot * 7_200_000;
+    const start = new Date(baseMs).toISOString();
+    const end = new Date(baseMs + 3_600_000).toISOString();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, source_id, external_id, created_by)
+         VALUES ($1, $2, $3, $4, 'UTC', NULL, $5, $6, $7, $2)`,
+        [orgId, userId, start, end, provider, connectionId, `busy-${randomUUID().slice(0, 8)}`],
+      );
+      const booking = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by)
+         VALUES ($1, $2, $3, $4, 'UTC', 'Booking', 'booking', $2) RETURNING id`,
+        [orgId, userId, start, end],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.calendar_event_link (org_id, connection_id, event_id, user_id, external_id, state, synced_hash)
+         VALUES ($1, $2, $3, $4, $5, 'written', 'sha256:abc')`,
+        [orgId, connectionId, booking.rows[0]?.id, userId, `ext${randomUUID().replaceAll('-', '').slice(0, 12)}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone)
+         VALUES ($1, $2, $3, $4, 'Standup', $5, $6, 'UTC')`,
+        [orgId, connectionId, userId, `ag-${randomUUID().slice(0, 8)}`, start, end],
+      );
+    });
+  }
+
+  async function countForConnection(orgId: string, connectionId: string) {
+    return admin(async (c) => {
+      const [conn, cred, busy, link, agenda] = await Promise.all([
+        c.query('SELECT 1 FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [orgId, connectionId]),
+        c.query('SELECT 1 FROM ludy_kernel.calendar_credential WHERE org_id = $1 AND id = $2', [orgId, connectionId]),
+        c.query('SELECT 1 FROM ludy_kernel.calendar_event WHERE org_id = $1 AND source_id = $2', [orgId, connectionId]),
+        c.query('SELECT 1 FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2', [orgId, connectionId]),
+        c.query('SELECT 1 FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND connection_id = $2', [orgId, connectionId]),
+      ]);
+      return {
+        connections: conn.rowCount ?? 0,
+        credentials: cred.rowCount ?? 0,
+        busyBlocks: busy.rowCount ?? 0,
+        eventLinks: link.rowCount ?? 0,
+        agendaRows: agenda.rowCount ?? 0,
+      };
+    });
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    appPool = createDbPool({ connectionString: urlFor('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    appDb = createDb(appPool);
+    workerDb = createDb(workerPool);
+    const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
+    api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
+  });
+
+  afterAll(async () => {
+    await appPool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('pins definer shape, search_path, EXECUTE matrix, and SESSION_USER guard for both cleanup definers', async () => {
+    const dropForMember = 'ludy_kernel.calendar_connections_drop_for_member(uuid)';
+    const dropOrphans = 'ludy_kernel.calendar_connections_drop_orphans(integer)';
+    const { matrix, shapes } = await admin(async (c) => {
+      const m = await c.query<{ fn: string; role: string }>(
+        `SELECT f AS fn, r AS role
+         FROM unnest(ARRAY[$2::text, $3::text]) f, unnest($1::text[]) r
+         WHERE has_function_privilege(r, f::regprocedure, 'EXECUTE')
+         ORDER BY 1, 2`,
+        [ROLES, dropForMember, dropOrphans],
+      );
+      const s = await c.query<{ fn: string; definer: boolean; config: string[]; is_public: boolean }>(
+        `SELECT p.oid::regprocedure::text AS fn, p.prosecdef AS definer, p.proconfig AS config,
+                EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee = 0) AS is_public
+         FROM pg_proc p
+         WHERE p.oid IN ($1::regprocedure, $2::regprocedure)
+         ORDER BY 1`,
+        [dropForMember, dropOrphans],
+      );
+      return { matrix: m.rows, shapes: s.rows };
+    });
+    expect(matrix).toEqual([
+      { fn: dropForMember, role: 'ludy_app' },
+      { fn: dropForMember, role: 'ludy_worker' },
+      { fn: dropOrphans, role: 'ludy_worker' },
+    ]);
+    expect(shapes).toEqual([
+      { fn: dropForMember, definer: true, config: ['search_path=pg_catalog, pg_temp'], is_public: false },
+      { fn: dropOrphans, definer: true, config: ['search_path=pg_catalog, pg_temp'], is_public: false },
+    ]);
+
+    // ludy_app cannot execute calendar_connections_drop_orphans, and the SESSION_USER check holds even if EXECUTE is granted.
+    await expect(withRole('ludy_app', (c) => c.query('SELECT ludy_kernel.calendar_connections_drop_orphans(10)'))).rejects.toThrow(/permission denied/);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(`GRANT EXECUTE ON FUNCTION ${dropOrphans} TO ludy_app`);
+        await c.query('SET SESSION AUTHORIZATION ludy_app');
+        await expect(c.query('SELECT ludy_kernel.calendar_connections_drop_orphans(10)')).rejects.toMatchObject({
+          code: '42501',
+          message: 'CALENDAR_FORBIDDEN',
+        });
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    });
+  });
+
+  it('drops a removed member\'s active and expired connections on kernel.member.remove, cascades dependents, spares other members/orgs/disconnecting, and does not restore on re-add', async () => {
+    const member = await person('leaver');
+    const colleague = await person('staying');
+    const orgA = await createOrgWithMembers([
+      { id: member.id, role: 'member' },
+      { id: colleague.id, role: 'member' },
+    ]);
+    const orgB = await createOrgWithMembers([{ id: member.id, role: 'member' }]);
+
+    const activeGoogle = await connect(orgA.orgId, member.id, 'google');
+    const activeCaldav = await connect(orgA.orgId, member.id, 'caldav');
+    const expiredMs = await connect(orgA.orgId, member.id, 'microsoft');
+    const disconnectingGoogle = await connect(orgA.orgId, member.id, 'google');
+    const colleagueConn = await connect(orgA.orgId, colleague.id, 'google');
+    const otherOrgConn = await connect(orgB.orgId, member.id, 'google');
+
+    await seedDependents(orgA.orgId, member.id, activeGoogle.connectionId, 'google');
+    await seedDependents(orgA.orgId, member.id, activeCaldav.connectionId, 'caldav');
+    await seedDependents(orgA.orgId, colleague.id, colleagueConn.connectionId, 'google');
+    await seedDependents(orgB.orgId, member.id, otherOrgConn.connectionId, 'google');
+
+    await worker.execute('kernel.calendar.mark_failed', { connectionId: expiredMs.connectionId, status: 'expired', reason: 'refused (invalid_grant)' }, { actor: system, orgId: orgA.orgId });
+    await api.execute('kernel.calendar.disconnect', { connectionId: disconnectingGoogle.connectionId }, { actor: asUser(member.id), orgId: orgA.orgId });
+
+    await api.execute('kernel.member.remove', { userId: member.id }, { actor: asMfa(orgA.owner.id), orgId: orgA.orgId });
+
+    // Removed member's active and expired connections and all cascaded rows in orgA are gone.
+    for (const dropped of [activeGoogle, activeCaldav, expiredMs]) {
+      expect(await countForConnection(orgA.orgId, dropped.connectionId)).toEqual({
+        connections: 0,
+        credentials: 0,
+        busyBlocks: 0,
+        eventLinks: 0,
+        agendaRows: 0,
+      });
+      await expect(worker.query<SealedCalendarCredential>('kernel.calendar.credential', { connectionId: dropped.connectionId }, { actor: system, orgId: orgA.orgId })).rejects.toMatchObject({
+        code: 'CALENDAR_NOT_FOUND',
+      });
+    }
+
+    // Disconnecting connection in orgA stays so the worker can finish revoking the grant at the provider (#2144).
+    const disconnectingCounts = await countForConnection(orgA.orgId, disconnectingGoogle.connectionId);
+    expect(disconnectingCounts.connections).toBe(1);
+    expect(disconnectingCounts.credentials).toBe(1);
+
+    // Colleague's connection in orgA and removed member's connection in orgB are completely untouched.
+    expect(await countForConnection(orgA.orgId, colleagueConn.connectionId)).toEqual({
+      connections: 1,
+      credentials: 1,
+      busyBlocks: 1,
+      eventLinks: 1,
+      agendaRows: 1,
+    });
+    expect(await countForConnection(orgB.orgId, otherOrgConn.connectionId)).toEqual({
+      connections: 1,
+      credentials: 1,
+      busyBlocks: 1,
+      eventLinks: 1,
+      agendaRows: 1,
+    });
+
+    // Re-adding the member does not restore the dropped connections or allow silently resuming on the old grant.
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgA.orgId, member.id]));
+    const listed = await api.query<unknown[]>('kernel.calendar.connections', {}, { actor: asUser(member.id), orgId: orgA.orgId });
+    expect(listed).toEqual([]);
+    const due = await workerPool.query<{ connection_id: string }>('SELECT connection_id FROM ludy_kernel.calendar_sync_due(NULL, NULL, 1000) WHERE org_id = $1', [orgA.orgId]);
+    expect(due.rows.map((r) => r.connection_id).sort()).toEqual([colleagueConn.connectionId, disconnectingGoogle.connectionId].sort());
+  });
+
+  it('refuses direct abuse of calendar_connections_drop_for_member by non-owners, without context, on active members, or across orgs', async () => {
+    const adminUser = await person('admin');
+    const member = await person('member');
+    const viewer = await person('viewer');
+    const orgA = await createOrgWithMembers([
+      { id: adminUser.id, role: 'admin' },
+      { id: member.id, role: 'member' },
+      { id: viewer.id, role: 'viewer' },
+    ]);
+    const orgB = await createOrgWithMembers([]);
+    const connA = await connect(orgA.orgId, member.id, 'google');
+
+    // No context.
+    await expect(withRole('ludy_app', (c) => c.query('SELECT ludy_kernel.calendar_connections_drop_for_member($1::uuid)', [member.id]))).rejects.toThrow('NO_CONTEXT');
+    // Non-owners refused.
+    for (const actor of [adminUser.id, member.id, viewer.id]) {
+      await expect(asMemberSql(actor, orgA.orgId, 'SELECT ludy_kernel.calendar_connections_drop_for_member($1::uuid)', [member.id])).rejects.toThrow('CALENDAR_FORBIDDEN');
+    }
+    // Even the org's owner cannot wipe an active, enabled member's calendar connections.
+    await expect(asMemberSql(orgA.owner.id, orgA.orgId, 'SELECT ludy_kernel.calendar_connections_drop_for_member($1::uuid)', [member.id])).rejects.toThrow('CALENDAR_FORBIDDEN');
+    // Another org's owner cannot touch orgA's connections.
+    const crossOrg = await asMemberSql<{ n: number }>(orgB.owner.id, orgB.orgId, 'SELECT ludy_kernel.calendar_connections_drop_for_member($1::uuid) AS n', [member.id]);
+    expect(crossOrg.rows[0]?.n).toBe(0);
+    // Original connection and credential remain intact.
+    expect((await countForConnection(orgA.orgId, connA.connectionId)).connections).toBe(1);
+    expect((await countForConnection(orgA.orgId, connA.connectionId)).credentials).toBe(1);
+
+    // Worker system context can drop a removed member's connection in that org (and still refuses active members).
+    await withRole('ludy_worker', async (client) => {
+      await client.query('BEGIN');
+      try {
+        await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA.orgId]);
+        await expect(client.query('SELECT ludy_kernel.calendar_connections_drop_for_member($1::uuid)', [member.id])).rejects.toThrow('CALENDAR_FORBIDDEN');
+      } finally {
+        await client.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+    await admin((c) => c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgA.orgId, member.id]));
+    const sysDropped = await withRole('ludy_worker', async (client) => {
+      await client.query('BEGIN');
+      try {
+        await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA.orgId]);
+        const r = await client.query<{ n: number }>('SELECT ludy_kernel.calendar_connections_drop_for_member($1::uuid) AS n', [member.id]);
+        await client.query('COMMIT');
+        return r.rows[0]?.n ?? 0;
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw e;
+      }
+    });
+    expect(sysDropped).toBe(1);
+    expect((await countForConnection(orgA.orgId, connA.connectionId)).connections).toBe(0);
+  });
+
+  it('drops all non-disconnecting calendar connections across all orgs when an account is disabled via user_set_disabled, and re-enabling does not restore them', async () => {
+    const target = await person('disabled-user');
+    const peer = await person('peer-user');
+    const orgA = await createOrgWithMembers([
+      { id: target.id, role: 'member' },
+      { id: peer.id, role: 'member' },
+    ]);
+    const orgB = await createOrgWithMembers([{ id: target.id, role: 'member' }]);
+
+    const connA = await connect(orgA.orgId, target.id, 'google');
+    const connB = await connect(orgB.orgId, target.id, 'caldav');
+    const disconnectingB = await connect(orgB.orgId, target.id, 'microsoft');
+    const peerConn = await connect(orgA.orgId, peer.id, 'google');
+
+    await seedDependents(orgA.orgId, target.id, connA.connectionId, 'google');
+    await seedDependents(orgB.orgId, target.id, connB.connectionId, 'caldav');
+    await seedDependents(orgA.orgId, peer.id, peerConn.connectionId, 'google');
+    await api.execute('kernel.calendar.disconnect', { connectionId: disconnectingB.connectionId }, { actor: asUser(target.id), orgId: orgB.orgId });
+
+    // Disable via the 3-arg operator path (setUserDisabled -> ludy_kernel.user_set_disabled(text, boolean, text)).
+    const disabled = await setUserDisabled(worker, true, { ref: target.email, reason: 'Offboarding security action', code: 'security' });
+    expect(disabled).toMatchObject({ userId: target.id, changed: true, orgs: 2 });
+
+    expect(await countForConnection(orgA.orgId, connA.connectionId)).toEqual({
+      connections: 0,
+      credentials: 0,
+      busyBlocks: 0,
+      eventLinks: 0,
+      agendaRows: 0,
+    });
+    expect(await countForConnection(orgB.orgId, connB.connectionId)).toEqual({
+      connections: 0,
+      credentials: 0,
+      busyBlocks: 0,
+      eventLinks: 0,
+      agendaRows: 0,
+    });
+    // Disconnecting connection preserved for provider revocation; peer's connection untouched.
+    expect((await countForConnection(orgB.orgId, disconnectingB.connectionId)).connections).toBe(1);
+    expect(await countForConnection(orgA.orgId, peerConn.connectionId)).toEqual({
+      connections: 1,
+      credentials: 1,
+      busyBlocks: 1,
+      eventLinks: 1,
+      agendaRows: 1,
+    });
+
+    // Re-enable the account: old connections do not come back.
+    await setUserDisabled(worker, false, { ref: target.id, reason: 'Re-enabled after review', code: 'request' });
+    expect(await api.query<unknown[]>('kernel.calendar.connections', {}, { actor: asUser(target.id), orgId: orgA.orgId })).toEqual([]);
+    expect(await api.query<unknown[]>('kernel.calendar.connections', {}, { actor: asUser(target.id), orgId: orgB.orgId })).toEqual([]);
+
+    // Also verify the 2-arg user_set_disabled(text, boolean) overload drops active connections and preserves disconnecting ones.
+    const freshAfterReenable = await connect(orgA.orgId, target.id, 'google');
+    const freshDisconnecting = await connect(orgA.orgId, target.id, 'microsoft');
+    await api.execute('kernel.calendar.disconnect', { connectionId: freshDisconnecting.connectionId }, { actor: asUser(target.id), orgId: orgA.orgId });
+    await withRole('ludy_worker', (c) => c.query('SELECT * FROM ludy_kernel.user_set_disabled($1, true)', [target.id]));
+    expect((await countForConnection(orgA.orgId, freshAfterReenable.connectionId)).connections).toBe(0);
+    expect((await countForConnection(orgA.orgId, freshAfterReenable.connectionId)).credentials).toBe(0);
+    expect((await countForConnection(orgA.orgId, freshDisconnecting.connectionId)).connections).toBe(1);
+  });
+
+  it('sweeps orphaned connections via calendar_connections_drop_orphans / syncCalendars while preserving active members, demoted viewers, and disconnecting connections, and refuses calendar_credential_put for disabled accounts', async () => {
+    const rawRemoved = await person('raw-removed');
+    const rawDisabled = await person('raw-disabled');
+    const demotedViewer = await person('demoted-viewer');
+    const activeMember = await person('active-member');
+    const disconnectingRemoved = await person('disconnecting-removed');
+    const o = await createOrgWithMembers([
+      { id: rawRemoved.id, role: 'member' },
+      { id: rawDisabled.id, role: 'member' },
+      { id: demotedViewer.id, role: 'member' },
+      { id: activeMember.id, role: 'member' },
+      { id: disconnectingRemoved.id, role: 'member' },
+    ]);
+
+    const cRemoved = await connect(o.orgId, rawRemoved.id, 'google');
+    const cDisabled = await connect(o.orgId, rawDisabled.id, 'caldav');
+    const cViewer = await connect(o.orgId, demotedViewer.id, 'google');
+    const cActive = await connect(o.orgId, activeMember.id, 'google');
+    const cDisconnecting = await connect(o.orgId, disconnectingRemoved.id, 'google');
+
+    await seedDependents(o.orgId, rawRemoved.id, cRemoved.connectionId, 'google');
+    await seedDependents(o.orgId, rawDisabled.id, cDisabled.connectionId, 'caldav');
+    await api.execute('kernel.calendar.disconnect', { connectionId: cDisconnecting.connectionId }, { actor: asUser(disconnectingRemoved.id), orgId: o.orgId });
+
+    // Simulate a mid-transaction disable: enter user context while enabled, disable on another connection, then attempt
+    // calendar_credential_put in the already-open transaction. calendar_credential_put itself must refuse CALENDAR_FORBIDDEN.
+    await withRole('ludy_app', async (client) => {
+      await client.query('BEGIN');
+      try {
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(rawDisabled.id, o.orgId)]);
+        await admin(async (c) => {
+          await c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = ANY($2::uuid[])', [o.orgId, [rawRemoved.id, disconnectingRemoved.id]]);
+          await c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [rawDisabled.id]);
+          await c.query("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [o.orgId, demotedViewer.id]);
+        });
+        await expect(
+          client.query('SELECT ludy_kernel.calendar_credential_put($1::uuid, $2, $3::bytea)', [cDisabled.connectionId, 'k', Buffer.from([1, 2, 3])]),
+        ).rejects.toThrow('CALENDAR_FORBIDDEN');
+      } finally {
+        await client.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+
+    // Worker sweep cleans up the two orphaned active/expired rows and leaves the rest intact.
+    const sweepOutcome = await syncCalendars({
+      runtime: worker,
+      broker: vault,
+      workerDb,
+      adapters: {},
+      exclusive: async (run) => ({ ran: true as const, value: await run() }),
+      listDue: async () => [],
+    });
+    expect(sweepOutcome.orphansDropped).toBeGreaterThanOrEqual(2);
+    expect(await calendarConnectionsDropOrphans(workerDb)).toBe(0);
+
+    expect(await countForConnection(o.orgId, cRemoved.connectionId)).toEqual({
+      connections: 0,
+      credentials: 0,
+      busyBlocks: 0,
+      eventLinks: 0,
+      agendaRows: 0,
+    });
+    expect(await countForConnection(o.orgId, cDisabled.connectionId)).toEqual({
+      connections: 0,
+      credentials: 0,
+      busyBlocks: 0,
+      eventLinks: 0,
+      agendaRows: 0,
+    });
+    // Demoted viewer, active member, and disconnecting connection remain intact.
+    expect((await countForConnection(o.orgId, cViewer.connectionId)).connections).toBe(1);
+    expect((await countForConnection(o.orgId, cActive.connectionId)).connections).toBe(1);
+    expect((await countForConnection(o.orgId, cDisconnecting.connectionId)).connections).toBe(1);
+  });
+});
