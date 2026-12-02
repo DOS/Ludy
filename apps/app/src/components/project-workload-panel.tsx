@@ -19,7 +19,7 @@ import {
 } from '@ludy/kernel-contract';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -50,7 +50,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { memberLabel, refreshProjectQueries, seatOptionLabel } from './project-task-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
-import { Empty, ErrorText, FieldError, ListSkeleton, fieldControl } from './ui.tsx';
+import { Empty, ErrorText, FieldError, ListSkeleton, fieldControl, fieldErrorId } from './ui.tsx';
 import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
@@ -261,13 +261,19 @@ function MemberCapacityDialog({
   );
 }
 
-function RebalanceTaskDialog({
+export interface RebalanceValidationError {
+  target: 'due' | 'estimate' | 'all';
+  message: string;
+}
+
+export function RebalanceTaskDialog({
   task,
   seats,
   timeZone,
   today,
   canWrite,
   onClose,
+  initialValidationError = null,
 }: {
   task: ProjectWorkloadTaskItem;
   seats: readonly ProjectSeat[];
@@ -275,11 +281,13 @@ function RebalanceTaskDialog({
   today: string;
   canWrite: boolean;
   onClose: () => void;
+  initialValidationError?: RebalanceValidationError | null;
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
   const tc = useTranslations('common');
   const baseId = useId();
+  const validationErrorId = fieldErrorId(`${baseId}-validation`);
   const initialSeat = task.assigneePositionId ?? '';
   const initialDueOn = task.due ? (task.dueDate ?? taskDueDay(task.due, timeZone)) : '';
   const initialEstimateText = task.estimatedMinutes === null ? '' : String(task.estimatedMinutes);
@@ -287,7 +295,7 @@ function RebalanceTaskDialog({
   const [seatId, setSeatId] = useState(initialSeat);
   const [dueOn, setDueOn] = useState(initialDueOn);
   const [estimateText, setEstimateText] = useState(initialEstimateText);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<RebalanceValidationError | null>(initialValidationError);
 
   const rebalance = useMutation(
     orpc.projects.rebalanceTask.mutationOptions({
@@ -302,6 +310,9 @@ function RebalanceTaskDialog({
   const editable = canWrite && !lockedByAgent && !rebalance.isPending;
   const safeTitle = taskTitleText(task);
   const activeSeats = seats.filter((s) => s.status !== 'archived' || s.id === task.assigneePositionId);
+  const seatInvalid = validationError?.target === 'all';
+  const dueInvalid = validationError?.target === 'due' || validationError?.target === 'all';
+  const estimateInvalid = validationError?.target === 'estimate' || validationError?.target === 'all';
 
   const shiftDuePlusWeek = () => {
     const base = dueOn.trim() && isCalendarDate(dueOn.trim()) ? dueOn.trim() : today;
@@ -313,7 +324,7 @@ function RebalanceTaskDialog({
     e.preventDefault();
     if (!editable) return;
     if (hasInvalidDate(e.currentTarget)) {
-      setValidationError(t('timeline.invalidDateFormatError'));
+      setValidationError({ target: 'due', message: t('timeline.invalidDateFormatError') });
       return;
     }
 
@@ -321,12 +332,12 @@ function RebalanceTaskDialog({
     const prevSeat = task.assigneePositionId ?? null;
     const cleanDue = dueOn.trim();
     if (cleanDue && !isCalendarDate(cleanDue)) {
-      setValidationError(t('timeline.invalidDateFormatError'));
+      setValidationError({ target: 'due', message: t('timeline.invalidDateFormatError') });
       return;
     }
     const parsedEstimate = parseTaskEstimateMinutes(estimateText);
     if (parsedEstimate === undefined) {
-      setValidationError(t('modals.taskEstimateInvalid'));
+      setValidationError({ target: 'estimate', message: t('modals.taskEstimateInvalid') });
       return;
     }
 
@@ -335,7 +346,7 @@ function RebalanceTaskDialog({
     const estimateChanged = parsedEstimate !== (task.estimatedMinutes ?? null);
 
     if (!seatChanged && !dueChanged && !estimateChanged) {
-      setValidationError(t('workload.rebalanceNoChange'));
+      setValidationError({ target: 'all', message: t('workload.rebalanceNoChange') });
       return;
     }
 
@@ -345,7 +356,12 @@ function RebalanceTaskDialog({
       taskId: task.id,
       ...(seatChanged ? { assigneePositionId: nextSeat } : {}),
       ...(dueChanged ? { due: cleanDue ? taskDueFromDay(cleanDue, timeZone) : null } : {}),
-      ...(estimateChanged ? { estimatedMinutes: parsedEstimate } : {}),
+      ...(estimateChanged
+        ? {
+            estimatedMinutes: parsedEstimate,
+            expectedEstimatedMinutes: task.estimatedMinutes ?? null,
+          }
+        : {}),
       expectedRevision: task.revision,
       idempotencyKey: crypto.randomUUID(),
     });
@@ -384,6 +400,8 @@ function RebalanceTaskDialog({
               id={`${baseId}-seat`}
               className="w-full [&>select]:min-h-11"
               disabled={!editable}
+              aria-invalid={seatInvalid || undefined}
+              aria-describedby={seatInvalid ? validationErrorId : undefined}
               value={seatId}
               onChange={(e) => {
                 setSeatId(e.target.value);
@@ -407,6 +425,8 @@ function RebalanceTaskDialog({
                 <DateInput
                   id={`${baseId}-due`}
                   disabled={!editable}
+                  aria-invalid={dueInvalid || undefined}
+                  aria-describedby={dueInvalid ? validationErrorId : undefined}
                   value={dueOn}
                   onChange={(next) => {
                     setDueOn(next);
@@ -452,6 +472,8 @@ function RebalanceTaskDialog({
               inputMode="numeric"
               className="min-h-11"
               disabled={!editable}
+              aria-invalid={estimateInvalid || undefined}
+              aria-describedby={estimateInvalid ? validationErrorId : undefined}
               placeholder={t('workload.rebalanceEstimatePlaceholder')}
               value={estimateText}
               onChange={(e) => {
@@ -480,7 +502,7 @@ function RebalanceTaskDialog({
             </div>
           </div>
 
-          {validationError && <ErrorText>{validationError}</ErrorText>}
+          {validationError && <ErrorText id={validationErrorId}>{validationError.message}</ErrorText>}
           {rebalance.error && <ErrorText>{errorMessage(rebalance.error)}</ErrorText>}
 
           <DialogFooter className="gap-2">
@@ -746,7 +768,18 @@ export function ProjectWorkloadView({
   const [assistState, setAssistState] = useState<ProjectWorkloadRebalanceAssistResult | null>(initialAssistState);
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
   const [assistNotice, setAssistNotice] = useState<string | null>(null);
+  const [assistError, setAssistError] = useState<unknown>(null);
   const [exportStatus, setExportStatus] = useState<{ count: number; truncated: boolean } | null>(null);
+  const assistEpochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      assistEpochRef.current += 1;
+    };
+  }, []);
 
   const filterInput = {
     horizon,
@@ -755,28 +788,12 @@ export function ProjectWorkloadView({
     timeZone: summary.timeZone,
   };
 
-  const assistMutation = useMutation(
-    orpc.projects.workloadRebalanceAssist.mutationOptions({
-      onSuccess: (res) => {
-        setAssistNotice(null);
-        setAssistState(res);
-      },
-    }),
-  );
+  const assistMutation = useMutation(orpc.projects.workloadRebalanceAssist.mutationOptions());
 
   const applyProposalMutation = useMutation(
     orpc.projects.rebalanceTask.mutationOptions({
-      onSuccess: async (_res, vars) => {
-        setAssistState((prev) => {
-          if (!prev) return prev;
-          const remaining = removeWorkloadProposal(prev.proposals, vars.taskId);
-          return remaining.length === 0 ? null : { ...prev, proposals: remaining };
-        });
-        setAssistNotice(t('workload.assistAppliedNotice'));
-        await refreshProjectQueries();
-      },
       onSettled: () => {
-        setApplyingProposalId(null);
+        if (mountedRef.current) setApplyingProposalId(null);
       },
     }),
   );
@@ -791,35 +808,62 @@ export function ProjectWorkloadView({
   );
 
   const clearTransientOverlays = () => {
+    assistEpochRef.current += 1;
+    assistMutation.reset();
     applyProposalMutation.reset();
+    setAssistError(null);
     setAssistState(null);
     setAssistNotice(null);
     setExportStatus(null);
   };
 
-  const handleRequestAssist = () => {
+  const handleRequestAssist = async () => {
     applyProposalMutation.reset();
+    setAssistError(null);
     if (!summary.canWriteTasks) {
       setAssistState({ ai: 'forbidden', proposals: [] });
       return;
     }
     if (assistMutation.isPending) return;
-    assistMutation.mutate({ ...filterInput, language: locale });
+    const epoch = assistEpochRef.current;
+    try {
+      const res = await assistMutation.mutateAsync({ ...filterInput, language: locale });
+      if (!mountedRef.current || epoch !== assistEpochRef.current) return;
+      setAssistNotice(null);
+      setAssistState(res);
+    } catch (err) {
+      if (!mountedRef.current || epoch !== assistEpochRef.current) return;
+      setAssistError(err);
+    }
   };
 
-  const handleApplyProposal = (proposal: ProjectWorkloadRebalanceProposal) => {
+  const handleApplyProposal = async (proposal: ProjectWorkloadRebalanceProposal) => {
     if (!summary.canWriteTasks || applyingProposalId !== null) return;
+    const epoch = assistEpochRef.current;
     setApplyingProposalId(proposal.proposalId);
-    applyProposalMutation.mutate({
-      projectId: proposal.projectId,
-      taskId: proposal.taskId,
-      ...(proposal.targetAssigneePositionId !== null
-        ? { assigneePositionId: proposal.targetAssigneePositionId }
-        : {}),
-      ...(proposal.proposedDue !== null ? { due: taskDueFromDay(proposal.proposedDue, summary.timeZone) } : {}),
-      expectedRevision: proposal.revision,
-      idempotencyKey: crypto.randomUUID(),
-    });
+    try {
+      await applyProposalMutation.mutateAsync({
+        projectId: proposal.projectId,
+        taskId: proposal.taskId,
+        ...(proposal.targetAssigneePositionId !== null
+          ? { assigneePositionId: proposal.targetAssigneePositionId }
+          : {}),
+        ...(proposal.proposedDue !== null ? { due: taskDueFromDay(proposal.proposedDue, summary.timeZone) } : {}),
+        expectedRevision: proposal.revision,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      if (mountedRef.current && epoch === assistEpochRef.current) {
+        setAssistState((prev) => {
+          if (!prev) return prev;
+          const remaining = removeWorkloadProposal(prev.proposals, proposal.taskId);
+          return remaining.length === 0 ? null : { ...prev, proposals: remaining };
+        });
+        setAssistNotice(t('workload.assistAppliedNotice'));
+      }
+      await refreshProjectQueries();
+    } catch {
+      // Error surfaced via applyProposalMutation.error unless cleared by clearTransientOverlays().
+    }
   };
 
   const handleDismissProposal = (proposalId: string) => {
@@ -830,6 +874,8 @@ export function ProjectWorkloadView({
       return remaining.length === 0 ? null : { ...prev, proposals: remaining };
     });
   };
+
+  const overdueHint = t('workload.colOverdueHint');
 
   return (
     <div className="space-y-4" data-testid="project-workload-panel">
@@ -942,7 +988,9 @@ export function ProjectWorkloadView({
             className="min-h-11 border-proposal/50 text-proposal hover:bg-proposal/10"
             loading={assistMutation.isPending}
             disabled={assistMutation.isPending}
-            onClick={handleRequestAssist}
+            onClick={() => {
+              void handleRequestAssist();
+            }}
             data-testid="workload-ai-propose"
           >
             <NavIcon name="appAi" className="size-4 text-proposal" />
@@ -968,7 +1016,7 @@ export function ProjectWorkloadView({
         </div>
       </div>
 
-      {assistMutation.error ? <ErrorText>{errorMessage(assistMutation.error)}</ErrorText> : null}
+      {assistError ? <ErrorText>{errorMessage(assistError)}</ErrorText> : null}
       {exportCsvMutation.error ? <ErrorText>{errorMessage(exportCsvMutation.error)}</ErrorText> : null}
       {assistNotice ? (
         <Alert className="border-success/40 bg-success/10">
@@ -988,10 +1036,14 @@ export function ProjectWorkloadView({
           canWriteTasks={summary.canWriteTasks}
           applyingProposalId={applyingProposalId}
           applyError={applyProposalMutation.error}
-          onApply={handleApplyProposal}
+          onApply={(proposal) => {
+            void handleApplyProposal(proposal);
+          }}
           onDismiss={handleDismissProposal}
           onClose={() => {
+            assistEpochRef.current += 1;
             applyProposalMutation.reset();
+            setAssistError(null);
             setAssistState(null);
           }}
         />
@@ -1070,7 +1122,13 @@ export function ProjectWorkloadView({
               <TableHeader>
                 <TableRow>
                   <TableHead className="min-w-56">{t('workload.colMember')}</TableHead>
-                  <TableHead className="w-36">{t('workload.colOverdue')}</TableHead>
+                  <TableHead
+                    className="w-36"
+                    title={overdueHint}
+                    aria-label={`${t('workload.colOverdue')}. ${overdueHint}`}
+                  >
+                    {t('workload.colOverdue')}
+                  </TableHead>
                   {summary.window.weeks.map((week) => (
                     <TableHead key={week.weekStart} className="min-w-60 tabular-nums">
                       <div>{t('workload.weekLabel', { week: String(week.isoWeek) })}</div>
@@ -1131,7 +1189,12 @@ export function ProjectWorkloadView({
                           <span className="text-xs text-muted-foreground tabular-nums">0</span>
                         ) : (
                           <div className="space-y-1.5">
-                            <Badge variant="destructive" className="tabular-nums">
+                            <Badge
+                              variant="destructive"
+                              className="tabular-nums"
+                              title={overdueHint}
+                              aria-label={`${t('workload.overdueCountChip', { count: String(member.overdue.openTasks) })}. ${overdueHint}`}
+                            >
                               {t('workload.overdueCountChip', { count: String(member.overdue.openTasks) })}
                             </Badge>
                             {member.overdue.tasks.map((task) => (
@@ -1194,7 +1257,12 @@ export function ProjectWorkloadView({
 
                   {member.overdue.openTasks > 0 && (
                     <div className="space-y-1.5">
-                      <Badge variant="destructive" className="tabular-nums">
+                      <Badge
+                        variant="destructive"
+                        className="tabular-nums"
+                        title={overdueHint}
+                        aria-label={`${t('workload.overdueCountChip', { count: String(member.overdue.openTasks) })}. ${overdueHint}`}
+                      >
                         {t('workload.overdueCountChip', { count: String(member.overdue.openTasks) })}
                       </Badge>
                       {member.overdue.tasks.map((task) => (
@@ -1234,7 +1302,12 @@ export function ProjectWorkloadView({
             <p className="text-xs text-muted-foreground">{t('workload.unassignedHint')}</p>
           </div>
           {summary.unassigned.overdueCount > 0 && (
-            <Badge variant="destructive" className="tabular-nums">
+            <Badge
+              variant="destructive"
+              className="tabular-nums"
+              title={overdueHint}
+              aria-label={`${t('workload.overdueCountChip', { count: String(summary.unassigned.overdueCount) })}. ${overdueHint}`}
+            >
               {t('workload.overdueCountChip', { count: String(summary.unassigned.overdueCount) })}
             </Badge>
           )}

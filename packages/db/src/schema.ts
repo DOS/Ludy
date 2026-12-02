@@ -1560,6 +1560,37 @@ export type HrPolicyAcknowledgementTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_RECURRING_ALLOWANCE_CODES = [
+  'lunch',
+  'phone',
+  'transport',
+  'uniform',
+  'housing',
+  'responsibility',
+  'other',
+] as const;
+export type HrRecurringAllowanceCode = (typeof HR_RECURRING_ALLOWANCE_CODES)[number];
+export type HrRecurringAllowanceTable = Refine<
+  G.HrRecurringAllowanceTable,
+  {
+    code: ColumnType<HrRecurringAllowanceCode, HrRecurringAllowanceCode, never>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_KPI_COMMISSION_KINDS = ['kpi_bonus', 'commission'] as const;
+export type HrKpiCommissionKind = (typeof HR_KPI_COMMISSION_KINDS)[number];
+export const HR_KPI_COMMISSION_STATUSES = ['draft', 'approved', 'rejected', 'cancelled'] as const;
+export type HrKpiCommissionStatus = (typeof HR_KPI_COMMISSION_STATUSES)[number];
+export type HrKpiCommissionEntryTable = Refine<
+  G.HrKpiCommissionEntryTable,
+  {
+    kind: ColumnType<HrKpiCommissionKind, HrKpiCommissionKind, never>;
+    status: Generated<HrKpiCommissionStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
@@ -2115,6 +2146,7 @@ type Refined = Tables<{
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
+  'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
@@ -2130,6 +2162,7 @@ type Refined = Tables<{
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
+  'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;

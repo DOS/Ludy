@@ -33,6 +33,7 @@ import {
   zHrRunRecalculate,
   zHrRunRef,
   zHrRunSyncStage6b,
+  zHrRunSyncStage8c,
   zHrRunThirteenthMonthPreview,
   type HrCheck,
   type HrLineFlag,
@@ -139,7 +140,14 @@ function calculationOf(person: Person, inputs: HrPayrollInputs, month: string, w
     baseWage: person.terms.baseWage,
     ...(person.terms.hourlyRate !== null ? { hourlyRate: person.terms.hourlyRate } : {}),
     ...(person.terms.pieceRate !== null ? { pieceRate: person.terms.pieceRate } : {}),
-    allowances: inputs.allowances.map((a) => ({ label: a.label, amount: a.amount, type: a.type, namedInContract: a.namedInContract })),
+    allowances: inputs.allowances.map((a) => ({
+      label: a.label,
+      amount: a.amount,
+      type: a.type,
+      namedInContract: a.namedInContract,
+      ...(a.code !== undefined ? { code: a.code } : {}),
+      ...(a.exemptAmount !== undefined ? { exemptAmount: a.exemptAmount } : {}),
+    })),
     otherRegularPay: inputs.otherRegularPay,
     commitment: inputs.commitment,
   };
@@ -157,7 +165,7 @@ function calculationOf(person: Person, inputs: HrPayrollInputs, month: string, w
     daysNotEmployed: inputs.daysNotEmployed,
     overtime: inputs.overtime,
     nightHours: inputs.nightHours,
-    bonus: toMoney(money(inputs.bonus).plus(inputs.retroPay)),
+    bonus: toMoney(money(inputs.bonus).plus(inputs.retroPay).plus(inputs.kpiCommission ?? '0')),
     expenseReimbursement: inputs.expenseReimbursement,
     dependents: Array.from({ length: person.dependents }, () => ({ ownMonthlyIncome: '0' })),
     voluntaryPension: inputs.voluntaryPension,
@@ -188,18 +196,22 @@ export function figuresOf(person: Person, inputs: HrPayrollInputs, month: string
           { id: capRule.id, kind: capRule.kind, key: capRule.key, effectiveFrom: capRule.effectiveFrom, status: capRule.status },
         ].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       : c.rulesUsed;
-    // Keep statutory BHXH/PIT calculation untouched (retroPay folds into PIT-taxable bonus outside BHXH base until accountant #61/#2535 confirms),
-    // while storing a dedicated retroPay breakdown line rounded to integer VND matching calculator.ts so payslips display bonus and retro pay separately.
+    // Keep statutory BHXH/PIT calculation untouched (retroPay and KPI/commission fold into PIT-taxable bonus outside BHXH base until accountant #61/#2535 confirms),
+    // while storing dedicated retroPay and kpiCommission breakdown lines rounded to integer VND matching calculator.ts so payslips display them separately.
     const regularBonus = toMoney(money(inputs.bonus).toDecimalPlaces(0));
-    const retroPayBreakdown = toMoney(money(c.breakdown.pay.bonus).minus(money(regularBonus)));
+    const kpiCommissionBreakdown = toMoney(money(inputs.kpiCommission ?? '0').toDecimalPlaces(0));
+    const retroPayBreakdown = toMoney(money(c.breakdown.pay.bonus).minus(money(regularBonus)).minus(money(kpiCommissionBreakdown)));
+    const hasRetroPay = money(retroPayBreakdown).greaterThan(0);
+    const hasKpiCommission = money(kpiCommissionBreakdown).greaterThan(0);
     const storedBreakdown: PayrollBreakdown =
-      money(retroPayBreakdown).greaterThan(0)
+      hasRetroPay || hasKpiCommission
         ? {
             ...c.breakdown,
             pay: {
               ...c.breakdown.pay,
               bonus: regularBonus,
-              retroPay: retroPayBreakdown,
+              ...(hasRetroPay ? { retroPay: retroPayBreakdown } : {}),
+              ...(hasKpiCommission ? { kpiCommission: kpiCommissionBreakdown } : {}),
             },
           }
         : c.breakdown;
@@ -785,19 +797,250 @@ async function unlinkStage6bRunForEmployees(
   }
 }
 
+export interface Stage8cApprovedKpiSummary {
+  kpiCommission: string;
+  entryIds: string[];
+}
+
+export const normalizeStage8cInputMoney = (raw: string): string => {
+  const d = money(raw).toDecimalPlaces(2);
+  return d.isInteger() ? d.toFixed(0) : d.toFixed();
+};
+
+export function sameAllowanceEntries(
+  a: HrPayrollInputs['allowances'],
+  b: HrPayrollInputs['allowances'],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((item, idx) => {
+    const other = b[idx];
+    if (!other) return false;
+    const sameExempt =
+      item.exemptAmount === undefined
+        ? other.exemptAmount === undefined
+        : other.exemptAmount !== undefined && money(item.exemptAmount).equals(money(other.exemptAmount));
+    return (
+      item.label === other.label &&
+      item.type === other.type &&
+      item.namedInContract === other.namedInContract &&
+      item.code === other.code &&
+      money(item.amount).equals(money(other.amount)) &&
+      sameExempt
+    );
+  });
+}
+
+export async function loadActiveRecurringAllowancesByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  employeeIds: readonly string[],
+  legalEntityId: string,
+  month: string,
+): Promise<Map<string, HrPayrollInputs['allowances']>> {
+  const result = new Map<string, HrPayrollInputs['allowances']>();
+  if (employeeIds.length === 0) return result;
+  const start = monthStart(month);
+  const end = monthEnd(month);
+  const rows = await ctx.trx
+    .selectFrom('ludy_hr.recurring_allowance')
+    .select(['id', 'employee_id', 'code', 'label', 'amount', 'tax_exempt_amount', 'named_in_contract', 'effective_from', 'effective_to'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('employee_id', 'in', [...employeeIds])
+    .where('active', '=', true)
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  for (const row of rows) {
+    if (row.effective_from !== null && iso(row.effective_from) > end) continue;
+    if (row.effective_to !== null && iso(row.effective_to) < start) continue;
+    const list = result.get(row.employee_id) ?? [];
+    if (list.length >= 20) continue;
+    list.push({
+      label: row.label,
+      amount: normalizeStage8cInputMoney(row.amount),
+      type: row.code === 'lunch' ? 'meal_cash' : 'other',
+      namedInContract: row.named_in_contract,
+      code: row.code,
+      exemptAmount: normalizeStage8cInputMoney(row.tax_exempt_amount),
+    });
+    result.set(row.employee_id, list);
+  }
+  return result;
+}
+
+export async function loadApprovedKpiByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  employeeIds: readonly string[],
+  legalEntityId: string,
+  month: string,
+): Promise<Map<string, Stage8cApprovedKpiSummary>> {
+  const result = new Map<string, Stage8cApprovedKpiSummary>();
+  if (employeeIds.length === 0) return result;
+  const rows = await ctx.trx
+    .selectFrom('ludy_hr.kpi_commission_entry')
+    .select(['id', 'employee_id', 'amount'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('period_month', '=', month)
+    .where('status', '=', 'approved')
+    .where('employee_id', 'in', [...employeeIds])
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  for (const row of rows) {
+    const current = result.get(row.employee_id) ?? { kpiCommission: '0', entryIds: [] };
+    current.kpiCommission = normalizeStage8cInputMoney(money(current.kpiCommission).plus(row.amount).toFixed());
+    current.entryIds.push(row.id);
+    result.set(row.employee_id, current);
+  }
+  return result;
+}
+
+export interface Stage8cSyncPatchResult {
+  nextInputs: HrPayrollInputs;
+  changed: boolean;
+  kpiEntryIds: string[];
+  syncedAllowances: boolean;
+  syncedKpi: boolean;
+  skippedManualOverride: boolean;
+}
+
+export function syncStage8cInputs(
+  parsed: HrPayrollInputs,
+  catalogAllowances: HrPayrollInputs['allowances'] | undefined,
+  approvedKpi: Stage8cApprovedKpiSummary | undefined,
+  options?: { resetManualOverrides?: boolean },
+): Stage8cSyncPatchResult {
+  const reset = options?.resetManualOverrides === true;
+  const next: Record<string, unknown> = { ...parsed };
+  let changed = false;
+  let syncedAllowances = false;
+  let syncedKpi = false;
+  let skippedManualOverride = false;
+  const kpiEntryIds: string[] = [];
+
+  const targetAllowances = catalogAllowances ?? [];
+  const hasCatalog = targetAllowances.length > 0;
+  const canSyncAllowances =
+    parsed.allowancesFromCatalog === true ||
+    (parsed.allowancesFromCatalog == null && parsed.allowances.length === 0) ||
+    (reset && hasCatalog);
+
+  if (canSyncAllowances) {
+    if (hasCatalog) {
+      if (!sameAllowanceEntries(parsed.allowances, targetAllowances) || parsed.allowancesFromCatalog !== true) {
+        next.allowances = targetAllowances;
+        next.allowancesFromCatalog = true;
+        changed = true;
+      }
+      syncedAllowances = true;
+    } else if (parsed.allowancesFromCatalog === true) {
+      next.allowances = [];
+      delete next.allowancesFromCatalog;
+      changed = true;
+      syncedAllowances = true;
+    }
+  } else if (hasCatalog) {
+    skippedManualOverride = true;
+  }
+
+  const hasApprovedKpi = Boolean(approvedKpi && approvedKpi.entryIds.length > 0);
+  const currentKpi = parsed.kpiCommission ?? '0';
+  const targetKpi = approvedKpi?.kpiCommission ?? '0';
+  const canSyncKpi =
+    parsed.kpiCommissionFromEntries === true ||
+    (parsed.kpiCommissionFromEntries == null && money(currentKpi).isZero()) ||
+    (reset && hasApprovedKpi);
+
+  if (canSyncKpi) {
+    if (hasApprovedKpi && approvedKpi) {
+      if (!money(currentKpi).equals(targetKpi) || parsed.kpiCommissionFromEntries !== true) {
+        next.kpiCommission = targetKpi;
+        next.kpiCommissionFromEntries = true;
+        changed = true;
+      }
+      kpiEntryIds.push(...approvedKpi.entryIds);
+      syncedKpi = true;
+    } else if (parsed.kpiCommissionFromEntries === true) {
+      delete next.kpiCommission;
+      delete next.kpiCommissionFromEntries;
+      changed = true;
+      syncedKpi = true;
+    }
+  } else if (hasApprovedKpi) {
+    skippedManualOverride = true;
+  }
+
+  return {
+    nextInputs: changed ? zHrPayrollInputs.parse(next) : parsed,
+    changed,
+    kpiEntryIds,
+    syncedAllowances,
+    syncedKpi,
+    skippedManualOverride,
+  };
+}
+
+async function linkSyncedStage8cRun(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  runId: string,
+  kpiEntryIds: readonly string[],
+): Promise<void> {
+  if (kpiEntryIds.length === 0) return;
+  await ctx.trx
+    .updateTable('ludy_hr.kpi_commission_entry')
+    .set({ payroll_run_id: runId, updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', [...kpiEntryIds])
+    .where('status', '=', 'approved')
+    .where((eb) => eb.or([eb('payroll_run_id', 'is', null), eb('payroll_run_id', '!=', runId)]))
+    .execute();
+}
+
+async function unlinkStage8cRunForEmployees(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  runId: string,
+  employeeIds: readonly string[],
+): Promise<void> {
+  if (employeeIds.length === 0) return;
+  await ctx.trx
+    .updateTable('ludy_hr.kpi_commission_entry')
+    .set({ payroll_run_id: null, updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('payroll_run_id', '=', runId)
+    .where('employee_id', 'in', [...employeeIds])
+    .execute();
+}
+
 export function initialInputsFor(
   person: Person,
   previous?: { employment_id: string | null; inputs: unknown },
   bhxh?: BhxhLeaveSummary,
   overtime?: readonly PayrollOvertimeEntry[],
   stage6b?: Stage6bApprovedSummary,
+  catalogAllowances?: HrPayrollInputs['allowances'],
+  approvedKpi?: Stage8cApprovedKpiSummary,
 ): HrPayrollInputs {
+  const previousParsed = previous === undefined ? undefined : parseInputs(previous.inputs);
   const base = previous === undefined ? parseInputs({}) : recurringOf(previous.inputs);
   const overtimeList = overtime ? [...overtime] : [];
+  const useCatalog =
+    catalogAllowances !== undefined &&
+    catalogAllowances.length > 0 &&
+    (previousParsed === undefined || previousParsed.allowancesFromCatalog === true || base.allowances.length === 0);
+  const clearStaleCatalog =
+    (catalogAllowances === undefined || catalogAllowances.length === 0) && previousParsed?.allowancesFromCatalog === true;
+  const hasKpi = Boolean(approvedKpi && approvedKpi.entryIds.length > 0);
   const hasStage6bRetro = Boolean(stage6b && stage6b.retroIds.length > 0);
   const hasStage8aReimb = Boolean(stage6b && stage6b.tripExpenseIds.length > 0);
   const inputs: HrPayrollInputs = {
     ...base,
+    ...(useCatalog
+      ? { allowances: catalogAllowances, allowancesFromCatalog: true }
+      : clearStaleCatalog
+        ? { allowances: [] }
+        : {}),
+    ...(hasKpi && approvedKpi ? { kpiCommission: approvedKpi.kpiCommission, kpiCommissionFromEntries: true } : {}),
     unpaidLeaveFromLedger: false,
     sicknessBhxhDays: bhxh?.sicknessBhxhDays ?? '0',
     sicknessBhxhFromLedger: bhxh?.sicknessBhxhDays !== undefined ? true : null,
@@ -866,6 +1109,7 @@ export const runOpen = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
@@ -900,38 +1144,35 @@ export const runOpen = defineCommand({
       .where('l.kind', '=', 'pay')
       .execute();
     const lastInputs = new Map(before.map((b) => [b.employee_id, { employment_id: b.employment_id, inputs: b.inputs }]));
-    const bhxhByEmployee = await loadBhxhLeaveByEmployee(
-      ctx,
-      people.map((p) => p.employeeId),
-      input.month,
-    );
-    const overtimeByEmployee = await loadApprovedOvertimeByEmployee(
-      ctx,
-      people.map((p) => p.employeeId),
-      input.month,
-    );
-    const stage6bByEmployee = await loadApprovedStage6bByEmployee(
-      ctx,
-      people.map((p) => p.employeeId),
-      entity.id,
-      input.month,
-    );
+    const personIds = people.map((p) => p.employeeId);
+    const bhxhByEmployee = await loadBhxhLeaveByEmployee(ctx, personIds, input.month);
+    const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, input.month);
+    const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, entity.id, input.month);
+    const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, entity.id, input.month);
+    const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, entity.id, input.month);
     const linkedAdvIds: string[] = [];
     const linkedAdjIds: string[] = [];
     const linkedTripExpIds: string[] = [];
+    const linkedKpiIds: string[] = [];
     for (const person of people) {
       const stage6b = stage6bByEmployee.get(person.employeeId);
+      const approvedKpi = approvedKpiByEmployee.get(person.employeeId);
       const inputs = initialInputsFor(
         person,
         lastInputs.get(person.employeeId),
         bhxhByEmployee.get(person.employeeId),
         overtimeByEmployee.get(person.employeeId),
         stage6b,
+        catalogAllowancesByEmployee.get(person.employeeId),
+        approvedKpi,
       );
       if (stage6b) {
         linkedAdvIds.push(...stage6b.advanceIds);
         linkedAdjIds.push(...stage6b.retroIds, ...stage6b.offsetIds);
         linkedTripExpIds.push(...stage6b.tripExpenseIds);
+      }
+      if (approvedKpi) {
+        linkedKpiIds.push(...approvedKpi.entryIds);
       }
       const f = figuresOf(person, inputs, input.month, workingDays);
       await ctx.trx
@@ -952,6 +1193,7 @@ export const runOpen = defineCommand({
         .execute();
     }
     await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds);
+    await linkSyncedStage8cRun(ctx, run.id, linkedKpiIds);
     ctx.audit({ runId: run.id, month: input.month, lines: people.length, copiedFromLastMonth: people.filter((p) => lastInputs.has(p.employeeId)).length });
     return { runId: run.id, lines: people.length };
   },
@@ -974,6 +1216,7 @@ export const runRecalculate = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
@@ -995,27 +1238,24 @@ export const runRecalculate = defineCommand({
       .execute();
     const byEmployee = new Map(lines.map((l) => [l.employee_id, l]));
     const newlyPaidIds = people.filter((p) => !byEmployee.has(p.employeeId)).map((p) => p.employeeId);
+    const personIds = people.map((p) => p.employeeId);
     const bhxhByEmployee = await loadBhxhLeaveByEmployee(ctx, newlyPaidIds, run.month);
-    const overtimeByEmployee = await loadApprovedOvertimeByEmployee(
-      ctx,
-      people.map((p) => p.employeeId),
-      run.month,
-    );
-    const stage6bByEmployee = await loadApprovedStage6bByEmployee(
-      ctx,
-      people.map((p) => p.employeeId),
-      run.legal_entity_id,
-      run.month,
-    );
+    const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, run.month);
+    const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, run.legal_entity_id, run.month);
+    const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, run.legal_entity_id, run.month);
+    const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month);
     const linkedAdvIds: string[] = [];
     const linkedAdjIds: string[] = [];
     const linkedTripExpIds: string[] = [];
+    const linkedKpiIds: string[] = [];
     let added = 0;
     let skippedManualOverrideLines = 0;
     for (const person of people) {
       const existing = byEmployee.get(person.employeeId);
       const approvedOt = overtimeByEmployee.get(person.employeeId) ?? [];
       const approvedStage6b = stage6bByEmployee.get(person.employeeId);
+      const catalogAllowances = catalogAllowancesByEmployee.get(person.employeeId);
+      const approvedKpi = approvedKpiByEmployee.get(person.employeeId);
       if (existing) {
         const parsed = parseInputs(existing.inputs);
         let nextInputs =
@@ -1030,12 +1270,17 @@ export const runRecalculate = defineCommand({
         if (s6b.changed) {
           nextInputs = { ...nextInputs, ...s6b.patch };
         }
-        if (s6b.skippedManualOverrideFields.length > 0) {
+        const s8c = syncStage8cInputs(nextInputs, catalogAllowances, approvedKpi);
+        if (s8c.changed) {
+          nextInputs = s8c.nextInputs;
+        }
+        if (s6b.skippedManualOverrideFields.length > 0 || s8c.skippedManualOverride) {
           skippedManualOverrideLines += 1;
         }
         linkedAdvIds.push(...s6b.advanceIds);
         linkedAdjIds.push(...s6b.adjustmentIds);
         linkedTripExpIds.push(...s6b.tripExpenseIds);
+        linkedKpiIds.push(...s8c.kpiEntryIds);
         const f = figuresOf(person, nextInputs, run.month, workingDays);
         await ctx.trx
           .updateTable('ludy_hr.payroll_line')
@@ -1050,11 +1295,22 @@ export const runRecalculate = defineCommand({
           .execute();
       } else {
         // A person hired (or whose first terms were added) since the month was opened.
-        const freshInputs = initialInputsFor(person, undefined, bhxhByEmployee.get(person.employeeId), approvedOt, approvedStage6b);
+        const freshInputs = initialInputsFor(
+          person,
+          undefined,
+          bhxhByEmployee.get(person.employeeId),
+          approvedOt,
+          approvedStage6b,
+          catalogAllowances,
+          approvedKpi,
+        );
         if (approvedStage6b) {
           linkedAdvIds.push(...approvedStage6b.advanceIds);
           linkedAdjIds.push(...approvedStage6b.retroIds, ...approvedStage6b.offsetIds);
           linkedTripExpIds.push(...approvedStage6b.tripExpenseIds);
+        }
+        if (approvedKpi) {
+          linkedKpiIds.push(...approvedKpi.entryIds);
         }
         const f = figuresOf(person, freshInputs, run.month, workingDays);
         await ctx.trx
@@ -1065,6 +1321,7 @@ export const runRecalculate = defineCommand({
       }
     }
     await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds);
+    await linkSyncedStage8cRun(ctx, run.id, linkedKpiIds);
     // A person no longer paid in this month (ended before it, erased, or left with no terms in force since it was opened) leaves the sheet: their pay line is removed from the draft.
     // Only a draft run's lines can be deleted (the frozen_row guard), so an approved month never loses one.
     const paidNow = new Set(people.map((p) => p.employeeId));
@@ -1081,12 +1338,14 @@ export const runRecalculate = defineCommand({
           gone.map((l) => l.id),
         )
         .execute();
+      const goneEmpIds = [...new Set(gone.map((l) => l.employee_id))];
       await unlinkStage6bRunForEmployees(
         ctx,
         run.id,
-        [...new Set(gone.map((l) => l.employee_id))],
+        goneEmpIds,
         { clearAdvances: true, adjustmentKinds: ['retro_pay', 'offset_deduction'], clearTripExpenses: true },
       );
+      await unlinkStage8cRunForEmployees(ctx, run.id, goneEmpIds);
     }
     ctx.audit({
       runId: run.id,
@@ -1130,6 +1389,7 @@ export const lineInputsSet = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
@@ -1214,6 +1474,14 @@ export const lineInputsSet = defineCommand({
       input.inputs.offsetDeduction === undefined || money(input.inputs.offsetDeduction).equals(existing.offsetDeduction)
         ? existing.offsetFromAdjustments
         : false;
+    const allowancesFromCatalog = sameAllowanceEntries(input.inputs.allowances, existing.allowances)
+      ? (input.inputs.allowancesFromCatalog === undefined ? existing.allowancesFromCatalog : input.inputs.allowancesFromCatalog)
+      : false;
+    const kpiCommission = input.inputs.kpiCommission === undefined ? existing.kpiCommission : input.inputs.kpiCommission;
+    const kpiCommissionFromEntries =
+      input.inputs.kpiCommission === undefined || money(input.inputs.kpiCommission).equals(existing.kpiCommission ?? '0')
+        ? (input.inputs.kpiCommissionFromEntries === undefined ? existing.kpiCommissionFromEntries : input.inputs.kpiCommissionFromEntries)
+        : false;
     const nextInputs = zHrPayrollInputs.parse({
       ...input.inputs,
       overtime,
@@ -1236,6 +1504,9 @@ export const lineInputsSet = defineCommand({
       expenseReimbursementFromExpenses,
       offsetDeduction,
       offsetFromAdjustments,
+      ...(allowancesFromCatalog !== undefined ? { allowancesFromCatalog } : {}),
+      ...(kpiCommission !== undefined ? { kpiCommission } : {}),
+      ...(kpiCommissionFromEntries !== undefined ? { kpiCommissionFromEntries } : {}),
     });
     const f = figuresOf(person, nextInputs, run.month, run.working_days);
     await updatePayLine(ctx, line.id, person.terms.id, nextInputs, f);
@@ -1252,6 +1523,9 @@ export const lineInputsSet = defineCommand({
         adjustmentKinds: adjustmentKindsToClear,
         clearTripExpenses: expenseReimbursementFromExpenses === false,
       });
+    }
+    if (kpiCommissionFromEntries === false) {
+      await unlinkStage8cRunForEmployees(ctx, run.id, [line.employee_id]);
     }
     ctx.audit({ runId: run.id, lineId: line.id, inputKeys: auditValue(LINE, 'inputs', Object.keys(input.inputs).length), refused: f.status === 'refused' });
     return { runId: run.id, lineId: line.id };
@@ -1820,6 +2094,150 @@ export async function syncEmployeeDraftPayrollStage6b(
     synced: true,
     syncedFields: s6b.syncedFields,
     skippedFields: s6b.skippedManualOverrideFields,
+  };
+}
+
+export const runSyncStage8c = defineCommand({
+  name: 'hr.payroll.run.sync_stage8c',
+  input: zHrRunSyncStage8c,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: runTarget,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
+  ],
+  handler: async (ctx, input): Promise<HrRunWritten> => {
+    userOf(ctx.actor);
+    const meta = await loadRunMeta(ctx, input.runId);
+    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
+    const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, input.runId);
+    if (input.resetManualOverridesForLineId !== undefined) {
+      const targetRow = byLineId.get(input.resetManualOverridesForLineId);
+      if (!targetRow) throw lineNotFound();
+      if (!people.has(targetRow.employee_id)) {
+        throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng này');
+      }
+    }
+    const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
+    const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month);
+    const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month);
+    const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
+    const linkedKpiIds: string[] = [];
+    let skippedManualOverrideLines = 0;
+    for (const row of locked) {
+      if (!people.has(row.employee_id)) continue;
+      const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
+      const resetManualOverrides = input.resetManualOverridesForLineId === line.id;
+      const s8c = syncStage8cInputs(
+        existing,
+        catalogByEmployee.get(line.employee_id),
+        kpiByEmployee.get(line.employee_id),
+        { resetManualOverrides },
+      );
+      linkedKpiIds.push(...s8c.kpiEntryIds);
+      if (s8c.skippedManualOverride) {
+        skippedManualOverrideLines += 1;
+      }
+      if (!s8c.changed) continue;
+      const contractTermPatch =
+        person.terms.termMonths !== null && line.employment_id !== person.terms.id
+          ? { contractTermMonths: person.terms.termMonths }
+          : {};
+      const merged = zHrPayrollInputs.parse({
+        ...s8c.nextInputs,
+        ...contractTermPatch,
+      });
+      updates.push({
+        lineId: line.id,
+        employmentId: person.terms.id,
+        inputs: merged,
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+      });
+    }
+    await applyBatchLineUpdates(ctx, payRun.id, updates);
+    await linkSyncedStage8cRun(ctx, payRun.id, linkedKpiIds);
+    ctx.audit({
+      month: payRun.month,
+      updatedLines: updates.length,
+      ...(input.resetManualOverridesForLineId ? { resetManualOverridesForLineId: input.resetManualOverridesForLineId } : {}),
+      ...(skippedManualOverrideLines > 0 ? { skippedManualOverrideLines } : {}),
+    });
+    return {
+      runId: payRun.id,
+      lines: updates.length,
+      ...(skippedManualOverrideLines > 0 ? { skippedManualOverrideLines } : {}),
+    };
+  },
+});
+
+export interface SyncEmployeeStage8cResult {
+  synced: boolean;
+  syncedAllowances: boolean;
+  syncedKpi: boolean;
+  skippedManualOverride: boolean;
+}
+
+export async function syncEmployeeDraftPayrollStage8c(
+  ctx: Ctx,
+  legalEntityId: string,
+  month: string,
+  employeeId: string,
+): Promise<SyncEmployeeStage8cResult> {
+  const payRun = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'month', 'working_days'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('month', '=', month)
+    .where('status', '=', 'draft')
+    .forUpdate()
+    .executeTakeFirst();
+  if (!payRun) return { synced: false, syncedAllowances: false, syncedKpi: false, skippedManualOverride: false };
+  const line = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line')
+    .select(['id', 'employment_id', 'inputs'])
+    .where('org_id', '=', ctx.orgId)
+    .where('run_id', '=', payRun.id)
+    .where('employee_id', '=', employeeId)
+    .where('kind', '=', 'pay')
+    .forUpdate()
+    .executeTakeFirst();
+  if (!line) return { synced: false, syncedAllowances: false, syncedKpi: false, skippedManualOverride: false };
+  const people = await peopleOf(ctx, legalEntityId, month);
+  const person = people.find((p) => p.employeeId === employeeId);
+  if (!person) return { synced: false, syncedAllowances: false, syncedKpi: false, skippedManualOverride: false };
+  const parsed = parseInputs(line.inputs);
+  const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, [employeeId], legalEntityId, month);
+  const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, [employeeId], legalEntityId, month);
+  const s8c = syncStage8cInputs(parsed, catalogByEmployee.get(employeeId), kpiByEmployee.get(employeeId));
+  await linkSyncedStage8cRun(ctx, payRun.id, s8c.kpiEntryIds);
+  if (!s8c.changed) {
+    return {
+      synced: s8c.syncedAllowances || s8c.syncedKpi,
+      syncedAllowances: s8c.syncedAllowances,
+      syncedKpi: s8c.syncedKpi,
+      skippedManualOverride: s8c.skippedManualOverride,
+    };
+  }
+  const contractTermPatch =
+    person.terms.termMonths !== null && line.employment_id !== person.terms.id
+      ? { contractTermMonths: person.terms.termMonths }
+      : {};
+  const merged = zHrPayrollInputs.parse({
+    ...s8c.nextInputs,
+    ...contractTermPatch,
+  });
+  const f = figuresOf(person, merged, payRun.month, payRun.working_days);
+  await applyBatchLineUpdates(ctx, payRun.id, [{ lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: f }]);
+  return {
+    synced: true,
+    syncedAllowances: s8c.syncedAllowances,
+    syncedKpi: s8c.syncedKpi,
+    skippedManualOverride: s8c.skippedManualOverride,
   };
 }
 
@@ -2481,5 +2899,5 @@ export const coworkerAccess = defineQuery({
   },
 });
 
-export const hrPayrollCommands = [runOpen, runRecalculate, lineInputsSet, runImportTimekeeping, runApplyThirteenthMonth, runSyncLeave, runSyncOvertime, runSyncStage6b, lineAdjust, runApprove];
+export const hrPayrollCommands = [runOpen, runRecalculate, lineInputsSet, runImportTimekeeping, runApplyThirteenthMonth, runSyncLeave, runSyncOvertime, runSyncStage6b, runSyncStage8c, lineAdjust, runApprove];
 export const hrPayrollQueries = [runList, runSheet, linePayslip, runThirteenthMonthPreview, coworkerAccess];
