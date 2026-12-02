@@ -177,7 +177,7 @@ suite('ADR-0063 hr_minutes_attach switch and O1 gate invariants (#5914)', () => 
     const { agentId, runId } = await withAdmin(async (c) => {
       const agentRes = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, created_by)
-         VALUES ($1::uuid, 'hr.recruiter', 'Probe HR Agent', $2::uuid)
+         VALUES ($1::uuid, 'finance.chief_accountant', 'Probe HR Agent', $2::uuid)
          RETURNING id`,
         [o1.orgId, o1.owner],
       );

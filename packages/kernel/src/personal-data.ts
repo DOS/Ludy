@@ -3065,11 +3065,24 @@ export const personalDataErase = defineCommand({
       const rmSummaryMatch = freeTextMatch(probe, sql.ref('rm.summary'));
       const rmDecisionsMatch = recordMinutesDecisionsMatch(probe, sql.ref('rm.decisions'));
       const rmActionItemsMatch = recordMinutesActionItemsMatch(probe, sql.ref('rm.action_items'));
+      const rmSummaryRedact = freeTextRedact(probe, sql.ref('rm.summary'), REDACTED_MARK);
+      const rmDecisionVal = sql<string>`(d.val #>> '{}')`;
+      const rmDecisionValMatch = freeTextMatch(probe, rmDecisionVal);
+      const rmDecisionValRedact = freeTextRedact(probe, rmDecisionVal, REDACTED_MARK);
+      const rmActionObjVal = sql<string>`(kv.value #>> '{}')`;
+      const rmActionObjValMatch = freeTextMatch(probe, rmActionObjVal);
+      const rmActionObjValRedact = freeTextRedact(probe, rmActionObjVal, REDACTED_MARK);
+      const rmActionStrVal = sql<string>`(a.val #>> '{}')`;
+      const rmActionStrValMatch = freeTextMatch(probe, rmActionStrVal);
+      const rmActionStrValRedact = freeTextRedact(probe, rmActionStrVal, REDACTED_MARK);
+      const rmReturningSummaryMatch = freeTextMatch(probe, sql.ref('o.summary'));
+      const rmReturningDecisionsMatch = recordMinutesDecisionsMatch(probe, sql.ref('o.decisions'));
+      const rmReturningActionItemsMatch = recordMinutesActionItemsMatch(probe, sql.ref('o.action_items'));
       const { rows: recordMinuteRows } = await sql<{ summary: boolean; decisions: boolean; action_items: boolean }>`
         UPDATE ludy_hr.record_minutes rm
            SET summary = CASE
                            WHEN coalesce(${rmSummaryMatch}, false)
-                             THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('rm.summary'), REDACTED_MARK)}, 8000)), ''), ${REDACTED_MARK})
+                             THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${rmSummaryRedact}, 8000)), ''), ${REDACTED_MARK})
                            ELSE rm.summary
                          END,
                decisions = CASE
@@ -3078,12 +3091,13 @@ export const personalDataErase = defineCommand({
                                  (
                                    SELECT pg_catalog.jsonb_agg(
                                      CASE
-                                       WHEN pg_catalog.jsonb_typeof(d.val) = 'string' AND ${freeTextMatch(probe, sql`(d.val #>> '{}')`)}
-                                         THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(d.val #>> '{}')`, REDACTED_MARK)})
+                                       WHEN pg_catalog.jsonb_typeof(d.val) = 'string' AND ${rmDecisionValMatch}
+                                         THEN pg_catalog.to_jsonb(${rmDecisionValRedact})
                                        ELSE d.val
                                      END
+                                     ORDER BY d.ord
                                    )
-                                   FROM pg_catalog.jsonb_array_elements(rm.decisions) AS d(val)
+                                   FROM pg_catalog.jsonb_array_elements(rm.decisions) WITH ORDINALITY AS d(val, ord)
                                  ),
                                  '[]'::jsonb
                                )
@@ -3095,23 +3109,27 @@ export const personalDataErase = defineCommand({
                                     (
                                       SELECT pg_catalog.jsonb_agg(
                                         CASE
-                                          WHEN pg_catalog.jsonb_typeof(a.val) = 'object' THEN (
-                                            SELECT pg_catalog.jsonb_object_agg(
-                                              kv.key,
-                                              CASE
-                                                WHEN pg_catalog.jsonb_typeof(kv.value) = 'string' AND ${freeTextMatch(probe, sql`(kv.value #>> '{}')`)}
-                                                  THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(kv.value #>> '{}')`, REDACTED_MARK)})
-                                                ELSE kv.value
-                                              END
-                                            )
-                                            FROM pg_catalog.jsonb_each(a.val) AS kv(key, value)
+                                          WHEN pg_catalog.jsonb_typeof(a.val) = 'object' THEN COALESCE(
+                                            (
+                                              SELECT pg_catalog.jsonb_object_agg(
+                                                kv.key,
+                                                CASE
+                                                  WHEN pg_catalog.jsonb_typeof(kv.value) = 'string' AND ${rmActionObjValMatch}
+                                                    THEN pg_catalog.to_jsonb(${rmActionObjValRedact})
+                                                  ELSE kv.value
+                                                END
+                                              )
+                                              FROM pg_catalog.jsonb_each(a.val) AS kv(key, value)
+                                            ),
+                                            '{}'::jsonb
                                           )
-                                          WHEN pg_catalog.jsonb_typeof(a.val) = 'string' AND ${freeTextMatch(probe, sql`(a.val #>> '{}')`)}
-                                            THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(a.val #>> '{}')`, REDACTED_MARK)})
+                                          WHEN pg_catalog.jsonb_typeof(a.val) = 'string' AND ${rmActionStrValMatch}
+                                            THEN pg_catalog.to_jsonb(${rmActionStrValRedact})
                                           ELSE a.val
                                         END
+                                        ORDER BY a.ord
                                       )
-                                      FROM pg_catalog.jsonb_array_elements(rm.action_items) AS a(val)
+                                      FROM pg_catalog.jsonb_array_elements(rm.action_items) WITH ORDINALITY AS a(val, ord)
                                     ),
                                     '[]'::jsonb
                                   )
@@ -3121,9 +3139,9 @@ export const personalDataErase = defineCommand({
           FROM ludy_hr.record_minutes o
          WHERE o.org_id = rm.org_id AND o.id = rm.id AND rm.org_id = ${ctx.orgId}::uuid
            AND (coalesce(${rmSummaryMatch}, false) OR coalesce(${rmDecisionsMatch}, false) OR coalesce(${rmActionItemsMatch}, false))
-         RETURNING coalesce(${freeTextMatch(probe, sql.ref('o.summary'))}, false) AS summary,
-                   coalesce(${recordMinutesDecisionsMatch(probe, sql.ref('o.decisions'))}, false) AS decisions,
-                   coalesce(${recordMinutesActionItemsMatch(probe, sql.ref('o.action_items'))}, false) AS action_items`.execute(ctx.trx);
+         RETURNING coalesce(${rmReturningSummaryMatch}, false) AS summary,
+                   coalesce(${rmReturningDecisionsMatch}, false) AS decisions,
+                   coalesce(${rmReturningActionItemsMatch}, false) AS action_items`.execute(ctx.trx);
       add('ludy_hr.record_minutes.summary', recordMinuteRows.filter((r) => r.summary).length);
       add('ludy_hr.record_minutes.decisions', recordMinuteRows.filter((r) => r.decisions).length);
       add('ludy_hr.record_minutes.action_items', recordMinuteRows.filter((r) => r.action_items).length);
