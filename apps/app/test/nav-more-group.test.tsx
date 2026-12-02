@@ -413,3 +413,35 @@ describe('the Nhân sự menu: Nhân viên, Chấm công, Bảng lương, Cổng
     expect(filterPalette(entries, 'tuyển dụng').map((e) => e.id)).toContain('go:/o/$slug/hr/recruiting');
   });
 });
+
+// Ludy AI (lean nav F8, #4798): one item, Đội ngũ AI; Ngân sách AI is its second tab (managers only), and Kết nối AI is a card of Settings > Kết nối.
+describe('the Ludy AI menu: Đội ngũ AI alone', () => {
+  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const manager = { manager: true, hrMember: true, showAiConnections: true };
+  const member = { manager: false, hrMember: true, showAiConnections: false };
+  const labelsFor = (visibility: { manager: boolean; hrMember: boolean; showAiConnections: boolean }) => ALL_NAV.filter((item) => !isShellItemHidden(item, visibility)).map((item) => item.label as string);
+
+  it('draws one item, with the budget and the connections no menu items, and keeps their addresses and app', () => {
+    expect(menuNames(shell('/o/acme/agents'))).toEqual(['Đội ngũ AI']);
+    expect(shell('/o/acme/agents')).not.toContain('href="/o/acme/ai-usage"');
+    expect(shell('/o/acme/agents')).not.toContain('href="/o/acme/ai-connections"');
+    for (const path of ['agents', 'ai-usage', 'ai-connections']) expect(appOfPath(`/o/acme/${path}`), path).toBe('ai');
+    for (const path of ['agents', 'ai-usage']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/agents');
+    expect(TAB_GROUPS.find((g) => g.menu === 'agents')?.tabs.map((tab) => tab.path)).toEqual(['agents', 'ai-usage']);
+  });
+
+  it('keeps the role and deployment rules: the budget tab is for managers, Kết nối AI follows the MCP setting', () => {
+    expect(labelsFor(manager)).toEqual(expect.arrayContaining(['agents', 'aiUsage', 'aiConnections']));
+    expect(labelsFor(member)).toContain('agents');
+    expect(labelsFor(member)).not.toContain('aiUsage');
+    expect(labelsFor(member)).not.toContain('aiConnections');
+    expect(labelsFor({ ...manager, showAiConnections: false })).not.toContain('aiConnections');
+    expect(labelsFor({ ...manager, showAiConnections: false })).toContain('aiUsage');
+  });
+
+  it('finds Ngân sách AI and Kết nối AI in Ctrl K by their names', () => {
+    const entries = ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: (viMessages.nav as unknown as Record<string, string>)[item.label] ?? item.label }));
+    expect(filterPalette(entries, 'ngân sách ai').map((e) => e.id)).toContain('go:/o/$slug/ai-usage');
+    expect(filterPalette(entries, 'kết nối ai').map((e) => e.id)).toContain('go:/o/$slug/ai-connections');
+  });
+});

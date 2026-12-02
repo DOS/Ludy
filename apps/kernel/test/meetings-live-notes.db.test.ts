@@ -604,7 +604,7 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
     const copyOf = (who: string, meetingId: string, runId: string) => app.execute('meetings.live.notes_copy', { meetingId, runId }, { actor: asUser(who), orgId });
     const draftSummaries = async (meetingId: string) => (await sql<{ summary: string }>(`SELECT summary FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft' ORDER BY id`, [orgId, meetingId])).rows.map((r) => r.summary);
 
-    it('a REAL personal-data erase that changes the previous notes makes the next copy stale, and no draft is written (#5932)', async () => {
+    it('a REAL personal-data erase that changes the previous notes leaves the next copy nothing to copy (its run result is dropped with the erase), and no draft is written (#5932, #5950)', async () => {
       const MENTION = 'khach.hang@live-notes.test';
       // The owner records the meeting, so the erasure may redact it at once.
       const meetingId = await seedMeeting('owner', { pieces: 0 });
@@ -620,12 +620,13 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(erased).toBeDefined();
       const kept = await draftSummaries(meetingId);
       expect(kept.join(' ')).not.toContain(MENTION);
-      // The window's notes were made from the notes as they were before: refused, and the erased draft is left as it is.
-      expect(await refuses(copyOf('owner', meetingId, second))).toBe('LIVE_NOTES_STALE');
+      // The erasure rewrote a result of this meeting, so it dropped every private Vy result of the meeting (#5950), the window's notes included: the copy is refused as not found (before #5950 its key no longer matched
+      // the notes, LIVE_NOTES_STALE; the key check stays covered by the case that edits the lines by row, above), and the erased draft is left as it is.
+      expect(await refuses(copyOf('owner', meetingId, second))).toBe('LIVE_NOTES_NOT_FOUND');
       expect(await draftSummaries(meetingId)).toEqual(kept);
     });
 
-    it('a copy the recorder read and published is still the copy of its run: copying the run again after an erase of its words is refused, and the words do not come back (#5932)', async () => {
+    it('a copy the recorder read and published stays the only copy of its run: copying the run again after an erase of its words is refused (the erase dropped the run result), and the words do not come back (#5932, #5950)', async () => {
       const MENTION = 'khach.moi@live-notes.test';
       const meetingId = await seedMeeting('owner', { pieces: 0 });
       await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 0, 0, 10, 'Dòng đầu của cuộc họp')`, [orgId, randomUUID(), meetingId]);
@@ -642,11 +643,32 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(published.rows).toHaveLength(1);
       expect(published.rows[0]?.tainted).toBe(false);
       expect(published.rows[0]?.summary).not.toContain(MENTION);
-      // The run's stored body still holds the address, and its key still matches (no draft, the same lines): only the copied mark stops the copy.
-      expect(await refuses(copyOf('owner', meetingId, run))).toBe('LIVE_NOTES_ALREADY_COPIED');
+      // The run's stored body held the address and the erasure dropped it (#5950: a rewritten result drops the meeting's private Vy results), so there is nothing left to copy again; before #5950 only the copied mark
+      // (LIVE_NOTES_ALREADY_COPIED) stopped the copy.
+      expect(await refuses(copyOf('owner', meetingId, run))).toBe('LIVE_NOTES_NOT_FOUND');
       expect(await draftSummaries(meetingId)).toEqual([]);
       const everywhere = await sql<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND summary LIKE $3`, [orgId, meetingId, `%${MENTION}%`]);
       expect(everywhere.rows[0]?.n).toBe('0');
+    });
+
+    it('a copy the recorder read and published is still the copy of its run: copying the run again is refused, and no draft is made (#5932, no erase)', async () => {
+      // The same guard as the erase case above reached without an erase (after #5950 an erase drops the run's result, so that case now ends in LIVE_NOTES_NOT_FOUND): copy the run, read and publish the draft,
+      // then copy the same run again. The run's result and its key are untouched, so only the copied mark stops it.
+      const meetingId = await seedMeeting('owner', { pieces: 0 });
+      await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 0, 0, 10, 'Dòng đầu của cuộc họp')`, [orgId, randomUUID(), meetingId]);
+      const run = await finishedWindow('owner', meetingId, { summary: 'Hà gửi báo giá cho khách hàng.', decisions: [], items: [] });
+      await copyOf('owner', meetingId, run);
+      const draft = await sql<{ id: string }>(`SELECT id FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'`, [orgId, meetingId]);
+      expect(draft.rows).toHaveLength(1);
+      await app.execute('meetings.draft.review', { meetingId, confirmed: true, ids: [draft.rows[0]!.id] }, { actor: asUser('owner'), orgId });
+      await app.execute('meetings.result.publish', { meetingId, confirmed: true }, { actor: asUser('owner'), orgId });
+      const published = await sql<{ summary: string }>(`SELECT summary FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published' AND source_run_id = $3`, [orgId, meetingId, run]);
+      expect(published.rows).toHaveLength(1);
+      expect(await refuses(copyOf('owner', meetingId, run))).toBe('LIVE_NOTES_ALREADY_COPIED');
+      // No new draft, and the published copy is the one there was.
+      expect(await draftSummaries(meetingId)).toEqual([]);
+      const after = await sql<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2 AND source_run_id = $3`, [orgId, meetingId, run]);
+      expect(after.rows[0]?.n).toBe('1');
     });
 
     it('a REAL redaction that changes the previous notes refuses the next copy, and no draft is written (#5932)', async () => {
