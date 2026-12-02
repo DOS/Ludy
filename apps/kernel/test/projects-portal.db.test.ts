@@ -241,6 +241,26 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     });
     taskBId = tB.taskId;
 
+    // `projects.task.create` leaves `legal_entity_id` NULL; bind taskA -> leA and taskB -> leB under replica mode
+    // so `task_legal_entity_fill` does not raise LEGAL_ENTITY_IMMUTABLE while testing cross-LE boundaries.
+    const leClient = new pg.Client({ connectionString: adminUrl });
+    await leClient.connect();
+    try {
+      await leClient.query('BEGIN');
+      await leClient.query('SET LOCAL session_replication_role = replica');
+      await leClient.query(
+        `UPDATE ludy_kernel.task SET legal_entity_id = $2 WHERE org_id = $1 AND id = $3`,
+        [orgId, leAId, taskAId],
+      );
+      await leClient.query(
+        `UPDATE ludy_kernel.task SET legal_entity_id = $2 WHERE org_id = $1 AND id = $3`,
+        [orgId, leBId, taskBId],
+      );
+      await leClient.query('COMMIT');
+    } finally {
+      await leClient.end();
+    }
+
     const tHidden = await exec<{ taskId: string }>('member', 'projects.task.create', {
       projectId,
       title: 'VIỆC NỘI BỘ BÍ MẬT KHÔNG CHIA SẺ',
@@ -612,7 +632,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       'ludy_projects.public_page_org(text,text)',
       'ludy_projects.portal_link_view(text)',
     ]) {
-      for (const role of ['PUBLIC', 'ludy_tenant', 'ludy_worker', 'ludy_definer_tenant']) {
+      for (const role of ['public', 'ludy_tenant', 'ludy_worker', 'ludy_definer_tenant']) {
         const res = await sqlAdmin<{ ok: boolean }>(
           `SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`,
           [role, fn],
