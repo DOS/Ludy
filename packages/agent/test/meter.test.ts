@@ -112,52 +112,99 @@ describe('metered', () => {
     await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.ideas', async () => answer))).resolves.toBe(answer);
   });
 
-  it('settles a call that an abort or a deadline cut off at the caller\'s cut-off usage, else at the expected usage, instead of releasing it (#5816)', async () => {
-    const events: string[] = [];
-    const used: AiUsage[] = [];
-    const meter: AiMeter = {
-      admit: async () => 'res-cut',
-      record: async (_call, usage, reservationId) => {
-        events.push(`record:${reservationId ?? 'none'}`);
-        used.push(usage);
-      },
-      release: async (_call, reservationId) => {
-        events.push(`release:${reservationId}`);
-      },
-    };
+  describe('a call cut off by an abort or a deadline (#5816)', () => {
     const timeout = () => new DOMException('The operation timed out.', 'TimeoutError');
     const abort = () => Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
-    const expected = { inputTokens: 1800, outputTokens: 350 };
+    const expected = { inputTokens: 1800, outputTokens: 600 };
     const cutOff = { inputTokens: 900, outputTokens: 0 };
-
-    // Cut off, the caller says what the provider already holds: counted at that.
-    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw timeout(); }, undefined, expected, cutOff))).rejects.toHaveProperty('name', 'TimeoutError');
-    // Cut off, only `expected` known: counted at it.
-    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw abort(); }, undefined, expected))).rejects.toHaveProperty('name', 'AbortError');
-    expect(events).toEqual(['record:res-cut', 'record:res-cut']);
-    expect(used).toEqual([cutOff, expected]);
-
-    // Wrapped aborts count too: an error whose cause is an abort (an HTTP client's wrapper), the AI SDK's ResponseAborted, and the transcription's own timeout kind.
-    events.length = 0;
-    used.length = 0;
-    const wrapped = Object.assign(new Error('request failed'), { cause: timeout() });
-    const responseAborted = Object.assign(new Error('aborted'), { name: 'ResponseAborted' });
-    const transcriptionTimeout = Object.assign(new Error('transcription failed (timeout)'), { name: 'TranscriptionError', kind: 'timeout' });
-    for (const thrown of [wrapped, responseAborted, transcriptionTimeout]) {
-      await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw thrown; }, undefined, expected))).rejects.toBe(thrown);
+    function recording() {
+      const events: string[] = [];
+      const used: AiUsage[] = [];
+      const meter: AiMeter = {
+        admit: async () => 'res-cut',
+        record: async (_call, usage, reservationId) => {
+          events.push(`record:${reservationId ?? 'none'}`);
+          used.push(usage);
+        },
+        release: async (_call, reservationId) => {
+          events.push(`release:${reservationId}`);
+        },
+      };
+      return { events, used, meter };
     }
-    expect(events).toEqual(['record:res-cut', 'record:res-cut', 'record:res-cut']);
-    expect(used).toEqual([expected, expected, expected]);
+    // A call whose request went out (it says so) and then failed with `thrown`.
+    const sentThen = (thrown: unknown) => async (sent: () => void): Promise<never> => {
+      sent();
+      throw thrown;
+    };
+    // A call that failed before its request went out: it never says so.
+    const neverSent = (thrown: unknown) => async (): Promise<never> => {
+      throw thrown;
+    };
 
-    // Cut off with nothing to settle at: the hold is released, as before.
-    events.length = 0;
-    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw timeout(); }))).rejects.toHaveProperty('name', 'TimeoutError');
-    expect(events).toEqual(['release:res-cut']);
+    it('settles a call whose request went out at the caller\'s cut-off usage, else at the input part of the expected usage, never at the output it was expected to write', async () => {
+      const { events, used, meter } = recording();
+      await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(timeout()), undefined, expected, cutOff))).rejects.toHaveProperty('name', 'TimeoutError');
+      await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(abort()), undefined, expected))).rejects.toHaveProperty('name', 'AbortError');
+      expect(events).toEqual(['record:res-cut', 'record:res-cut']);
+      // The second was counted at the 1800 tokens the provider read, not at the 600 it never wrote (#5823); an audio chunk keeps its seconds.
+      expect(used).toEqual([cutOff, { inputTokens: 1800, outputTokens: 0 }]);
+      used.length = 0;
+      await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('meetings.transcribe', sentThen(timeout()), undefined, { inputTokens: 0, outputTokens: 0, audioSeconds: 600 }))).rejects.toHaveProperty('name', 'TimeoutError');
+      expect(used).toEqual([{ inputTokens: 0, outputTokens: 0, audioSeconds: 600 }]);
+    });
 
-    // A provider failure that is not a cut-off still counts nothing, even with an expected usage (the provider refused or never took the call).
-    events.length = 0;
-    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw new Error('provider 503'); }, undefined, expected, cutOff))).rejects.toThrow('provider 503');
-    expect(events).toEqual(['release:res-cut']);
+    it('counts the wrapped forms of a cut-off: an Error whose cause is an abort, the AI SDK\'s ResponseAborted, undici\'s header and body timeouts, and the transcription\'s own timeout', async () => {
+      const { events, used, meter } = recording();
+      const wrapped = Object.assign(new Error('request failed'), { cause: timeout() });
+      const responseAborted = Object.assign(new Error('aborted'), { name: 'ResponseAborted' });
+      const headersTimeout = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('Headers Timeout Error'), { name: 'HeadersTimeoutError' }) });
+      const bodyTimeout = Object.assign(new Error('Body Timeout Error'), { name: 'BodyTimeoutError' });
+      const transcriptionTimeout = Object.assign(new Error('transcription failed (timeout)'), { name: 'TranscriptionError', kind: 'timeout' });
+      for (const thrown of [wrapped, responseAborted, headersTimeout, bodyTimeout, transcriptionTimeout]) {
+        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(thrown), undefined, expected))).rejects.toBe(thrown);
+      }
+      expect(events).toEqual(Array(5).fill('record:res-cut'));
+      expect(used).toEqual(Array(5).fill({ inputTokens: 1800, outputTokens: 0 }));
+    });
+
+    it('settles nothing for a call whose request never went out: an abort or a deadline before it left is released, never counted', async () => {
+      const { events, meter } = recording();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        // A signal that was already aborted, a cancel before sending, a deadline that fired before the request left: the call never said it was sent.
+        for (const thrown of [abort(), timeout(), Object.assign(new Error('transcription failed (timeout)'), { name: 'TranscriptionError', kind: 'timeout' })]) {
+          await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', neverSent(thrown), undefined, expected, cutOff))).rejects.toBe(thrown);
+        }
+        expect(events).toEqual(Array(3).fill('release:res-cut'));
+        // The warning is for a call that was sent and had nothing to settle at, not for one that never left.
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('releases a cut-off call with nothing to settle at, and says so once by feature key', async () => {
+      const { events, meter } = recording();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(timeout())))).rejects.toHaveProperty('name', 'TimeoutError');
+        expect(events).toEqual(['release:res-cut']);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain('social.draft');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('does not take an error for a cut-off because it carries kind timeout: only the transcription\'s own error class does', async () => {
+      const { events, meter } = recording();
+      const lookalike = Object.assign(new Error('something else'), { kind: 'timeout' });
+      await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(lookalike), undefined, expected, cutOff))).rejects.toBe(lookalike);
+      // And a provider failure that is not a cut-off counts nothing, even for a call that was sent.
+      await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', sentThen(new Error('provider 503')), undefined, expected, cutOff))).rejects.toThrow('provider 503');
+      expect(events).toEqual(['release:res-cut', 'release:res-cut']);
+    });
   });
 
   it('keeps the scopes of two orgs apart when their calls run at the same time', async () => {

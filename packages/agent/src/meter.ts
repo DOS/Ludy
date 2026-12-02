@@ -340,27 +340,43 @@ function tokens(usage: { inputTokens: number | undefined; outputTokens: number |
   return used;
 }
 
-// An abort or a deadline that cut the call off while the request was out (the fetch's AbortError, the timeout signal's TimeoutError, the AI SDK's ResponseAborted): the provider has the
-// whole input and may have started the answer, so the call was paid for even though no usage came back (#5816). Also an error a call wraps its abort in: one whose cause is such an
-// abort, or the transcription's own `kind: 'timeout'` (its request is aborted by the deadline and re-thrown under its own name).
-const CUT_OFF_NAMES = new Set(['AbortError', 'TimeoutError', 'ResponseAborted']);
+// An abort or a deadline that cut the call off while the request was out (the fetch's AbortError, the timeout signal's TimeoutError, the AI SDK's ResponseAborted, undici's
+// HeadersTimeoutError and BodyTimeoutError for a provider that took the request and never answered): the provider has the whole input and may have started the answer, so the call
+// was paid for even though no usage came back (#5816). Also an error a call wraps its abort in: one whose cause (through Error causes only, two deep) is such an abort, or the
+// transcription's own TranscriptionError of kind `timeout` (its request is aborted by the deadline and re-thrown under its own name; only that class, by name, so no other error
+// that happens to carry a `kind` can bill a call).
+const CUT_OFF_NAMES = new Set(['AbortError', 'TimeoutError', 'ResponseAborted', 'HeadersTimeoutError', 'BodyTimeoutError']);
 function isCutOff(error: unknown, depth = 0): boolean {
   if (!(error instanceof Error)) return false;
   if (CUT_OFF_NAMES.has(error.name)) return true;
-  if ((error as { kind?: unknown }).kind === 'timeout') return true;
+  if (error.name === 'TranscriptionError' && (error as { kind?: unknown }).kind === 'timeout') return true;
   return depth < 2 && error.cause instanceof Error && isCutOff(error.cause, depth + 1);
 }
+
+// What a cut-off call is settled at when the caller gave no cutOff: the input side of what it expected (its tokens in, and its audio seconds), never the output it was expected
+// to write: a call cut off before it answered did not produce that output (#5823).
+function inputPart(expected: AiUsage): AiUsage {
+  const input: AiUsage = { inputTokens: expected.inputTokens, outputTokens: 0 };
+  if (expected.audioSeconds !== undefined) input.audioSeconds = expected.audioSeconds;
+  return input;
+}
+
+/** Called by a call at the point its request goes out. A call cut off before that (a signal already aborted, a cancel before sending) never reached the provider and is not settled. */
+export type AiSent = () => void;
 
 // The one door to the model: `call` is the generateText call, made only once the meter admitted it. The caller's own
 // sink (onUsage) sees the same tokens. Counts what the call used even when the answer was unusable (the model was paid
 // for it); a call that failed before an answer releases any admission hold and counts nothing, except a call that an abort
 // or a deadline cut off, which is counted at `cutOff` (what the caller knows the provider already holds, such as the input it
-// sent) or else at `expected`: the hold is settled as a spend, never released to zero, so a timeout cannot be repeated for
-// free. With neither, there is nothing to settle at and the hold is released as before.
+// sent) or else at the input part of `expected`: the hold is settled as a spend, never released to zero, so a timeout cannot be repeated
+// for free. With neither, there is nothing to settle at and the hold is released as before. Only a call whose request went out is settled: `call` receives `sent` and calls it where its
+// request leaves (never when its signal was already aborted); a call that fails before that, or that never calls it, is released and counts nothing. A deadline that fires while the
+// connection is still being made cannot be told from one that fires mid-request (the fetch gives no sign of the connection): such a call is settled once `sent` was called; the transports'
+// own connect timeouts surface as network errors, not as aborts, and are released.
 // `expected` is what the caller knows the call will use before it is made; the meter reserves against it in admit().
 export async function metered<R extends { usage: { inputTokens: number | undefined; outputTokens: number | undefined; audioSeconds?: number | undefined } }>(
   feature: AiFeature,
-  call: () => Promise<R>,
+  call: (sent: AiSent) => Promise<R>,
   onUsage?: AiUsageSink,
   expected?: AiUsage,
   cutOff?: AiUsage,
@@ -395,17 +411,20 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
     }
   };
   let result: R;
+  let requestSent = false;
   try {
-    result = await call();
+    result = await call(() => {
+      requestSent = true;
+    });
   } catch (error: unknown) {
-    const cutOffUsage = isCutOff(error) ? (cutOff ?? expected) : undefined;
+    const cutOffUsage = isCutOff(error) && requestSent ? (cutOff ?? (expected ? inputPart(expected) : undefined)) : undefined;
     if (NoObjectGeneratedError.isInstance(error) && error.usage) {
       await settle(tokens(error.usage));
     } else if (cutOffUsage) {
       await settle(cutOffUsage);
     } else {
       // A call cut off with nothing to settle at is released to zero: named here (the feature key only, never a prompt or an answer) so a feature that still passes neither `cutOff` nor `expected` shows up (#5816).
-      if (isCutOff(error)) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
+      if (isCutOff(error) && requestSent) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
       await release();
     }
     throw error;

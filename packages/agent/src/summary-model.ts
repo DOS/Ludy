@@ -45,7 +45,11 @@ export async function generateMeetingSummaryText(
     const cutOff = { inputTokens: Math.ceil((Buffer.byteLength(prompt.system, 'utf8') + Buffer.byteLength(prompt.user, 'utf8')) / 2.5), outputTokens: 0 };
     const { text, usage } = await metered(
       'meetings.summary',
-      () => generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal, maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS }),
+      (sent) => {
+        // A signal that is already aborted (the member cancelled before the call, or the run was cut off) never sends the request: nothing was read by the provider, so nothing is settled.
+        if (!abortSignal.aborted) sent();
+        return generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal, maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS });
+      },
       undefined,
       undefined,
       cutOff,

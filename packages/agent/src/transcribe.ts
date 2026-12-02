@@ -296,10 +296,21 @@ export function chatAnswerToTranscription(raw: unknown): Record<string, unknown>
 }
 
 // Posts one request and reads the capped body as JSON: a redirect is never followed, a failure is named by kind and status only.
-async function postJson(config: TranscribeConfig, url: string, body: FormData | string, headers: Record<string, string>): Promise<unknown> {
+// An abort or a deadline of the request, or undici's own timeout for a provider that took the request and did not answer in time (the error itself or the cause the fetch wrapped it in).
+const TIMEOUT_NAMES = new Set(['TimeoutError', 'AbortError', 'HeadersTimeoutError', 'BodyTimeoutError']);
+function isTimeout(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error)) return false;
+  if (TIMEOUT_NAMES.has(error.name)) return true;
+  return depth < 2 && error.cause instanceof Error && isTimeout(error.cause, depth + 1);
+}
+
+// `sent` is called where the request leaves (the meter settles a cut-off only for a request that did). A failure of the connection itself (DNS, connect: undici's own connect timeout) reaches
+// the caller as a network error and is not a cut-off, so it is released, never settled.
+async function postJson(config: TranscribeConfig, url: string, body: FormData | string, headers: Record<string, string>, sent: () => void): Promise<unknown> {
   const send = config.fetch ?? fetch;
   let response: Response;
   try {
+    sent();
     response = await send(url, {
       method: 'POST',
       headers: config.apiKey ? { ...headers, authorization: `Bearer ${config.apiKey}` } : headers,
@@ -309,14 +320,15 @@ async function postJson(config: TranscribeConfig, url: string, body: FormData | 
       signal: AbortSignal.timeout(config.timeoutMs ?? 10 * 60_000),
     });
   } catch (error: unknown) {
-    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-    throw new TranscriptionError(timedOut ? 'timeout' : 'network');
+    throw new TranscriptionError(isTimeout(error) ? 'timeout' : 'network');
   }
   if (!response.ok) throw new TranscriptionError(kindOf(response.status), response.status);
   try {
     return JSON.parse(await readCapped(response));
   } catch (error: unknown) {
-    throw error instanceof TranscriptionError ? error : invalid();
+    // A deadline that fires while the body is being read is a timeout, as one while waiting for the answer is: the provider has the request either way (#5816).
+    if (error instanceof TranscriptionError) throw error;
+    throw isTimeout(error) ? new TranscriptionError('timeout') : invalid();
   }
 }
 
@@ -324,7 +336,7 @@ async function postJson(config: TranscribeConfig, url: string, body: FormData | 
 // `${baseURL}/chat/completions`), the answer parsed. Call it through
 // transcribeChunks only: that is what puts it behind the meter (packages/agent/test/meter-coverage.test.ts checks every
 // call of it sits inside metered()). The usage it reports is the chunk's measured audio seconds (M4b): the meter prices a call by them.
-async function transcribeAudio(config: TranscribeConfig, input: TranscribeInput): Promise<{ segments: TranscriptSegment[]; usage: { inputTokens: number; outputTokens: number; audioSeconds: number } }> {
+async function transcribeAudio(config: TranscribeConfig, input: TranscribeInput, sent: () => void): Promise<{ segments: TranscriptSegment[]; usage: { inputTokens: number; outputTokens: number; audioSeconds: number } }> {
   const base = withoutTrailingSlashes(config.baseURL);
   const options = { lengthSeconds: input.lengthSeconds, offsetSeconds: input.offsetSeconds };
   const usage = { inputTokens: 0, outputTokens: 0, audioSeconds: Math.max(0, input.lengthSeconds) };
@@ -350,7 +362,7 @@ async function transcribeAudio(config: TranscribeConfig, input: TranscribeInput)
               { role: 'user', content: [{ type: 'text', text: JSON.stringify({ names: terms }) }, audioPart] },
             ],
     });
-    const raw = await postJson(config, `${base}/chat/completions`, body, { 'content-type': 'application/json' });
+    const raw = await postJson(config, `${base}/chat/completions`, body, { 'content-type': 'application/json' }, sent);
     return { segments: parseTranscription(chatAnswerToTranscription(raw), options), usage };
   }
   const form = new FormData();
@@ -362,7 +374,7 @@ async function transcribeAudio(config: TranscribeConfig, input: TranscribeInput)
   // The prompt field is the names and nothing else, set only when there are some.
   // Whisper-class servers keep the last part of a long prompt, so the most important names (the recorder's and the attendees', first in the list) go last.
   if (terms.length > 0) form.set('prompt', [...terms].reverse().join(', '));
-  const raw = await postJson(config, `${base}/audio/transcriptions`, form, {});
+  const raw = await postJson(config, `${base}/audio/transcriptions`, form, {}, sent);
   return { segments: parseTranscription(raw, options), usage };
 }
 
@@ -375,7 +387,7 @@ export async function transcribeChunks(config: TranscribeConfig, chunks: readonl
   const done: TranscriptSegment[][] = [];
   for (const chunk of chunks) {
     // The chunk's measured seconds are known before the call, so the meter can refuse a chunk that would cross a hard-stop budget (#2863 item 8): the same seconds transcribeAudio reports.
-    const { segments } = await metered('meetings.transcribe', () => transcribeAudio(config, chunk), onUsage, { inputTokens: 0, outputTokens: 0, audioSeconds: Math.max(0, chunk.lengthSeconds) });
+    const { segments } = await metered('meetings.transcribe', (sent) => transcribeAudio(config, chunk, sent), onUsage, { inputTokens: 0, outputTokens: 0, audioSeconds: Math.max(0, chunk.lengthSeconds) });
     done.push(segments);
   }
   return mergeChunkTranscripts(done);

@@ -75,6 +75,27 @@ describe('generateMeetingSummaryText', () => {
     }
   });
 
+  it('counts nothing for a call whose signal was already aborted: the request never left, so its reservation is released and nothing is recorded (#5816)', async () => {
+    const events: string[] = [];
+    const meter: AiMeter = {
+      admit: async () => 'res-never',
+      record: async () => {
+        events.push('record');
+      },
+      release: async (_call, reservationId) => {
+        events.push(`release:${reservationId}`);
+      },
+    };
+    const controller = new AbortController();
+    controller.abort(new DOMException('The operation was aborted.', 'AbortError'));
+    const error = await withAiScope({ orgId: 'org-1', memberRunId: 'run-never', meter }, () => generateMeetingSummaryText(CONFIG, PROMPT, 10_000, controller.signal)).then(
+      () => null,
+      (e: unknown) => e as unknown,
+    );
+    expect((error as SummaryModelError).kind).toBe('timeout');
+    expect(events).toEqual(['release:res-never']);
+  });
+
   it('aborts promptly with SummaryModelError(timeout) when the caller signal aborts (#2907)', async () => {
     const meter: AiMeter = { admit: async () => undefined, record: async () => undefined };
     let requestSeen = false;

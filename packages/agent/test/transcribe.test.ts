@@ -474,6 +474,75 @@ describe('transcription behind the AI budget meter', () => {
     expect(recorded).toEqual([{ audioSeconds: chunk(0).lengthSeconds }]);
   });
 
+  describe('a chunk cut off, and a chunk that never reached the provider (#5816)', () => {
+    const settledOrReleased = () => {
+      const events: string[] = [];
+      const recorded: Array<{ audioSeconds?: number | undefined }> = [];
+      const meter: AiMeter = {
+        admit: async () => 'res-x',
+        record: async (_call, usage) => {
+          events.push('record');
+          recorded.push({ audioSeconds: usage.audioSeconds });
+        },
+        release: async () => {
+          events.push('release');
+        },
+      };
+      return { meter, events, recorded };
+    };
+    const named = (name: string, message = name) => Object.assign(new Error(message), { name });
+    // A provider that took the request, then a body that cannot be read in time.
+    const bodyTimesOut = (): TranscribeConfig => ({
+      baseURL: 'http://stt.test/v1/',
+      apiKey: 'sk-test',
+      model: 'whisper-test',
+      fetch: async () => {
+        const body = new ReadableStream({
+          pull() {
+            throw named('TimeoutError', 'The operation timed out.');
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+    });
+
+    it('names a deadline that fires while the answer body is being read a timeout, and counts the chunk', async () => {
+      const { meter, events, recorded } = settledOrReleased();
+      const error = await withAiScope({ orgId: 'org-1', meter }, () => transcribeChunks(bodyTimesOut(), [chunk(0)])).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(TranscriptionError);
+      expect((error as TranscriptionError).kind).toBe('timeout');
+      expect(events).toEqual(['record']);
+      expect(recorded).toEqual([{ audioSeconds: chunk(0).lengthSeconds }]);
+    });
+
+    it('names undici\'s headers timeout a timeout and counts the chunk: the provider took the request and did not answer', async () => {
+      const slowHeaders = fakeProvider([{ throws: Object.assign(new TypeError('fetch failed'), { cause: named('HeadersTimeoutError', 'Headers Timeout Error') }) }]);
+      const { meter, events } = settledOrReleased();
+      const error = await withAiScope({ orgId: 'org-1', meter }, () => transcribeChunks(slowHeaders.config, [chunk(0)])).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect((error as TranscriptionError).kind).toBe('timeout');
+      expect(events).toEqual(['record']);
+    });
+
+    it('does not count a chunk whose connection could not be made: undici\'s connect timeout and a failed DNS lookup are network errors, released', async () => {
+      const { meter, events } = settledOrReleased();
+      for (const cause of [named('ConnectTimeoutError', 'Connect Timeout Error'), Object.assign(new Error('getaddrinfo ENOTFOUND stt.test'), { code: 'ENOTFOUND' })]) {
+        const down = fakeProvider([{ throws: Object.assign(new TypeError('fetch failed'), { cause }) }]);
+        const error = await withAiScope({ orgId: 'org-1', meter }, () => transcribeChunks(down.config, [chunk(0)])).then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect((error as TranscriptionError).kind).toBe('network');
+      }
+      expect(events).toEqual(['release', 'release']);
+    });
+  });
+
   it('records nothing for a call that failed before an answer', async () => {
     const provider = fakeProvider([{ status: 503, raw: '' }]);
     const { meter, events } = recordingMeter();
