@@ -642,12 +642,12 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     await writeManifest({ v: QUEUE_VERSION, nextSlotId: (highest % SLOT_ID_SCAN_LIMIT) + 1, slots });
   }
 
-  // The first look for stray slots in a run looks through every id; later ones only the ids the counter has handed out (a stray appears when a save or a delete is cut short).
+  // The first look for stray slots in a run looks through every id; later ones only up to the counter and the highest listed id (a stray appears when a save or a delete is cut short).
   let strayScanComplete = false;
 
   // A slot with a meta on the store that the manifest does not list: its entries may name files, and nothing knows them.
   async function slotOutsideManifest(listed: ReadonlySet<number>, nextSlotId: number): Promise<boolean> {
-    const bound = strayScanComplete ? Math.min(SLOT_ID_SCAN_LIMIT, nextSlotId) : SLOT_ID_SCAN_LIMIT;
+    const bound = strayScanComplete ? Math.min(SLOT_ID_SCAN_LIMIT, Math.max(nextSlotId, ...listed)) : SLOT_ID_SCAN_LIMIT;
     for (let slotId = 1; slotId <= bound; slotId += 1) {
       if (!listed.has(slotId) && (await readSlotMeta(slotId)) !== null) return true;
     }
