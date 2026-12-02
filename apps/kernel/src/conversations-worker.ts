@@ -346,6 +346,22 @@ export async function sweepStaleReplies(deps: { workerDb: Db; runtime: Runtime; 
   return rows.length;
 }
 
+// Comment hides whose worker retries ran out (or whose worker died after hide_begin): settled so the message does not
+// stay requested forever and a person can ask again. At most once a minute, and a few at a time.
+let lastStaleHideSweep = 0;
+export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; now?: () => number; force?: boolean }): Promise<number> {
+  const now = (deps.now ?? Date.now)();
+  if (!deps.force && now - lastStaleHideSweep < STALE_SWEEP_MS) return 0;
+  lastStaleHideSweep = now;
+  const { rows } = await sql<{ org_id: string; message_id: string }>`SELECT org_id, message_id FROM ludy_kernel.conversation_stale_hides(50::int)`.execute(deps.workerDb);
+  let settled = 0;
+  for (const row of rows) {
+    const res = await deps.runtime.execute<{ settled: boolean }>('kernel.conversation.hide_stale', { messageId: row.message_id }, { actor: SYSTEM, orgId: row.org_id });
+    if (res.settled) settled++;
+  }
+  return settled;
+}
+
 // A reply or a hide queued where this worker has no channel to send it through (no publisher or no credential broker): the call is
 // begun and recorded as refused, so the message shows as failed, a person may send it again once the deployment has the channel,
 // and nothing stays queued with no job. Nothing was sent.
@@ -1191,20 +1207,21 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
   const options = { actor: SYSTEM, orgId: job.orgId };
   if (job.action === 'hide') return runHide(deps, job);
   const work = await deps.runtime.execute<ReplyWork>('kernel.conversation.reply_begin', { messageId: job.messageId }, options);
-  if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionVersion || !work.kind || !work.threadId || !work.contactId || work.text === undefined) return work.reason ?? 'none';
+  if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionId || !work.connectionVersion || !work.kind || !work.threadId || !work.contactId || work.text === undefined) return work.reason ?? 'none';
+  const target = { orgId: job.orgId, connectionId: work.connectionId };
   const record = (result: unknown) => deps.runtime.execute('kernel.conversation.reply_record', { messageId: job.messageId, callKey: work.callKey, result }, options);
   // The call is begun, so a failure to open the credential must not leave the message sending: nothing went out yet, so it is a
   // failed call a person may send again.
   let opened: Opened;
   try {
-    opened = await open(deps, job);
+    opened = await open(deps, target);
   } catch {
     await record({ kind: 'rejected', error: 'transient', code: 'CREDENTIAL_ERROR' });
     return 'credential_error';
   }
   if (opened.kind === 'refused') {
     await record({ kind: 'rejected', error: 'permission', code: opened.code });
-    if (opened.expired) await expire(deps, job, 'owner_left', work.connectionVersion);
+    if (opened.expired) await expire(deps, target, 'owner_left', work.connectionVersion);
     return 'refused';
   }
   const adapter = deps.adapter(work.provider);
@@ -1236,26 +1253,27 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
         ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}), ...(answer.retryAt ? { retryAt: answer.retryAt.toISOString() } : {}) }
         : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
   );
-  if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, job, 'token_expired', work.connectionVersion);
+  if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, target, 'token_expired', work.connectionVersion);
   return answer.kind;
 }
 
 async function runHide(deps: SendDeps, job: ConversationJob): Promise<string> {
   const options = { actor: SYSTEM, orgId: job.orgId };
   const work = await deps.runtime.execute<HideWork>('kernel.conversation.hide_begin', { messageId: job.messageId }, options);
-  if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionVersion || !work.externalMessageId || work.hidden === undefined) return 'none';
+  if (work.action !== 'call' || !work.callKey || !work.provider || !work.connectionId || !work.connectionVersion || !work.externalMessageId || work.hidden === undefined) return 'none';
+  const target = { orgId: job.orgId, connectionId: work.connectionId };
   const record = (result: unknown) => deps.runtime.execute('kernel.conversation.hide_record', { messageId: job.messageId, callKey: work.callKey, result }, options);
   // A credential that cannot be opened is a failed call a person may try again, not a hide left pending with no code.
   let opened: Opened;
   try {
-    opened = await open(deps, job);
+    opened = await open(deps, target);
   } catch {
     await record({ kind: 'rejected', error: 'transient', code: 'CREDENTIAL_ERROR' });
     return 'credential_error';
   }
   if (opened.kind === 'refused') {
     await record({ kind: 'rejected', error: 'permission', code: opened.code });
-    if (opened.expired) await expire(deps, job, 'owner_left', work.connectionVersion);
+    if (opened.expired) await expire(deps, target, 'owner_left', work.connectionVersion);
     return 'refused';
   }
   const adapter = deps.adapter(work.provider);
@@ -1276,7 +1294,7 @@ async function runHide(deps: SendDeps, job: ConversationJob): Promise<string> {
         ? { kind: 'rejected', error: answer.error, ...(answer.code ? { code: answer.code } : {}), ...(answer.retryAt ? { retryAt: answer.retryAt.toISOString() } : {}) }
         : { kind: 'unknown', ...(answer.code ? { code: answer.code } : {}) },
   );
-  if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, job, 'token_expired', work.connectionVersion);
+  if (answer.kind === 'rejected' && answer.error === 'token_expired') await expire(deps, target, 'token_expired', work.connectionVersion);
   // Hiding is idempotent: an unclear answer is asked again by the job's retry, which begins the same call once more.
   if (answer.kind === 'unknown') throw new Error('hide outcome unknown');
   return answer.kind;

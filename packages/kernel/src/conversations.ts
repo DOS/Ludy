@@ -2374,10 +2374,10 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
         .execute();
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
-        .set({ state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now })
+        .set({ state: 'succeeded', error_kind: null, error_code: null, finished_at: ctx.now, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('key', '=', replyCallKey(message.id, message.send_attempt))
-        .where('state', '=', 'ambiguous')
+        .where('state', 'in', ['ambiguous', 'failed'])
         .execute();
       ctx.audit({ message_id: message.id, action: 'mark_sent' });
       return { messageId: message.id, state: 'sent' };
@@ -2599,6 +2599,56 @@ export const conversationHideRecord = defineCommand({
       await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
     }
     return { state: 'failed' };
+  },
+});
+
+// Settles a hide or unhide whose worker job retries ran out (or whose worker died after hide_begin) so the thread does
+// not show "hiding" forever; a person may request the hide again.
+export const conversationHideStale = defineCommand({
+  name: 'kernel.conversation.hide_stale',
+  input: z.strictObject({ messageId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation_message', id: input.messageId }),
+  handler: async (ctx, input): Promise<{ settled: boolean }> => {
+    requireSystem(ctx);
+    const message = await lockMessage(ctx, input.messageId);
+    if (!message.hide_request) return { settled: false };
+    const callKey = hideCallKey(message.id, message.hide_attempt);
+    const call = await ctx.trx
+      .selectFrom('ludy_kernel.external_call')
+      .select(['id', 'state', 'updated_at', 'error_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('key', '=', callKey)
+      .executeTakeFirst();
+    if (!call || (call.state !== 'started' && call.state !== 'ambiguous')) return { settled: false };
+    if (ctx.now.getTime() - call.updated_at.getTime() <= CONVERSATION_CALL_STALE_MS) return { settled: false };
+    const errorCode = message.hide_error_code ?? (call.state === 'started' ? 'WORKER_LOST' : 'UNKNOWN');
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_message')
+      .set({
+        hide_request: null,
+        hide_error_code: errorCode,
+        hidden_by: message.hidden_at ? message.hidden_by : null,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', message.id)
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_kernel.external_call')
+      .set({
+        state: 'failed',
+        error_kind: 'unknown',
+        error_code: call.error_code ?? errorCode,
+        finished_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', call.id)
+      .where('state', 'in', ['started', 'ambiguous'])
+      .execute();
+    return { settled: true };
   },
 });
 
@@ -4602,6 +4652,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     hasCustomBudget ? conversationHideCommand(options) : conversationHide,
     hasCustomBudget ? conversationHideBeginCommand(options) : conversationHideBegin,
     conversationHideRecord,
+    conversationHideStale,
     conversationAssign,
     conversationResolve,
     conversationReopen,

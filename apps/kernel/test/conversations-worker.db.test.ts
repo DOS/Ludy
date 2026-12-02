@@ -14,7 +14,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { ConversationDetail, ConversationEvent } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
-import { failUnsendable, runConversationIntake, runConversationJob, sweepStaleReplies } from '../src/conversations-worker.ts';
+import { failUnsendable, runConversationIntake, runConversationJob, sweepStaleHides, sweepStaleReplies } from '../src/conversations-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -344,5 +344,182 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       await worker.execute('kernel.conversation.reply_record', { messageId, callKey: begun.callKey, result: { kind: 'accepted', externalId: fullId } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
       expect(await rows('SELECT external_ref FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, begun.callKey])).toEqual([{ external_ref: fullId }]);
     }
+  });
+
+  it('clamps p_limit to 1..1000 in conversation_inbound_claim (#2331 item 1)', async () => {
+    await rows('DELETE FROM ludy_kernel.conversation_inbound_pending');
+    await rows("INSERT INTO ludy_kernel.conversation_inbound_pending (provider, body) SELECT 'sandbox', 'x'::bytea FROM generate_series(1, 5)");
+    const w = new URL(adminUrl);
+    w.username = 'ludy_worker';
+    w.password = 'test-worker-pw';
+    const workerClient = new pg.Client({ connectionString: w.toString() });
+    await workerClient.connect();
+    try {
+      // NULL, negative, and 0 clamp to 1 row instead of returning unbounded rows or raising.
+      expect((await workerClient.query('SELECT seq FROM ludy_kernel.conversation_inbound_claim(NULL::int, 120)')).rows).toHaveLength(1);
+      expect((await workerClient.query('SELECT seq FROM ludy_kernel.conversation_inbound_claim(-5::int, 120)')).rows).toHaveLength(1);
+      expect((await workerClient.query('SELECT seq FROM ludy_kernel.conversation_inbound_claim(0::int, 120)')).rows).toHaveLength(1);
+      // Above 1000 clamps to 1000 rows.
+      await rows("INSERT INTO ludy_kernel.conversation_inbound_pending (provider, body) SELECT 'sandbox', 'x'::bytea FROM generate_series(1, 1005)");
+      expect((await workerClient.query('SELECT seq FROM ludy_kernel.conversation_inbound_claim(5000::int, 120)')).rows).toHaveLength(1000);
+    } finally {
+      await workerClient.end();
+      await rows('DELETE FROM ludy_kernel.conversation_inbound_pending');
+    }
+  });
+
+  it('opens the credential and expires the connection from work.connectionId for reply and hide (#2331 item 2)', async () => {
+    const o = await org();
+    // Connect a second sandbox channel in the same org with a different external account id.
+    const secondAccount = `sandbox-other-${randomUUID().slice(0, 8)}`;
+    const sealed = vault.seal(JSON.stringify({ accessToken: `sbx_${randomBytes(24).toString('base64url')}` }), { orgId: o.orgId, provider: 'sandbox', externalAccountId: secondAccount });
+    const { connectionId: otherConnectionId } = await rt.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      { provider: 'sandbox', externalAccountId: secondAccount, displayName: 'Kênh khác', scopes: [], expiresAt: null, credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') } },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+
+    // Reply: job carries otherConnectionId, but message belongs to o.connectionId.
+    const platform = new SandboxPublisher().conversations;
+    const { id, messageId: replyMessageId } = await queuedReply(o, 'Dùng kênh của tin nhắn');
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: replyMessageId, connectionId: otherConnectionId, action: 'reply' })).toBe('accepted');
+    expect(platform.replies).toHaveLength(1);
+    expect(platform.replies[0]).toMatchObject({ externalAccountId: o.accountId, text: 'Dùng kênh của tin nhắn' });
+
+    // Token expiry on reply expires work.connectionId (o.connectionId), leaving otherConnectionId active.
+    const { messageId: expiringReplyId } = await rt.execute<{ messageId: string }>('kernel.conversation.reply', { conversationId: id, body: 'Hết hạn', lastSeenSeq: 2 }, { actor: asUser(o.lan), orgId: o.orgId });
+    const expiringAdapter: ConversationAdapter = {
+      provider: 'sandbox',
+      reply: async () => ({ kind: 'rejected', error: 'token_expired', code: 'SANDBOX_EXPIRED' }),
+    };
+    expect(await runConversationJob(jobDeps(expiringAdapter), { orgId: o.orgId, messageId: expiringReplyId, connectionId: otherConnectionId, action: 'reply' })).toBe('rejected');
+    expect(await rows('SELECT id, status FROM ludy_kernel.channel_connection WHERE id = ANY($1::uuid[]) ORDER BY id', [[o.connectionId, otherConnectionId].sort()])).toEqual(
+      [
+        { id: o.connectionId, status: 'expired' },
+        { id: otherConnectionId, status: 'active' },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    );
+
+    // Hide: job carries a different connectionId, but hide opens and expires the inbound message's own connection.
+    const p = await org();
+    const otherPAccount = `sandbox-other-${randomUUID().slice(0, 8)}`;
+    const sealedP = vault.seal(JSON.stringify({ accessToken: `sbx_${randomBytes(24).toString('base64url')}` }), { orgId: p.orgId, provider: 'sandbox', externalAccountId: otherPAccount });
+    const { connectionId: otherPConnectionId } = await rt.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      { provider: 'sandbox', externalAccountId: otherPAccount, displayName: 'Kênh khác P', scopes: [], expiresAt: null, credential: { keyId: sealedP.keyId, envelope: sealedP.envelope.toString('base64url') } },
+      { actor: asUser(p.owner), orgId: p.orgId },
+    );
+    await park(sandboxNoticeBody({ accountId: p.accountId, events: [event('c-hide-conn', 'Spam', { messageId: 'm-hide-conn' })] }));
+    await intake();
+    const hideThreadId = await threadOf(p, 'c-hide-conn');
+    const inboundId = (await detail(p, hideThreadId)).messages[0]?.id as string;
+    await rt.execute('kernel.conversation.hide', { messageId: inboundId, hidden: true }, { actor: asUser(p.lan), orgId: p.orgId });
+    const seenAccounts: string[] = [];
+    const hideAdapter: ConversationAdapter = {
+      provider: 'sandbox',
+      reply: platform.reply.bind(platform),
+      hide: async (input) => {
+        seenAccounts.push(input.externalAccountId);
+        return { kind: 'done' };
+      },
+    };
+    expect(await runConversationJob(jobDeps(hideAdapter), { orgId: p.orgId, messageId: inboundId, connectionId: otherPConnectionId, action: 'hide' })).toBe('done');
+    expect(seenAccounts).toEqual([p.accountId]);
+    // Unhide returning token_expired expires p.connectionId, not otherPConnectionId.
+    await rt.execute('kernel.conversation.hide', { messageId: inboundId, hidden: false }, { actor: asUser(p.lan), orgId: p.orgId });
+    const expiringHideAdapter: ConversationAdapter = {
+      provider: 'sandbox',
+      reply: platform.reply.bind(platform),
+      hide: async () => ({ kind: 'rejected', error: 'token_expired', code: 'SANDBOX_EXPIRED' }),
+    };
+    expect(await runConversationJob(jobDeps(expiringHideAdapter), { orgId: p.orgId, messageId: inboundId, connectionId: otherPConnectionId, action: 'hide' })).toBe('rejected');
+    expect(await rows('SELECT id, status FROM ludy_kernel.channel_connection WHERE id = ANY($1::uuid[]) ORDER BY id', [[p.connectionId, otherPConnectionId].sort()])).toEqual(
+      [
+        { id: p.connectionId, status: 'expired' },
+        { id: otherPConnectionId, status: 'active' },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    );
+  });
+
+  it('settles external_call to succeeded when mark_sent runs on a failed reply (#2331 item 5)', async () => {
+    const o = await org();
+    const { id, messageId } = await queuedReply(o);
+    const refusing: ConversationAdapter = {
+      provider: 'sandbox',
+      reply: async () => ({ kind: 'rejected', error: 'bad_request', code: 'PLATFORM_REFUSED' }),
+    };
+    expect(await runConversationJob(jobDeps(refusing), { orgId: o.orgId, messageId, connectionId: o.connectionId, action: 'reply' })).toBe('rejected');
+    expect(await rows('SELECT state, error_kind, error_code, finished_at IS NOT NULL AS finished FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.reply:${messageId}:1`])).toEqual([
+      { state: 'failed', error_kind: 'bad_request', error_code: 'PLATFORM_REFUSED', finished: true },
+    ]);
+    await expect(rt.execute('kernel.conversation.reply_settle', { messageId, action: 'mark_sent' }, { actor: asUser(o.lan), orgId: o.orgId })).resolves.toMatchObject({ state: 'sent' });
+    expect((await detail(o, id)).messages[1]).toMatchObject({ sendState: 'sent', sendErrorCode: null });
+    expect(await rows('SELECT state, error_kind, error_code, finished_at IS NOT NULL AS finished FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.reply:${messageId}:1`])).toEqual([
+      { state: 'succeeded', error_kind: null, error_code: null, finished: true },
+    ]);
+  });
+
+  it('sweeps stale hide requests whose retries ran out or worker died after hide_begin (#2331 item 6)', async () => {
+    const o = await org();
+    const platform = new SandboxPublisher().conversations;
+    await park(
+      sandboxNoticeBody({
+        accountId: o.accountId,
+        events: [event('c-stale-hide-1', 'Spam 1', { messageId: 'm-stale-1' }), event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2' })],
+      }),
+    );
+    await intake();
+    const t1 = await threadOf(o, 'c-stale-hide-1');
+    const t2 = await threadOf(o, 'c-stale-hide-2');
+    const m1 = (await detail(o, t1)).messages[0]?.id as string;
+    const m2 = (await detail(o, t2)).messages[0]?.id as string;
+
+    // Only ludy_worker may execute ludy_kernel.conversation_stale_hides.
+    const appClient = new pg.Client({ connectionString: appUrl });
+    await appClient.connect();
+    try {
+      await expect(appClient.query('SELECT * FROM ludy_kernel.conversation_stale_hides(10)')).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await appClient.end();
+    }
+
+    // m1: unknown outcome (e.g. retries exhausted).
+    await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const flaky: ConversationAdapter = { provider: 'sandbox', reply: platform.reply.bind(platform), hide: async () => ({ kind: 'unknown', code: 'TIMEOUT' }) };
+    await expect(runConversationJob(jobDeps(flaky), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide' })).rejects.toThrow();
+
+    // m2: worker died after hide_begin (external_call remains started).
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    await worker.execute('kernel.conversation.hide_begin', { messageId: m2 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+
+    // Not stale yet: sweep leaves both alone.
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(0);
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'hide', hideErrorCode: 'TIMEOUT' });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hideRequest: 'hide', hideErrorCode: null });
+
+    // Age both external_call rows past 10 minutes.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query("UPDATE ludy_kernel.external_call SET updated_at = now() - interval '11 minutes' WHERE org_id = $1 AND step = 'hide'", [o.orgId]);
+      await c.query('COMMIT');
+    });
+
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBeGreaterThanOrEqual(2);
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'TIMEOUT' });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'WORKER_LOST' });
+    expect(await rows('SELECT hidden_by FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = ANY($2::uuid[])', [o.orgId, [m1, m2]])).toEqual([
+      { hidden_by: null },
+      { hidden_by: null },
+    ]);
+    expect(await rows("SELECT state, finished_at IS NOT NULL AS finished FROM ludy_kernel.external_call WHERE org_id = $1 AND step = 'hide' ORDER BY key", [o.orgId])).toEqual([
+      { state: 'failed', finished: true },
+      { state: 'failed', finished: true },
+    ]);
+
+    // A person can request hide again and succeed once swept.
+    await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide' })).toBe('done');
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: null });
   });
 });
