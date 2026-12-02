@@ -271,6 +271,8 @@ import {
 import {
   zSignAcceptanceDraftInput,
   zSignAcceptanceDraftResult,
+  zSignAuditReadinessAiInput,
+  zSignAuditReadinessAiResult,
   zSignAiAnalysisRecord,
   zSignAiAnalyzeInput,
   zSignAiAnalyzeResult,
@@ -295,6 +297,8 @@ import {
   zSignEnvelopeDepositRecord,
   zSignEnvelopeDepositSetInput,
   zSignDiffCompareResult,
+  zSignDossierFilterInput,
+  zSignDossierReadinessResult,
   zSignDrafterProposeInput,
   zSignDrafterProposeResult,
   zSignDrafterRenderPdfInput,
@@ -882,5 +886,9 @@ export const signContract = {
   deposit: {
     set: oc.input(zSignEnvelopeDepositSetInput).output(zSignEnvelopeDepositRecord),
     clear: oc.input(zSignEnvelopeDepositClearInput).output(zSignEnvelopeDepositClearResult),
+  },
+  dossier: {
+    readiness: oc.input(zSignDossierFilterInput).output(zSignDossierReadinessResult),
+    ai_readiness: oc.input(zSignAuditReadinessAiInput).output(zSignAuditReadinessAiResult),
   },
 };
