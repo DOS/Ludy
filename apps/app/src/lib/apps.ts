@@ -260,6 +260,9 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   vendors: 'mua hang buy purchases chi tra tien nha cung cap supplier pay',
   bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',
+  // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
+  tasks: 'ca nhom team tasks',
+  myWork: 'cua toi mine my work',
   signTemplates: 'mau tai lieu mau hop dong template templates esign',
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',
   signSettings: 'chu ky so con dau ca vietqr api key stamp signature certificate esign',
