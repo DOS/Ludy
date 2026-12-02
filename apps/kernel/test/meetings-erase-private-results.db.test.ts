@@ -155,8 +155,12 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
     for (const meetingId of [changed, untouched]) await finishedRun('owner', meetingId, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
     expect(await stored(changed)).toHaveLength(1);
     const out = await eraseValue(value);
-    expect(out.erased.some((e) => e.column === 'ludy_meetings.live_line.text'), 'the live preview line was rewritten').toBe(true);
-    expect(out.erased.some((e) => e.column === 'ludy_meetings.transcript_segment.text'), 'no transcript line was touched').toBe(false);
+    // The erasure counts live lines with the meeting's lines (one `lines` figure), so the proof is in the rows: the live line no longer holds the value and the meeting never had a transcript line.
+    expect(out.erased.some((e) => e.column === 'ludy_meetings.transcript_segment.text' && e.rows >= 1), 'the erasure rewrote a line').toBe(true);
+    const liveText = (await sqlAdmin<{ text: string }>('SELECT text FROM ludy_meetings.live_line WHERE org_id = $1 AND meeting_id = $2', [orgId, changed])).rows.map((r) => r.text);
+    expect(liveText).toHaveLength(1);
+    expect(liveText.join(' '), 'the live preview line was rewritten').not.toContain(value);
+    expect((await sqlAdmin('SELECT 1 FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [orgId, changed])).rows, 'no transcript line was ever there').toEqual([]);
     expect(await stored(changed), 'the private results of the meeting changed in live_line alone are gone').toEqual([]);
     expect(await stored(untouched), 'the meeting whose live lines do not mention it keeps its result').toHaveLength(1);
     expect(await lastAudit()).toMatchObject({ private_vy_results_dropped: 1 });
