@@ -316,6 +316,7 @@ export function RedactionNudge({
   lastRedacted = null,
   showDone = false,
   doneRef,
+  slug,
 }: {
   count: number;
   truncated: boolean;
@@ -324,8 +325,11 @@ export function RedactionNudge({
   lastRedacted?: TranscriptRedacted | null;
   showDone?: boolean;
   doneRef?: RefObject<HTMLDivElement | null>;
+  // The organization's slug for the links to the tasks the redaction left their titles in (#6090); read from the address when the screen does not pass it.
+  slug?: string;
 }) {
   const t = useTranslations('meetings.redaction');
+  const taskSlug = slug ?? (typeof window === 'undefined' ? undefined : /^\/o\/([^/]+)/.exec(window.location.pathname)?.[1]);
   const hasDone = Boolean(showDone && lastRedacted);
   if (count === 0 && !hasDone) return null;
 
@@ -341,6 +345,18 @@ export function RedactionNudge({
               {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
               {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
               {lastRedacted.tasksKeepTitle > 0 && <p>{t('doneTasks', { count: lastRedacted.tasksKeepTitle })}</p>}
+              {taskSlug && lastRedacted.taskIds.length > 0 && (
+                <ul className="list-inside list-disc" data-testid="redaction-task-links">
+                  {lastRedacted.taskIds.map((id, i) => (
+                    <li key={id}>
+                      <a href={`/o/${taskSlug}/tasks/${id}`} target="_blank" rel="noreferrer" className="text-link underline">
+                        {t('doneTaskLink', { n: i + 1 })}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {lastRedacted.tasksKeepTitle > lastRedacted.taskIds.length && <p data-testid="redaction-tasks-hidden">{t('doneTasksHidden', { count: lastRedacted.tasksKeepTitle - lastRedacted.taskIds.length })}</p>}
               <p className="text-muted-foreground" data-testid="redaction-export-note">{t('doneExport')}</p>
             </div>
           </Notice>

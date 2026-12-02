@@ -344,6 +344,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedTranslations: 0,
       droppedQueuedMails: 0,
       tasksKeepTitle: 0,
+      taskIds: [],
     };
     for (const locale of ['vi', 'en'] as const) {
       const html = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
@@ -363,6 +364,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedTranslations: 0,
       droppedQueuedMails: 0,
       tasksKeepTitle: 0,
+      taskIds: [],
     };
     const html = (redacted: TranscriptRedacted, locale: 'vi' | 'en') =>
       render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
@@ -371,6 +373,35 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(html({ ...base, tasksKeepTitle: 2 }, 'en')).toContain('keep the titles they had');
     expect(html(base, 'vi')).not.toContain('giữ tiêu đề như cũ');
     expect(html({ ...base, tasksKeepTitle: 2 }, 'vi')).toContain('giữ tiêu đề như cũ');
+  });
+
+  it('links the tasks the recorder may open, one by one, and says only how many more it does not show (#6090)', () => {
+    const base: TranscriptRedacted = {
+      meetingId: UUID_MEETING,
+      redactedCount: 1,
+      countsByKind: { email: 0, phone: 1, national_id: 0, tax_code: 0, bank_account: 0 },
+      droppedVyResults: 0,
+      cancelledVyRuns: 0,
+      droppedTranslations: 0,
+      droppedQueuedMails: 0,
+      tasksKeepTitle: 3,
+      taskIds: [UUID_MEETING, '11111111-1111-4111-8111-111111111111'],
+    };
+    for (const locale of ['vi', 'en'] as const) {
+      const html = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={base} showDone slug="cty-a" />, locale);
+      expect(html).toContain('data-testid="redaction-task-links"');
+      expect(html).toContain(`href="/o/cty-a/tasks/${UUID_MEETING}"`);
+      expect(html).toContain('href="/o/cty-a/tasks/11111111-1111-4111-8111-111111111111"');
+      expect(html).toContain('rel="noreferrer"');
+      // One task is not listed (the recorder cannot open it): a number, never a link or a title.
+      expect(html).toContain('data-testid="redaction-tasks-hidden"');
+    }
+    // All of them listed: no "more" line. None listed and none hidden: nothing.
+    const all = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={{ ...base, tasksKeepTitle: 2 }} showDone slug="cty-a" />, 'en');
+    expect(all).not.toContain('redaction-tasks-hidden');
+    const none = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={{ ...base, tasksKeepTitle: 0, taskIds: [] }} showDone slug="cty-a" />, 'en');
+    expect(none).not.toContain('redaction-task-links');
+    expect(none).not.toContain('redaction-tasks-hidden');
   });
 
   it('shows draft transcript nudge for recorder when candidates exist and hides for non-recorder', () => {
