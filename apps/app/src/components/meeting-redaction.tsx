@@ -40,6 +40,8 @@ const SURFACE_ORDER: readonly RedactionSurface[] = [
   'action_item.who_drafted',
   'action_item.when_drafted',
   'meeting_chapter.title',
+  'meeting.place',
+  'meeting_note.body',
 ];
 
 const SURFACE_KEYS = {
@@ -52,6 +54,8 @@ const SURFACE_KEYS = {
   'action_item.who_drafted': 'actionWho',
   'action_item.when_drafted': 'actionWhen',
   'meeting_chapter.title': 'chapterTitle',
+  'meeting.place': 'meetingPlace',
+  'meeting_note.body': 'roughNotes',
 } as const satisfies Record<RedactionSurface, string>;
 
 const RELOADABLE_ERROR_CODES = new Set([
@@ -63,6 +67,8 @@ const RELOADABLE_ERROR_CODES = new Set([
 
 export interface RedactionSurfaceSources {
   meetingTitle?: string | undefined;
+  // The place the recorder set (#6039). The rough notes have no source here: their candidates show the match and its mark alone.
+  place?: string | null | undefined;
   segments?: readonly TranscriptSegment[] | undefined;
   draftResult?: MeetingResults['draft'] | undefined;
   items?: readonly ActionItemView[] | undefined;
@@ -172,6 +178,7 @@ export function toRedactionSelections(
 
 interface CandidateSourceLookup {
   meetingTitle: string | undefined;
+  place: string | null | undefined;
   draftResult: MeetingResults['draft'] | undefined;
   getSegment: (id: string) => TranscriptSegment | undefined;
   getItem: (id: string) => ActionItemView | undefined;
@@ -185,6 +192,10 @@ function resolveFromLookup(
   switch (candidate.surface) {
     case 'meeting.title':
       return lookup.meetingTitle !== undefined ? { text: lookup.meetingTitle } : {};
+    case 'meeting.place':
+      return lookup.place ? { text: lookup.place } : {};
+    case 'meeting_note.body':
+      return {};
     case 'transcript_segment.text': {
       const seg = lookup.getSegment(candidate.targetId);
       return seg ? { text: seg.text, speaker: seg.speakerLabel } : {};
@@ -227,6 +238,7 @@ export function resolveCandidateSource(
 ): { text?: string; speaker?: string } {
   return resolveFromLookup(candidate, {
     meetingTitle: sources.meetingTitle,
+    place: sources.place,
     draftResult: sources.draftResult,
     getSegment: (id) => sources.segments?.find((s) => s.id === id),
     getItem: (id) => sources.items?.find((i) => i.id === id),
@@ -436,6 +448,7 @@ export function RedactionReviewContent({
     const chaptersById = new Map((sources.draftChapters ?? []).map((c) => [c.id, c]));
     const lookup: CandidateSourceLookup = {
       meetingTitle: sources.meetingTitle,
+      place: sources.place,
       draftResult: sources.draftResult,
       getSegment: (id) => segmentsById.get(id),
       getItem: (id) => itemsById.get(id),
@@ -475,7 +488,7 @@ export function RedactionReviewContent({
     });
 
     return { grouped: groups, preparedKeys: keys };
-  }, [candidates, sources.meetingTitle, sources.segments, sources.draftResult, sources.items, sources.draftChapters]);
+  }, [candidates, sources.meetingTitle, sources.place, sources.segments, sources.draftResult, sources.items, sources.draftChapters]);
 
   const selectedCount = useMemo(
     () => preparedKeys.reduce((acc, key) => (selectedKeys.has(key) ? acc + 1 : acc), 0),
@@ -494,6 +507,7 @@ export function RedactionReviewContent({
           <li>{t('disclosureDropsCopies')}</li>
           <li>{t('disclosureMedia')}</li>
           <li>{t('disclosureCodeOnly')}</li>
+          <li>{t('disclosureNotScanned')}</li>
         </ul>
       </div>
 

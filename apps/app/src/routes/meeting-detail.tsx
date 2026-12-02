@@ -618,6 +618,7 @@ export function MeetingDetailPage() {
           enabled={canHaveDraftRedactions}
           sources={{
             meetingTitle: meeting.title,
+            place: meeting.place,
             segments: transcriptData?.segments,
             draftResult: resultsData?.draft,
             items: resultsData?.items,

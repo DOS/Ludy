@@ -16,6 +16,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   REDACTION_MARK_BY_KIND,
+  labelProblem,
   type MeetingSearchResult,
   type TranscriptRedactCandidates,
   type TranscriptRedacted,
@@ -1233,5 +1234,123 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
       await cHold.query('ROLLBACK').catch(() => {});
       await cHold.end();
     }
+  });
+
+  // The place and the recorder's rough notes (#6039): text the recorder typed that is read back (the place on the biên bản, the notes by the next minutes-from-notes run), so a value redacted from the
+  // transcript must not stay there while the screen says it is done.
+  const surfaceOf = (scan: TranscriptRedactCandidates, surface: string) => scan.candidates.filter((c) => c.surface === surface);
+  const itemsOf = (candidates: TranscriptRedactCandidates['candidates']) =>
+    candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version }));
+
+  it('lists the place and the rough notes as candidates, redacts them (after a publish too), and leaves another meeting alone (#6039)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có địa điểm và ghi chú' });
+    const otherId = await seedMeeting({ readers: ['attendee'], title: 'Họp khác có địa điểm và ghi chú' });
+    for (const id of [meetingId, otherId]) {
+      await exec('recorder', 'meetings.meeting.set_place', { meetingId: id, place: `Quán Hạnh Phúc, gọi ${PHONE_PII}` });
+    }
+    const saved = await exec<{ updatedAt: string | null }>('recorder', 'meetings.notes.save', { meetingId, body: `Khách ${EMAIL_PII} muốn giảm giá` });
+    await exec('recorder', 'meetings.notes.save', { meetingId: otherId, body: `Khách ${EMAIL_PII} muốn giảm giá` });
+
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    expect(surfaceOf(scan, 'meeting.place').map((c) => c.matchText)).toEqual([PHONE_PII]);
+    expect(surfaceOf(scan, 'meeting_note.body').map((c) => c.matchText)).toEqual([EMAIL_PII]);
+    const done = await exec<TranscriptRedacted>('recorder', 'meetings.transcript.redact', {
+      meetingId,
+      confirmed: true,
+      items: itemsOf([...surfaceOf(scan, 'meeting.place'), ...surfaceOf(scan, 'meeting_note.body')]),
+    });
+    expect(done.redactedCount).toBe(2);
+
+    const place = await sqlAdmin<{ place: string }>('SELECT place FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]);
+    expect(place[0]?.place).toBe(`Quán Hạnh Phúc, gọi ${REDACTION_MARK_BY_KIND.phone}`);
+    const note = await sqlAdmin<{ body: string }>('SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+    expect(note[0]?.body).toBe(`Khách ${REDACTION_MARK_BY_KIND.email} muốn giảm giá`);
+    // The other meeting's place and notes are untouched.
+    const otherPlace = await sqlAdmin<{ place: string }>('SELECT place FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, otherId]);
+    expect(otherPlace[0]?.place).toContain(PHONE_PII);
+    const otherNote = await sqlAdmin<{ body: string }>('SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2', [orgId, otherId]);
+    expect(otherNote[0]?.body).toContain(EMAIL_PII);
+    // An editor opened before the redaction cannot put the old notes back: its stamp is out of date.
+    expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: `Khách ${EMAIL_PII} muốn giảm giá`, basedOn: saved.updatedAt }))).toBe('NOTES_STALE');
+    expect((await sqlAdmin<{ body: string }>('SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]))[0]?.body).not.toContain(EMAIL_PII);
+    // Nothing is left to list for them, and the audit row holds ids and counts, never the values.
+    const again = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    expect(again.candidates.filter((c) => c.surface === 'meeting.place' || c.surface === 'meeting_note.body')).toEqual([]);
+    const audit = await sqlAdmin<{ rows: string; values: string }>(
+      `SELECT count(*)::text AS rows, count(*) FILTER (WHERE audit_event::text LIKE $3)::text AS values
+       FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.redact' AND audit_event::text LIKE $2`,
+      [orgId, `%${meetingId}%`, `%${EMAIL_PII.split('@')[0]}%`],
+    );
+    expect(Number(audit[0]?.rows)).toBe(1);
+    expect(Number(audit[0]?.values)).toBe(0);
+
+    // The place is not a published row: once the minutes are shared it can still be redacted (the title cannot).
+    await exec('recorder', 'meetings.summary.save', { meetingId, summary: 'Tóm tắt buổi họp', decisions: [] });
+    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+    await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: `Gặp ở số ${TITLE_PHONE}` });
+    const published = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    expect(published.titleEditable).toBe(false);
+    expect(surfaceOf(published, 'meeting.place').map((c) => c.matchText)).toEqual([TITLE_PHONE]);
+    await exec('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(surfaceOf(published, 'meeting.place')) });
+    expect((await sqlAdmin<{ place: string }>('SELECT place FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]))[0]?.place).toBe(`Gặp ở số ${REDACTION_MARK_BY_KIND.phone}`);
+  });
+
+  it('refuses a stale place, a place that is gone, a note of another meeting and a place named under another id, and writes nothing (#6039)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'] });
+    const otherId = await seedMeeting({ readers: ['attendee'] });
+    await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: `Phòng họp, gọi ${PHONE_PII}` });
+    await exec('recorder', 'meetings.notes.save', { meetingId: otherId, body: `Gọi ${PHONE_PII} nhé` });
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    const place = surfaceOf(scan, 'meeting.place')[0]!;
+    const otherScan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId: otherId });
+    const otherNote = surfaceOf(otherScan, 'meeting_note.body')[0]!;
+    const redact = (items: unknown[]) => refuses(exec('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items }));
+    // A note of another meeting is not found among this meeting's rows.
+    expect(await redact(itemsOf([otherNote]))).toBe('REDACTION_STALE');
+    // A place named under another meeting's id.
+    expect(await redact([{ ...itemsOf([place])[0]!, targetId: otherId }])).toBe('REDACTION_STALE');
+    // The place changed after the scan: the old stamp is refused, and a cleared place is stale too.
+    await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: `Phòng họp khác, gọi ${PHONE_PII}` });
+    expect(await redact(itemsOf([place]))).toBe('REDACTION_STALE');
+    const fresh = surfaceOf(await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId }), 'meeting.place')[0]!;
+    await exec('recorder', 'meetings.meeting.set_place', { meetingId, place: null });
+    expect(await redact(itemsOf([fresh]))).toBe('REDACTION_STALE');
+    expect((await sqlAdmin<{ body: string }>('SELECT body FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2', [orgId, otherId]))[0]?.body).toContain(PHONE_PII);
+  });
+
+  // Labels are not scanned on purpose: a label refuses an "@" and seven digits, so nothing the scan finds can be in one. This pins that for the forms the scan reports, so a change to either side shows here.
+  it('a label can hold nothing the scan finds: every form the scan reports is one a label refuses (#6039)', async () => {
+    const forms = [
+      EMAIL_PII,
+      'ho.ten+nhom@ví-dụ.com.vn',
+      PHONE_PII,
+      '0912345678',
+      '091.234.5678',
+      '091-234-5678',
+      '+84 912 345 678',
+      '+84912345678',
+      '(+84) 912 345 678',
+      '0084 912 345 678',
+      '024 3825 1234',
+      '+1 415 555 0132',
+      TAX_PII,
+      '5900000018-001',
+      'MST 5900000018',
+      CCCD_PII,
+      '079 091 001 234',
+      BANK_PII,
+      '1900 1234 5678 9012',
+      'STK 12345678',
+    ];
+    let found = 0;
+    for (const text of forms) {
+      const hits = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.text_detect($1::text)', [text]);
+      if (Number(hits[0]?.n) > 0) {
+        found += 1;
+        expect(labelProblem(text), `a label must refuse "${text}", which the scan reports`).not.toBeNull();
+      }
+    }
+    // The control: most of these forms are reported, so the loop above is not vacuous.
+    expect(found).toBeGreaterThanOrEqual(10);
   });
 });

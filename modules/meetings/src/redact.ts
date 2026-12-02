@@ -3,6 +3,7 @@
 // typed non-value marks; no undo store; recorder-only; drops private Vy results and draft translations and blanks the live preview so redacted text cannot return.
 import { sql } from 'kysely';
 import {
+  NOTES_BODY_MAX,
   REDACTION_CANDIDATES_MAX,
   REDACTION_MARK_BY_KIND,
   type ItemFlag,
@@ -36,6 +37,9 @@ const MAX_LENGTH_BY_SURFACE: Readonly<Record<RedactionSurface, number>> = {
   'action_item.when_drafted': 200,
   'meeting_chapter.title': 80,
   'meeting.title': 200,
+  'meeting.place': 200,
+  // The notes box's own limit (the table holds 8000), so a redacted note never ends up longer than the recorder can save again.
+  'meeting_note.body': NOTES_BODY_MAX,
 };
 
 interface LockedSegment {
@@ -69,6 +73,12 @@ interface LockedChapter {
   id: string;
   stage: string;
   title: string;
+  version: string;
+}
+
+interface LockedNote {
+  id: string;
+  body: string;
   version: string;
 }
 
@@ -170,6 +180,20 @@ async function lockChapters(trx: Trx, orgId: string, meetingId: string, ids: rea
     SELECT id, stage, title,
            pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
     FROM ludy_meetings.meeting_chapter
+    WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND id = ANY(${sql.val(ids)}::uuid[])
+    ORDER BY id
+    FOR NO KEY UPDATE`.execute(trx);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+// The recorder's rough notes (one row a meeting). The UPDATE policy of the table lets only the recorder lock it, which is who redacts. Locked last, after the draft rows, and the meeting row is held before it
+// (as notes.save takes it), so a save of the notes waits for the redaction or reads the redacted text.
+async function lockNotes(trx: Trx, orgId: string, meetingId: string, ids: readonly string[]): Promise<Map<string, LockedNote>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await sql<LockedNote>`
+    SELECT id, body,
+           pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+    FROM ludy_meetings.meeting_note
     WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND id = ANY(${sql.val(ids)}::uuid[])
     ORDER BY id
     FOR NO KEY UPDATE`.execute(trx);
@@ -439,6 +463,32 @@ export const transcriptRedactCandidates = defineQuery({
         FROM ludy_meetings.meeting_chapter c
         CROSS JOIN LATERAL ludy_kernel.text_detect(c.title) d
         WHERE c.org_id = ${ctx.orgId}::uuid AND c.meeting_id = ${input.meetingId}::uuid AND c.stage = 'draft'
+
+        UNION ALL
+
+        -- The place (#6039): a line the recorder types and may change at any time, so, unlike the title, it is not held back once something is published.
+        SELECT
+          9, 0::double precision, m.created_at, m.id, 0,
+          'meeting.place', m.id, NULL::integer,
+          d.kind, d.start_pos, d.end_pos, d.match_text,
+          pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+          NULL::double precision
+        FROM ludy_meetings.meeting m
+        CROSS JOIN LATERAL ludy_kernel.text_detect(m.place) d
+        WHERE m.place IS NOT NULL AND m.org_id = ${ctx.orgId}::uuid AND m.id = ${input.meetingId}::uuid
+
+        UNION ALL
+
+        -- The recorder's rough notes (#6039), read under the table's own policy (the recorder alone): the text a new minutes-from-notes run builds from.
+        SELECT
+          10, 0::double precision, n.created_at, n.id, 0,
+          'meeting_note.body', n.id, NULL::integer,
+          d.kind, d.start_pos, d.end_pos, d.match_text,
+          pg_catalog.to_char(n.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+          NULL::double precision
+        FROM ludy_meetings.meeting_note n
+        CROSS JOIN LATERAL ludy_kernel.text_detect(n.body) d
+        WHERE n.org_id = ${ctx.orgId}::uuid AND n.meeting_id = ${input.meetingId}::uuid
       )
       SELECT surface, target_id, decision_index, kind, start_pos, end_pos, match_text, version, start_seconds
       FROM raw_hits
@@ -512,8 +562,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // is dropped below with the others) or waits and reads the redacted rows; no two of them can wait on each other.
     await lockFollowup(ctx, input.meetingId);
     // Lock meeting first, then child draft rows in personal_erase's order (meeting -> segments -> results -> action items -> chapters).
-    const { rows: lockedMeetings } = await sql<{ id: string; title: string; version: string }>`
-      SELECT id, title, pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+    const { rows: lockedMeetings } = await sql<{ id: string; title: string; place: string | null; version: string }>`
+      SELECT id, title, place, pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
       FROM ludy_meetings.meeting
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid
       FOR NO KEY UPDATE`.execute(ctx.trx);
@@ -527,6 +577,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     const resIds = idsFor(['meeting_result.summary', 'meeting_result.decision']);
     const itemIds = idsFor(['action_item.title', 'action_item.who_drafted', 'action_item.when_drafted']);
     const chapIds = idsFor(['meeting_chapter.title']);
+    const noteIds = idsFor(['meeting_note.body']);
 
     const { segStage, resStage, itemState, chapStage } = await findExistingStages(ctx.trx, ctx.orgId, input.meetingId, segIds, resIds, itemIds, chapIds);
     const hasPublished = await meetingHasPublished(ctx.trx, ctx.orgId, input.meetingId);
@@ -535,6 +586,11 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       if (item.surface === 'meeting.title') {
         if (item.targetId !== input.meetingId) throw staleError();
         if (hasPublished) throw publishedError();
+      } else if (item.surface === 'meeting.place') {
+        // Not a published surface: only the meeting itself can be named.
+        if (item.targetId !== input.meetingId) throw staleError();
+      } else if (item.surface === 'meeting_note.body') {
+        // The row is read and held below; a note that is not there any more is stale.
       } else if (item.surface === 'transcript_segment.text' || item.surface === 'transcript_segment.speaker_label') {
         const st = segStage.get(item.targetId);
         if (st && st !== 'draft') throw publishedError();
@@ -554,12 +610,19 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     const resMap = await lockResults(ctx.trx, ctx.orgId, input.meetingId, resIds);
     const itemMap = await lockActionItems(ctx.trx, ctx.orgId, input.meetingId, itemIds);
     const chapMap = await lockChapters(ctx.trx, ctx.orgId, input.meetingId, chapIds);
+    const noteMap = await lockNotes(ctx.trx, ctx.orgId, input.meetingId, noteIds);
 
     for (const item of input.items) {
       if (item.surface === 'meeting.title') {
         if (item.targetId !== input.meetingId) throw staleError();
         if (hasPublished) throw publishedError();
         if (lockedMeeting.version !== item.version) throw staleError();
+      } else if (item.surface === 'meeting.place') {
+        if (item.targetId !== input.meetingId) throw staleError();
+        if (lockedMeeting.place === null || lockedMeeting.version !== item.version) throw staleError();
+      } else if (item.surface === 'meeting_note.body') {
+        const row = noteMap.get(item.targetId);
+        if (!row || row.version !== item.version) throw staleError();
       } else if (item.surface === 'transcript_segment.text' || item.surface === 'transcript_segment.speaker_label') {
         const row = segMap.get(item.targetId);
         if (!row) throw staleError();
@@ -598,6 +661,28 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         text: lockedMeeting.title,
         maxLen: MAX_LENGTH_BY_SURFACE['meeting.title'],
         selections: titleSelections,
+      });
+    }
+
+    const placeSelections = input.items.filter((i) => i.surface === 'meeting.place');
+    if (placeSelections.length > 0) {
+      fieldTasks.push({
+        key: 'meeting.place',
+        text: lockedMeeting.place as string,
+        maxLen: MAX_LENGTH_BY_SURFACE['meeting.place'],
+        selections: placeSelections,
+      });
+    }
+    const noteGroups = groupBy(
+      input.items.filter((i) => i.surface === 'meeting_note.body'),
+      (i) => i.targetId,
+    );
+    for (const [noteId, list] of noteGroups) {
+      fieldTasks.push({
+        key: `note.body:${noteId}`,
+        text: (noteMap.get(noteId) as LockedNote).body,
+        maxLen: MAX_LENGTH_BY_SURFACE['meeting_note.body'],
+        selections: list,
       });
     }
 
@@ -709,6 +794,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     const redactedByKey = await redactFieldsBatch(ctx.trx, fieldTasks);
 
     const nextMeetingTitle = titleSelections.length > 0 ? redactedByKey.get('meeting.title')! : null;
+    const nextMeetingPlace = placeSelections.length > 0 ? redactedByKey.get('meeting.place')! : null;
 
     const segmentUpdates = new Map<string, { text: string; speakerLabel: string }>();
     for (const [segId] of segmentGroups) {
@@ -781,13 +867,25 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     const droppedQueuedMails = await countUnsentFollowupMails(ctx, input.meetingId);
     const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
 
-    if (nextMeetingTitle !== null) {
+    if (nextMeetingTitle !== null || nextMeetingPlace !== null) {
       await ctx.trx
         .updateTable('ludy_meetings.meeting')
-        .set({ title: nextMeetingTitle, updated_at: sql<Date>`pg_catalog.now()` })
+        .set({
+          ...(nextMeetingTitle === null ? {} : { title: nextMeetingTitle }),
+          ...(nextMeetingPlace === null ? {} : { place: nextMeetingPlace }),
+          updated_at: sql<Date>`pg_catalog.now()`,
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.meetingId)
         .execute();
+    }
+    // The rough notes: the stamp moves, so a save of the notes from an editor opened before this redaction is refused (NOTES_STALE) and cannot put the old text back.
+    for (const [noteId] of noteGroups) {
+      await sql`
+        UPDATE ludy_meetings.meeting_note
+        SET body = ${redactedByKey.get(`note.body:${noteId}`)!},
+            updated_at = pg_catalog.now()
+        WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND id = ${noteId}::uuid`.execute(ctx.trx);
     }
     if (segmentUpdates.size > 0) {
       const ids = [...segmentUpdates.keys()];
