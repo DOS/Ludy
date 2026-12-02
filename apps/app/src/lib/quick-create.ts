@@ -8,6 +8,10 @@ export type QuickCreateItemId =
   | 'uploadDocument'
   | 'recordExpense'
   | 'createSalesInvoice'
+  | 'importBankStatement'
+  | 'paySupplier'
+  | 'fileVat'
+  | 'runPayroll'
   | 'quickCapture'
   | 'newTeamTask'
   | 'newNote'
@@ -19,6 +23,10 @@ export type QuickCreateTarget =
   | '/o/$slug/inbox'
   | '/o/$slug/vouchers'
   | '/o/$slug/sales-invoices'
+  | '/o/$slug/bank'
+  | '/o/$slug/vendors'
+  | '/o/$slug/vat'
+  | '/o/$slug/hr/payroll'
   | '/o/$slug/tasks'
   | '/o/$slug/notes'
   | '/o/$slug/contacts'
@@ -37,6 +45,8 @@ export type QuickCreateItem =
       readonly kind: 'link';
       readonly to: QuickCreateTarget;
       readonly search?: Readonly<Record<string, string>>;
+      // The card or panel of the target the link brings into view (lean nav F10, #4800).
+      readonly hash?: string;
       readonly icon: NavIconName;
     };
 
@@ -51,6 +61,8 @@ export function buildQuickCreateItems(input: {
   if (!role || role === 'viewer') return [];
 
   const has = (mod: string) => modules.includes(mod);
+  // Paying a supplier and running payroll are owners' and admins' (the payable panel and the payroll screen are theirs).
+  const manager = role === 'owner' || role === 'admin';
   const items: QuickCreateItem[] = [];
 
   if (has('finance')) {
@@ -63,6 +75,10 @@ export function buildQuickCreateItems(input: {
       icon: 'vouchers',
     });
     items.push({ id: 'createSalesInvoice', kind: 'link', to: '/o/$slug/sales-invoices', icon: 'salesInvoices' });
+    items.push({ id: 'importBankStatement', kind: 'link', to: '/o/$slug/bank', icon: 'bank' });
+    // The "Hóa đơn cần chi" panel of Mua hàng: paying a supplier starts in one click, where it took about nine over three screens.
+    if (manager) items.push({ id: 'paySupplier', kind: 'link', to: '/o/$slug/vendors', hash: 'supplier-payable', icon: 'vendors' });
+    items.push({ id: 'fileVat', kind: 'link', to: '/o/$slug/vat', icon: 'vat' });
   }
   if (has('notes') && canQuickCapture) {
     items.push({ id: 'quickCapture', kind: 'action', icon: 'myWork', shortcut: 'Alt+Q' });
@@ -77,6 +93,9 @@ export function buildQuickCreateItems(input: {
     items.push({ id: 'newContact', kind: 'link', to: '/o/$slug/contacts', icon: 'contacts' });
     items.push({ id: 'newDeal', kind: 'link', to: '/o/$slug/deals', icon: 'deals' });
   }
+  if (has('hr') && manager) {
+    items.push({ id: 'runPayroll', kind: 'link', to: '/o/$slug/hr/payroll', icon: 'payroll' });
+  }
   if (has('sign')) {
     items.push({ id: 'newSignEnvelope', kind: 'link', to: '/o/$slug/sign/envelopes', icon: 'signEnvelopes' });
   }
@@ -84,10 +103,19 @@ export function buildQuickCreateItems(input: {
   return items;
 }
 
-// The jobs Home puts in the thumb row on a phone (#4784), the four of #4783 that a small business does every week
-// (Tải chứng từ, Ghi khoản chi, Lập hóa đơn bán, Thêm người liên hệ). A job of an app that is off is never shown, and nothing
-// else fills its place: the rest stays in the `+` menu. Links only, so the row is plain navigation.
-export const HOME_CREATE_ORDER: readonly Exclude<QuickCreateItemId, 'quickCapture'>[] = ['uploadDocument', 'recordExpense', 'createSalesInvoice', 'newContact'];
+// The jobs Home puts in the thumb row on a phone (#4784), named by the job and not by the screen (lean nav F10, #4800): Tải hóa đơn mua, Tạo hóa đơn bán, Nhập sao kê ngân hàng, Trả nhà cung cấp, Khai thuế GTGT, then
+// Chạy lương (Nhân sự on) and Gửi ký hợp đồng (eSign on); the phone shows the first four that apply. A job of an app that is off, or that the role may not do, is never shown, and nothing else fills its place except,
+// for an org with no finance, the contact of the CRM, last: the rest stays in the `+` menu. Links only, so the row is plain navigation, and each opens the screen where the coworker has already read, matched or drafted.
+export const HOME_CREATE_ORDER: readonly Exclude<QuickCreateItemId, 'quickCapture'>[] = [
+  'uploadDocument',
+  'createSalesInvoice',
+  'importBankStatement',
+  'paySupplier',
+  'fileVat',
+  'runPayroll',
+  'newSignEnvelope',
+  'newContact',
+];
 
 export const HOME_CREATE_MAX = 4;
 

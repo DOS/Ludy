@@ -26,6 +26,7 @@ export function HomeCreateBar({ slug, items }: { slug: string; items: readonly Q
             to={item.to}
             params={{ slug }}
             {...(item.search ? { search: item.search as never } : {})}
+            {...(item.hash ? { hash: item.hash } : {})}
             data-testid={`home-create-${item.id}`}
             className={cn(
               buttonVariants({ variant: index === 0 ? 'default' : 'outline', size: 'lg' }),

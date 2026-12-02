@@ -99,6 +99,9 @@ describe('buildQuickCreateItems', () => {
       'uploadDocument',
       'recordExpense',
       'createSalesInvoice',
+      'importBankStatement',
+      'paySupplier',
+      'fileVat',
       'quickCapture',
       'newTeamTask',
       'newNote',
@@ -113,7 +116,8 @@ describe('buildQuickCreateItems', () => {
       canCreateTeamTask: false,
       canQuickCapture: false,
     });
-    expect(minimalMember.map((i) => i.id)).toEqual(['uploadDocument', 'recordExpense', 'createSalesInvoice']);
+    // A member does not pay suppliers: the payable panel and the payroll screen are owners' and admins' (lean nav F10, #4800).
+    expect(minimalMember.map((i) => i.id)).toEqual(['uploadDocument', 'recordExpense', 'createSalesInvoice', 'importBankStatement', 'fileVat']);
   });
 });
 

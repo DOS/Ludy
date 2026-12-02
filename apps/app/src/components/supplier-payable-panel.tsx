@@ -114,7 +114,8 @@ export function SupplierPayablePanel({ slug }: { slug: string }) {
   const requests = Object.values(asked);
   if (rows.length === 0 && requests.length === 0) return null;
   return (
-    <section className="mb-6 rounded-md border border-border p-4 print:hidden" aria-label={t('title')} data-testid="supplier-payable">
+    // The anchor of the Home action "Trả nhà cung cấp" (lean nav F10, #4800): the link lands here, focused, with the invoices to pay.
+    <section id="supplier-payable" tabIndex={-1} className="mb-6 scroll-mt-20 rounded-md border border-border p-4 outline-none print:hidden" aria-label={t('title')} data-testid="supplier-payable">
       <h2 className="mb-1 text-sm font-semibold">{t('title')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t('hint')}</p>
       {facts && (

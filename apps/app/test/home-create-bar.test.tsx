@@ -28,17 +28,20 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       to,
       params,
       search,
+      hash,
       ...rest
     }: {
       children?: ReactNode;
       to: string;
       params?: Record<string, string>;
       search?: Record<string, string>;
+      hash?: string;
       [k: string]: unknown;
     }) => {
       let href = to;
       for (const [k, v] of Object.entries(params ?? {})) href = href.replace('$' + k, v);
       if (search) href += '?' + new URLSearchParams(search).toString();
+      if (hash) href += '#' + hash;
       return createElement('a', { href, ...rest }, children);
     },
   };
@@ -61,7 +64,7 @@ function render(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   }
 }
 
-const items = (modules: string[], role: 'owner' | 'member' | 'viewer' | 'unknown' = 'owner'): QuickCreateItem[] =>
+const items = (modules: string[], role: 'owner' | 'admin' | 'member' | 'viewer' | 'unknown' = 'owner'): QuickCreateItem[] =>
   buildQuickCreateItems({
     modules,
     role: role === 'unknown' ? undefined : role,
@@ -71,20 +74,37 @@ const items = (modules: string[], role: 'owner' | 'member' | 'viewer' | 'unknown
 const ids = (list: readonly QuickCreateItem[]) => list.map((i) => i.id);
 
 describe('homeCreateItems', () => {
-  it('picks the four weekly jobs in order when finance and crm are on', () => {
-    expect(ids(homeCreateItems(items(['finance', 'crm', 'notes', 'sign'])))).toEqual([
-      'uploadDocument',
-      'recordExpense',
-      'createSalesInvoice',
-      'newContact',
-    ]);
+  it('picks the first four jobs in the order of the lean navigation audit (#4800) when finance is on', () => {
+    expect(ids(homeCreateItems(items(['finance', 'crm', 'notes', 'sign'])))).toEqual(['uploadDocument', 'createSalesInvoice', 'importBankStatement', 'paySupplier']);
+  });
+
+  it('puts the VAT return, the payroll and the contract next, up to the five of a desktop row', () => {
+    expect(ids(homeCreateItems(items(['finance', 'hr', 'sign', 'crm']), 5))).toEqual(['uploadDocument', 'createSalesInvoice', 'importBankStatement', 'paySupplier', 'fileVat']);
+    expect(ids(homeCreateItems(items(['finance', 'hr', 'sign', 'crm']), 8))).toEqual(['uploadDocument', 'createSalesInvoice', 'importBankStatement', 'paySupplier', 'fileVat', 'runPayroll', 'newSignEnvelope', 'newContact']);
   });
 
   it('shows only what the apps that are on offer, and never the quick-capture action', () => {
-    // Nothing fills the place of a job whose app is off: a notes-only org has no weekly create job, a crm-only org has the contact.
+    // Nothing fills the place of a job whose app is off: a notes-only org has no weekly create job, a crm-only org has the contact, an org with no finance has the payroll and the contract.
     expect(ids(homeCreateItems(items(['notes'])))).toEqual([]);
     expect(ids(homeCreateItems(items(['crm'])))).toEqual(['newContact']);
-    expect(ids(homeCreateItems(items(['finance'])))).toEqual(['uploadDocument', 'recordExpense', 'createSalesInvoice']);
+    expect(ids(homeCreateItems(items(['hr', 'sign', 'crm'])))).toEqual(['runPayroll', 'newSignEnvelope', 'newContact']);
+    expect(ids(homeCreateItems(items(['finance'])))).toEqual(['uploadDocument', 'createSalesInvoice', 'importBankStatement', 'paySupplier']);
+  });
+
+  it('shows a member only what a member may do: no supplier to pay, no payroll to run', () => {
+    expect(ids(homeCreateItems(items(['finance', 'hr', 'sign'], 'member'), 8))).toEqual(['uploadDocument', 'createSalesInvoice', 'importBankStatement', 'fileVat', 'newSignEnvelope']);
+    expect(ids(homeCreateItems(items(['finance', 'hr'], 'admin'), 8))).toContain('paySupplier');
+    expect(ids(homeCreateItems(items(['finance', 'hr'], 'admin'), 8))).toContain('runPayroll');
+  });
+
+  it('opens Mua hàng on its payable panel, the bank page, the VAT page and the payroll', () => {
+    const byId = Object.fromEntries(homeCreateItems(items(['finance', 'hr', 'sign']), 8).map((i) => [i.id, i]));
+    expect(byId.paySupplier).toMatchObject({ to: '/o/$slug/vendors', hash: 'supplier-payable' });
+    expect(byId.importBankStatement).toMatchObject({ to: '/o/$slug/bank' });
+    expect(byId.fileVat).toMatchObject({ to: '/o/$slug/vat' });
+    expect(byId.runPayroll).toMatchObject({ to: '/o/$slug/hr/payroll' });
+    expect(byId.uploadDocument).toMatchObject({ to: '/o/$slug/inbox' });
+    expect(byId.createSalesInvoice).toMatchObject({ to: '/o/$slug/sales-invoices' });
   });
 
   it('shows nothing to a viewer or while the role is unknown', () => {
@@ -107,20 +127,35 @@ describe('HomeCreateBar', () => {
     expect(html).toContain('sm:hidden');
     expect(html).toContain('env(safe-area-inset-bottom)');
     expect(html).toContain('href="/o/acme/inbox"');
-    expect(html).toContain('href="/o/acme/vouchers?type=cash_payment"');
     expect(html).toContain('href="/o/acme/sales-invoices"');
-    expect(html).toContain('href="/o/acme/contacts"');
+    expect(html).toContain('href="/o/acme/bank"');
+    // The payable panel of Mua hàng, by its anchor: paying a supplier starts in one click.
+    expect(html).toContain('href="/o/acme/vendors#supplier-payable"');
     const q = viMessages.nav.quickCreate;
-    for (const label of [q.uploadDocument, q.recordExpense, q.createSalesInvoice, q.newContact]) {
+    for (const label of [q.uploadDocument, q.createSalesInvoice, q.importBankStatement, q.paySupplier]) {
       expect(html).toContain('<span>' + label + '</span>');
     }
+    expect(html).not.toContain('href="/o/acme/vat"');
     // Every job is a real anchor, so it opens in a new tab and is announced as a link.
     expect(html.match(/<a /g)).toHaveLength(4);
     expect(html).toContain('min-h-11');
   });
 
+  it('names the jobs as the audit does', () => {
+    const q = viMessages.nav.quickCreate;
+    expect([q.uploadDocument, q.createSalesInvoice, q.importBankStatement, q.paySupplier, q.fileVat, q.runPayroll, q.newSignEnvelope]).toEqual([
+      'Tải hóa đơn mua',
+      'Tạo hóa đơn bán',
+      'Nhập sao kê ngân hàng',
+      'Trả nhà cung cấp',
+      'Khai thuế GTGT',
+      'Chạy lương',
+      'Gửi ký hợp đồng',
+    ]);
+  });
+
   it('an odd last link takes the whole row', () => {
-    const three = render(<HomeCreateBar slug="acme" items={items(['finance'])} />);
+    const three = render(<HomeCreateBar slug="acme" items={items(['hr', 'sign', 'crm'])} />);
     expect(three.match(/<a /g)).toHaveLength(3);
     expect(three.match(/col-span-2/g)).toHaveLength(1);
   });
@@ -138,6 +173,7 @@ describe('HomeCreateBar', () => {
     const html = render(<HomeCreateBar slug="acme" items={items(['finance'])} />, 'en');
     expect(html).toContain('aria-label="' + enMessages.nav.quickCreate.homeRow + '"');
     expect(html).toContain('<span>' + enMessages.nav.quickCreate.uploadDocument + '</span>');
+    expect(html).toContain('<span>' + enMessages.nav.quickCreate.paySupplier + '</span>');
   });
 });
 
