@@ -552,6 +552,160 @@ suite('HR Stage 7D: Bulk Employee Import/Export and PDPL-Safe CCCD/BHXH OCR Auto
       columns: ['displayName'],
     });
     expect(otherEmptyExport.rowCount).toBe(0);
+    expect(otherEmptyExport.exportedCount).toBe(0);
+    expect(otherEmptyExport.limit).toBe(5000);
+    expect(otherEmptyExport.truncated).toBe(false);
+  });
+
+  it('signals truncated: true past 5,000 rows without leaking PII to audit_event and picks soonest upcoming future term (#5450)', async () => {
+    // 1. Multi-future-term fallback vs active-term selection
+    const futureOrg = await seedOrg();
+    const futureEmp = await futureOrg.exec<{ employeeId: string }>(futureOrg.owner, 'hr.payroll.employee.add', {
+      displayName: 'Ứng viên Tương Lai',
+      employment: {
+        effectiveFrom: '2099-03-01',
+        contractType: 'fixed_term',
+        termMonths: 12,
+        region: 'I',
+        baseWage: '14000000',
+      },
+    });
+    await futureOrg.exec(futureOrg.owner, 'hr.payroll.employment.add', {
+      employeeId: futureEmp.employeeId,
+      effectiveFrom: '2099-06-01',
+      contractType: 'fixed_term',
+      termMonths: 12,
+      region: 'II',
+      baseWage: '18000000',
+    });
+    await futureOrg.exec(futureOrg.owner, 'hr.payroll.employment.add', {
+      employeeId: futureEmp.employeeId,
+      effectiveFrom: '2099-09-01',
+      contractType: 'indefinite',
+      region: 'III',
+      baseWage: '22000000',
+    });
+
+    const activeEmp = await futureOrg.exec<{ employeeId: string }>(futureOrg.owner, 'hr.payroll.employee.add', {
+      displayName: 'Nhân viên Hiện Hữu',
+      employment: {
+        effectiveFrom: '2025-01-01',
+        contractType: 'fixed_term',
+        termMonths: 12,
+        region: 'I',
+        baseWage: '12000000',
+      },
+    });
+    await futureOrg.exec(futureOrg.owner, 'hr.payroll.employment.add', {
+      employeeId: activeEmp.employeeId,
+      effectiveFrom: '2026-02-01',
+      contractType: 'indefinite',
+      region: 'II',
+      baseWage: '16000000',
+    });
+    await futureOrg.exec(futureOrg.owner, 'hr.payroll.employment.add', {
+      employeeId: activeEmp.employeeId,
+      effectiveFrom: '2099-01-01',
+      contractType: 'indefinite',
+      region: 'III',
+      baseWage: '25000000',
+    });
+
+    const futureExport = await futureOrg.query<HrBulkFileExportResult>(futureOrg.admin, 'hr.employee.bulk_export', {
+      format: 'csv',
+      columns: ['displayName', 'hireDate', 'contractType', 'region', 'baseWage'],
+    });
+    expect(futureExport.rowCount).toBe(2);
+    expect(futureExport.exportedCount).toBe(2);
+    expect(futureExport.limit).toBe(5000);
+    expect(futureExport.truncated).toBe(false);
+    const futureCsv = Buffer.from(futureExport.contentBase64, 'base64').toString('utf8');
+    expect(futureCsv).toContain('Ứng viên Tương Lai,2099-03-01,fixed_term,I,14000000');
+    expect(futureCsv).not.toContain('18000000');
+    expect(futureCsv).not.toContain('22000000');
+    expect(futureCsv).toContain('Nhân viên Hiện Hữu,2026-02-01,indefinite,II,16000000');
+    expect(futureCsv).not.toContain('25000000');
+
+    // 2. 5,000-row cap boundary (`5000` -> `truncated: false`, `5001` -> `truncated: true`) via single bulk SQL seed
+    const truncOrg = await seedOrg();
+    const truncEntities = await truncOrg.query<Array<{ id: string }>>(truncOrg.owner, 'kernel.legal_entity.list', {});
+    const truncDefaultEntityId = truncEntities[0]!.id;
+
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, ended_on)
+         SELECT
+           $1::uuid,
+           ludy_kernel.uuid_v7(),
+           $2::uuid,
+           'NV Hàng Loạt ' || pg_catalog.lpad(g::text, 4, '0'),
+           CASE WHEN g = 5001 THEN 'ended' ELSE 'active' END,
+           CASE WHEN g = 5001 THEN DATE '2026-06-01' ELSE NULL END
+         FROM pg_catalog.generate_series(1, 5001) AS g`,
+        [truncOrg.orgId, truncDefaultEntityId],
+      ),
+    );
+
+    const overCapExport = await truncOrg.query<HrBulkFileExportResult>(truncOrg.admin, 'hr.employee.bulk_export', {
+      format: 'csv',
+      columns: ['displayName', 'status'],
+    });
+    expect(overCapExport.truncated).toBe(true);
+    expect(overCapExport.limit).toBe(5000);
+    expect(overCapExport.exportedCount).toBe(5000);
+    expect(overCapExport.rowCount).toBe(5000);
+    const overCapCsv = Buffer.from(overCapExport.contentBase64, 'base64').toString('utf8');
+    expect(overCapCsv).toContain('NV Hàng Loạt 0001,active');
+    expect(overCapCsv).toContain('NV Hàng Loạt 5000,active');
+    expect(overCapCsv).not.toContain('NV Hàng Loạt 5001');
+
+    const exactCapExport = await truncOrg.query<HrBulkFileExportResult>(truncOrg.admin, 'hr.employee.bulk_export', {
+      format: 'csv',
+      status: 'active',
+      columns: ['displayName'],
+    });
+    expect(exactCapExport.truncated).toBe(false);
+    expect(exactCapExport.limit).toBe(5000);
+    expect(exactCapExport.exportedCount).toBe(5000);
+    expect(exactCapExport.rowCount).toBe(5000);
+
+    const endedSliceExport = await truncOrg.query<HrBulkFileExportResult>(truncOrg.admin, 'hr.employee.bulk_export', {
+      format: 'csv',
+      status: 'ended',
+      columns: ['displayName'],
+    });
+    expect(endedSliceExport.truncated).toBe(false);
+    expect(endedSliceExport.exportedCount).toBe(1);
+    expect(Buffer.from(endedSliceExport.contentBase64, 'base64').toString('utf8')).toContain('NV Hàng Loạt 5001');
+
+    // Verify sensitive-read audit_event details record non-PII metadata and zero employee PII
+    const exportAuditRows = await withAdmin((c) =>
+      c.query<{ detail_text: string }>(
+        `SELECT detail::text AS detail_text
+         FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command = 'hr.employee.bulk_export' AND outcome = 'ok'
+         ORDER BY occurred_at ASC, id ASC`,
+        [truncOrg.orgId],
+      ),
+    );
+    expect(exportAuditRows.rows).toHaveLength(3);
+    expect(JSON.parse(exportAuditRows.rows[0]!.detail_text)).toMatchObject({
+      format: 'csv',
+      status: 'all',
+      row_cap: 'cap_5000',
+      includes_sensitive: 'false',
+      read: 'sensitive',
+      stage: 'before_read',
+    });
+    expect(JSON.parse(exportAuditRows.rows[1]!.detail_text)).toMatchObject({
+      format: 'csv',
+      status: 'active',
+      row_cap: 'cap_5000',
+      includes_sensitive: 'false',
+    });
+    for (const row of exportAuditRows.rows) {
+      expect(row.detail_text).not.toContain('NV Hàng Loạt');
+    }
   });
 
   it('extracts tainted CCCD/BHXH drafts in memory via ludy-extract with zero persistence and falls back cleanly when OCR is off', async () => {

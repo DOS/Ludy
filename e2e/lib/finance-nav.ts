@@ -36,3 +36,9 @@ export async function openLedger(page: Page): Promise<void> {
   await openMoreItem(page, 'Sổ sách');
   await openTab(page, 'Sổ sách');
 }
+
+// Phiếu thu chi: the third tab of Chứng từ (lean nav F3, #4793). The menu item carries the pending count, so its name is matched with or without it.
+export async function openVouchers(page: Page): Promise<void> {
+  await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
+  await openTab(page, 'Phiếu thu chi');
+}
