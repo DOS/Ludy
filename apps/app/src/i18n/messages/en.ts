@@ -20132,6 +20132,7 @@ export const en = {
       ADS_LAUNCH_NOT_RUNNING: 'This launch has not started, or has already stopped or ended, so it cannot be stopped.',
       ADS_LAUNCH_NOT_RETRYABLE: 'Only a launch that is waiting for someone to look at it can be run again.',
       ADS_LAUNCH_NOT_WOUND_DOWN: 'This account still has an ad launch that is not fully stopped. Stop it and wait for its ads to be paused before deleting the history.',
+      ADS_LAUNCH_COMMITTED: 'This account still has an active spend commitment. You can remove the account once its commitment window passes.',
       ADS_BOOST_OFF: 'Running ads is turned off for this org, so a post cannot be boosted. An owner turns it on in Ads settings.',
       ADS_BOOST_ACCOUNT_OFF: 'This ad account is not allowed to run ads yet. An owner allows it in Ads settings.',
       ADS_BOOST_BLOCKED: 'Ad launches are blocked right now. An owner opens them again in Ads settings before a post can be boosted.',
