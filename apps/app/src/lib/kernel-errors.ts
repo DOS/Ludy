@@ -611,6 +611,9 @@ export const KERNEL_ERROR_CODES = [
   'LINK_NOT_FOUND',
   'LINK_TARGET_NOT_FOUND',
   'DEAL_LINK_UNAVAILABLE',
+  // A meeting linked to a project (#5887).
+  'MEETING_HAS_PROJECT',
+  'PROJECT_LINK_UNAVAILABLE',
   'TRANSCRIPT_SEGMENT_NOT_FOUND',
   // The follow-up email of a meeting (L3, #2590, #4292).
   'NO_PUBLISHED_SUMMARY',

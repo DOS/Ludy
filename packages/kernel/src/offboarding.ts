@@ -250,7 +250,7 @@ export const EXPORT_TABLES = {
   // a definer that answers counts only). Never drafts, expired rows, attendees-only meetings, audio, or video.
   'meetings.meeting': { from: 'ludy_kernel.meeting_export_rows()', omit: [] },
   'meetings.private_count': { from: 'ludy_kernel.meeting_private_counts()', omit: [] },
-  // The links (a party, a deal, a calendar event) of those shared meetings (L1, #2587): ids only, never of an attendees-only meeting.
+  // The links (a party, a deal, a calendar event, a project) of those shared meetings (L1, #2587): ids only, never of an attendees-only meeting.
   'meetings.link': { from: 'ludy_kernel.meeting_link_export_rows()', omit: [] },
   // The labels the recorder put on those shared, unexpired meetings (#4955): short plain texts, never of an attendees-only meeting.
   'meetings.label': { from: 'ludy_kernel.meeting_label_export_rows()', omit: [] },

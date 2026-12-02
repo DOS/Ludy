@@ -36,6 +36,7 @@ import { ProjectAcceptanceSignHandoff } from '../components/project-acceptance-s
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
+import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
 import { ProjectPortalPanel } from '../components/project-portal-panel.tsx';
 import { ProjectRoadmapPanel } from '../components/project-roadmap-panel.tsx';
 import { ProjectTriagePanel } from '../components/project-triage-panel.tsx';
@@ -896,6 +897,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
           </div>
         )}
       </div>
+
+      <ProjectMeetingsCard projectId={project.id} />
 
       {view === 'portal' ? (
         <ProjectPortalPanel
