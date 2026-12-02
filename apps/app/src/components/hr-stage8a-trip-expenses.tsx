@@ -3,7 +3,7 @@
 // on `/hr/my` (`HrSelfTripExpensesCard`) and manager/accountant review & settlement on `/hr/employees`
 // (`HrManagerTripExpensesCard`).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_RECEIPT_OCR_ALLOWED_MIMES,
@@ -14,11 +14,13 @@ import {
   type HrReceiptAttachmentMeta,
   type HrReceiptOcrAllowedMime,
   type HrReceiptOcrAutofillResult,
+  type HrSelfTripExpenseDuplicateCheck,
   type HrTripExpenseCategory,
   type HrTripExpenseSettlementMode,
   type HrTripExpenseStatus,
   type HrTripExpenseView,
 } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -47,6 +49,98 @@ const EXPENSE_STATUS_BADGE: Record<
 const invalidateHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
 const normalizeAmountString = (raw: string) => raw.replaceAll(',', '.').replace(/[^\d.]/g, '');
+
+export function countFormDuplicateMatches(
+  form: {
+    invoiceNumber: string;
+    amount: string;
+    expenseOn: string;
+    receiptSha256: string | null;
+  },
+  items: readonly HrTripExpenseView[],
+): number {
+  const normInv = form.invoiceNumber.trim().toLowerCase();
+  const cleanedAmount = normalizeAmountString(form.amount.trim());
+  let parsedAmount: ReturnType<typeof money> | null = null;
+  if (/^\d{1,12}(\.\d{1,2})?$/.test(cleanedAmount)) {
+    try {
+      const dec = money(cleanedAmount);
+      if (dec.greaterThan(0)) parsedAmount = dec;
+    } catch {
+      parsedAmount = null;
+    }
+  }
+
+  const matchedIds = new Set<string>();
+  for (const item of items) {
+    if (item.status !== 'draft' && item.status !== 'submitted' && item.status !== 'approved') {
+      continue;
+    }
+    const itemNormInv = item.invoiceNumber?.trim().toLowerCase() ?? '';
+    const tupleMatches =
+      normInv.length > 0 &&
+      itemNormInv === normInv &&
+      item.expenseOn === form.expenseOn &&
+      parsedAmount !== null &&
+      money(item.amount).equals(parsedAmount);
+    const shaMatches =
+      form.receiptSha256 !== null &&
+      item.receipt !== null &&
+      item.receipt.sha256 === form.receiptSha256;
+    if (tupleMatches || shaMatches) {
+      matchedIds.add(item.id);
+    }
+  }
+  return matchedIds.size;
+}
+
+function buildDuplicateProbeInput(form: {
+  linked: boolean;
+  hasApprovedTrips: boolean;
+  invoiceNumber: string;
+  amount: string;
+  expenseOn: string;
+  receiptSha256: string | null;
+}): HrSelfTripExpenseDuplicateCheck | null {
+  if (!form.linked || !form.hasApprovedTrips) return null;
+  if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(form.expenseOn)) return null;
+  const cleanedAmount = normalizeAmountString(form.amount.trim());
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(cleanedAmount) || /^0+(\.0+)?$/.test(cleanedAmount)) {
+    return null;
+  }
+  const trimmedInvoice = form.invoiceNumber.trim();
+  if (!trimmedInvoice && !form.receiptSha256) return null;
+  return {
+    expenseOn: form.expenseOn,
+    amount: cleanedAmount,
+    ...(trimmedInvoice ? { invoiceNumber: trimmedInvoice } : {}),
+    ...(form.receiptSha256 ? { receiptSha256: form.receiptSha256 } : {}),
+  };
+}
+
+function selfDuplicateWarningText(
+  t: ReturnType<typeof useTranslations<'hrMy.stage8a'>>,
+  item: HrTripExpenseView,
+): string {
+  const count = Math.max(1, item.duplicateMatchCount);
+  const hasInvoice = item.duplicateReasons.includes('invoice_tuple');
+  const hasSha = item.duplicateReasons.includes('receipt_sha256');
+  if (hasInvoice && hasSha) return t('duplicateItemBothWarning', { count });
+  if (hasSha) return t('duplicateItemShaWarning', { count });
+  return t('duplicateItemInvoiceWarning', { count });
+}
+
+function managerDuplicateWarningText(
+  t: ReturnType<typeof useTranslations<'hrEmployees.stage8aExpenses'>>,
+  item: HrTripExpenseView,
+): string {
+  const count = Math.max(1, item.duplicateMatchCount);
+  const hasInvoice = item.duplicateReasons.includes('invoice_tuple');
+  const hasSha = item.duplicateReasons.includes('receipt_sha256');
+  if (hasInvoice && hasSha) return t('duplicateBothAlert', { count });
+  if (hasSha) return t('duplicateShaAlert', { count });
+  return t('duplicateInvoiceAlert', { count });
+}
 
 function encodeBytesBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000;
@@ -86,6 +180,16 @@ export function HrSelfTripExpensesCard() {
   const [ocrResult, setOcrResult] = useState<HrReceiptOcrAutofillResult | null>(null);
   const [ocrSuggested, setOcrSuggested] = useState(false);
   const [ocrClientError, setOcrClientError] = useState<string | null>(null);
+  const [submitDuplicateCount, setSubmitDuplicateCount] = useState<number | null>(null);
+  const skipSubmitDupClearRef = useRef(false);
+
+  useEffect(() => {
+    if (skipSubmitDupClearRef.current) {
+      skipSubmitDupClearRef.current = false;
+      return;
+    }
+    setSubmitDuplicateCount(null);
+  }, [invoiceNumber, amount, expenseOn, receipt]);
 
   const listQuery = useQuery({
     ...orpc.hr.self.businessTripExpenses.list.queryOptions({ input: { limit: 100 } }),
@@ -158,26 +262,86 @@ export function HrSelfTripExpensesCard() {
         ocrSuggested,
         saveAsDraft,
       }),
-    onSuccess: async () => {
+    onSuccess: async (res) => {
+      const hasDup = res.duplicateWarning === true;
+      skipSubmitDupClearRef.current = hasDup;
       setVendorName('');
       setInvoiceNumber('');
       setDescription('');
       setReceipt(null);
       setOcrResult(null);
       setOcrSuggested(false);
+      setSubmitDuplicateCount(hasDup ? Math.max(1, res.duplicateMatchCount ?? 1) : null);
       await invalidateHr();
     },
   });
 
   const submitDraft = useMutation({
     mutationFn: (expenseId: string) => client.hr.self.businessTripExpenses.submitDraft({ expenseId }),
-    onSuccess: invalidateHr,
+    onSuccess: async (res) => {
+      setSubmitDuplicateCount(
+        res.duplicateWarning ? Math.max(1, res.duplicateMatchCount ?? 1) : null,
+      );
+      await invalidateHr();
+    },
   });
 
   const cancelExpense = useMutation({
     mutationFn: (expenseId: string) => client.hr.self.businessTripExpenses.cancel({ expenseId }),
-    onSuccess: invalidateHr,
+    onSuccess: async () => {
+      setSubmitDuplicateCount(null);
+      await invalidateHr();
+    },
   });
+
+  const localDuplicateCount = countFormDuplicateMatches(
+    {
+      invoiceNumber,
+      amount,
+      expenseOn,
+      receiptSha256: receipt?.sha256 ?? null,
+    },
+    items,
+  );
+
+  const probeInput = buildDuplicateProbeInput({
+    linked,
+    hasApprovedTrips: approvedTrips.length > 0,
+    invoiceNumber,
+    amount,
+    expenseOn,
+    receiptSha256: receipt?.sha256 ?? null,
+  });
+  const probeKey = probeInput ? JSON.stringify(probeInput) : '';
+  const [debouncedProbe, setDebouncedProbe] = useState<HrSelfTripExpenseDuplicateCheck | null>(probeInput);
+
+  useEffect(() => {
+    const next: HrSelfTripExpenseDuplicateCheck | null = probeKey
+      ? (JSON.parse(probeKey) as HrSelfTripExpenseDuplicateCheck)
+      : null;
+    const timer = setTimeout(() => {
+      setDebouncedProbe(next);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [probeKey]);
+
+  const fallbackProbeInput: HrSelfTripExpenseDuplicateCheck = debouncedProbe ?? {
+    expenseOn: '2026-01-01',
+    amount: '1',
+  };
+  const remoteDuplicateQuery = useQuery({
+    ...orpc.hr.self.businessTripExpenses.checkDuplicate.queryOptions({
+      input: fallbackProbeInput,
+    }),
+    enabled: debouncedProbe !== null,
+    retry: false,
+    ...ONCE,
+  });
+
+  const formDuplicateCount = Math.max(
+    localDuplicateCount,
+    debouncedProbe !== null ? (remoteDuplicateQuery.data?.duplicateMatchCount ?? 0) : 0,
+  );
 
   const handleReceiptChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -395,6 +559,16 @@ export function HrSelfTripExpensesCard() {
             </div>
           </div>
 
+          {formDuplicateCount > 0 && (
+            <p
+              role="status"
+              className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-foreground"
+              data-testid="hr-self-trip-expense-form-duplicate-warning"
+            >
+              {t('duplicateFormWarning', { count: formDuplicateCount })}
+            </p>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="submit"
@@ -417,6 +591,15 @@ export function HrSelfTripExpensesCard() {
               {t('saveDraftBtn')}
             </Button>
           </div>
+          {submitDuplicateCount !== null && (
+            <p
+              role="status"
+              className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-foreground"
+              data-testid="hr-self-trip-expense-submit-duplicate-notice"
+            >
+              {t('duplicateSubmitNotice', { count: submitDuplicateCount })}
+            </p>
+          )}
           {submitExpense.error && <ErrorText>{errorMessage(submitExpense.error)}</ErrorText>}
         </form>
       )}
@@ -452,8 +635,22 @@ export function HrSelfTripExpensesCard() {
                   {item.settlementMode === 'voucher' && (
                     <p className="text-xs text-muted-foreground">{t('settlementVoucher')}</p>
                   )}
+                  {item.duplicateWarning && (
+                    <p
+                      role="status"
+                      className="mt-1 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-foreground"
+                      data-testid="hr-self-trip-expense-duplicate-warning"
+                    >
+                      {selfDuplicateWarningText(t, item)}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {item.duplicateWarning && (
+                    <Badge variant="warning" data-testid="hr-self-trip-expense-duplicate-badge">
+                      {t('duplicateBadge')}
+                    </Badge>
+                  )}
                   <Badge variant={EXPENSE_STATUS_BADGE[item.status]}>{t(`statuses.${item.status}`)}</Badge>
                   {item.canSubmitDraft && (
                     <Button
@@ -669,6 +866,11 @@ export function HrManagerTripExpensesCard(props: { legalEntityId?: string | unde
                     <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {item.duplicateWarning && (
+                      <Badge variant="warning" data-testid="hr-trip-expense-duplicate-badge">
+                        {t('duplicateBadge', { count: Math.max(1, item.duplicateMatchCount) })}
+                      </Badge>
+                    )}
                     {item.ocrSuggested && <Badge variant="outline">{t('ocrBadge')}</Badge>}
                     {item.settlementMode === 'payroll' && item.settlementMonth && (
                       <Badge variant="secondary">
@@ -681,6 +883,16 @@ export function HrManagerTripExpensesCard(props: { legalEntityId?: string | unde
                     <Badge variant={EXPENSE_STATUS_BADGE[item.status]}>{tm(`statuses.${item.status}`)}</Badge>
                   </div>
                 </div>
+
+                {item.duplicateWarning && (
+                  <p
+                    role="alert"
+                    className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-foreground"
+                    data-testid="hr-trip-expense-duplicate-warning"
+                  >
+                    {managerDuplicateWarningText(t, item)}
+                  </p>
+                )}
 
                 <div className="space-y-0.5 text-xs text-muted-foreground">
                   <p>

@@ -352,6 +352,8 @@ import {
 import {
   zHrReceiptOcrAutofillInput,
   zHrReceiptOcrAutofillResult,
+  zHrSelfTripExpenseDuplicateCheck,
+  zHrSelfTripExpenseDuplicateCheckResult,
   zHrSelfTripExpenseList,
   zHrSelfTripExpenseListResult,
   zHrSelfTripExpenseSubmit,
@@ -747,6 +749,9 @@ export const hrContract = {
     },
     businessTripExpenses: {
       list: oc.input(zHrSelfTripExpenseList).output(zHrSelfTripExpenseListResult),
+      checkDuplicate: oc
+        .input(zHrSelfTripExpenseDuplicateCheck)
+        .output(zHrSelfTripExpenseDuplicateCheckResult),
       submit: oc.input(zHrSelfTripExpenseSubmit).output(zHrTripExpenseActionResult),
       submitDraft: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),
       cancel: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),

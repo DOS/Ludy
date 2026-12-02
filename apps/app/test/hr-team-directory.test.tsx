@@ -11,9 +11,11 @@ import type {
   HrTeamOrgChartResult,
 } from '@ludy/kernel-contract';
 import {
+  HR_TEAM_TABS,
   HrAbsenceCoverageCard,
   HrTeamDirectoryWorkspace,
   HrTeammateOverlapAlert,
+  nextHrTeamTab,
 } from '../src/components/hr-team-directory-panel.tsx';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -199,5 +201,62 @@ describe('HR Stage 7B Team Directory, Org Chart & Absence Calendar UI (#5379)', 
 
     const covHtml = wrap(<HrAbsenceCoverageCard lang="en" />, 'en');
     expect(covHtml).toContain(enMessages.hrTeam.absences.coverageBadge);
+  });
+
+  it('supports ArrowLeft/ArrowRight/Home/End roving tab focus and binds aria-controls/aria-labelledby without dangling IDs (#5451)', () => {
+    expect(HR_TEAM_TABS).toEqual(['absences', 'orgChart', 'directory', 'celebrations']);
+
+    // ArrowRight wraps forward around the tablist
+    expect(nextHrTeamTab('absences', 'ArrowRight')).toBe('orgChart');
+    expect(nextHrTeamTab('orgChart', 'ArrowRight')).toBe('directory');
+    expect(nextHrTeamTab('directory', 'ArrowRight')).toBe('celebrations');
+    expect(nextHrTeamTab('celebrations', 'ArrowRight')).toBe('absences');
+
+    // ArrowLeft wraps backward around the tablist
+    expect(nextHrTeamTab('absences', 'ArrowLeft')).toBe('celebrations');
+    expect(nextHrTeamTab('celebrations', 'ArrowLeft')).toBe('directory');
+    expect(nextHrTeamTab('directory', 'ArrowLeft')).toBe('orgChart');
+    expect(nextHrTeamTab('orgChart', 'ArrowLeft')).toBe('absences');
+
+    // Home/End jump to first/last tab; unrelated keys are ignored
+    expect(nextHrTeamTab('directory', 'Home')).toBe('absences');
+    expect(nextHrTeamTab('orgChart', 'End')).toBe('celebrations');
+    expect(nextHrTeamTab('absences', 'Tab')).toBeNull();
+    expect(nextHrTeamTab('absences', 'Enter')).toBeNull();
+    expect(nextHrTeamTab('absences', 'ArrowUp')).toBeNull();
+
+    // Verify SSR ARIA bindings for each active tab without dangling aria-controls on inactive tabs
+    for (const mode of ['manager', 'self'] as const) {
+      for (const activeTab of HR_TEAM_TABS) {
+        const html = wrap(<HrTeamDirectoryWorkspace mode={mode} initialTab={activeTab} />, 'vi');
+        const activeTabId = `hr-team-tab-${mode}-${activeTab}`;
+        const activePanelId = `hr-team-tabpanel-${mode}-${activeTab}`;
+
+        const activeBtnMatch = new RegExp(`<button[^>]*id="${activeTabId}"[^>]*>`).exec(html);
+        expect(activeBtnMatch?.[0]).toBeTruthy();
+        expect(activeBtnMatch?.[0]).toContain('role="tab"');
+        expect(activeBtnMatch?.[0]).toContain('aria-selected="true"');
+        expect(activeBtnMatch?.[0]).toContain(`aria-controls="${activePanelId}"`);
+        expect(activeBtnMatch?.[0]).toContain('tabindex="0"');
+
+        const panelMatch = new RegExp(`<div[^>]*id="${activePanelId}"[^>]*>`).exec(html);
+        expect(panelMatch?.[0]).toBeTruthy();
+        expect(panelMatch?.[0]).toContain('role="tabpanel"');
+        expect(panelMatch?.[0]).toContain(`aria-labelledby="${activeTabId}"`);
+        if (activeTab === 'orgChart') {
+          expect(panelMatch?.[0]).toContain('tabindex="0"');
+        }
+
+        for (const otherTab of HR_TEAM_TABS) {
+          if (otherTab === activeTab) continue;
+          const otherTabId = `hr-team-tab-${mode}-${otherTab}`;
+          const otherBtnMatch = new RegExp(`<button[^>]*id="${otherTabId}"[^>]*>`).exec(html);
+          expect(otherBtnMatch?.[0]).toBeTruthy();
+          expect(otherBtnMatch?.[0]).toContain('aria-selected="false"');
+          expect(otherBtnMatch?.[0]).toContain('tabindex="-1"');
+          expect(otherBtnMatch?.[0]).not.toContain('aria-controls');
+        }
+      }
+    }
   });
 });
