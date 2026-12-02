@@ -292,7 +292,7 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
               accountNumber: fd.accountNumber,
               amount,
               memoToken: fd.memoToken,
-              napasBin: bankByCode(fd.bankCode)?.napasBin ?? null,
+              napasBin: bankByCode(fd.bankCode)?.napasBin ?? '970001',
             });
           }
         }
