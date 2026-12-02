@@ -255,9 +255,10 @@ export const dealUpdateConfirm = defineCommand({
       nextStep: stepText === null ? null : { text: stepText, dueOn },
       note,
       due,
+      orgVisibleAck: input.orgVisibleAck === true,
     });
-    // Ids, flags and counts only: the texts are the deal's and the task's, never the audit's.
-    ctx.audit({ meetingId: input.meetingId, dealId: applied.dealId, taskId: applied.taskId, noteSaved: applied.noteSaved, remindersClosed: applied.remindersClosed });
+    // Ids, flags and counts only: the texts are the deal's and the task's, never the audit's. audienceAck: the recorder ticked that the whole organization reads a meeting that was for attendees only (#6109).
+    ctx.audit({ meetingId: input.meetingId, dealId: applied.dealId, taskId: applied.taskId, noteSaved: applied.noteSaved, remindersClosed: applied.remindersClosed, audienceAck: !orgVisible });
     return zDealUpdateConfirmed.parse(applied);
   },
 });

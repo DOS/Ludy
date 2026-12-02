@@ -83,6 +83,8 @@ export const zDealMeetingUpdateApply = z.strictObject({
   note: z.string().nullable(),
   // The offset-bearing instant the task is due, from the day above (set by the meetings command).
   due: z.iso.datetime({ offset: true }).nullable(),
+  // The recorder's tick that the whole organization may read the step and the note, carried from the meetings command; the CRM command checks it against the meeting's audience too (#6109).
+  orgVisibleAck: z.boolean(),
 });
 export type DealMeetingUpdateApply = z.infer<typeof zDealMeetingUpdateApply>;
 

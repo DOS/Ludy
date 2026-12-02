@@ -258,9 +258,15 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     const ready = await status(meetingId);
     expect(ready.orgVisible).toBe(false);
     const key = ready.minutesKey as string;
+    const baseComments = (await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task_comment WHERE org_id = $1', [orgId])).rows[0]?.n;
     // No tick, an explicit false: the same refusal, and no task, no comment, no timeline line.
     expect(await refuses(confirm(meetingId, deal.id, key, { orgVisibleAck: undefined }))).toBe('DEAL_UPDATE_AUDIENCE_UNCONFIRMED');
     expect(await refuses(confirm(meetingId, deal.id, key, { orgVisibleAck: false }))).toBe('DEAL_UPDATE_AUDIENCE_UNCONFIRMED');
+    expect(await tasksOf(meetingId)).toHaveLength(0);
+    expect(await activityOf(partyId)).toHaveLength(0);
+    expect((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task_comment WHERE org_id = $1', [orgId])).rows[0]?.n).toBe(baseComments);
+    // The CRM command is registered too, so it holds the same gate: called directly by the recorder without the tick it refuses and writes nothing.
+    expect(await refuses(exec('recorder', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: { text: STEP, dueOn: null }, note: NOTE, due: null, orgVisibleAck: false }))).toBe('DEAL_UPDATE_AUDIENCE_UNCONFIRMED');
     expect(await tasksOf(meetingId)).toHaveLength(0);
     expect(await activityOf(partyId)).toHaveLength(0);
     // The refusal does not let a non-recorder probe: the order of checks keeps FORBIDDEN first.
@@ -269,6 +275,10 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     const done = await confirm(meetingId, deal.id, key, { orgVisibleAck: true });
     expect(await tasksOf(meetingId)).toHaveLength(1);
     expect(done).toMatchObject({ dealId: deal.id, noteSaved: true });
+    // The audit row says the tick was given (a flag, never a text), so who disclosed it can be told later.
+    const audit = await sqlAdmin<{ command: string; detail: { audienceAck?: boolean } }>(`SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.deal_update.confirm', 'crm.deal.meeting_update.apply') AND detail ->> 'taskId' = $2`, [orgId, done.taskId]);
+    expect(audit.rows.map((r) => r.command).sort()).toEqual(['crm.deal.meeting_update.apply', 'meetings.deal_update.confirm']);
+    expect(audit.rows.every((r) => r.detail.audienceAck === true)).toBe(true);
   });
 
   it('a meeting open to the whole organization needs no tick (#6109)', async () => {
@@ -281,6 +291,9 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     const done = await confirm(meetingId, deal.id, ready.minutesKey as string, { orgVisibleAck: undefined });
     expect(done).toMatchObject({ dealId: deal.id, noteSaved: true });
     expect(await tasksOf(meetingId)).toHaveLength(1);
+    const audit = await sqlAdmin<{ detail: { audienceAck?: boolean } }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.deal_update.confirm' AND detail ->> 'taskId' = $2`, [orgId, done.taskId]);
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]?.detail.audienceAck).toBe(false);
   });
 
   it('closes only the stale-deal reminder: a quote reminder stays open', async () => {
@@ -306,7 +319,7 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     await sqlAdmin(`UPDATE ludy_meetings.action_item SET task_id = $3, status = 'accepted' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [orgId, meetingId, taskId]);
     expect((await status(meetingId)).minutesKey).not.toBe(before);
     const stranger = await seedMeeting();
-    expect(await refuses(exec('other', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId: stranger, nextStep: null, note: NOTE, due: null }))).toBe('MEETING_NOT_LINKED');
+    expect(await refuses(exec('other', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId: stranger, nextStep: null, note: NOTE, due: null, orgVisibleAck: false }))).toBe('MEETING_NOT_LINKED');
   });
 
   it('works by hand with Vy off: a note alone, no day, a task of fixed title that holds it', async () => {
@@ -343,9 +356,9 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect(await refuses(confirm(meetingId, deal.id, key, {}, randomUUID(), 'other'))).toBe('FORBIDDEN');
     expect(await refuses(confirm(meetingId, deal.id, key, {}, randomUUID(), 'viewer'))).not.toBeNull();
     // The CRM command has no route of its own and the viewer is not an editor of deals.
-    expect(await refuses(exec('viewer', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: null, note: NOTE, due: null }))).not.toBeNull();
+    expect(await refuses(exec('viewer', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: null, note: NOTE, due: null, orgVisibleAck: false }))).not.toBeNull();
     // A member who is an editor of deals and reads the meeting but did not record it cannot write through the CRM command either (the check is in the command, not only in the meetings one).
-    expect(await refuses(exec('other', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: null, note: NOTE, due: null }))).not.toBeNull();
+    expect(await refuses(exec('other', 'crm.deal.meeting_update.apply', { dealId: deal.id, meetingId, nextStep: null, note: NOTE, due: null, orgVisibleAck: false }))).not.toBeNull();
     expect(await tasksOf(meetingId)).toHaveLength(0);
     expect(await activityOf(partyId)).toHaveLength(0);
     // The published minutes change: a proposal made for the old text is refused.
