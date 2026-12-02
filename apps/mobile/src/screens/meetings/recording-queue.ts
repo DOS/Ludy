@@ -35,7 +35,7 @@ export const MAX_RECORDING_RETRY_ATTEMPTS = 5;
 // A recording that failed to upload is kept this long, shown with the days left, and then deleted with its audio file. Counted from the entry's last change (the day it failed).
 export const FAILED_RECORDING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // A time this far ahead of the clock is a clock that is wrong now: such an entry is never judged by it.
-const FUTURE_SLACK_MS = 10 * 60 * 1000;
+export const FUTURE_SLACK_MS = 10 * 60 * 1000;
 
 export interface MeetingRecordingScope {
   serverUrl: string;
@@ -108,6 +108,11 @@ export function expiredFailedRecordings(items: readonly QueuedMeetingRecording[]
   });
 }
 
+export interface MeetingRecordingSnapshot {
+  readable: boolean;
+  scopes: { scope: MeetingRecordingScope; items: QueuedMeetingRecording[] }[];
+}
+
 export interface MeetingRecordingQueueStoreOptions {
   // Told which entries left the queue without anyone removing them (cut by the size fit, by the limit, or with an evicted account), so their audio files can go too.
   // Never throws into the store.
@@ -129,6 +134,9 @@ export interface MeetingRecordingQueueStore {
   getMemoryBytes(scope: MeetingRecordingScope, itemId: string): Uint8Array | null;
   deleteMemoryBytes(scope: MeetingRecordingScope, itemId: string): void;
   listScopes(): Promise<MeetingRecordingScope[]>;
+  // Every account's entries at once, for the file sweep. `readable` is false when anything could not be read (the manifest is there but invalid, a slot's meta or chunk is missing
+  // or invalid, the secure store throws): the sweep then judges no file, because an entry it cannot see may still name one.
+  snapshot(): Promise<MeetingRecordingSnapshot>;
   markScopeForRecovery(scope: MeetingRecordingScope): void;
   clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
   clear(): Promise<void>;
@@ -600,23 +608,28 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     }
   }
 
-  // The entries of a slot as stored, or none when they cannot be read (a slot about to be evicted: best effort).
-  async function readSlotItems(slotId: number): Promise<QueuedMeetingRecording[]> {
+  // The entries of a slot as stored, or null when they cannot be read: a missing or foreign meta, a missing chunk, bad JSON, a store that throws. Unreadable is not empty.
+  async function readSlotItemsOrNull(slotId: number): Promise<QueuedMeetingRecording[] | null> {
     try {
       const meta = await readSlotMeta(slotId);
-      if (!meta) return [];
+      if (!meta) return null;
       const parts: string[] = [];
       for (let i = 0; i < meta.chunks; i += 1) {
         const part = await store.get(slotChunkKey(meta.slotId, meta.gen, i));
-        if (part === null) return [];
+        if (part === null) return null;
         parts.push(part);
       }
       const parsed: unknown = JSON.parse(parts.join(''));
       const rawItems = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).items : null;
-      return Array.isArray(rawItems) ? sanitizeItems(rawItems as QueuedMeetingRecording[]) : [];
+      return Array.isArray(rawItems) ? sanitizeItems(rawItems as QueuedMeetingRecording[]) : null;
     } catch {
-      return [];
+      return null;
     }
+  }
+
+  // The entries of a slot about to be dropped: none when they cannot be read (best effort).
+  async function readSlotItems(slotId: number): Promise<QueuedMeetingRecording[]> {
+    return (await readSlotItemsOrNull(slotId)) ?? [];
   }
 
   function deleteScopeMemory(serverUrl: string, orgId: string, userId: string): void {
@@ -682,8 +695,10 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     const nextGen = (Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
 
     const { chunks, fitted } = fitSlotChunks(items);
-    const fittedIds = new Set(fitted.map((item) => item.id));
-    const cutByFit = items.filter((item) => !fittedIds.has(item.id));
+    // The fit keeps the sanitized form of an id (trimmed, cut at 80 characters): compare in that form.
+    const idOf = (id: string): string => id.trim().slice(0, 80);
+    const fittedIds = new Set(fitted.map((item) => idOf(item.id)));
+    const cutByFit = items.filter((item) => !fittedIds.has(idOf(item.id)));
 
     if (staged && staged.gen !== previous?.gen) {
       await removeChunks(slotId, staged.gen, staged.chunks);
@@ -727,6 +742,8 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
       updatedAt: entry.updatedAt,
     };
     await store.set(slotMetaKey(slotId), JSON.stringify(meta));
+    // The scope just saved goes to the end: the manifest keeps its last entries when it is cut for size, and the slot being saved must never be the one cut.
+    manifest.slots = [...manifest.slots.filter((slot) => slot.slotId !== entry.slotId), entry];
     await writeManifest(manifest);
     await store.remove(slotStageKey(slotId));
     await flushCleanup(toClean, { slotId, gen: nextGen });
@@ -885,6 +902,31 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     deleteMemoryBytes(scope, itemId) {
       if (!isValidScope(scope) || !itemId) return;
       memoryBytes.delete(memoryKey(scope, itemId));
+    },
+
+    snapshot() {
+      return serialize(async () => {
+        try {
+          const raw = await store.get(MANIFEST_KEY);
+          // A manifest that was never written is an empty queue; one that is there and cannot be parsed is not.
+          if (raw === null) return { readable: true, scopes: [] };
+          const parsed: unknown = JSON.parse(raw);
+          if (!isManifest(parsed)) return { readable: false, scopes: [] };
+          const scopes: MeetingRecordingSnapshot['scopes'] = [];
+          let readable = true;
+          for (const slot of parsed.slots) {
+            const items = await readSlotItemsOrNull(slot.slotId);
+            if (items === null) {
+              readable = false;
+              continue;
+            }
+            scopes.push({ scope: { serverUrl: slot.serverUrl, orgId: slot.orgId, orgSlug: slot.orgSlug, userId: slot.userId }, items });
+          }
+          return { readable, scopes };
+        } catch {
+          return { readable: false, scopes: [] };
+        }
+      });
     },
 
     listScopes() {

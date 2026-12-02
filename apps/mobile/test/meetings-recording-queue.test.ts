@@ -291,16 +291,19 @@ describe('the entries that leave the queue by themselves are told to the app, so
     const dropped: string[] = [];
     const store = createMeetingRecordingQueueStore(memoryStore(), { onDropped: (items) => dropped.push(...items.map((i) => i.id)) });
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_764_600_000_000);
-    for (let i = 1; i <= MAX_RECORDING_SCOPES + 1; i += 1) {
-      const scope: MeetingRecordingScope = {
-        serverUrl: SERVER,
-        orgId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
-        orgSlug: `org-${i}`,
-        userId: 'user-same-ms',
-      };
-      expect(await store.save(scope, [makeRecording(i)])).toBe(true);
+    try {
+      for (let i = 1; i <= MAX_RECORDING_SCOPES + 1; i += 1) {
+        const scope: MeetingRecordingScope = {
+          serverUrl: SERVER,
+          orgId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+          orgSlug: `org-${i}`,
+          userId: 'user-same-ms',
+        };
+        expect(await store.save(scope, [makeRecording(i)])).toBe(true);
+      }
+    } finally {
+      nowSpy.mockRestore();
     }
-    nowSpy.mockRestore();
     expect(dropped).toEqual(['rec-1']);
   });
 
@@ -313,5 +316,36 @@ describe('the entries that leave the queue by themselves are told to the app, so
     const items = [makeRecording(100, { status: 'uploaded' }), ...Array.from({ length: MAX_RECORDING_QUEUE_ITEMS }, (_, i) => makeRecording(i + 1))];
     expect(await store.save(SCOPE_A, items)).toBe(true);
     expect((await store.load(SCOPE_A)).length).toBe(MAX_RECORDING_QUEUE_ITEMS);
+  });
+});
+
+describe('saving a scope never cuts that scope', () => {
+  it('keeps the slot just saved when the manifest is cut for size, and never reports its entry as dropped', async () => {
+    const dropped: string[] = [];
+    const store = createMeetingRecordingQueueStore(memoryStore(), { onDropped: (items) => dropped.push(...items.map((i) => i.id)) });
+    const scopeOf = (n: number, orgSlug = `org-${n}`): MeetingRecordingScope => ({
+      serverUrl: SERVER,
+      orgId: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+      orgSlug,
+      userId: 'user-1',
+    });
+    for (const n of [1, 2, 3]) expect(await store.save(scopeOf(n), [makeRecording(n)])).toBe(true);
+
+    // The oldest scope is saved again with a very long org slug: the manifest outgrows its size limit and is cut.
+    expect(await store.save(scopeOf(1, 'x'.repeat(1800)), [makeRecording(100)])).toBe(true);
+    expect((await store.load(scopeOf(1, 'x'.repeat(1800)))).map((i) => i.id)).toEqual(['rec-100']);
+    expect(dropped).not.toContain('rec-100');
+  });
+
+  it('reads the whole queue for the sweep, and says when something could not be read', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    expect(await store.snapshot()).toEqual({ readable: true, scopes: [] });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    const ok = await store.snapshot();
+    expect(ok.readable).toBe(true);
+    expect(ok.scopes.map((entry) => entry.items.map((i) => i.id))).toEqual([['rec-1']]);
+    kv.failGet = true;
+    expect(await store.snapshot()).toEqual({ readable: false, scopes: [] });
   });
 });

@@ -7,7 +7,7 @@ import {
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from '../src/screens/meetings/recording-queue.ts';
-import { createRecordingSweeper, ORPHAN_RECORDING_GRACE_MS } from '../src/screens/meetings/recording-sweep.ts';
+import { createRecordingSweeper, fileKeyOf, ORPHAN_RECORDING_GRACE_MS } from '../src/screens/meetings/recording-sweep.ts';
 import { SERVER, memoryStore } from './helpers.ts';
 
 const NOW = 1_764_700_000_000;
@@ -99,15 +99,23 @@ describe('the sweep of failed recordings', () => {
     expect((await store.load(SCOPE)).map((i) => i.id)).toEqual(['rec-2', 'rec-3', 'rec-4', 'rec-5']);
   });
 
-  it('removes the entry even when the file cannot be deleted, and leaves the file to the orphan sweep', async () => {
+  it('removes the entry even when the file cannot be deleted, and a later run deletes the file as an orphan', async () => {
     const kv = memoryStore();
-    const { port } = fakePort([{ uri: uriOf(1), modifiedMs: NOW - 9 * DAY }], { failDelete: true });
+    const options = { failDelete: true };
+    const { port, deleted } = fakePort([{ uri: uriOf(1), modifiedMs: NOW - 9 * DAY }], options);
     const { store, sweeper } = sweeperFor(kv, port);
     await store.save(SCOPE, [entry(1, { status: 'failed', updatedAt: NOW - 8 * DAY })]);
-    const res = await sweeper.run();
-    expect(res.expired).toBe(1);
-    expect(res.orphansDeleted).toBe(0);
+
+    const first = await sweeper.run();
+    expect(first.expired).toBe(1);
+    expect(first.orphansDeleted).toBe(0);
     expect(await store.load(SCOPE)).toEqual([]);
+    expect(deleted).toEqual([]);
+
+    options.failDelete = false;
+    const second = await sweeper.run();
+    expect(second).toEqual({ skipped: false, expired: 0, orphansDeleted: 1 });
+    expect(deleted).toEqual([uriOf(1)]);
   });
 
   it('still expires entries when the phone has no file port, touching no file', async () => {
@@ -190,3 +198,97 @@ describe('the sweep of audio files no entry names', () => {
     expect(deleted).toEqual([]);
   });
 });
+
+describe('the sweep never judges a file it cannot be sure about', () => {
+  const old = NOW - ORPHAN_RECORDING_GRACE_MS - DAY;
+
+  it('judges no file when a queue slot cannot be read, even if the queue itself answers', async () => {
+    const kv = memoryStore();
+    const { port, deleted } = fakePort([
+      { uri: uriOf(1), modifiedMs: old },
+      { uri: uriOf(90), modifiedMs: old },
+    ]);
+    const { store, sweeper } = sweeperFor(kv, port);
+    await store.save(SCOPE, [entry(1)]);
+    // The chunk of the slot goes missing (a keystore that answers null): the entry reads as nothing, and its file must not be taken for an orphan.
+    for (const key of kv.data.keys()) {
+      if (key.startsWith('ludy.meetings.recqueue.slot.v1.')) kv.data.delete(key);
+    }
+    expect((await store.snapshot()).readable).toBe(false);
+    const res = await sweeper.run();
+    expect(res.orphansDeleted).toBe(0);
+    expect(deleted).toEqual([]);
+  });
+
+  it('judges no file when the manifest is there but invalid', async () => {
+    const kv = memoryStore();
+    const { port, deleted } = fakePort([{ uri: uriOf(90), modifiedMs: old }]);
+    const { store, sweeper } = sweeperFor(kv, port);
+    await store.save(SCOPE, [entry(1)]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{not json');
+    expect((await store.snapshot()).readable).toBe(false);
+    expect((await sweeper.run()).orphansDeleted).toBe(0);
+    expect(deleted).toEqual([]);
+  });
+
+  it('names a file by its path whatever form the platform lists it in', async () => {
+    const kv = memoryStore();
+    const { port, deleted } = fakePort([
+      { uri: '/var/mobile/meeting-1.m4a', modifiedMs: old },
+      { uri: 'file:///var/mobile/meeting%2D2.m4a/', modifiedMs: old },
+      { uri: uriOf(90), modifiedMs: old },
+    ]);
+    const { store, sweeper } = sweeperFor(kv, port);
+    await store.save(SCOPE, [entry(1), entry(2)]);
+    const res = await sweeper.run();
+    expect(res.orphansDeleted).toBe(1);
+    expect(deleted).toEqual([uriOf(90)]);
+    expect(fileKeyOf('file:///var/mobile/a%20b.m4a')).toBe('/var/mobile/a b.m4a');
+    expect(fileKeyOf(' /var/mobile/a.m4a/ ')).toBe('/var/mobile/a.m4a');
+  });
+
+  it('judges nothing when the listing shows none of the files the queue is waiting to upload', async () => {
+    const kv = memoryStore();
+    const logs: string[] = [];
+    const { port, deleted } = fakePort([{ uri: 'file:///another/folder/x.m4a', modifiedMs: old }]);
+    const { store, sweeper } = sweeperFor(kv, port, { logs });
+    await store.save(SCOPE, [entry(1)]);
+    expect((await sweeper.run()).orphansDeleted).toBe(0);
+    expect(deleted).toEqual([]);
+    expect(logs).toEqual(['recording file sweep skipped: the listing names none of the queued files']);
+  });
+
+  it('never deletes a file that is not a safe local path', async () => {
+    const kv = memoryStore();
+    const { port, deleted } = fakePort([
+      { uri: uriOf(1), modifiedMs: old },
+      { uri: 'file:///var/mobile/../../etc/passwd', modifiedMs: old },
+    ]);
+    const { store, sweeper } = sweeperFor(kv, port);
+    await store.save(SCOPE, [entry(1)]);
+    expect((await sweeper.run()).orphansDeleted).toBe(0);
+    expect(deleted).toEqual([]);
+  });
+
+  it('tells the screen when it removed an entry', async () => {
+    const kv = memoryStore();
+    let changed = 0;
+    const store = createMeetingRecordingQueueStore(kv);
+    const sweeper = createRecordingSweeper({
+      store,
+      port: fakePort([]).port,
+      isBusy: () => false,
+      heldUris: () => [],
+      onChanged: () => {
+        changed += 1;
+      },
+      now: () => NOW,
+    });
+    await store.save(SCOPE, [entry(1, { status: 'failed', updatedAt: NOW - 8 * DAY }), entry(2)]);
+    await sweeper.run();
+    expect(changed).toBe(1);
+    await sweeper.run();
+    expect(changed).toBe(1);
+  });
+});
+

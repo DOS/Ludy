@@ -757,7 +757,25 @@ describe('clearing the uploaded entries', () => {
 
   it('reports a busy upload pass only while one runs', async () => {
     const store = createMeetingRecordingQueueStore(memoryStore());
-    const controller = queueTestController(store, []);
+    await store.save(SCOPE, [storedItem(1, 'queued')]);
+    let release: (token: string | null) => void = () => undefined;
+    const gate = new Promise<string | null>((resolve) => {
+      release = resolve;
+    });
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort(),
+      fetchFn: scriptedFetch({}).fn,
+      getAccessToken: () => gate,
+      now: () => 1_764_700_000_000,
+    });
+    expect(controller.isBusy()).toBe(false);
+    const pass = controller.drain(SCOPE);
+    expect(controller.isBusy()).toBe(true);
+    release(null);
+    await pass;
     expect(controller.isBusy()).toBe(false);
   });
 });

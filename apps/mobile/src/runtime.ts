@@ -132,6 +132,7 @@ export const meetingRecordingSweeper: RecordingSweeper = createRecordingSweeper(
   store: meetingRecordingQueueStore,
   port: deviceAudioFilePort,
   isBusy: () => activeRecordingStore.get() !== null || meetingRecordingController.isBusy(),
+  onChanged: () => meetingRecordingController.refresh(),
   heldUris: () => {
     const uri = heldRecordingStore.get()?.asset.uri;
     return uri ? [uri] : [];

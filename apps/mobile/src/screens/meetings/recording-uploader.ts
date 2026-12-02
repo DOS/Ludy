@@ -612,6 +612,8 @@ export interface MeetingRecordingController {
   clearAll(): Promise<void>;
   // True while an upload pass is running: the file sweep waits.
   isBusy(): boolean;
+  // Tells the listeners the queue changed behind the controller's back (the file sweep removed an entry).
+  refresh(): void;
 }
 
 const MAX_DRAIN_PASSES = 3;
@@ -1182,6 +1184,10 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
     isBusy() {
       return activeDrains.size > 0;
+    },
+
+    refresh() {
+      emit();
     },
 
     async clearAll() {
