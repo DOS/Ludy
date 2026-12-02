@@ -128,6 +128,7 @@ describe('a failed send (IN-10)', () => {
     );
     expect(viewerUncertainHidden).toContain('Chưa rõ đang ẩn hay hiện');
     expect(viewerUncertainHidden).not.toContain('Đã ẩn');
+    expect(viewerUncertainHidden).not.toContain('Chưa đổi được.');
 
     const viewerUncertainVisible = wrap(
       <MessageRow
@@ -142,6 +143,7 @@ describe('a failed send (IN-10)', () => {
     );
     expect(viewerUncertainVisible).toContain('Not clear if hidden');
     expect(viewerUncertainVisible).not.toContain('>Hidden<');
+    expect(viewerUncertainVisible).not.toContain('Could not change it.');
   });
 
   // The whole catalog: a sentence for a shop owner, never a provider's scope, product or API, a numeric error code, a field name or "máy chủ".

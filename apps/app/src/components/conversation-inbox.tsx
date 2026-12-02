@@ -1249,7 +1249,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
             m.hidden && <Badge variant="outline">{t('hidden')}</Badge>
           )}
           {m.hideRequest && <Badge variant="outline">{t(m.hideRequest === 'hide' ? 'hiding' : 'unhiding')}</Badge>}
-          {m.hideErrorCode && !m.hideRequest && <span className="text-destructive">{t('hideFailed')}</span>}
+          {m.hideErrorCode && !m.hideRequest && !m.hideUncertain && <span className="text-destructive">{t('hideFailed')}</span>}
           {canHide && m.hideRequest && m.hideErrorCode && (
             <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={hide.isPending} onClick={() => hide.mutate(m.hideRequest === 'hide')}>
               {t('hideAgain')}

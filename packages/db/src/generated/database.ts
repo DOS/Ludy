@@ -3305,12 +3305,12 @@ export interface KernelConversationMessageTable {
   hide_request: string | null;
   hide_attempt: Generated<number>;
   hide_error_code: string | null;
-  hide_uncertain: Generated<boolean>;
   platform_removed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   author_identity_id: ColumnType<string | null, string | null, NotGranted>;
   email_refs: ColumnType<string[], string[] | undefined, NotGranted>;
   sender_verified: ColumnType<boolean | null, boolean | null, NotGranted>;
+  hide_uncertain: Generated<boolean>;
 }
 
 /** ludy_kernel.conversation_note */

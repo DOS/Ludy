@@ -1,15 +1,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Tracks unresolved platform hide/unhide uncertainty on conversation_message, adds a partial index for active
--- hide_request rows, and defines the worker-only paginated query for stale comment hides (#2331 item 6).
+-- Tracks unresolved platform hide/unhide uncertainty on conversation_message and defines the worker-only paginated
+-- query for stale comment hides (#2331 item 6).
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS hide_uncertain boolean NOT NULL DEFAULT false;
 GRANT UPDATE (hide_uncertain) ON ludy_kernel.conversation_message TO ludy_tenant;
-
-CREATE INDEX IF NOT EXISTS conversation_message_hide_request_idx
-  ON ludy_kernel.conversation_message (org_id, id)
-  WHERE hide_request IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
   p_limit integer,
@@ -36,10 +32,50 @@ DECLARE
   v_scanned integer := 0;
   v_found integer := 0;
   v_pages integer := 0;
+  v_live_keys text[] := ARRAY[]::text[];
+  v_live_legacy text[] := ARRAY[]::text[];
+  v_failed_keys text[] := ARRAY[]::text[];
   rec record;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.hide_request IS NOT NULL) THEN
     RETURN;
+  END IF;
+
+  -- Snapshot live and recent dead-lettered hide job keys once per call instead of scanning ludy_jobs.job per page.
+  IF v_jobs THEN
+    SELECT
+      COALESCE(
+        pg_catalog.array_agg(DISTINCT (j.data->>'orgId') || ':' || (j.data->>'messageId') || ':' || (j.data->>'hideAttempt'))
+          FILTER (WHERE j.data->>'hideAttempt' IS NOT NULL),
+        ARRAY[]::text[]
+      ),
+      COALESCE(
+        pg_catalog.array_agg(DISTINCT (j.data->>'orgId') || ':' || (j.data->>'messageId'))
+          FILTER (WHERE j.data->>'hideAttempt' IS NULL),
+        ARRAY[]::text[]
+      )
+    INTO v_live_keys, v_live_legacy
+    FROM ludy_jobs.job j
+    WHERE j.name = 'kernel-conversation-reply'
+      AND j.state IN ('created', 'retry', 'active')
+      AND j.data->>'action' = 'hide';
+
+    SELECT
+      COALESCE(
+        pg_catalog.array_agg(DISTINCT (j.data->>'orgId') || ':' || (j.data->>'messageId') || ':' || (j.data->>'hideAttempt')),
+        ARRAY[]::text[]
+      )
+    INTO v_failed_keys
+    FROM ludy_jobs.job j
+    WHERE j.name = 'kernel-conversation-reply'
+      AND j.state = 'failed'
+      AND j.completed_on IS NOT NULL
+      AND j.completed_on >= pg_catalog.now() - pg_catalog.make_interval(days => 7)
+      AND j.completed_on < pg_catalog.now() - pg_catalog.make_interval(mins => 1)
+      AND j.data->>'action' = 'hide'
+      AND j.data->>'hideAttempt' IS NOT NULL
+      AND j.singleton_key LIKE ((j.data->>'orgId') || ':kernel-conversation-reply:hide:' || (j.data->>'messageId') || ':%')
+      AND (j.group_id IS NULL OR j.group_id = (j.data->>'orgId') || ':kernel-conversation-reply:org');
   END IF;
 
   LOOP
@@ -49,7 +85,7 @@ BEGIN
     v_scanned := 0;
 
     FOR rec IN
-      WITH candidates AS MATERIALIZED (
+      WITH candidates AS (
         SELECT
           m.org_id,
           m.id,
@@ -64,63 +100,15 @@ BEGIN
         ORDER BY m.org_id, m.id
         LIMIT v_batch
       ),
-      live_jobs AS MATERIALIZED (
-        SELECT
-          j.data->>'orgId' AS org_id_text,
-          j.data->>'messageId' AS message_id_text,
-          j.data->>'hideAttempt' AS hide_attempt_text
-        FROM ludy_jobs.job j
-        WHERE v_jobs
-          AND j.name = 'kernel-conversation-reply'
-          AND j.state IN ('created', 'retry', 'active')
-          AND j.data->>'action' = 'hide'
-          AND EXISTS (
-            SELECT 1
-            FROM candidates c
-            WHERE c.org_id::text = j.data->>'orgId'
-              AND c.id::text = j.data->>'messageId'
-          )
-      ),
-      recent_failed_jobs AS MATERIALIZED (
-        SELECT
-          j.data->>'orgId' AS org_id_text,
-          j.data->>'messageId' AS message_id_text,
-          j.data->>'hideAttempt' AS hide_attempt_text
-        FROM ludy_jobs.job j
-        WHERE v_jobs
-          AND j.name = 'kernel-conversation-reply'
-          AND j.state = 'failed'
-          AND j.completed_on IS NOT NULL
-          AND j.completed_on >= pg_catalog.now() - pg_catalog.make_interval(days => 7)
-          AND j.completed_on < pg_catalog.now() - pg_catalog.make_interval(mins => 1)
-          AND j.data->>'action' = 'hide'
-          AND j.singleton_key LIKE ((j.data->>'orgId') || ':kernel-conversation-reply:hide:' || (j.data->>'messageId') || ':%')
-          AND (j.group_id IS NULL OR j.group_id = (j.data->>'orgId') || ':kernel-conversation-reply:org')
-          AND EXISTS (
-            SELECT 1
-            FROM candidates c
-            WHERE c.org_id::text = j.data->>'orgId'
-              AND c.id::text = j.data->>'messageId'
-          )
-      ),
       evaluated AS (
         SELECT
           c.org_id,
           c.id AS message_id,
           c.hide_attempt,
-          EXISTS (
-            SELECT 1
-            FROM recent_failed_jobs rf
-            WHERE rf.org_id_text = c.org_id::text
-              AND rf.message_id_text = c.id::text
-              AND rf.hide_attempt_text = c.hide_attempt::text
-          ) AS is_dead_lettered,
-          EXISTS (
-            SELECT 1
-            FROM live_jobs lj
-            WHERE lj.org_id_text = c.org_id::text
-              AND lj.message_id_text = c.id::text
-              AND (lj.hide_attempt_text IS NULL OR lj.hide_attempt_text = c.hide_attempt::text)
+          ((c.org_id::text || ':' || c.id::text || ':' || c.hide_attempt::text) = ANY(v_failed_keys)) AS is_dead_lettered,
+          (
+            (c.org_id::text || ':' || c.id::text) = ANY(v_live_legacy)
+            OR (c.org_id::text || ':' || c.id::text || ':' || c.hide_attempt::text) = ANY(v_live_keys)
           ) AS has_live_job,
           EXISTS (
             SELECT 1

@@ -889,7 +889,7 @@ async function ingestEvent(
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_uncertain', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
+    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_request', 'hide_uncertain', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
@@ -917,13 +917,22 @@ async function ingestEvent(
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
       }
-      if (event.hidden !== undefined && existing.direction === 'in' && ((event.hidden ? existing.hidden_at === null : existing.hidden_at !== null) || existing.hide_uncertain)) {
-        await ctx.trx
-          .updateTable('ludy_kernel.conversation_message')
-          .set({ hidden_at: event.hidden ? ctx.now : null, ...(event.hidden ? {} : { hidden_by: null }), hide_request: null, hide_error_code: null, hide_uncertain: false })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existing.id)
-          .execute();
+      if (event.hidden !== undefined && existing.direction === 'in') {
+        const pendingMatches = existing.hide_request === null || event.hidden === (existing.hide_request === 'hide');
+        const hiddenChanged = event.hidden ? existing.hidden_at === null : existing.hidden_at !== null;
+        if (hiddenChanged || (pendingMatches && (existing.hide_request !== null || existing.hide_uncertain))) {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({
+              hidden_at: event.hidden ? ctx.now : null,
+              ...(event.hidden ? {} : { hidden_by: null }),
+              // Do not cancel an active hide/unhide request if a history sync still reports the stale pre-change state.
+              ...(pendingMatches ? { hide_request: null, hide_error_code: null, hide_uncertain: false } : {}),
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.id)
+            .execute();
+        }
       }
       if (existing.direction === 'in' && event.attachments && event.attachments.length > 0) {
         // The message was stored before its notice brought the images (the history read stores the text alone): the images are added once, when
@@ -2496,6 +2505,36 @@ export interface HideWork {
 
 const hideCallKey = (messageId: string, attempt: number): string => `conversation.hide:${messageId}:${attempt}`;
 
+async function refuseHideBegin(
+  ctx: CommandContext,
+  message: MessageRow,
+  call: { id: string; state: string } | undefined,
+  errorCode: string,
+): Promise<HideWork> {
+  const priorCallUncertain = call !== undefined && (call.state === 'started' || call.state === 'ambiguous');
+  await ctx.trx
+    .updateTable('ludy_kernel.conversation_message')
+    .set({
+      hide_request: null,
+      hide_error_code: errorCode,
+      hidden_by: message.hidden_at ? message.hidden_by : null,
+      ...(priorCallUncertain ? { hide_uncertain: true } : {}),
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', message.id)
+    .execute();
+  if (call && priorCallUncertain) {
+    await ctx.trx
+      .updateTable('ludy_kernel.external_call')
+      .set({ state: 'failed', error_kind: 'unknown', error_code: errorCode, finished_at: ctx.now, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', call.id)
+      .where('state', 'in', ['started', 'ambiguous'])
+      .execute();
+  }
+  return { action: 'none' };
+}
+
 // Records the hide call as started (or, for a call made again, one more time: hiding is idempotent on the platform).
 export function conversationHideBeginCommand(options: ConversationQuotaOptions = {}) {
   const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
@@ -2511,22 +2550,16 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       const message = await lockMessage(ctx, input.messageId);
       if (!message.hide_request || !message.external_message_id) return { action: 'none' };
       if (input.hideAttempt !== undefined && input.hideAttempt !== message.hide_attempt) return { action: 'none' };
+      const callKey = hideCallKey(message.id, message.hide_attempt);
+      const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
       const connection = await connectionOf(ctx, message.channel_connection_id);
-      if (!connection || connection.status !== 'active') {
-        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_request: null, hide_error_code: 'CHANNEL_NOT_ACTIVE', hidden_by: message.hidden_at ? message.hidden_by : null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-        return { action: 'none' };
-      }
+      if (!connection || connection.status !== 'active') return refuseHideBegin(ctx, message, call, 'CHANNEL_NOT_ACTIVE');
       // Fail fast without calling YouTube when Google's quota is already blocked or the org's daily fair-share budget cannot fit 50 units (#3149).
       if (connection.provider === 'youtube') {
         const org = await youtubeOrgQuota(ctx, ctx.now);
         const check = youtubeOrgBudgetAllowed(org, ctx.now, YOUTUBE_MODERATE_UNITS, orgBudget);
-        if (!check.allowed) {
-          await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_request: null, hide_error_code: 'YOUTUBE_QUOTA', hidden_by: message.hidden_at ? message.hidden_by : null }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-          return { action: 'none' };
-        }
+        if (!check.allowed) return refuseHideBegin(ctx, message, call, 'YOUTUBE_QUOTA');
       }
-      const callKey = hideCallKey(message.id, message.hide_attempt);
-      const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
       if (!call) {
         await ctx.trx
           .insertInto('ludy_kernel.external_call')
