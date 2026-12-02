@@ -565,6 +565,16 @@ export const zConversationUncertainPageState = z.strictObject({
     .refine((r) => Object.keys(r).length <= 50, 'too many uncertain page targets')
     .optional(),
   preferTargets: z.boolean().optional(),
+  deferredThreads: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^[A-Za-z0-9_.-]{10,160}$/),
+        videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/),
+        since: z.iso.datetime({ offset: true }),
+      }),
+    )
+    .max(20)
+    .optional(),
 });
 export const zConversationHistoryRecord = z.strictObject({
   connectionId: zId,

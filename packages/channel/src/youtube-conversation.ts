@@ -29,9 +29,14 @@ export const YOUTUBE_REPLY_REFRESH_MAX = 5;
 const API = 'https://www.googleapis.com/youtube/v3';
 const QUOTA_REASONS = ['quotaExceeded', 'dailyLimitExceeded'];
 const MAX_UNCERTAIN_PAGE_TARGETS = 50;
+const MAX_DEFERRED_THREADS = 20;
 const UNCERTAIN_TARGET_KEY = /^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/;
 const validPageToken = (value: unknown): string | null =>
   typeof value === 'string' && value !== '' && value.length <= PAGE_TOKEN_MAX ? value : null;
+const isRetryablePageError = (c: Classified): boolean =>
+  c.result.kind === 'unknown' ||
+  (c.result.kind === 'rejected' &&
+    (c.result.error === 'rate_limited' || c.result.error === 'transient' || c.result.error === 'token_expired'));
 
 // What the adapter needs of the Google client, so this file does not import youtube.ts (which builds it).
 export interface YouTubeConversationApi {
@@ -218,6 +223,14 @@ export class YouTubeConversations implements ConversationAdapter {
       const tok = validPageToken(v);
       if (UNCERTAIN_TARGET_KEY.test(k) && tok) nextTargets.set(k, tok);
     }
+    const deferredById = new Map<string, { id: string; videoId: string; sinceIso: string; sinceMs: number }>();
+    for (const d of input.uncertainPages?.deferredThreads ?? []) {
+      const ms = Date.parse(d.since);
+      if (COMMENT_ID.test(d.id) && VIDEO_ID.test(d.videoId) && Number.isFinite(ms) && deferredById.size < MAX_DEFERRED_THREADS) {
+        deferredById.set(d.id, { id: d.id, videoId: d.videoId, sinceIso: new Date(ms).toISOString(), sinceMs: ms });
+      }
+    }
+    const nextDeferred = new Map(deferredById);
     let lastCheckedMessageId: string | null = null;
     const targetOf = (u: { messageId: string; threadId: string; postId: string | null }): string | null => {
       if (u.threadId !== u.messageId && COMMENT_ID.test(u.threadId)) return `thread:${u.threadId}`;
@@ -256,11 +269,14 @@ export class YouTubeConversations implements ConversationAdapter {
           nextPreferTargets = false;
         }
       }
+      const deferredOut = [...nextDeferred.values()].slice(0, MAX_DEFERRED_THREADS).map(({ id, videoId, sinceIso }) => ({ id, videoId, since: sinceIso }));
       const pages: ConversationUncertainPageState = {
         ...(nextHeldPageToken ? { heldPageToken: nextHeldPageToken } : {}),
         ...(nextTargets.size > 0 ? { targets: Object.fromEntries([...nextTargets.entries()].slice(0, MAX_UNCERTAIN_PAGE_TARGETS)) } : {}),
         ...(nextPreferTargets ? { preferTargets: true } : {}),
+        ...(deferredOut.length > 0 ? { deferredThreads: deferredOut } : {}),
       };
+      const emitPages = uncertain.length > 0 || input.uncertainPages !== undefined || deferredOut.length > 0;
       return {
         kind: 'ok',
         events: sortEvents(unique),
@@ -268,7 +284,8 @@ export class YouTubeConversations implements ConversationAdapter {
         oldest: oldestMs !== null ? new Date(oldestMs).toISOString() : null,
         units,
         ...(quotaUntil ? { quotaUntil } : {}),
-        ...(uncertain.length > 0 ? { uncertainCheckedUntil: lastCheckedMessageId, uncertainPages: pages } : {}),
+        ...(uncertain.length > 0 ? { uncertainCheckedUntil: lastCheckedMessageId } : {}),
+        ...(emitPages ? { uncertainPages: pages } : {}),
       };
     };
     const quotaUntilOf = (c: Classified): Date =>
@@ -337,14 +354,38 @@ export class YouTubeConversations implements ConversationAdapter {
         break;
       }
     }
-    // A thread with more replies than the list holds: its replies are read once each, newest activity first, using the
-    // remaining unit budget of this poll (up to YOUTUBE_REPLY_REFRESH_MAX), reserving 1 unit only when unconfirmed uncertain comments still remain.
+    // A thread with more replies than the list holds (plus any previously deferred threads): read replies once each, using the
+    // remaining unit budget of this poll (up to YOUTUBE_REPLY_REFRESH_MAX), reserving 1 unit when unconfirmed uncertain comments remain.
+    // Any threads deferred beyond refreshCap are saved in deferredThreads so the next poll catches them up even past the 30-min overlap.
     const pollBudget = YOUTUBE_POLL_PAGES_MAX + YOUTUBE_REPLY_REFRESH_MAX;
     const refreshCap = Math.min(YOUTUBE_REPLY_REFRESH_MAX, Math.max(0, pollBudget - units - (hasUnconfirmed() ? 1 : 0)));
-    const exhaustedRefreshThreads = new Set<string>();
-    for (const thread of incomplete.slice(0, refreshCap)) {
+    const refreshQueue: Array<{ threadId: string; videoId: string; replySinceMs: number; replySinceIso: string }> = [];
+    const seenRefreshQueue = new Set<string>();
+    const sinceIso = input.since.toISOString();
+    for (const d of deferredById.values()) {
+      seenRefreshQueue.add(d.id);
+      refreshQueue.push({
+        threadId: d.id,
+        videoId: d.videoId,
+        replySinceMs: Math.min(sinceMs, d.sinceMs),
+        replySinceIso: d.sinceMs < sinceMs ? d.sinceIso : sinceIso,
+      });
+    }
+    for (const thread of incomplete) {
       const threadId = thread.id as string;
       const videoId = thread.snippet?.videoId as string;
+      if (seenRefreshQueue.has(threadId)) continue;
+      seenRefreshQueue.add(threadId);
+      refreshQueue.push({ threadId, videoId, replySinceMs: sinceMs, replySinceIso: sinceIso });
+    }
+    for (const item of refreshQueue.slice(refreshCap)) {
+      if (!nextDeferred.has(item.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
+        nextDeferred.set(item.threadId, { id: item.threadId, videoId: item.videoId, sinceIso: item.replySinceIso, sinceMs: item.replySinceMs });
+      }
+    }
+    const exhaustedRefreshThreads = new Set<string>();
+    for (let idx = 0; idx < Math.min(refreshQueue.length, refreshCap); idx++) {
+      const { threadId, videoId, replySinceMs } = refreshQueue[idx]!;
       try {
         const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(threadId)}&maxResults=100&textFormat=plainText`, token);
         units += 1;
@@ -352,6 +393,7 @@ export class YouTubeConversations implements ConversationAdapter {
           complete = false;
           continue;
         }
+        nextDeferred.delete(threadId);
         // More replies than one page holds: what follows is not read in this poll (the cap on a poll's units), and the read says so.
         const nextReplyPage = validPageToken(answer.body.nextPageToken);
         if (nextReplyPage) {
@@ -365,7 +407,7 @@ export class YouTubeConversations implements ConversationAdapter {
         for (const reply of Array.isArray(answer.body?.items) ? answer.body.items : []) {
           const event = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
           if (!event) continue;
-          if (Date.parse(event.at) >= sinceMs) {
+          if (Date.parse(event.at) >= replySinceMs) {
             if (event.hidden !== undefined && uncertainIds.has(event.messageId)) confirmedUncertainIds.add(event.messageId);
             events.push(event);
           } else if (uncertainIds.has(event.messageId)) {
@@ -378,13 +420,19 @@ export class YouTubeConversations implements ConversationAdapter {
         units += 1;
         complete = false;
         if (c.quota) {
+          for (let rem = idx; rem < Math.min(refreshQueue.length, refreshCap); rem++) {
+            const leftItem = refreshQueue[rem]!;
+            if (!nextDeferred.has(leftItem.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
+              nextDeferred.set(leftItem.threadId, { id: leftItem.threadId, videoId: leftItem.videoId, sinceIso: leftItem.replySinceIso, sinceMs: leftItem.replySinceMs });
+            }
+          }
           const until = quotaUntilOf(c);
           return events.length > 0 ? buildOk(false, until) : { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: until };
         }
         break;
       }
     }
-    if (incomplete.length > refreshCap) complete = false;
+    if (refreshQueue.length > refreshCap) complete = false;
 
     let heldRanThisPass = false;
     const runHeldPage = async (): Promise<{ quotaUntil?: Date }> => {
@@ -409,7 +457,7 @@ export class YouTubeConversations implements ConversationAdapter {
         const c = classify(this.api, error);
         units += 1;
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
-        nextHeldPageToken = undefined;
+        if (!isRetryablePageError(c)) nextHeldPageToken = undefined;
       }
       return {};
     };
@@ -459,7 +507,7 @@ export class YouTubeConversations implements ConversationAdapter {
         const c = classify(this.api, error);
         units += 1;
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
-        nextTargets.delete(key);
+        if (!isRetryablePageError(c)) nextTargets.delete(key);
       }
       return {};
     };

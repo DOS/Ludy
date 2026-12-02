@@ -125,11 +125,18 @@ export type ConversationProfileResult =
   // `retry`: worth asking again later (a network failure, a rate limit); else a refusal that asking again will not change.
   | { kind: 'failed'; retry: boolean; code?: string };
 
+export interface ConversationDeferredThread {
+  id: string;
+  videoId: string;
+  since: string;
+}
+
 // Pagination cursor state carried across polls for adapters whose moderation status checks span multiple pages (YouTube, #2331).
 export interface ConversationUncertainPageState {
   heldPageToken?: string;
   targets?: Record<string, string>;
   preferTargets?: boolean;
+  deferredThreads?: ConversationDeferredThread[];
 }
 
 // The recent history of the account's chats, read to fill what the webhook did not bring (CV5b, #2329).

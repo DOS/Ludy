@@ -581,6 +581,100 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(res.uncertainPages?.targets?.[`video:${v51}`]).toBeUndefined();
     expect(Object.keys(res.uncertainPages?.targets ?? {})).toHaveLength(50);
   });
+
+  it('defers reply refreshes displaced by heldForReview reservation and reads them on the next poll (#2331)', async () => {
+    const fiveThreads = Array.from({ length: 5 }, (_, i) =>
+      thread(`UgxDEF${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, comment(`UgxDEF${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }), [], 5),
+    );
+    const tHeldOnly = 'UgxHELDONLYYYYYYYYYYYYYYYYYY';
+    // Poll 1: 3 main pages + unconfirmed uncertain comment -> refreshCap = 4, leaving fiveThreads[4] deferred.
+    const g1 = google({
+      [LIST]: [
+        { body: { items: fiveThreads, nextPageToken: 'M2' } },
+        { body: { items: [], nextPageToken: 'M3' } },
+        { body: { items: [] } },
+        { body: { items: [] } },
+      ],
+      'GET /youtube/v3/comments': fiveThreads.slice(0, 4).map((t) => ({
+        body: { items: [comment(`${t.id}.AAAAAAAAAAA`, { parentId: t.id, at: '2026-11-13T10:00:00Z' })] },
+      })),
+    });
+    const p1 = await adapter(g1.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: tHeldOnly, threadId: tHeldOnly, postId: null }],
+    });
+    expect(p1.kind).toBe('ok');
+    if (p1.kind !== 'ok') return;
+    expect(p1.uncertainPages?.deferredThreads).toEqual([
+      { id: fiveThreads[4]!.id, videoId: VIDEO, since: SINCE.toISOString() },
+    ]);
+
+    // Poll 2 starts with a later `since` and empty main channel pages; still refreshes fiveThreads[4] back to Poll 1's `since` and clears deferredThreads.
+    const deferredReplyId = `${fiveThreads[4]!.id}.LATEEEEEEEEE`;
+    const g2 = google({
+      [LIST]: [{ body: { items: [] } }],
+      'GET /youtube/v3/comments': [
+        { body: { items: [comment(deferredReplyId, { parentId: fiveThreads[4]!.id, at: '2026-11-13T10:30:00Z' })] } },
+      ],
+    });
+    const p2 = await adapter(g2.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: new Date('2026-11-14T00:00:00Z'),
+      maxChats: 25,
+      uncertainPages: p1.uncertainPages,
+    });
+    expect(p2.kind).toBe('ok');
+    if (p2.kind !== 'ok') return;
+    expect(p2.events.map((e) => e.messageId)).toContain(deferredReplyId);
+    expect(p2.uncertainPages).toEqual({});
+  });
+
+  it('keeps saved pageTokens on retryable 429/5xx/network errors and clears them only on invalid/gone responses (#2331)', async () => {
+    const tTarget = 'UgxRETRYTOKTTTTTTTTTTTTTTTTT';
+    const gRetry = google({
+      [LIST]: [
+        { body: { items: [] } },
+        refusal(429, 'rateLimitExceeded'),
+        { network: true },
+      ],
+    });
+    const retryRes = await adapter(gRetry.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: tTarget, threadId: tTarget, postId: VIDEO }],
+      uncertainPages: { heldPageToken: 'HELD_SAVED', targets: { [`video:${VIDEO}`]: 'VID_SAVED' } },
+    });
+    expect(retryRes.kind).toBe('ok');
+    if (retryRes.kind !== 'ok') return;
+    expect(retryRes.uncertainPages?.heldPageToken).toBe('HELD_SAVED');
+    expect(retryRes.uncertainPages?.targets?.[`video:${VIDEO}`]).toBe('VID_SAVED');
+
+    const gGone = google({
+      [LIST]: [
+        { body: { items: [] } },
+        refusal(400, 'invalidPageToken'),
+        refusal(404, 'commentNotFound'),
+      ],
+    });
+    const goneRes = await adapter(gGone.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: tTarget, threadId: tTarget, postId: VIDEO }],
+      uncertainPages: { heldPageToken: 'HELD_BAD', targets: { [`video:${VIDEO}`]: 'VID_GONE' } },
+    });
+    expect(goneRes.kind).toBe('ok');
+    if (goneRes.kind !== 'ok') return;
+    expect(goneRes.uncertainPages?.heldPageToken).toBeUndefined();
+    expect(goneRes.uncertainPages?.targets?.[`video:${VIDEO}`]).toBeUndefined();
+  });
 });
 
 describe('YouTubeConversations.reply (#3134)', () => {

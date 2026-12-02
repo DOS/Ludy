@@ -4058,46 +4058,53 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
   const threads = Number(rows[0]?.threads ?? 0);
   const messages = Number(rows[0]?.messages ?? 0);
   if (threads > 0) {
-    // Scrub any erased thread:<external_thread_id> keys from YouTube pagination state inside PostgreSQL without streaming deleted rows to Node.
-    // Acquiring cc row lock via UPDATE serializes against concurrent history_record writes.
+    // Lock YouTube connections first regardless of current JSON content so concurrent history_record commits serialize and get scrubbed.
+    await sql`
+      SELECT id FROM ludy_kernel.channel_connection
+      WHERE org_id = ${ctx.orgId}::uuid AND provider = 'youtube'
+      ORDER BY id
+      FOR UPDATE`.execute(ctx.trx);
     await sql`
       UPDATE ludy_kernel.channel_connection cc
-      SET hide_uncertain_pages = CASE
-        WHEN COALESCE(
-          (
-            SELECT pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value))
-            FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
-            WHERE kv.key NOT LIKE 'thread:%'
-               OR EXISTS (
-                 SELECT 1 FROM ludy_kernel.conversation c
-                 WHERE c.org_id = cc.org_id
-                   AND c.channel_connection_id = cc.id
-                   AND c.external_thread_id = pg_catalog.substring(kv.key FROM 8)
-               )
-          ),
-          '{}'::jsonb
-        ) = '{}'::jsonb
-        THEN cc.hide_uncertain_pages - 'targets'
-        ELSE pg_catalog.jsonb_set(
-          cc.hide_uncertain_pages,
-          '{targets}',
-          (
-            SELECT pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value))
-            FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
-            WHERE kv.key NOT LIKE 'thread:%'
-               OR EXISTS (
-                 SELECT 1 FROM ludy_kernel.conversation c
-                 WHERE c.org_id = cc.org_id
-                   AND c.channel_connection_id = cc.id
-                   AND c.external_thread_id = pg_catalog.substring(kv.key FROM 8)
-               )
-          ),
-          false
+      SET hide_uncertain_pages = pg_catalog.jsonb_strip_nulls(
+        pg_catalog.jsonb_build_object(
+          'heldPageToken', cc.hide_uncertain_pages->'heldPageToken',
+          'preferTargets', cc.hide_uncertain_pages->'preferTargets',
+          'targets', CASE
+            WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object' THEN (
+              SELECT NULLIF(pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value)), '{}'::jsonb)
+              FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
+              WHERE kv.key NOT LIKE 'thread:%'
+                 OR EXISTS (
+                   SELECT 1 FROM ludy_kernel.conversation c
+                   WHERE c.org_id = cc.org_id
+                     AND c.channel_connection_id = cc.id
+                     AND c.external_thread_id = pg_catalog.substr(kv.key, 8)
+                 )
+            )
+            ELSE NULL
+          END,
+          'deferredThreads', CASE
+            WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array' THEN (
+              SELECT pg_catalog.jsonb_agg(elem)
+              FROM pg_catalog.jsonb_array_elements(cc.hide_uncertain_pages->'deferredThreads') elem
+              WHERE EXISTS (
+                SELECT 1 FROM ludy_kernel.conversation c
+                WHERE c.org_id = cc.org_id
+                  AND c.channel_connection_id = cc.id
+                  AND c.external_thread_id = elem->>'id'
+              )
+            )
+            ELSE NULL
+          END
         )
-      END
+      )
       WHERE cc.org_id = ${ctx.orgId}::uuid
         AND cc.provider = 'youtube'
-        AND pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object'`.execute(ctx.trx);
+        AND (
+          pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object'
+          OR pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array'
+        )`.execute(ctx.trx);
   }
   // What an AI coworker proposed to send into these threads (E4 #3863: a reply, a private reply, hiding a comment) holds the thread's or the message's id and, for a reply, the text, in the proposal's payload. It goes
   // with the thread, pending or decided (a decided proposal is frozen against the tenant, so the database's definer does it). The definer runs after the delete and takes no ids: it blanks the proposals whose
@@ -4627,23 +4634,49 @@ export const conversationSyncRequest = defineCommand({
   },
 });
 
+export interface HistoryDeferredThread {
+  id: string;
+  videoId: string;
+  since: string;
+}
+
 export interface HistoryUncertainPages {
   heldPageToken?: string;
   targets?: Record<string, string>;
   preferTargets?: boolean;
+  deferredThreads?: HistoryDeferredThread[];
 }
 
 const UNCERTAIN_TARGET_KEY_RE = /^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/;
+const DEFERRED_THREAD_ID_RE = /^[A-Za-z0-9_.-]{10,160}$/;
+const DEFERRED_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 function parseUncertainPages(raw: unknown): HistoryUncertainPages {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const obj = raw as { heldPageToken?: unknown; targets?: unknown; preferTargets?: unknown };
+  const obj = raw as { heldPageToken?: unknown; targets?: unknown; preferTargets?: unknown; deferredThreads?: unknown };
   const heldPageToken = typeof obj.heldPageToken === 'string' && obj.heldPageToken.length >= 1 && obj.heldPageToken.length <= 200 ? obj.heldPageToken : undefined;
   const preferTargets = obj.preferTargets === true;
   const targets: Record<string, string> = {};
   if (obj.targets && typeof obj.targets === 'object' && !Array.isArray(obj.targets)) {
-    for (const [k, v] of Object.entries(obj.targets as Record<string, unknown>).slice(-50)) {
+    for (const [k, v] of Object.entries(obj.targets as Record<string, unknown>).slice(0, 50)) {
       if (UNCERTAIN_TARGET_KEY_RE.test(k) && typeof v === 'string' && v.length >= 1 && v.length <= 200) {
         targets[k] = v;
+      }
+    }
+  }
+  const deferredThreads: HistoryDeferredThread[] = [];
+  if (Array.isArray(obj.deferredThreads)) {
+    for (const item of obj.deferredThreads.slice(0, 20)) {
+      if (!item || typeof item !== 'object') continue;
+      const d = item as { id?: unknown; videoId?: unknown; since?: unknown };
+      if (
+        typeof d.id === 'string' &&
+        DEFERRED_THREAD_ID_RE.test(d.id) &&
+        typeof d.videoId === 'string' &&
+        DEFERRED_VIDEO_ID_RE.test(d.videoId) &&
+        typeof d.since === 'string' &&
+        Number.isFinite(Date.parse(d.since))
+      ) {
+        deferredThreads.push({ id: d.id, videoId: d.videoId, since: d.since });
       }
     }
   }
@@ -4651,7 +4684,63 @@ function parseUncertainPages(raw: unknown): HistoryUncertainPages {
     ...(heldPageToken ? { heldPageToken } : {}),
     ...(Object.keys(targets).length > 0 ? { targets } : {}),
     ...(preferTargets ? { preferTargets: true } : {}),
+    ...(deferredThreads.length > 0 ? { deferredThreads } : {}),
   };
+}
+
+// Removes target tokens whose messages are no longer hide_uncertain = true (manual hide/unhide or erasure) so stale targets never occupy the 50-slot cap.
+async function pruneUncertainPages(
+  ctx: CommandContext,
+  connectionId: string,
+  pages: HistoryUncertainPages,
+): Promise<{ pages: HistoryUncertainPages; changed: boolean }> {
+  let changed = false;
+  if (pages.targets && Object.keys(pages.targets).length > 0) {
+    const threadIds = Object.keys(pages.targets).filter((k) => k.startsWith('thread:')).map((k) => k.slice('thread:'.length));
+    const videoIds = Object.keys(pages.targets).filter((k) => k.startsWith('video:')).map((k) => k.slice('video:'.length));
+    const { rows } = await sql<{ external_thread_id: string; external_post_id: string | null }>`
+      SELECT DISTINCT c.external_thread_id, c.external_post_id
+      FROM ludy_kernel.conversation_message m
+      JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.channel_connection_id = ${connectionId}::uuid
+        AND m.hide_uncertain = true
+        AND m.kind = 'comment_thread'
+        AND m.direction = 'in'
+        AND m.external_message_id IS NOT NULL
+        AND (
+          (${threadIds.length > 0}::boolean AND c.external_thread_id = ANY (${threadIds}::text[]))
+          OR (${videoIds.length > 0}::boolean AND c.external_post_id = ANY (${videoIds}::text[]))
+        )`.execute(ctx.trx);
+    const activeThreads = new Set(rows.map((r) => r.external_thread_id));
+    const activeVideos = new Set(rows.map((r) => r.external_post_id).filter((v): v is string => v !== null));
+    for (const k of Object.keys(pages.targets)) {
+      const keep = k.startsWith('thread:') ? activeThreads.has(k.slice('thread:'.length)) : activeVideos.has(k.slice('video:'.length));
+      if (!keep) {
+        delete pages.targets[k];
+        changed = true;
+      }
+    }
+    if (Object.keys(pages.targets).length === 0) delete pages.targets;
+  }
+  if (pages.deferredThreads && pages.deferredThreads.length > 0) {
+    const deferredIds = pages.deferredThreads.map((d) => d.id);
+    const live = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('external_thread_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', 'in', deferredIds)
+      .execute();
+    const liveSet = new Set(live.map((r) => r.external_thread_id));
+    const kept = pages.deferredThreads.filter((d) => liveSet.has(d.id));
+    if (kept.length !== pages.deferredThreads.length) {
+      changed = true;
+      if (kept.length > 0) pages.deferredThreads = kept;
+      else delete pages.deferredThreads;
+    }
+  }
+  return { pages, changed };
 }
 
 export interface HistoryWork {
@@ -4767,13 +4856,28 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
             : [];
         const batch = [...firstBatch, ...wrapped];
         if (batch.length === 0 && (row.hide_uncertain_cursor !== null || uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0 || uncertainPages.preferTargets === true)) {
+          const keptDeferred =
+            uncertainPages.deferredThreads && uncertainPages.deferredThreads.length > 0
+              ? (await pruneUncertainPages(ctx, input.connectionId, { deferredThreads: uncertainPages.deferredThreads })).pages
+              : {};
           await ctx.trx
             .updateTable('ludy_kernel.channel_connection')
-            .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
+            .set({ hide_uncertain_cursor: null, hide_uncertain_pages: JSON.stringify(keptDeferred) })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', input.connectionId)
             .execute();
-          uncertainPages = {};
+          uncertainPages = keptDeferred;
+        } else if (batch.length > 0) {
+          const pruned = await pruneUncertainPages(ctx, input.connectionId, uncertainPages);
+          uncertainPages = pruned.pages;
+          if (pruned.changed) {
+            await ctx.trx
+              .updateTable('ludy_kernel.channel_connection')
+              .set({ hide_uncertain_pages: JSON.stringify(uncertainPages) })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', input.connectionId)
+              .execute();
+          }
         }
         uncertainComments = batch
           .filter((u): u is { messageId: string; threadId: string; postId: string | null } => u.messageId !== null);
@@ -4781,7 +4885,8 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       const hasPages =
         uncertainPages.heldPageToken !== undefined ||
         Object.keys(uncertainPages.targets ?? {}).length > 0 ||
-        uncertainPages.preferTargets === true;
+        uncertainPages.preferTargets === true ||
+        (uncertainPages.deferredThreads?.length ?? 0) > 0;
       return {
         action: 'call',
         provider: row.provider,
@@ -4789,7 +4894,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
         observedAt,
         scopes: [...row.scopes],
         ...(uncertainComments.length > 0 ? { uncertainComments } : {}),
-        ...(uncertainComments.length > 0 && hasPages ? { uncertainPages } : {}),
+        ...(hasPages ? { uncertainPages } : {}),
       };
     },
   });
@@ -4860,7 +4965,7 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
         if (anchor) uncertainPatch.hide_uncertain_cursor = anchor.id;
       }
       if (input.uncertain?.pages !== undefined) {
-        // Lock connection first so concurrent erase_contact/purge cannot commit thread deletions after our existence check.
+        // Lock connection first so concurrent erase_contact/purge cannot commit deletions after our existence/uncertainty check.
         await ctx.trx
           .selectFrom('ludy_kernel.channel_connection')
           .select('id')
@@ -4868,26 +4973,7 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
           .where('id', '=', input.connectionId)
           .forUpdate()
           .executeTakeFirst();
-        const pages = parseUncertainPages(input.uncertain.pages);
-        const threadIds = Object.keys(pages.targets ?? {})
-          .filter((k) => k.startsWith('thread:'))
-          .map((k) => k.slice('thread:'.length));
-        if (threadIds.length > 0 && pages.targets) {
-          const liveThreads = await ctx.trx
-            .selectFrom('ludy_kernel.conversation')
-            .select('external_thread_id')
-            .where('org_id', '=', ctx.orgId)
-            .where('channel_connection_id', '=', input.connectionId)
-            .where('external_thread_id', 'in', threadIds)
-            .execute();
-          const liveSet = new Set(liveThreads.map((r) => r.external_thread_id));
-          for (const k of Object.keys(pages.targets)) {
-            if (k.startsWith('thread:') && !liveSet.has(k.slice('thread:'.length))) {
-              delete pages.targets[k];
-            }
-          }
-          if (Object.keys(pages.targets).length === 0) delete pages.targets;
-        }
+        const { pages } = await pruneUncertainPages(ctx, input.connectionId, parseUncertainPages(input.uncertain.pages));
         uncertainPatch.hide_uncertain_pages = JSON.stringify(pages);
       }
       const quota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota, orgBudget) : null;

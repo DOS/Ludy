@@ -842,24 +842,44 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     expect(afterMidQuota.rows[0]?.history_synced_at.getTime()).toBe(prevSyncedAt?.getTime());
     expect(afterMidQuota.rows[0]?.quota_blocked_until).not.toBeNull();
 
-    // Erasing a customer strips their thread:<external_thread_id> target from hide_uncertain_pages.
+    // Erasing a customer strips their thread:<external_thread_id> target from hide_uncertain_pages (while keeping live uncertain targets),
+    // and resolving uncertainty reclaims resolved target slots on history_begin / history_record.
     const tEraseThread = 'UgxERASETHREADDDDDDDDDDDDDDD';
+    const tLiveVideoThread = 'UgxLIVEVIDEOTHREADDDDDDDDDDD';
     await worker.execute(
       'kernel.conversation.ingest',
       {
         connectionId,
-        events: [{
-          kind: 'comment_thread',
-          threadId: tEraseThread,
-          postId: VIDEO,
-          messageId: tEraseThread,
-          direction: 'in',
-          contact: { id: 'UCerasecontact1234567890' },
-          text: 'Xóa tôi đi',
-          at: new Date().toISOString(),
-        }],
+        events: [
+          {
+            kind: 'comment_thread',
+            threadId: tEraseThread,
+            postId: VIDEO,
+            messageId: tEraseThread,
+            direction: 'in',
+            contact: { id: 'UCerasecontact1234567890' },
+            text: 'Xóa tôi đi',
+            at: new Date().toISOString(),
+          },
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoThread,
+            direction: 'in',
+            contact: { id: 'UClivecontact12345678901' },
+            text: 'Còn chưa rõ',
+            at: new Date().toISOString(),
+          },
+        ],
       },
       { actor: SYSTEM, orgId },
+    );
+    await admin((c) =>
+      c.query(
+        "UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = now() - interval '1 hour' WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id IN ($3, $4)",
+        [orgId, connectionId, tEraseThread, tLiveVideoThread],
+      ),
     );
     await admin((c) =>
       c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_pages = $1::jsonb WHERE org_id = $2 AND id = $3', [
@@ -882,7 +902,8 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`thread:${tEraseThread}`]).toBeUndefined();
     expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBe('V_TOK');
 
-    // Stale history_record carrying an already-erased thread:<id> cannot re-introduce it into hide_uncertain_pages.
+    // Stale history_record carrying an already-erased thread:<id> cannot re-introduce it into hide_uncertain_pages,
+    // and once tLiveVideoThread is no longer hide_uncertain, history_begin reclaims video:${VIDEO}.
     await worker.execute(
       'kernel.conversation.history_record',
       {
@@ -902,5 +923,17 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     );
     expect(afterStaleRecord.rows[0]?.hide_uncertain_pages?.targets?.[`thread:${tEraseThread}`]).toBeUndefined();
     expect(afterStaleRecord.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBe('V_TOK');
+
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.conversation_message SET hide_uncertain = false WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3', [orgId, connectionId, tLiveVideoThread]),
+    );
+    await worker.execute('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    const afterReclaim = await admin((c) =>
+      c.query<{ hide_uncertain_pages: { targets?: Record<string, string> } }>(
+        'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(afterReclaim.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBeUndefined();
   });
 });
