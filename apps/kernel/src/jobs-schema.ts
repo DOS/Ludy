@@ -77,7 +77,7 @@ export const QUEUES = {
   notesAttachmentExtract: 'notes-attachment-extract',
   // Created by the member Vy sweeps migration (20261212100000): the daily expiry of results and purge of a former member's Vy data (#2822).
   memberVySweep: 'kernel-member-vy-sweep',
-  // Created by the kernel member Vy stale-run sweep migration (20270410120000): the sweep, every 5 minutes, that closes expired member-Vy runs (#2906, #5817, #5822).
+  // Created by the kernel member Vy stale-run sweep migration (20270410140000): the sweep, every 5 minutes, that closes expired member-Vy runs (#2906, #5817, #5822).
   memberVyRunsSweep: 'kernel-member-vy-runs-sweep',
   // Created by the wake-up delivery migration (20261224000000): one delivery of an MCP grant's wake-up webhook, and the sweep that hands deliveries over (ADR-0051 decision 4, #3024).
   mcpWake: 'kernel-mcp-wake',
