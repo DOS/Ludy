@@ -13597,7 +13597,7 @@ export const vi = {
     kept: 'Được giữ lại',
     keptRow: '{column}: {rows, plural, other {# dòng}}. {reason}',
     erasedSealedExportsNotice:
-      'Hiện còn {count, plural, other {# bản xuất tổ chức đã niêm phong}} chưa hết hạn (hết hạn muộn nhất vào {expiresAt}) vẫn giữ bản sao dữ liệu trước khi xóa. Các bản xuất này được giữ ở trạng thái chỉ đọc cho đến khi hết hạn, khi tác vụ lưu trữ hằng ngày tự động xóa chúng.',
+      'Hiện còn {count, plural, other {# bản xuất tổ chức đã niêm phong}} chưa hết hạn (hết hạn tải muộn nhất vào {expiresAt}) vẫn giữ bản sao dữ liệu trước khi xóa. Các bản xuất này được giữ ở trạng thái chỉ đọc, ngừng cho tải khi hết hạn, và sẽ được tác vụ lưu trữ hằng ngày tự động xóa 1 ngày sau khi hết hạn.',
     privateNotes: '{count, plural, other {# ghi chú riêng}}',
     privateTodos: '{count, plural, other {# việc riêng}}',
     and: 'và',

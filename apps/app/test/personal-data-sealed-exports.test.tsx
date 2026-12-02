@@ -10,6 +10,7 @@ import type { PersonalDataErasure } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { formatDateTime } from '../src/lib/format.ts';
 
 const state = vi.hoisted(() => ({ qc: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -44,6 +45,8 @@ function renderResult(locale: 'vi' | 'en', result: PersonalDataErasure): string 
 describe('personal-data erasure sealedExports notice (#6048)', () => {
   it('renders Vietnamese and English notices with count, formatted expiry date, and read-only retention explanation', () => {
     const expiresAt = '2027-01-15T08:30:00.000Z';
+    const expectedViExpiry = formatDateTime(expiresAt, 'vi');
+    const expectedEnExpiry = formatDateTime(expiresAt, 'en');
     const viSingle = renderResult('vi', {
       erased: [{ column: 'ludy_kernel.party.email', rows: 1 }],
       kept: [],
@@ -55,9 +58,9 @@ describe('personal-data erasure sealedExports notice (#6048)', () => {
     expect(viSingle).toContain('bg-warning/10');
     expect(viSingle).toContain('text-warning');
     expect(viSingle).toContain('1 bản xuất tổ chức đã niêm phong');
-    expect(viSingle).toContain('15/01/2027');
+    expect(viSingle).toContain(expectedViExpiry);
     expect(viSingle).toContain('chỉ đọc');
-    expect(viSingle).toContain('tự động xóa');
+    expect(viSingle).toContain('1 ngày sau khi hết hạn');
 
     const enSingle = renderResult('en', {
       erased: [{ column: 'ludy_kernel.party.email', rows: 1 }],
@@ -67,9 +70,9 @@ describe('personal-data erasure sealedExports notice (#6048)', () => {
     expect(enSingle).toContain('data-testid="personal-data-erase-sealed-exports"');
     expect(enSingle).toContain('1 unexpired sealed organization export');
     expect(enSingle).toContain('still holds');
-    expect(enSingle).toContain('15/01/2027');
+    expect(enSingle).toContain(expectedEnExpiry);
     expect(enSingle).toContain('read-only');
-    expect(enSingle).toContain('deletes them automatically');
+    expect(enSingle).toContain('one day after expiry');
 
     const enPlural = renderResult('en', {
       erased: [],
@@ -78,7 +81,7 @@ describe('personal-data erasure sealedExports notice (#6048)', () => {
     });
     expect(enPlural).toContain('2 unexpired sealed organization exports');
     expect(enPlural).toContain('still hold');
-    expect(enPlural).toContain('15/01/2027');
+    expect(enPlural).toContain(expectedEnExpiry);
     expect(enPlural).not.toContain(en.personalData.erasedNone);
 
     const viOnlySealed = renderResult('vi', {

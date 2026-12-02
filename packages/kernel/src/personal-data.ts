@@ -3154,7 +3154,7 @@ export const personalDataErase = defineCommand({
     // Unexpired sealed org exports (#6048): kept intact until expires_at (+1 day retention) so archive verification
     // and audit trail integrity hold; report count and latest expiry to the owner without exposing manifest keys or PII.
     const { rows: sealedExportRows } = await sql<{ count: number; latest_expires_at: Date | null }>`
-      WITH export_records AS (
+      WITH export_records AS MATERIALIZED (
         SELECT a.detail ->> 'manifest_key' AS manifest_key,
                a.detail ->> 'expires_at' AS expires_at_text
           FROM ludy_kernel.audit_event a
@@ -3165,9 +3165,7 @@ export const personalDataErase = defineCommand({
            AND a.actor_type = 'system'
            AND a.detail ->> 'format' = ${EXPORT_FORMAT}
            AND NULLIF(a.detail ->> 'manifest_key', '') IS NOT NULL
-           AND NULLIF(a.detail ->> 'expires_at', '') IS NOT NULL
-         ORDER BY a.occurred_at DESC, a.id DESC
-         LIMIT 1000
+           AND a.detail ->> 'expires_at' ~ '^\d{4}-\d{2}-\d{2}'
       ), live_exports AS (
         SELECT manifest_key,
                pg_catalog.max(expires_at_text::timestamptz) AS expires_at

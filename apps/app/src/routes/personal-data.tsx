@@ -22,7 +22,7 @@ import { DataTable, Empty, ErrorText, PageHeader, PageSkeleton, TableSkeleton } 
 import { DEFAULT_LOCALE, isLocale, type Locale } from '../i18n/locale.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { formatDate } from '../lib/format.ts';
+import { formatDateTime } from '../lib/format.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 const HANDLING_BADGE = { erase: 'warning', keep_legal: 'secondary', keep_org: 'secondary', keep_record: 'secondary' } as const;
@@ -139,7 +139,7 @@ export function PersonalDataEraseResult({
           <AlertDescription className="text-warning">
             {t('erasedSealedExportsNotice', {
               count: result.sealedExports.count,
-              expiresAt: formatDate(result.sealedExports.latestExpiresAt, locale),
+              expiresAt: formatDateTime(result.sealedExports.latestExpiresAt, locale),
             })}
           </AlertDescription>
         </Alert>
