@@ -149,6 +149,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_projects.portal_otp',
   'ludy_projects.portal_task',
   'ludy_projects.portal_update',
+  // #6022 Slice 7c-2 (eSign Wave 2): signer-side clause Q&A thread comments (org_id, apply_tenant_rls).
+  'ludy_sign.envelope_comment',
+  // #6023 Slice 7c-4 (eSign Wave 2): per-page extracted PDF/DOCX text for Contract Vault FTS (org_id, apply_tenant_rls).
+  'ludy_sign.envelope_page_text',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -312,7 +316,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
   ['ludy_social.notification', () => 'false'], // Per member.
@@ -5127,6 +5133,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // eSign Slice 1 (#3330 / #3323): a signing packet whose source_file_id is a logical ref to ludy_kernel.file (no cross-module FK).
   'ludy_sign.envelope': { make: (o) => ({ row: signEnvelopeRow(o) }) },
+  // #6022 Slice 7c-2 (eSign Wave 2): signer-side clause Q&A comment bound to an envelope and signer; agent reads none.
+  'ludy_sign.envelope_comment': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const signer = signSignerRow(o.id, envelope.id);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          signer_id: signer.id,
+          author_type: 'signer',
+          body: 'RLS matrix clause question',
+          tainted: 'true',
+        },
+      };
+    },
+  },
   // eSign Slice 6d (#4723, step 0): optional non-custodial post-sign deposit instruction bound to a non-confidential envelope; agent reads none.
   'ludy_sign.envelope_deposit': {
     update: { set: 'updated_at = updated_at' },
@@ -5188,6 +5216,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           status: 'confirmed',
           confirmed_by: o.owner,
           created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #6023 Slice 7c-4 (eSign Wave 2): per-page extracted PDF/DOCX text for Contract Vault full-text search; agent reads none.
+  'ludy_sign.envelope_page_text': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          doc_index: 1,
+          page_number: 1,
+          page_text: 'RLS matrix page text',
         },
       };
     },
