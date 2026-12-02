@@ -102,6 +102,28 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #6022 (Slice 7c-2 OTP-gated public clause question definer)',
     expires: '2026-12-31',
   },
+  {
+    fn: 'ludy_sign.public_direct_start(text,text,text,text,text,jsonb,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-direct-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6092 (Slice 7c-3 2-way self-serve public .docx intake public_direct_start overload)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_sign.public_hub_start(text,uuid,text,text,text,text,jsonb,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-public-hub.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6092 (Slice 7c-3 2-way self-serve public .docx intake public_hub_start overload)',
+    expires: '2026-12-31',
+  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [

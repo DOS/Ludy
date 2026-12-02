@@ -62,7 +62,6 @@ export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   engage: ['social/inbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   sign: ['sign/envelopes', 'sign/verify'],
-  ai: ['agents', 'ai-usage', 'ai-connections'],
 };
 
 // Every app with its groups, each in the order its first item appears in the manifests, unless GROUP_ORDER fixes it. An item a manifest flags `more` leaves its group for the app's last group, `more` (#4790),
@@ -180,6 +179,8 @@ export interface TabGroup {
   tabs: readonly Tab[];
 }
 export const TAB_GROUPS: readonly TabGroup[] = [
+  // Đội ngũ AI (lean nav F8, #4798): the coworkers, then their monthly budget (owners and admins only: the strip draws only what the role may open).
+  { menu: 'agents', tabs: [{ path: 'agents', label: 'agents' }, { path: 'ai-usage', label: 'aiUsage' }] },
   // Việc (lean nav F4, #4794): the team's tasks, then the member's own to-dos. The menu item is the tasks screen, which every org has and the first tab; My work belongs to the notes module, so the strip shows only where
   // that module runs.
   { menu: 'tasks', tabs: [{ path: 'tasks', label: 'tasksTab' }, { path: 'my-work', label: 'myWorkTab' }] },
@@ -297,8 +298,9 @@ export interface ShellVisibility {
 export function isShellItemHidden(item: NavItem, visibility: ShellVisibility): boolean {
   return (
     (item.module === 'hr' && (item.label === 'hrMy' ? !visibility.hrMember : !visibility.manager)) ||
-    (item.label === 'aiUsage' && !visibility.manager) ||
-    (item.label === 'aiConnections' && !visibility.showAiConnections)
+    // Ngân sách AI and Kết nối AI are no menu items since lean nav F8 (#4798), but Ctrl K and the tab strip list them as screens: the same rules decide.
+    (String(item.label) === 'aiUsage' && !visibility.manager) ||
+    (String(item.label) === 'aiConnections' && !visibility.showAiConnections)
   );
 }
 
