@@ -44,7 +44,9 @@ export type ExpoFileSystemLoader = () => Promise<ExpoFileSystemModuleLike | null
  */
 const DEFAULT_RECORDING_SUBDIRS = ['ExpoAudio', 'Audio'] as const;
 const SAFE_FILE_URI_RE = /^file:\/\/(?:localhost)?\//i;
-const AUDIO_FILE_EXT_RE = /^[^/\\]+\.(?:m4a|mp4|caf|aac|3gp|wav|ogg|webm|mp3)$/i;
+// Keep listFiles strictly on native expo-audio recorder extensions (do not auto-sweep .mp3).
+const LISTABLE_AUDIO_FILE_EXT_RE = /^[^/\\]+\.(?:m4a|mp4|caf|aac|3gp|wav|ogg|webm)$/i;
+const DELETABLE_AUDIO_FILE_EXT_RE = /^[^/\\]+\.(?:m4a|mp4|caf|aac|3gp|wav|ogg|webm|mp3)$/i;
 // oxlint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
@@ -71,7 +73,7 @@ function isAudioRecordingUri(uri: string): boolean {
   const pathOnly = trimmed.split(/[?#]/, 1)[0] ?? '';
   const lastSlash = pathOnly.lastIndexOf('/');
   const filename = lastSlash >= 0 ? pathOnly.slice(lastSlash + 1) : pathOnly;
-  return AUDIO_FILE_EXT_RE.test(filename);
+  return LISTABLE_AUDIO_FILE_EXT_RE.test(filename);
 }
 
 function sanitizeRecordingSubdirs(recordingSubdirs: readonly string[]): string[] {
@@ -163,7 +165,7 @@ function isDeletableRecorderUri(
 
   const parentDir = fileSegments[cacheSegments.length] ?? '';
   const filename = fileSegments[cacheSegments.length + 1] ?? '';
-  return allowedSubdirs.has(parentDir) && AUDIO_FILE_EXT_RE.test(filename);
+  return allowedSubdirs.has(parentDir) && DELETABLE_AUDIO_FILE_EXT_RE.test(filename);
 }
 
 function normalizePositiveInt(value: unknown): number | null {

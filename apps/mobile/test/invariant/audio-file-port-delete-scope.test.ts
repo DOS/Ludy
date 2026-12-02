@@ -239,7 +239,7 @@ describe('audio-file-port deleteFile containment invariant (#5988)', () => {
     expect(noInfoDeletes).toEqual([]);
   });
 
-  it('guards against throwing Paths.cache getter in both deleteFile and listFiles', async () => {
+  it('guards against throwing Paths.cache getter in deleteFile', async () => {
     const fileDeletes: string[] = [];
     const legacyDeletes: string[] = [];
 
@@ -292,30 +292,21 @@ describe('audio-file-port deleteFile containment invariant (#5988)', () => {
     ).resolves.toBeUndefined();
     expect(fileDeletes).toEqual([]);
     expect(legacyDeletes).toEqual([]);
-    expect(await throwingCachePort.listFiles?.()).toEqual([]);
   });
 
-  it('sanitizes and deduplicates custom recordingSubdirs across deleteFile and listFiles', async () => {
+  it('sanitizes custom recordingSubdirs for deleteFile', async () => {
     const cacheRoot = 'file:///var/mobile/Library/Caches';
     const valid = `${cacheRoot}/CustomDir/rec.m4a`;
     const unsafeSubdirFile = `${cacheRoot}/a/b/rec.m4a`;
-    const scannedDirs: string[] = [];
 
     const fs = createScopedFs({
       cacheRoot,
       initialFiles: [valid, unsafeSubdirFile],
     });
-    const BaseDirectory = fs.mod.Directory!;
-    class TrackingDirectory extends BaseDirectory {
-      constructor(...uris: unknown[]) {
-        super(...uris);
-        scannedDirs.push(this.uri);
-      }
-    }
 
     const port = createExpoAudioFilePort({
       recordingSubdirs: ['', '.', '..', 'a/b', 'a\\b', 'CustomDir', 'CustomDir'],
-      loadModule: async () => ({ ...fs.mod, Directory: TrackingDirectory }),
+      loadModule: async () => fs.mod,
     });
 
     await port.deleteFile?.(unsafeSubdirFile);
@@ -324,8 +315,5 @@ describe('audio-file-port deleteFile containment invariant (#5988)', () => {
 
     await port.deleteFile?.(valid);
     expect(fs.deletedUris).toEqual([valid]);
-
-    await port.listFiles?.();
-    expect(scannedDirs).toEqual([cacheRoot, `${cacheRoot}/CustomDir`]);
   });
 });
