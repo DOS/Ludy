@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Worker sweep and expiry purge for member-Vy daily morning briefing prep lines (#5073 Step 2b-2, ADR-0049):
-//   - purgeExpiredMorningBriefLines clears expired morning_brief_lines rows on the nightly memberVySweep clock.
+//   - purgeExpiredMorningBriefLines deletes one bounded batch of expired morning_brief_lines rows; drainExpiredMorningBriefLines repeats it in bounded batches until none is due (#5788), on the
+//     nightly memberVySweep clock and, a few batches at a time, on the 5-minute sweep of this file, so an expired row is deleted soon after it expires and a volume above one batch cannot pile up.
 //   - runMeetingsBriefDailySweep finds opted-in members due inside their morning window via ludy_meetings.morning_brief_daily_due,
 //     opens a system-started member_vy run (meetings.brief_daily) that never supersedes active runs, reads facts in member_vy
 //     context, calls the MeetingsBriefWriter port under memberVyRunMeter, persists checked lines <= 240 code points through
@@ -118,6 +119,41 @@ export function briefDailyFailureCode(error: unknown): MemberVyRunErrorCode {
   return (MEMBER_VY_RUN_ERROR_CODES as readonly string[]).includes(code)
     ? (code as MemberVyRunErrorCode)
     : 'TRANSCRIBE_FAILED';
+}
+
+// The rows one purge call deletes (the definer caps a call at 5000) and how many calls one run makes at most: the nightly run can clear 100 000 rows, the 5-minute sweep 3 000.
+const BRIEF_LINES_PURGE_BATCH = 1000;
+export const BRIEF_LINES_NIGHTLY_MAX_BATCHES = 100;
+export const BRIEF_LINES_SWEEP_MAX_BATCHES = 3;
+
+interface BriefLinesDrain {
+  deleted: number;
+  batches: number;
+  // True when the last batch came back short, so no expired row was left due; false when the run stopped at its batch cap (a backlog may remain for the next run).
+  drained: boolean;
+}
+
+/** Repeats `purgeOnce` until a batch deletes fewer rows than asked for, or `maxBatches` calls were made. Pure, so the loop is tested without a database. */
+export async function drainBatches(purgeOnce: (limit: number) => Promise<number>, options: { batchSize: number; maxBatches: number }): Promise<BriefLinesDrain> {
+  const batchSize = Math.max(1, Math.trunc(options.batchSize));
+  const maxBatches = Math.max(1, Math.trunc(options.maxBatches));
+  let deleted = 0;
+  let batches = 0;
+  while (batches < maxBatches) {
+    const n = await purgeOnce(batchSize);
+    batches += 1;
+    deleted += n;
+    if (n < batchSize) return { deleted, batches, drained: true };
+  }
+  return { deleted, batches, drained: false };
+}
+
+/** Deletes every expired row, in bounded batches (#5788): the 36 hours the owner is told hold at any volume, within the run's batch cap. */
+export async function drainExpiredMorningBriefLines(workerDb: Db, options: { batchSize?: number; maxBatches?: number } = {}): Promise<BriefLinesDrain> {
+  return drainBatches((limit) => purgeExpiredMorningBriefLines(workerDb, limit), {
+    batchSize: options.batchSize ?? BRIEF_LINES_PURGE_BATCH,
+    maxBatches: options.maxBatches ?? BRIEF_LINES_NIGHTLY_MAX_BATCHES,
+  });
 }
 
 /** Deletes up to `limit` expired rows from ludy_meetings.morning_brief_lines via the worker-only definer. */
