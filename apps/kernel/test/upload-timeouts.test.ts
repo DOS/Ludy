@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The request timeout of the API server is raised for large meeting uploads (#2780), and every request body is guarded against a
 // stall instead. Real HTTP server and raw sockets: the guard is about what a client does on the wire.
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { EventEmitter } from 'node:events';
-import type { IncomingMessage } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { BODY_DEADLINE_MS, BODY_STALL_TIMEOUT_MS, DEFAULT_MEDIA_REQUEST_TIMEOUT_S, configureUploadTimeouts, guardBody, isMediaUpload } from '../src/upload-timeouts.ts';
@@ -224,7 +223,7 @@ describe('upload timeouts', () => {
     expect(c.closed()).toBe(false);
   });
 
-  it('measures a stall on the monotonic clock: a step of the wall clock does not cut a body that was quiet for one tick, and a real minute of silence does (#5871)', () => {
+  it('measures a stall on the monotonic clock: a step of the wall clock does not cut a body that was quiet for 30 s, and a real minute of silence does (#5871)', () => {
     // Timers and performance are faked, Date is not: only the wall clock can be made to jump, with a spy, while the guard's own clock moves by what the timers advance.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance'] });
     const wallStart = Date.now();
