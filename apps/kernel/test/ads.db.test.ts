@@ -6555,6 +6555,50 @@ suite('ads on PostgreSQL (#2217)', () => {
         expect([await can('ludy_app', fn), await can('ludy_worker', fn), await can('ludy_tenant', fn), await can('public', fn)]).toEqual([true, false, false, false]);
       }
     });
+
+    it('indexes deletion_request.sibling_codes with a valid partial GIN index and resolves multi-hop families (#5905)', async () => {
+      const idx = await row<{ indisvalid: boolean; indexdef: string }>(
+        `SELECT i.indisvalid, pg_catalog.pg_get_indexdef(i.indexrelid) AS indexdef
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'ludy_ads' AND c.relname = 'deletion_request_sibling_codes_gin_idx'`,
+      );
+      expect(idx).toHaveLength(1);
+      expect(idx[0]?.indisvalid).toBe(true);
+      expect(idx[0]?.indexdef).toContain('USING gin (sibling_codes)');
+      expect(idx[0]?.indexdef).toContain('cardinality(sibling_codes) > 0');
+      const pgIdx = await row<{ indexname: string }>(
+        `SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname = 'ludy_ads' AND tablename = 'deletion_request' AND indexname = 'deletion_request_sibling_codes_gin_idx'`,
+      );
+      expect(pgIdx).toHaveLength(1);
+
+      const codeA = randomBytes(16).toString('hex');
+      const codeB = randomBytes(16).toString('hex');
+      const codeC = randomBytes(16).toString('hex');
+      await pool.query('SELECT ludy_ads.deletion_request_enqueue($1, $2)', [codeA, platformUserHash(SECRET_META, '59051')]);
+      await pool.query('SELECT ludy_ads.deletion_request_enqueue($1, $2)', [codeB, platformUserHash(SECRET_META, '59052')]);
+      await pool.query('SELECT ludy_ads.deletion_request_enqueue($1, $2)', [codeC, platformUserHash(SECRET_META, '59053')]);
+      await pool.query('SELECT ludy_ads.deletion_request_link_pair($1, $2)', [codeA, codeB]);
+      await pool.query('SELECT ludy_ads.deletion_request_link_pair($1, $2)', [codeB, codeC]);
+
+      const familyB = await pool.query<{ code: string }>('SELECT code FROM ludy_ads.deletion_request_family($1) ORDER BY code', [codeB]);
+      expect(familyB.rows.map((r) => r.code).sort()).toEqual([codeA, codeB].sort());
+      const familyC = await pool.query<{ code: string }>('SELECT code FROM ludy_ads.deletion_request_family($1) ORDER BY code', [codeC]);
+      expect(familyC.rows.map((r) => r.code).sort()).toEqual([codeB, codeC].sort());
+      expect((await pool.query('SELECT code FROM ludy_ads.deletion_request_family($1)', ['not-hex'])).rows).toEqual([]);
+      expect((await pool.query('SELECT code FROM ludy_ads.deletion_request_family($1)', [null])).rows).toEqual([]);
+
+      const workerPool = workerPools[0] as pg.Pool;
+      await workerPool.query('SELECT ludy_ads.deletion_request_complete($1, 1)', [codeA]);
+      await workerPool.query('SELECT ludy_ads.deletion_request_complete($1, 2)', [codeB]);
+      expect(await metaDeletionStatus(api, codeC)).toMatchObject({ completedAt: null, accounts: 3 });
+
+      await workerPool.query('SELECT ludy_ads.deletion_request_complete($1, 3)', [codeC]);
+      const done = await metaDeletionStatus(api, codeC);
+      expect(done).toMatchObject({ accounts: 6 });
+      expect(done?.completedAt).not.toBeNull();
+    });
   });
 
   // Meta (#2218): the OAuth grant connects each ad account and links it, the real adapter reads recorded Graph answers, a

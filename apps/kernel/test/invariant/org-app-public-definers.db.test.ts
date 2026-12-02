@@ -53,6 +53,13 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
     { reason: 'Pre-register morning_brief_lines_erase_for before PR #5936 lands its migration (#5924)', expires: '2026-12-16' },
   ],
+  [
+    'ludy_meetings.procedure_notes_erase(uuid)',
+    'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact to erase the notes made from the transcript it redacts',
+    { reason: '#5888 step 1 of 2: its migration 20270410180200 lands with PR #5920; promote to EXEMPT there', expires: '2026-12-20' },
+  ],
+  ['ludy_kernel.calendar_google_disconnect_pending(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)', { reason: 'Refs #5839: Step 2 (#5938) adds calendar_google_disconnect_pending(text)', expires: '2026-12-09' }],
+  ['ludy_kernel.channel_connector_is_owner(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)', { reason: 'Refs #2365: PR #5937 adds channel_connector_is_owner(uuid)', expires: '2026-12-09' }],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
