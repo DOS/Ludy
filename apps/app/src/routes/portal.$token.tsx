@@ -4,11 +4,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useTranslations } from 'use-intl';
-import { vietnamToday, type ProjectPortalPublicView, type TaskStatus } from '@ludy/kernel-contract';
+import { vietnamToday, type ProjectPortalPublicTask, type ProjectPortalPublicView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
-import { Empty, ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { addNoindexMeta } from '../lib/minutes-link.ts';
 import { groupPortalTasksByStatus, loadProjectPortalView } from '../lib/project-portal.ts';
@@ -20,7 +20,7 @@ export type PublicPortalState =
   | { kind: 'rateLimited' }
   | { kind: 'error' };
 
-function statusBadgeVariant(status: TaskStatus): 'default' | 'secondary' | 'outline' | 'destructive' {
+function statusBadgeVariant(status: ProjectPortalPublicTask['status']): 'default' | 'secondary' | 'outline' | 'destructive' {
   if (status === 'done') return 'default';
   if (status === 'in_progress' || status === 'in_review') return 'secondary';
   if (status === 'cancelled') return 'destructive';
@@ -53,8 +53,8 @@ export function PublicPortalView({
       )}
 
       {state.kind === 'loading' && (
-        <div className="flex justify-center py-10" data-testid="client-portal-loading">
-          <Spinner />
+        <div data-testid="client-portal-loading">
+          <PageSkeleton />
         </div>
       )}
 

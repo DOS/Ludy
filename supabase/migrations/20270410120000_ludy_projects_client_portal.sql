@@ -19,7 +19,6 @@ CREATE TABLE IF NOT EXISTS ludy_projects.portal_link (
   label text NOT NULL CHECK (
     pg_catalog.length(label) BETWEEN 1 AND 120
     AND label = pg_catalog.btrim(label)
-    AND pg_catalog.strpos(label, pg_catalog.chr(0)) = 0
   ),
   token_hash text NOT NULL CHECK (token_hash ~ '^[0-9a-f]{64}$'),
   allowed_emails text[] CHECK (allowed_emails IS NULL OR pg_catalog.cardinality(allowed_emails) <= 10),
@@ -105,14 +104,10 @@ CREATE TABLE IF NOT EXISTS ludy_projects.portal_task (
     client_title IS NULL OR (
       pg_catalog.length(client_title) BETWEEN 1 AND 200
       AND client_title = pg_catalog.btrim(client_title)
-      AND pg_catalog.strpos(client_title, pg_catalog.chr(0)) = 0
     )
   ),
   client_summary text CHECK (
-    client_summary IS NULL OR (
-      pg_catalog.length(client_summary) <= 2000
-      AND pg_catalog.strpos(client_summary, pg_catalog.chr(0)) = 0
-    )
+    client_summary IS NULL OR pg_catalog.length(client_summary) <= 2000
   ),
   sort_order integer NOT NULL DEFAULT 0,
   added_by uuid,

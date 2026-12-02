@@ -28,10 +28,11 @@ import {
   type ProjectPortalTaskMutateResult,
   type ProjectPortalTaskRemoveResult,
   type ProjectPortalTaskReorderResult,
-  type TaskStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
+
+type PortalTaskStatus = NonNullable<ProjectPortalTaskItem['taskStatus']>;
 import {
   READERS,
   WRITERS,
@@ -134,7 +135,7 @@ async function loadPortalTasksForLinks(
     created_at: Date | string;
     updated_at: Date | string;
     task_title: string | null;
-    task_status: TaskStatus | null;
+    task_status: PortalTaskStatus | null;
     task_due: Date | string | null;
   }>`
     SELECT
@@ -737,7 +738,7 @@ export const projectPortalTaskAdd = defineCommand({
         sortOrder: inserted.sort_order,
         addedBy: inserted.added_by,
         taskTitle: taskRow.title,
-        taskStatus: taskRow.status as TaskStatus,
+        taskStatus: taskRow.status as PortalTaskStatus,
         taskDue: taskRow.due ? toIso(taskRow.due) : null,
         hiddenByLegalEntity: false,
         createdAt: toIso(inserted.created_at),
@@ -829,7 +830,7 @@ export const projectPortalTaskUpdate = defineCommand({
         sortOrder: updated.sort_order,
         addedBy: updated.added_by,
         taskTitle: taskRow.title,
-        taskStatus: taskRow.status as TaskStatus,
+        taskStatus: taskRow.status as PortalTaskStatus,
         taskDue: taskRow.due ? toIso(taskRow.due) : null,
         hiddenByLegalEntity: false,
         createdAt: toIso(updated.created_at),
@@ -845,7 +846,7 @@ export const projectPortalTaskRemove = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'portal_task', [])],
+  writes: [tableWrite(TABLES, 'ludy_projects', 'portal_task', ['org_id', 'id'])],
   target: (input) => ({ type: 'projects.portal_task', id: input.portalTaskId }),
   handler: async (ctx, input): Promise<ProjectPortalTaskRemoveResult> => {
     userOf(ctx.actor);

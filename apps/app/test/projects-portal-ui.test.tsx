@@ -5,12 +5,22 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { ProjectPortalLinkListResult, ProjectTaskCard } from '@ludy/kernel-contract';
-import { ProjectPortalPanelView } from '../src/components/project-portal-panel.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
-import { loadProjectPortalView, portalShareUrl } from '../src/lib/project-portal.ts';
-import { PublicPortalView, type PublicPortalState } from '../src/routes/portal.$token.tsx';
+import type { PublicPortalState } from '../src/routes/portal.$token.tsx';
+
+vi.stubGlobal('window', {
+  location: { origin: 'https://app.ludy.test' },
+  navigator: { clipboard: { writeText: async () => undefined } },
+});
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
+
+const { ProjectPortalPanelView } = await import('../src/components/project-portal-panel.tsx');
+const { loadProjectPortalView, portalShareUrl } = await import('../src/lib/project-portal.ts');
+const { PublicPortalView } = await import('../src/routes/portal.$token.tsx');
 
 const PROJECT_1 = '00000000-0000-4000-8000-000000000011';
 const LINK_1 = '00000000-0000-4000-8000-000000000101';

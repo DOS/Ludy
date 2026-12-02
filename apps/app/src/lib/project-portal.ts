@@ -6,17 +6,18 @@ import {
   zProjectPortalPublicView,
   type ProjectPortalPublicTask,
   type ProjectPortalPublicView,
-  type TaskStatus,
 } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
 import { apiErrorFromResponse } from './errors.ts';
+
+type PortalTaskStatus = ProjectPortalPublicTask['status'];
 
 export type ProjectPortalLoadResult =
   | { kind: 'ok'; view: ProjectPortalPublicView }
   | { kind: 'invalid' }
   | { kind: 'rateLimited' };
 
-export const PORTAL_STATUS_ORDER: readonly TaskStatus[] = [
+export const PORTAL_STATUS_ORDER: readonly PortalTaskStatus[] = [
   'in_progress',
   'in_review',
   'waiting',
@@ -53,14 +54,14 @@ export const portalShareUrl = (origin: string, path: string): string =>
 
 export function groupPortalTasksByStatus(
   tasks: readonly ProjectPortalPublicTask[],
-): Array<{ status: TaskStatus; items: ProjectPortalPublicTask[] }> {
-  const buckets = new Map<TaskStatus, ProjectPortalPublicTask[]>();
+): Array<{ status: PortalTaskStatus; items: ProjectPortalPublicTask[] }> {
+  const buckets = new Map<PortalTaskStatus, ProjectPortalPublicTask[]>();
   for (const task of tasks) {
     const arr = buckets.get(task.status) ?? [];
     arr.push(task);
     buckets.set(task.status, arr);
   }
-  const grouped: Array<{ status: TaskStatus; items: ProjectPortalPublicTask[] }> = [];
+  const grouped: Array<{ status: PortalTaskStatus; items: ProjectPortalPublicTask[] }> = [];
   for (const status of PORTAL_STATUS_ORDER) {
     const items = buckets.get(status);
     if (items && items.length > 0) {

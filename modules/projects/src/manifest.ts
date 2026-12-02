@@ -347,6 +347,8 @@ export const projectsManifest = defineModule({
   permissions: [],
   entities: [
     { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
