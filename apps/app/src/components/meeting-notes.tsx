@@ -29,6 +29,12 @@ export function notesSaveInput(meetingId: string, text: string, loadedAt: string
 
 /** A draft keeps the stamp of the notes it started from: a refetch that brings newer notes under an open draft must not move it, or the save would pass with the older text over the newer notes. */
 export type NotesDraft = { text: string; basedOn: string | null };
+/** What the draft is after a save that sent `sent`: gone when nothing was typed since, else the newer text kept and based on the stamp the save returned, so keystrokes made while it was in flight are not thrown away (and are not stale against it). */
+export function draftAfterSave(draft: NotesDraft | null, sent: string, savedAt: string | null): NotesDraft | null {
+  return draft !== null && draft.text !== sent ? { text: draft.text, basedOn: savedAt } : null;
+}
+/** The box limit is in code points like the server's; `maxLength` (UTF-16 units) is only the outer bound, twice the limit, since an astral character is two units. */
+export const withinNotesLimit = (text: string): boolean => Array.from(text).length <= NOTES_MAX;
 export function editNotes(draft: NotesDraft | null, text: string, loadedAt: string | null): NotesDraft {
   return { text, basedOn: draft ? draft.basedOn : loadedAt };
 }
@@ -102,8 +108,8 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
     mutationFn: () => orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, text, draft ? draft.basedOn : (notes.data?.updatedAt ?? null))),
     onSuccess: (done) => {
       // The saved text goes into the cache before the draft is let go, so a keystroke right after the save starts from what was saved, not from the text before it.
-      queryClient.setQueryData(orpc.meetings.results.notesGet.key(), { meetingId, body: done.saved ? text.trim() : '', updatedAt: done.updatedAt });
-      setDraft(null);
+      queryClient.setQueryData(orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }), { meetingId, body: done.saved ? text.trim() : '', updatedAt: done.updatedAt });
+      setDraft((d) => draftAfterSave(d, text, done.updatedAt));
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
     },
@@ -130,7 +136,7 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
         <CardDescription className="text-xs text-muted-foreground">{t('notes.private')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Textarea ref={areaRef} aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX} rows={6} onChange={(e) => setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null))} />
+        <Textarea ref={areaRef} aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX * 2} rows={6} onChange={(e) => withinNotesLimit(e.target.value) && setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null))} />
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
         {stale && (
           <Button

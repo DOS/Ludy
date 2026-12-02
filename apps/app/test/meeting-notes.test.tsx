@@ -25,7 +25,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingNotes, NotesPreviewPanel, editNotes, notesSaveInput } = await import('../src/components/meeting-notes.tsx');
+const { MeetingNotes, NotesPreviewPanel, draftAfterSave, editNotes, notesSaveInput, withinNotesLimit } = await import('../src/components/meeting-notes.tsx');
 
 function wrap(node: React.ReactNode) {
   return renderToStaticMarkup(
@@ -161,6 +161,20 @@ describe('saving the notes (#5786)', () => {
     const next = editNotes(first, 'ab', '2026-12-02T03:05:00.000Z');
     expect(next).toEqual({ text: 'ab', basedOn: '2026-12-02T03:00:00.000Z' });
     expect(editNotes(null, 'x', null)).toEqual({ text: 'x', basedOn: null });
+  });
+
+  it('lets go of the draft after a save only when nothing was typed meanwhile, else keeps the newer text based on the stamp the save returned', () => {
+    const at = '2026-12-02T03:10:00.000Z';
+    expect(draftAfterSave({ text: 'abc', basedOn: null }, 'abc', at)).toBeNull();
+    expect(draftAfterSave({ text: 'abcd', basedOn: null }, 'abc', at)).toEqual({ text: 'abcd', basedOn: at });
+    expect(draftAfterSave(null, 'abc', at)).toBeNull();
+  });
+
+  it('counts the box limit in code points: 6000 emoji fit, 6001 do not', () => {
+    expect(withinNotesLimit('😀'.repeat(6000))).toBe(true);
+    expect(withinNotesLimit('😀'.repeat(6001))).toBe(false);
+    expect(withinNotesLimit('a'.repeat(6000))).toBe(true);
+    expect(withinNotesLimit('a'.repeat(6001))).toBe(false);
   });
 
   it('has words in both languages for the refusal and the button that loads the latest notes', async () => {
