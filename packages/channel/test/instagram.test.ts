@@ -269,6 +269,46 @@ describe('InstagramPublisher', () => {
     expect(await strict.publish(input({ content, mediaUrl: async () => null, readMedia: async () => Promise.reject(new Error('gone')) }))).toMatchObject({ kind: 'rejected', code: 'MEDIA_UNREADABLE' });
     expect(none.calls).toEqual([]);
   });
+
+  it('keeps Reels and video Stories on resumable upload on unpinned stores while still signing image covers (#2201)', async () => {
+    const unpinnedMediaUrl = async (fileId: string, options?: { pinnedOnly?: boolean }) => (options?.pinnedOnly ? null : `https://bucket.example/${fileId}?sig=1`);
+    // Reel with custom cover image on R2 (unpinned store): video uses resumable upload, cover image still uses cover_url.
+    const reelServer = graph({
+      [`POST /${IG}/media`]: [{ body: { id: '9301' } }],
+      'POST /ig-api-upload/9301': [{ body: { success: true } }],
+      'GET /9301': [{ body: { status_code: 'FINISHED' } }],
+      [`POST /${IG}/media_publish`]: [{ body: { id: '18000000000000401' } }],
+      'GET /18000000000000401': [{ body: { permalink: 'https://www.instagram.com/reel/r2/' } }],
+    });
+    const reelContent = { body: 'R2 Reel', title: null, linkUrl: null, media: [{ fileId: 'v-1', mime: 'video/mp4', sizeBytes: 4096, altText: null }] };
+    expect(
+      await new InstagramPublisher(APP, reelServer.fetchImpl, fast).publish(
+        input({ content: reelContent, settings: { cover: { fileId: 'c-1' } }, mediaUrl: unpinnedMediaUrl, readMedia: async () => new Uint8Array(4096) }),
+      ),
+    ).toEqual({ kind: 'accepted', externalId: '18000000000000401', url: 'https://www.instagram.com/reel/r2/' });
+    expect(reelServer.calls[0]?.form).toEqual({
+      media_type: 'REELS',
+      upload_type: 'resumable',
+      share_to_feed: 'true',
+      cover_url: 'https://bucket.example/c-1?sig=1',
+      caption: 'R2 Reel',
+    });
+
+    // Video Story on R2 (unpinned store): uses resumable upload instead of video_url.
+    const storyServer = graph({
+      [`POST /${IG}/media`]: [{ body: { id: '9302' } }],
+      'POST /ig-api-upload/9302': [{ body: { success: true } }],
+      'GET /9302': [{ body: { status_code: 'FINISHED' } }],
+      [`POST /${IG}/media_publish`]: [{ body: { id: '18000000000000402' } }],
+      'GET /18000000000000402': [{ body: { permalink: 'https://www.instagram.com/stories/quan.a/2/' } }],
+    });
+    expect(
+      await new InstagramPublisher(APP, storyServer.fetchImpl, fast).publish(
+        input({ content: reelContent, settings: { postType: 'story' }, mediaUrl: unpinnedMediaUrl, readMedia: async () => new Uint8Array(4096) }),
+      ),
+    ).toEqual({ kind: 'accepted', externalId: '18000000000000402', url: 'https://www.instagram.com/stories/quan.a/2/' });
+    expect(storyServer.calls[0]?.form).toEqual({ media_type: 'STORIES', upload_type: 'resumable' });
+  });
   it('posts a Story of one image or video with no caption, and never guesses which Story a container became (#644)', async () => {
     const { fetchImpl, calls } = graph({
       [`POST /${IG}/media`]: [{ body: { id: '9201' } }, { body: { id: '9202' } }],

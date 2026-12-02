@@ -327,6 +327,8 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
       ['removed', 'Bùi Rời Nhóm'],
       ['mail_off', 'Đỗ Tắt Thư'],
       ['no_crm', 'Hồ Không CRM'],
+      ['entity_ltd', 'Mạc Một Chi Nhánh'],
+      ['admin_vy', 'Quản Trị Viên Vy'],
     ];
     for (const [key, displayName] of people) {
       users[key] = await upsertIdentity(createDb(appPool), {
@@ -742,6 +744,99 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
     });
     expect(outNoCrm.sent[0]!.text).toContain('Họp khi không có CRM');
     expect(outNoCrm.sent[0]!.text).not.toContain('Cơ hội ẩn khi tắt CRM');
+  });
+
+  it('refuses prep lines for a meeting the member cannot read, and a briefing day outside two days ago to tomorrow (#5799, #5790)', async () => {
+    const now = await localNow(ZONE);
+    const dueMinute = Math.max(0, now.minute - 10);
+    const conn = await connectCalendar('other', 'hardening');
+    await insertAgenda({
+      connectionId: conn,
+      who: 'other',
+      externalId: 'hardening-1',
+      title: 'Họp thử giới hạn',
+      startsAt: new Date(now.start_of_day.getTime() + 10 * 3600_000),
+      endsAt: new Date(now.start_of_day.getTime() + 10.5 * 3600_000),
+    });
+    await setMorning('other', { enabled: true, minute: dueMinute, timeZone: ZONE, language: 'vi', content: 'full', vyLines: true });
+
+    // #5799: a meeting the member is neither the recorder of, nor a reader of, nor sees through the org-visible rule gets no line; the others do.
+    const at = new Date(now.start_of_day.getTime() + 12 * 3600_000);
+    const hidden = await createMeeting({ recorder: 'rec', title: 'Họp kín không có người này', startedAt: at, readers: ['hoa'] });
+    await expect(upsertVyLines('other', hidden, ['Không được lưu'])).rejects.toThrow(/BRIEF_LINES_MEETING_NOT_READABLE/);
+    const shared = await createMeeting({ recorder: 'rec', title: 'Họp có người này đọc', startedAt: at, readers: ['other'] });
+    await upsertVyLines('other', shared, ['Được lưu vì là người đọc']);
+    const own = await createMeeting({ recorder: 'other', title: 'Họp do người này ghi', startedAt: at, readers: [] });
+    await upsertVyLines('other', own, ['Được lưu vì là người ghi']);
+    const orgWide = await createMeeting({ recorder: 'rec', title: 'Họp cả tổ chức', startedAt: at, readers: [] });
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET visibility = 'org' WHERE org_id = $1 AND id = $2`, [orgId, orgWide]);
+    await upsertVyLines('other', orgWide, ['Được lưu vì cuộc họp mở cho cả tổ chức']);
+    const stored = await sqlAdmin<{ meeting_id: string }>(`SELECT meeting_id FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2`, [orgId, users.other]);
+    expect(stored.rows.map((r) => r.meeting_id).sort()).toEqual([shared, own, orgWide].sort());
+
+    // #5790: the window answers two days ago, yesterday, today and tomorrow in the member's zone, and refuses any other day (a mail lives 36 hours, so a late-queued one is rendered up to two days after its day).
+    await worker.execute('meetings.morning.notice', { userId: users.other, day: now.day }, { actor: SYSTEM, orgId });
+    const mail = (await mailRowsFor('other'))[0]!;
+    const client = new pg.Client({ connectionString: workerConnUrl });
+    await client.connect();
+    try {
+      const cases: Array<[number, boolean]> = [[-2, true], [-1, true], [0, true], [1, true], [-3, false], [2, false], [30, false]];
+      for (const [offset, answered] of cases) {
+        await client.query('BEGIN READ ONLY');
+        await client.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [orgId, users.other, mail.id]);
+        const query = client.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(($1::date + $2::int))`, [now.day, offset]);
+        if (answered) expect((await query).rows).toHaveLength(1);
+        else await expect(query).rejects.toMatchObject({ code: '22023' });
+        await client.query('ROLLBACK');
+      }
+    } finally {
+      await client.end();
+    }
+
+    // A late-queued mail rendered near the end of its 36 hours (queued 35 hours ago, for the member's day two days back) still renders: the entry accepts it and so does the window.
+    const agedMailId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+       VALUES ($1, $2, 'transactional', 'meetings.morning', $3, 'meetings.morning', $4, repeat('a', 64), 'Lịch họp trong ngày', '{}'::jsonb, $5, 'queued', now() - interval '35 hours', now() - interval '35 hours')`,
+      [orgId, agedMailId, users.other, 'other@morning-briefing.test', `<${randomUUID()}@morning-briefing.test>`],
+    );
+    const agedClient = new pg.Client({ connectionString: workerConnUrl });
+    await agedClient.connect();
+    try {
+      for (const [offset, answered] of [[-2, true], [-3, false]] as Array<[number, boolean]>) {
+        await agedClient.query('BEGIN READ ONLY');
+        await agedClient.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [orgId, users.other, agedMailId]);
+        const query = agedClient.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(($1::date + $2::int))`, [now.day, offset]);
+        if (answered) expect((await query).rows).toHaveLength(1);
+        else await expect(query).rejects.toMatchObject({ code: '22023' });
+        await agedClient.query('ROLLBACK');
+      }
+    } finally {
+      await agedClient.end();
+    }
+  });
+
+  it('refuses an org-visible meeting at upsert for a member limited to one legal entity, and allows it to an admin and to a limited member who is a reader (#5799)', async () => {
+    const at = new Date(Date.now() + 3600_000);
+    const entity = (
+      await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh bản tin', 'branch', $2) RETURNING id`, [orgId, users.owner])
+    ).rows[0]!.id;
+    await sqlAdmin(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [orgId, users.entity_ltd, entity, users.owner]);
+    await sqlAdmin(`UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [orgId, users.admin_vy]);
+    for (const who of ['entity_ltd', 'admin_vy']) {
+      await setMorning(who, { enabled: true, minute: 420, timeZone: ZONE, language: 'vi', content: 'full', vyLines: true });
+    }
+    const orgMeeting = await createMeeting({ recorder: 'rec', title: 'Họp cả tổ chức cho giới hạn chi nhánh', startedAt: at, readers: [] });
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET visibility = 'org' WHERE org_id = $1 AND id = $2`, [orgId, orgMeeting]);
+    // The entity-limited member reads an org-visible meeting only through a reader row (as the meeting policy has it), so no line is stored for them.
+    await expect(upsertVyLines('entity_ltd', orgMeeting, ['Không được lưu'])).rejects.toThrow(/BRIEF_LINES_MEETING_NOT_READABLE/);
+    // An admin has the whole org in scope.
+    await upsertVyLines('admin_vy', orgMeeting, ['Được lưu cho quản trị viên']);
+    // The same limited member with a reader row of the meeting is allowed.
+    await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, [orgId, randomUUID(), orgMeeting, users.entity_ltd]);
+    await upsertVyLines('entity_ltd', orgMeeting, ['Được lưu vì là người đọc']);
+    const stored = await sqlAdmin<{ user_id: string }>(`SELECT user_id FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND meeting_id = $2`, [orgId, orgMeeting]);
+    expect(stored.rows.map((r) => r.user_id).sort()).toEqual([users.admin_vy, users.entity_ltd].sort());
   });
 
   it('fails closed on revoked readers, downgrade to count, removed membership, mail off, and non-worker SQL callers', async () => {

@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { GraphError, type Fetch } from '@ludy/channel';
-import { AdPlatformError, MetaAdsConnector, MetaAdsPlatform, META_ADS_SCOPES, adPlatforms, graphHostOnly, isAdPlatformProvider, metaAdsError, platformUserHash } from '../src/index.ts';
+import { AdPlatformError, MetaAdsConnector, MetaAdsPlatform, META_ADS_SCOPES, adPlatforms, decimalOf, graphHostOnly, isAdPlatformProvider, metaAdsError, platformUserHash } from '../src/index.ts';
 
 const SECRET = JSON.stringify({ accessToken: 'EAAB-token-not-in-urls' });
 const NOW = new Date('2026-11-02T08:00:00Z');
@@ -17,14 +17,14 @@ interface Call {
 }
 
 // A fetch that answers from a list of recorded bodies, in order, and remembers each request.
-function recorded(answers: Array<{ status?: number; body: unknown }>): { fetch: Fetch; calls: Call[] } {
+function recorded(answers: Array<{ status?: number; body: unknown; headers?: Record<string, string> | undefined }>): { fetch: Fetch; calls: Call[] } {
   const calls: Call[] = [];
   let i = 0;
   const fetch: Fetch = async (input, init) => {
     calls.push({ method: init?.method ?? 'GET', url: new URL(input), authorization: new Headers(init?.headers).get('authorization') });
     const next = answers[i++];
     if (!next) throw new Error(`no recorded answer for ${input}`);
-    return new Response(JSON.stringify(next.body), { status: next.status ?? 200, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify(next.body), { status: next.status ?? 200, headers: { 'content-type': 'application/json', ...next.headers } });
   };
   return { fetch, calls };
 }
@@ -130,6 +130,102 @@ describe('the Meta ad platform', () => {
     expect(metaAdsError(new TypeError('fetch failed'))).toMatchObject({ kind: 'transient' });
     expect(metaAdsError(new Error('boom'))).toMatchObject({ kind: 'unknown' });
     expect(metaAdsError(new GraphError(400, { code: 4 }), () => NOW)).toMatchObject({ kind: 'rate_limited' });
+  });
+
+  it('honors x-business-use-case-usage estimated_time_to_regain_access when rate limited, falling back to fixed delays when absent', async () => {
+    const failWithHeaders = (status: number, error: Record<string, unknown>, headers?: Record<string, string>): Promise<AdPlatformError> =>
+      platform(recorded([{ status, body: { error }, ...(headers ? { headers } : {}) }]).fetch)
+        .accounts(SECRET)
+        .then(
+          () => {
+            throw new Error('expected AdPlatformError');
+          },
+          (e: unknown) => {
+            expect(e).toBeInstanceOf(AdPlatformError);
+            return e as AdPlatformError;
+          },
+        );
+
+    const bucAccount = await failWithHeaders(
+      400,
+      { code: 80004, message: 'Too many calls' },
+      { 'x-business-use-case-usage': JSON.stringify({ act_1001: [{ type: 'ads_insights', call_count: 100, estimated_time_to_regain_access: 19 }] }) },
+    );
+    expect(bucAccount).toMatchObject({ kind: 'rate_limited', code: '80004' });
+    expect(bucAccount.retryAt?.toISOString()).toBe('2026-11-02T08:19:00.000Z');
+
+    const bucScoreCap = await failWithHeaders(
+      400,
+      { code: 17, message: 'User request limit reached' },
+      { 'x-business-use-case-usage': JSON.stringify({ app: [{ type: 'ads_management', estimated_time_to_regain_access: 35 }] }) },
+    );
+    expect(bucScoreCap).toMatchObject({ kind: 'rate_limited', code: '17' });
+    expect(bucScoreCap.retryAt?.toISOString()).toBe('2026-11-02T08:35:00.000Z');
+
+    const bucHttp429 = await failWithHeaders(
+      429,
+      { message: 'Too many requests' },
+      { 'x-business-use-case-usage': JSON.stringify({ act_1001: [{ estimated_time_to_regain_access: 7 }] }) },
+    );
+    expect(bucHttp429).toMatchObject({ kind: 'rate_limited', code: '429' });
+    expect(bucHttp429.retryAt?.toISOString()).toBe('2026-11-02T08:07:00.000Z');
+
+    // When estimated_time_to_regain_access is 0, falls back to the code's fixed delay.
+    const zeroRegain = await failWithHeaders(
+      400,
+      { code: 17, message: 'User request limit reached' },
+      { 'x-business-use-case-usage': JSON.stringify({ act_1001: [{ estimated_time_to_regain_access: 0 }] }) },
+    );
+    expect(zeroRegain.retryAt?.toISOString()).toBe('2026-11-02T08:10:00.000Z');
+  });
+
+  it('rounds spend half-up at 6 decimal places and action values half-up at 0 decimal places instead of truncating', async () => {
+    expect(decimalOf('1.1234565', 6)).toBe('1.123457');
+    expect(decimalOf('1.1234564', 6)).toBe('1.123456');
+    expect(decimalOf('9.9999999', 6)).toBe('10');
+    expect(decimalOf('0.0000005', 6)).toBe('0.000001');
+    expect(decimalOf('0.0000004', 6)).toBe('0');
+    expect(decimalOf('0.00000005', 8)).toBe('0.00000005');
+    expect(decimalOf('10', 0)).toBe('10');
+    expect(decimalOf('12.5', 0)).toBe('13');
+    expect(decimalOf('12.49', 0)).toBe('12');
+    expect(decimalOf('0.5', 0)).toBe('1');
+    expect(decimalOf('0.4', 0)).toBe('0');
+
+    const { fetch } = recorded([
+      {
+        body: {
+          data: [
+            {
+              date_start: '2026-11-01',
+              spend: '123.4567895',
+              impressions: '100',
+              clicks: '10',
+              actions: [
+                { action_type: 'omni_purchase', value: '12.5' },
+                { action_type: 'lead', value: '3.49' },
+                { action_type: 'onsite_conversion.messaging_conversation_started_7d', value: '0.4' },
+              ],
+            },
+          ],
+        },
+      },
+      { body: { data: [] } },
+    ]);
+    const rows = await platform(fetch).readDaily(SECRET, 'act_1001', { from: '2026-11-01', to: '2026-11-01' });
+    expect(rows).toEqual([
+      {
+        level: 'account',
+        externalObjectId: 'act_1001',
+        objectName: '',
+        day: '2026-11-01',
+        spend: '123.45679',
+        impressions: 100,
+        clicks: 10,
+        reach: null,
+        results: { purchase: '13', lead: '3' },
+      },
+    ]);
   });
 
   it('calls no endpoint that changes anything: its source names no write, and every call it made above was a GET', () => {

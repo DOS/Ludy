@@ -28,6 +28,7 @@
 // has video.list, so the ones posted straight from the TikTok app count in the Metrics tab and the client report.
 import type { ConnectedAccount, LateIdInput, LateIdResult, MetricName, MetricsInput, MetricsResult, Publisher, PublishInput, PublishResult, RecentPost, RecentPostsInput, RecentPostsResult, Refresher, RetrySafety, StatusInput } from './index.ts';
 import { videoCoverOf } from './cover.ts';
+import { resolveMediaUrls } from './media-urls.ts';
 import { platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from './recent.ts';
 import { holdsLink } from './text.ts';
 import { optionName, type ChannelOption, type ChannelOptionsInput, type ChannelOptionsResult } from './options.ts';
@@ -658,10 +659,12 @@ export class TikTokPublisher implements Publisher {
     const images = input.content.media;
     if (images.length > PHOTO_MAX) return { kind: 'rejected', error: 'bad_request', code: 'TOO_MANY_MEDIA' };
     if (images.some((m) => !PHOTO_TYPES.includes(m.mime.toLowerCase()))) return { kind: 'rejected', error: 'bad_request', code: 'IMAGE_TYPE_NOT_ALLOWED', message: 'TikTok takes JPEG or WebP photos' };
-    // The URLs together: none is sent unless all of them are there.
-    const found = await Promise.all(images.map((m) => input.mediaUrl(m.fileId).catch(() => null)));
-    if (found.some((url) => !url)) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
-    const urls = found as string[];
+    // The URLs together, bounded in flight and deduplicated: none is sent unless all of them are there.
+    const urls = await resolveMediaUrls(
+      images.map((m) => m.fileId),
+      (fileId) => input.mediaUrl(fileId),
+    );
+    if (!urls) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
     const inbox = privacy === null;
     let postInfo: Record<string, unknown> = { description: captionOf(input.content, PHOTO_DESCRIPTION_MAX) };
     if (privacy !== null) {

@@ -314,7 +314,7 @@ import {
   zAdherenceRef,
   zAdherenceStatus,
 } from './meeting-adherence.ts';
-import { zCaptureHeartbeat, zCaptureHeartbeatDone } from './meeting-capture.ts';
+import { zCaptureDetachEvent, zCaptureDetached, zCaptureHeartbeat, zCaptureHeartbeatDone, zCaptureSuggest, zCaptureSuggestInput } from './meeting-capture.ts';
 import {
   zAgendaLink,
   zAgendaLinked,
@@ -470,6 +470,8 @@ export const meetingsContract = {
   recordingStopped: oc.input(zMeetingRecordingStopped).output(zMeetingRecordingStoppedDone),
   // The heartbeat of a running capture, from the extension and the app's recorder every 30 seconds, and its end when the person stops (ADR-0055 slice 1, #4123).
   captureHeartbeat: oc.input(zCaptureHeartbeat).output(zCaptureHeartbeatDone),
+  captureSuggest: oc.input(zCaptureSuggestInput).output(zCaptureSuggest),
+  captureDetachEvent: oc.input(zCaptureDetachEvent).output(zCaptureDetached),
   // The calling member's meeting the extension is recording right now, for the app's recording chip (A1, #3159).
   recordingNow: oc.input(zMeetingRecordingNowInput).output(zMeetingRecordingNow),
   // The recorder's own new title for a meeting (#3947): a pick from Vy's suggestions or a title they typed; audited, ids only.
