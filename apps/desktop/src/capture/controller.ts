@@ -498,8 +498,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           });
           await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
         } catch (error) {
-          log(`upload failed, local recording kept for retry: ${error instanceof Error ? error.message : 'unknown'}`);
-          await keepPending(run, elapsedSeconds);
+          if (deps.recordingStore.keepsOnDisk(run.recordingId)) {
+            log(`upload failed, local recording kept for retry: ${error instanceof Error ? error.message : 'unknown'}`);
+            await keepPending(run, elapsedSeconds);
+          } else {
+            // Held in memory only (no OS key store): nothing could send it again later, and it must not sit in memory until the app quits. It is wiped and released.
+            log(`upload failed, recording held in memory only was released: ${error instanceof Error ? error.message : 'unknown'}`);
+            await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
+          }
           await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
             meetingId: run.meetingId,
             ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),
@@ -508,6 +514,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         }
       }
 
+      // The decrypted copy made to upload is wiped, where the runtime lets it be (a Buffer; the upload keeps its own copy for the request).
+      assembled.fill(0);
       active = null;
       phase = 'idle';
       deps.onTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });

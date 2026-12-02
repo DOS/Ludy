@@ -605,6 +605,64 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
     }
   });
 
+  it('releases a recording held in memory only when its upload fails: nothing waits, nothing is counted (#5860)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-memory-'));
+    try {
+      const store = createDiskRecordingStore(root, testBox(false));
+      const patches: Array<Partial<CaptureTrayState>> = [];
+      const lines: string[] = [];
+      let piecesStopped = false;
+      let wakePieces: (() => void) | null = null;
+      const controller = createCaptureController({
+        capture: {
+          async start() {},
+          async stop() {
+            piecesStopped = true;
+            wakePieces?.();
+            wakePieces = null;
+          },
+          pieces: {
+            async *[Symbol.asyncIterator]() {
+              yield { sequence: 0, offsetMs: 0, mimeType: 'audio/webm', data: new Uint8Array([5, 6, 7]) };
+              if (!piecesStopped) {
+                await new Promise<void>((resolve) => {
+                  wakePieces = resolve;
+                });
+              }
+            },
+          },
+        },
+        recordingStore: store,
+        fetch: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-mem' } });
+          if (u.includes('/media')) return json(500, { code: 'INTERNAL_ERROR' });
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ uploads: 'direct' }),
+        onTrayState: (patch) => patches.push(patch),
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+        log: (line: string) => lines.push(line),
+      });
+      await controller.startCapture(makeDraft());
+      await controller.stopCapture('user');
+      expect(lines.some((l) => l.startsWith('upload failed, recording held in memory only was released'))).toBe(true);
+      expect(patches.some((p) => p.pendingRecordings !== undefined)).toBe(false);
+      // Released: the store holds nothing of it, and nothing is on the disk.
+      expect((await store.assemble('any')).byteLength).toBe(0);
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the local recording and uploads nothing when the sealed copy cannot be read (#5861)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-unreadable-'));
     try {

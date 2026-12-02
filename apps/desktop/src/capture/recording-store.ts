@@ -186,6 +186,10 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
       return Buffer.concat(parts);
     },
 
+    keepsOnDisk(recordingId) {
+      return !memory.has(recordingId);
+    },
+
     async writeMeta(recordingId, meta) {
       // A recording held in memory has no folder; one whose folder is gone is not brought back.
       if (memory.has(recordingId)) return;
@@ -197,7 +201,8 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
       const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
       const out: StoredRecording[] = [];
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        // A folder whose name is not one this store writes (hand-made) is not listed: remove and assemble would address another folder by its cleaned name.
+        if (!entry.isDirectory() || safeName(entry.name) !== entry.name) continue;
         const dir = join(root, entry.name);
         const info = await stat(dir).catch(() => null);
         if (info === null) continue;
@@ -219,6 +224,8 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
     },
 
     async remove(recordingId) {
+      // A recording held in memory is wiped before it is let go.
+      for (const piece of memory.get(recordingId)?.pieces.values() ?? []) piece.fill(0);
       memory.delete(recordingId);
       counts.delete(recordingId);
       keys.get(recordingId)?.fill(0);

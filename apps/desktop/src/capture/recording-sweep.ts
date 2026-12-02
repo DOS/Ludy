@@ -13,8 +13,11 @@ export const UPLOAD_BACKOFF_MS: readonly number[] = [2_000, 10_000];
 const MAX_LENGTH_SECONDS = 24 * 3600;
 const STOP_REASONS: readonly RecordingStopReason[] = ['user', 'tab_closed', 'mic_lost', 'permission_lost', 'storage_full', 'left_screen', 'unknown'];
 
-// The statuses of an answer that will not change on another try: the meeting is not there (erased, never made) or the server refuses a second or a late file.
-const GONE_STATUSES: readonly number[] = [404, 409, 410, 413];
+// The answers of the media route that will not change on another try, by code (not by status: a gateway or the storage host answers 404 or 413 too, and that says nothing about the
+// meeting): the meeting is not there (erased, never made, not this account's), it already has its recording, the recording joined from live pieces is in use, the retention day passed, the file is too large.
+const GONE_CODES: readonly string[] = ['MEETING_NOT_FOUND', 'MEDIA_ALREADY_RECORDED', 'MEDIA_JOINED_IN_USE', 'MEDIA_RETENTION_PASSED', 'FILE_TOO_LARGE'];
+// A start time this far ahead of the clock is a clock set back or a file edited: the recording is judged by nothing and goes.
+const FUTURE_SLACK_MS = 10 * 60 * 1000;
 // A copy that can never be opened: a piece that does not authenticate, or a key of another user.
 const UNREADABLE_FOREVER = ['RECORDING_PIECE_INVALID', 'RECORDING_KEY_INVALID'];
 
@@ -63,12 +66,11 @@ export interface RecordingSweeper {
   deleteAll(): Promise<{ skipped: boolean; deleted: number }>;
 }
 
-// The same account as the one that recorded it: the same deployment, the same org, and the same user when both are known.
+// The same account as the one that recorded it: the same deployment, the same org (known), and the same user: both unknown, or both the same.
 export function sameAccount(meta: RecordingMeta, session: SweepSession): boolean {
   if (meta.ludyUrl !== session.ludyUrl) return false;
   if (meta.orgId === null || session.orgId === null || meta.orgId !== session.orgId) return false;
-  if (meta.userId !== null && session.userId !== null && meta.userId !== session.userId) return false;
-  return true;
+  return meta.userId === session.userId;
 }
 
 // A recording the app never stopped says 'unknown'; one that was stopped says why, when the file holds a reason the server knows.
@@ -80,6 +82,11 @@ function stopReasonOf(meta: RecordingMeta): RecordingStopReason | null {
 function statusOf(error: unknown): number | null {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === 'number' && status > 0 ? status : null;
+}
+
+function codeOf(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : null;
 }
 
 // The length of a recording the app never stopped: from its start to its last piece, within the limits the server takes.
@@ -116,7 +123,8 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
       bytes,
       mimeType: meta.mimeType,
       lengthSeconds: lengthOf(meta, entry),
-      uploads: session.uploads,
+      // The way it was meant to go when it was made, not the session's default at the moment of the sweep (which is only known once the session was checked).
+      uploads: meta.uploads,
       ...(stopReasonOf(meta) !== null ? { stopReason: stopReasonOf(meta) as RecordingStopReason } : {}),
     };
     for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
@@ -124,9 +132,9 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
         await deps.upload(session, input);
         return 'uploaded';
       } catch (error) {
-        const status = statusOf(error);
-        if (status === 401) return 'signed-out';
-        if (status !== null && GONE_STATUSES.includes(status)) return 'gone';
+        if (statusOf(error) === 401) return 'signed-out';
+        const code = codeOf(error);
+        if (code !== null && GONE_CODES.includes(code)) return 'gone';
         // The network, a 429, a 5xx or any other answer: another try, then it waits.
         const wait = UPLOAD_BACKOFF_MS[attempt];
         if (attempt < UPLOAD_ATTEMPTS - 1 && wait !== undefined) await sleep(wait);
@@ -149,8 +157,8 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
           if (deps.isBusy()) break;
           const meta = entry.meta;
           const startedAt = meta?.startedAtMs ?? entry.modifiedMs;
-          if (meta === null || now() - startedAt > RECORDING_MAX_AGE_MS) {
-            // No meeting to send it to, or too old to be worth keeping.
+          if (meta === null || now() - startedAt > RECORDING_MAX_AGE_MS || startedAt - now() > FUTURE_SLACK_MS) {
+            // No meeting to send it to (a recording of an older build has none, and its pieces are plain files), too old to be worth keeping, or dated in the future.
             if (await drop(entry.recordingId)) result.deleted += 1;
             continue;
           }

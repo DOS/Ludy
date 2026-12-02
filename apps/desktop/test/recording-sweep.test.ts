@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The sweep of the recordings kept on the disk (#5860): uploaded again as the account that made them, within a bounded number of tries, or deleted when too old, when the
 // server has no meeting for them, or when they can never be read; never sent to another org, never while a recording is made.
-import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -36,7 +36,7 @@ const metaOf = (over: Partial<RecordingMeta> = {}): RecordingMeta => ({
   ...over,
 });
 
-const failure = (status: number): Error => Object.assign(new Error(`HTTP ${String(status)}`), { status });
+const failure = (status: number, code = 'HTTP_ERROR'): Error => Object.assign(new Error(`HTTP ${String(status)}`), { status, code });
 
 interface Harness {
   root: string;
@@ -137,14 +137,33 @@ describe('recording sweep', () => {
     });
   });
 
-  it('deletes a recording the server has no meeting for, or refuses, at the first answer', async () => {
-    for (const status of [404, 409, 410, 413]) {
+  it('deletes a recording the server has no meeting for, or refuses, at the first answer, by the code of the answer', async () => {
+    const answers: Array<[number, string]> = [
+      [404, 'MEETING_NOT_FOUND'],
+      [409, 'MEDIA_ALREADY_RECORDED'],
+      [409, 'MEDIA_JOINED_IN_USE'],
+      [409, 'MEDIA_RETENTION_PASSED'],
+      [413, 'FILE_TOO_LARGE'],
+    ];
+    for (const [status, code] of answers) {
       await withHarness(async (h, make) => {
         await keep(h.store, 'rec-gone', metaOf());
-        const result = await make({ upload: () => Promise.reject(failure(status)) }).run();
-        expect(h.uploads, String(status)).toHaveLength(1);
-        expect(result, String(status)).toEqual({ skipped: false, uploaded: 0, deleted: 1, pending: 0 });
+        const result = await make({ upload: () => Promise.reject(failure(status, code)) }).run();
+        expect(h.uploads, code).toHaveLength(1);
+        expect(result, code).toEqual({ skipped: false, uploaded: 0, deleted: 1, pending: 0 });
         expect(await folders(h.root)).toEqual([]);
+      });
+    }
+  });
+
+  it('a 404 or a 413 that is not the meeting (a gateway, the storage host) is not "gone": it is tried again and kept', async () => {
+    for (const [status, code] of [[404, 'HTTP_ERROR'], [413, 'HTTP_ERROR'], [404, 'STORAGE_UPLOAD_FAILED'], [409, 'HTTP_ERROR'], [410, 'HTTP_ERROR']] as const) {
+      await withHarness(async (h, make) => {
+        await keep(h.store, 'rec-keep', metaOf());
+        const result = await make({ upload: () => Promise.reject(failure(status, code)) }).run();
+        expect(h.uploads, code).toHaveLength(UPLOAD_ATTEMPTS);
+        expect(result, `${String(status)} ${code}`).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 1 });
+        expect(await folders(h.root)).toEqual(['rec-keep']);
       });
     }
   });
@@ -166,10 +185,12 @@ describe('recording sweep', () => {
       await keep(h.store, 'rec-user', metaOf({ meetingId: 'mtg-user', userId: 'user-2' }));
       await keep(h.store, 'rec-url', metaOf({ meetingId: 'mtg-url', ludyUrl: 'https://other.example.vn' }));
       await keep(h.store, 'rec-noorg', metaOf({ meetingId: 'mtg-noorg', orgId: null }));
+      // Recorded by a session that did not know its user: another member of the org with a known user is not that user.
+      await keep(h.store, 'rec-nouser', metaOf({ meetingId: 'mtg-nouser', userId: null }));
       const result = await make().run();
       expect(h.uploads).toEqual([]);
-      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 4 });
-      expect(await folders(h.root)).toEqual(['rec-noorg', 'rec-org', 'rec-url', 'rec-user']);
+      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 5 });
+      expect(await folders(h.root)).toEqual(['rec-noorg', 'rec-nouser', 'rec-org', 'rec-url', 'rec-user']);
     });
   });
 
@@ -263,14 +284,51 @@ describe('recording sweep', () => {
     });
   });
 
-  it('sameAccount needs the same deployment and org, and the same user when both are known', () => {
+  it('sameAccount needs the same deployment, a known and equal org, and the same user (both unknown, or equal)', () => {
     expect(sameAccount(metaOf(), SESSION)).toBe(true);
-    expect(sameAccount(metaOf({ userId: null }), SESSION)).toBe(true);
-    expect(sameAccount(metaOf(), { ...SESSION, userId: null })).toBe(true);
+    expect(sameAccount(metaOf({ userId: null }), { ...SESSION, userId: null })).toBe(true);
+    expect(sameAccount(metaOf({ userId: null }), SESSION)).toBe(false);
+    expect(sameAccount(metaOf(), { ...SESSION, userId: null })).toBe(false);
     expect(sameAccount(metaOf({ userId: 'user-2' }), SESSION)).toBe(false);
     expect(sameAccount(metaOf({ orgId: 'org-2' }), SESSION)).toBe(false);
     expect(sameAccount(metaOf({ orgId: null }), SESSION)).toBe(false);
     expect(sameAccount(metaOf(), { ...SESSION, orgId: null })).toBe(false);
     expect(sameAccount(metaOf({ ludyUrl: 'https://other.example.vn' }), SESSION)).toBe(false);
+  });
+
+  it('sends the recording the way it was made (direct or presigned), not the session default', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-presigned', metaOf({ uploads: 'presigned' }));
+      await make().run();
+      expect(h.uploads[0]?.uploads).toBe('presigned');
+    });
+  });
+
+  it('deletes a recording dated in the future, and keeps one a few minutes ahead (a clock a little off)', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-future', metaOf({ meetingId: 'mtg-future', startedAtMs: NOW + 24 * 3600 * 1000 }));
+      await keep(h.store, 'rec-near', metaOf({ meetingId: 'mtg-near', startedAtMs: NOW + 60_000 }));
+      await make().run();
+      expect(h.uploads.map((u) => u.meetingId)).toEqual(['mtg-near']);
+      expect(await folders(h.root)).toEqual([]);
+      await keep(h.store, 'rec-future2', metaOf({ meetingId: 'mtg-future2', startedAtMs: NOW + 24 * 3600 * 1000 }));
+      const result = await make({ session: null }).run();
+      expect(result).toMatchObject({ deleted: 1, pending: 0 });
+    });
+  });
+
+  it('deletes what an older build left: plain piece files with no key and no meta, signed in or not', async () => {
+    await withHarness(async (h, make) => {
+      for (const id of ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']) {
+        const dir = join(h.root, 'recordings', id);
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, '000000.bin'), 'plain audio of an older build');
+        await writeFile(join(dir, '000001.bin'), 'more plain audio');
+      }
+      const out = await make({ session: null }).run();
+      expect(out).toEqual({ skipped: false, uploaded: 0, deleted: 2, pending: 0 });
+      expect(await folders(h.root)).toEqual([]);
+      expect(h.uploads).toEqual([]);
+    });
   });
 });

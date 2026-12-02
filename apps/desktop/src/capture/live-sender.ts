@@ -180,6 +180,8 @@ export interface LocalRecordingStore {
   appendChunk(recordingId: string, seq: number, bytes: Uint8Array): Promise<void>;
   assemble(recordingId: string): Promise<Uint8Array>;
   remove(recordingId: string): Promise<void>;
+  // Whether the recording is on the disk (sealed) and not held in memory only (no OS key store): only the first can be sent again later.
+  keepsOnDisk(recordingId: string): boolean;
   // Best effort: a recording held in memory only has no folder to write it to.
   writeMeta(recordingId: string, meta: RecordingMeta): Promise<void>;
   // The recordings left on the disk, by an earlier run or by a failed upload.

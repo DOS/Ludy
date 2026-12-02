@@ -2,7 +2,7 @@
 // The sealed local recording store (#5861): pieces are never on the disk in clear, the key lives only wrapped by the OS key store, a piece does not open
 // elsewhere, and with no key store nothing is written.
 import { randomBytes } from 'node:crypto';
-import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -200,6 +200,8 @@ describe('sealed recording store', () => {
       bytes[bytes.length - 3] = (bytes[bytes.length - 3] ?? 0) ^ 0x55;
       await writeFile(file, bytes);
       await expect(store.assemble('rec-x')).rejects.toThrow('RECORDING_PIECE_INVALID');
+    });
+  });
 
   it('takes a piece only under the exact name of its place: a copy under another name never joins or reorders the recording (#5862)', async () => {
     await withRoot(async (root) => {
@@ -275,6 +277,21 @@ describe('sealed recording store', () => {
       await store.appendChunk('rec-b', 0, Buffer.from('b'));
       await copyFile(join(root, 'recordings', 'rec-a', 'count.seal'), join(root, 'recordings', 'rec-b', 'count.seal'));
       await expect(store.assemble('rec-b')).rejects.toThrow('RECORDING_PIECE_INVALID');
+    });
+  });
+  it('does not list a folder whose name is not one this store writes, and says whether a recording is on the disk (#5860)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-ok');
+      await mkdir(join(root, 'recordings', 'foo.bar'), { recursive: true });
+      expect((await store.list()).map((r) => r.recordingId)).toEqual(['rec-ok']);
+      expect(store.keepsOnDisk('rec-ok')).toBe(true);
+      const memory = createDiskRecordingStore(root, testBox(false));
+      await memory.prepareDir('rec-mem');
+      expect(memory.keepsOnDisk('rec-mem')).toBe(false);
+      await memory.appendChunk('rec-mem', 0, PLAIN);
+      await memory.remove('rec-mem');
+      expect((await memory.assemble('rec-mem')).byteLength).toBe(0);
     });
   });
 });

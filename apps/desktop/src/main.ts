@@ -814,7 +814,7 @@ async function main(): Promise<void> {
     'stop-record': () => void controller.stopCapture('user'),
     'reconnect-capture': () => void desktop.reconnectForCapture(),
     'retry-recordings': () => void sweeper.run(),
-    'delete-recordings': () => void confirmDeleteRecordings(),
+    'delete-recordings': () => void confirmDeleteRecordings().catch((error: unknown) => log(`delete recordings failed: ${error instanceof Error ? error.name : 'error'}`)),
     'quick-add': () => void ensureQuickAddWindow(),
     settings: () => void ensureSettingsWindow(),
     'reconnect-d3': () => void desktop.reconnectForCapture(),
