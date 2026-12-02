@@ -236,6 +236,15 @@ export function isHeadedGroup(id: AppGroupId): id is HeadedGroupId {
   return id === 'inbox' || id === 'crm' || id === 'marketing' || id === MORE_GROUP;
 }
 
+// The job a Tài chính menu item is named by (lean nav F2, #4792), and so how Ctrl K lists it: "Bán hàng: Hóa đơn bán ra" starts with what the menu says and still holds the screen's own name, so typing
+// "Bán hàng" lands on this item before the Settings page of the same name, and the old name finds it as before.
+export const MENU_JOB_NAME: Partial<Record<NavLabel, NavMessage>> = { salesInvoices: 'sellMenu', vendors: 'buyMenu', journal: 'ledger' };
+// The name of a screen in Ctrl K: the screen's own, with its menu name before it where the menu names it differently.
+export function paletteName(label: NavLabel, name: (key: NavMessage) => string): string {
+  const job = MENU_JOB_NAME[label];
+  return job ? `${name(job)}: ${name(label as NavMessage)}` : name(label as NavMessage);
+}
+
 // Words that find a menu item in Ctrl K without being shown (#3588): what an owner types for the thing, not the screen's name. Folded like the label, so
 // "hoa don" finds Chứng từ (the screen that holds the purchase invoices) and "invoice" finds it in English. A label not listed has none.
 export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
@@ -244,7 +253,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   // Tài chính (lean nav F2, #4792): the menu names the jobs (Bán hàng, Mua hàng, Ngân hàng, Sổ sách); what an owner typed before still finds the screen.
   salesInvoices: 'ban hang sell sales invoice hoa don ban ra',
   vendors: 'mua hang buy purchases chi tra tien nha cung cap supplier pay',
-  bank: 'ngan hang sao ke ngan hang bank statement',
+  bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',
   signTemplates: 'mau tai lieu mau hop dong template templates esign',
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',

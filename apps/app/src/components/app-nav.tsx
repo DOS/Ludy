@@ -23,6 +23,7 @@ import {
   SETTINGS_ITEMS,
   TOP_ITEMS,
   currentMenuItem,
+  MENU_JOB_NAME,
   MORE_GROUP,
   isHeadedGroup,
   isSettingsPath,
@@ -49,7 +50,7 @@ import { Logo } from './ui.tsx';
 // Clearer names inside the menu: Engage's posts item says what it holds, since the app itself is named "Engage" in the
 // switcher; Tài chính names its jobs (lean nav F2, #4792): the sales invoices open Bán hàng (with the customers and the reminders as tabs), the vendors are Mua hàng, the journal opens Sổ sách (with the ledger and the
 // assets as tabs). Ctrl K and the tabs keep the screens' own names. None may contain another item's name: a link is found by its name (e2e), and a name inside another matches both.
-const IN_MENU_LABEL: Partial<Record<NavLabel, NavMessage>> = { social: 'socialPosts', salesInvoices: 'sellMenu', vendors: 'buyMenu', journal: 'ledger' };
+const IN_MENU_LABEL: Partial<Record<NavLabel, NavMessage>> = { social: 'socialPosts', ...MENU_JOB_NAME };
 
 export interface ShellNavProps {
   slug: string;

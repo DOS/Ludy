@@ -51,7 +51,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), client: node([]), clientForOrg: () => node([]), queryClient: state.client, errorMessage: String };
 });
 
-const { ALL_NAV, APPS, NAV_KEYWORDS, TAB_GROUPS, appOfPath, currentMenuItem, installedApps, tabGroupOfPath, visibleApps } = await import('../src/lib/apps.ts');
+const { ALL_NAV, APPS, NAV_KEYWORDS, TAB_GROUPS, appOfPath, currentMenuItem, installedApps, paletteName, tabGroupOfPath, visibleApps } = await import('../src/lib/apps.ts');
 const { ShellNav } = await import('../src/components/app-nav.tsx');
 const { filterPalette } = await import('../src/lib/palette.ts');
 
@@ -277,7 +277,9 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
   });
 
   it('finds every moved screen in Ctrl K by its old name, and the jobs by the new names', () => {
-    const entries = ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: (viMessages.nav as unknown as Record<string, string>)[item.label] ?? item.label, ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) }));
+    const entriesIn = (messages: Record<string, string>) =>
+      ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: paletteName(item.label, (key) => messages[key] ?? key), ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) }));
+    const entries = entriesIn(viMessages.nav as unknown as Record<string, string>);
     const finds = (query: string) => filterPalette(entries, query).map((e) => e.id);
     expect(finds('khách hàng')).toContain('go:/o/$slug/customers');
     expect(finds('nhắc thu nợ')).toContain('go:/o/$slug/payment-reminders');
@@ -290,6 +292,10 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
     expect(finds('ngân hàng')).toContain('go:/o/$slug/bank');
     expect(finds('bán hàng')).toContain('go:/o/$slug/sales-invoices');
     expect(finds('mua hàng')).toContain('go:/o/$slug/vendors');
+    // The Settings page of the same name (Bán hàng, the deal board) does not take the first place from the menu item of that name, and the old English name still finds the bank.
+    expect(finds('bán hàng')[0]).toBe('go:/o/$slug/sales-invoices');
+    expect(finds('mua hàng')[0]).toBe('go:/o/$slug/vendors');
+    expect(filterPalette(entriesIn(enMessages.nav as unknown as Record<string, string>), 'bank statements').map((e) => e.id)).toContain('go:/o/$slug/bank');
   });
 
   it('keeps the role and module filter: no Tài chính without finance, and the items of "Thêm" stay with it', () => {

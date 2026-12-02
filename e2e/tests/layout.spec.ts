@@ -6,7 +6,7 @@
 // one sign-up budget (auth-rate-limits.spec.ts).
 import { fileURLToPath } from 'node:url';
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { collectCspViolations } from '../lib/csp.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { createOrg, newEmail, signInNewUser, signUp } from '../lib/session.ts';
@@ -115,6 +115,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     } else {
       expect(await menuScrolls(), `app ${i}`).toBe(false);
     }
+    await unfoldMore(desktopSidebar);
     for (const container of [topBar, desktopSidebar]) {
       for (const path of await container
         .getByRole('link')
@@ -138,6 +139,12 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page).toHaveURL(/\/login$/);
 });
 
+// An app's folded "Thêm" group (lean nav F2, #4792) holds screens too (Hàng hóa, Sổ sách): unfold it so the walk sees them.
+async function unfoldMore(sidebar: Locator): Promise<void> {
+  const more = sidebar.getByRole('button', { name: 'Thêm', exact: true });
+  if ((await more.count()) > 0 && (await more.getAttribute('aria-expanded')) === 'false') await more.click();
+}
+
 // The paths of every app's menu, gathered at desktop width where the sidebar shows: the app's own screens only, since
 // the sidebar also links out (the support address).
 async function appScreens(page: Page): Promise<string[]> {
@@ -152,6 +159,7 @@ async function appScreens(page: Page): Promise<string[]> {
   for (let i = 0; i < appCount; i++) {
     await apps.getByRole('link').nth(i).click();
     await page.waitForLoadState('networkidle');
+    await unfoldMore(sidebar);
     for (const container of [topBar, sidebar]) {
       const paths = await container
         .getByRole('link')

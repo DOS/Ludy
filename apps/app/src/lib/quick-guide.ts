@@ -36,7 +36,7 @@ const QUICK_GUIDE: GuideTexts<QuickGuideStep['id']> = {
         `Khi đã duyệt xong hóa đơn của kỳ, mở ${q(m.nav.vat)}, chọn kỳ, xem bảng kê và các chỉ tiêu 01/GTGT.`,
         `Bấm ${q(m.vat.export)} để gửi bảng kê cho kế toán, hoặc ${q(m.vat.exportXml)} để có tệp XML mở trong HTKK.`,
         'Tệp XML để 0 ở các chỉ tiêu {brand} chưa tính được, trong đó có [25] thuế được khấu trừ: kế toán bổ sung và kiểm tra trong HTKK hoặc trên eTax trước khi nộp.',
-        `Khi đã nộp tờ khai, mở ${q(m.nav.ledger)}, thẻ ${q(m.ledger.tabs.closing)}, và bấm nút khóa sổ của tháng cần khóa (${q(fill(m.periodLock.lock, { month: 'MM/YYYY' }))}, với MM/YYYY là tháng đó) ở ô ${q(m.periodLock.title)}: không ai ghi, duyệt hay đảo bút toán vào tháng đó được nữa. Chủ sở hữu hoặc quản trị khóa sổ; chỉ chủ sở hữu mở khóa được, kèm lý do.`,
+        `Khi đã nộp tờ khai, mở ${q(m.nav.groups.more)}, chọn ${q(m.nav.ledger)}, vào thẻ ${q(m.nav.ledger)}, rồi thẻ ${q(m.ledger.tabs.closing)}, và bấm nút khóa sổ của tháng cần khóa (${q(fill(m.periodLock.lock, { month: 'MM/YYYY' }))}, với MM/YYYY là tháng đó) ở ô ${q(m.periodLock.title)}: không ai ghi, duyệt hay đảo bút toán vào tháng đó được nữa. Chủ sở hữu hoặc quản trị khóa sổ; chỉ chủ sở hữu mở khóa được, kèm lý do.`,
       ],
     },
     {
@@ -74,7 +74,7 @@ const QUICK_GUIDE: GuideTexts<QuickGuideStep['id']> = {
         `Once the invoices of the period are approved, open ${q(m.nav.vat)}, pick the period, and look at the listing and the 01/GTGT lines.`,
         `Click ${q(m.vat.export)} to send the listing to your accountant, or ${q(m.vat.exportXml)} to get an XML file you open in HTKK.`,
         'The XML file leaves 0 on the lines {brand} cannot work out yet, including [25] deductible tax: your accountant adds them and checks the file in HTKK or on eTax before filing.',
-        `After you have filed, open ${q(m.nav.ledger)}, the ${q(m.ledger.tabs.closing)} tab, and click the lock button of the month you want to close (${q(fill(m.periodLock.lock, { month: 'MM/YYYY' }))}, with MM/YYYY being that month) in ${q(m.periodLock.title)}: nobody can post, approve or reverse an entry in that month any more. An owner or admin locks the period; only an owner can unlock it, with a reason.`,
+        `After you have filed, open ${q(m.nav.groups.more)}, pick ${q(m.nav.ledger)}, go to the ${q(m.nav.ledger)} tab, then the ${q(m.ledger.tabs.closing)} tab, and click the lock button of the month you want to close (${q(fill(m.periodLock.lock, { month: 'MM/YYYY' }))}, with MM/YYYY being that month) in ${q(m.periodLock.title)}: nobody can post, approve or reverse an entry in that month any more. An owner or admin locks the period; only an owner can unlock it, with a reason.`,
       ],
     },
     {
