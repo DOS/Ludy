@@ -339,7 +339,7 @@ interface WriteBackBatch {
 // and each outcome is recorded as it happens, so a crash between a call and its record only repeats a call. Null when the
 // batch ended (done, or left for the next sweep), an outcome when the connection must stop there.
 async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | null> {
-  const plan = await b.runtime.query<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', { connectionId: b.connectionId }, b.options);
+  const plan = await b.runtime.query<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', { connectionId: b.connectionId, now: b.now().toISOString() }, b.options);
   const call = (a: WriteBackAction, secret: string) =>
     a.kind === 'delete' || a.summary === null || a.startsAt === null || a.endsAt === null
       ? b.adapter.removeEvent(secret, a.externalId)
@@ -352,10 +352,9 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     );
   let first = true;
   const startedAt = b.now().getTime();
-  // Answers of "the permission is missing" in a row.
+  // Consecutive per-connection permission refusals and consecutive 5xx/network failures.
   let forbiddenRun = 0;
-  // An outage-like failure of the previous event, not recorded until the next one answers.
-  let unsettled: { action: WriteBackAction; error: string } | null = null;
+  let transientRun = 0;
   for (const a of plan.actions) {
     // The plan is a few moments old after the first call: a member who switched write-back off, or disconnected, in the
     // meantime has no more of their bookings sent.
@@ -376,25 +375,24 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
         return typeof stopped === 'string' ? { outcome: 'retry', reason: result.refused } : stopped;
       }
     }
-    // An outage or a limit says nothing about this event and would hit every one behind it, so it is not recorded yet: the
-    // next event tells. If that one fails the same way it is an outage: nothing is recorded and the rest is left for the
-    // next sweep (each call may wait 30 seconds, and the sweep holds one lock). If it gets an answer, the first failure
-    // was about its own event: it is recorded as an error then, counted toward the link's six attempts, so one event
-    // that never works gives up instead of being tried on every sweep (#2163).
+    // Rate or quota throttling belongs to the provider account, never the event: stop the batch at once without counting an attempt.
+    if ('failed' in result && result.limited === true) return null;
+    // 5xx, timeout, or network failures may be per-event or an outage (#2163, #2178). Record each attempt so lone or adjacent
+    // broken events back off and give up after six attempts instead of blocking healthy events behind them, while stopping
+    // after two in a row so an outage does not exhaust the sweep's budget.
     if ('failed' in result && result.transient === true) {
-      if (unsettled) return null;
-      unsettled = { action: a, error: result.failed };
+      forbiddenRun = 0;
+      await record(a, 'error', result.failed);
+      transientRun += 1;
+      if (transientRun >= 2) return null;
       continue;
     }
-    if (unsettled) {
-      await record(unsettled.action, 'error', unsettled.error);
-      unsettled = null;
-    }
-    // "Forbidden" while the stored grant carries the events permission (the plan checked it): it is about this event, or the
-    // member took the permission away at Google. Nothing is recorded: a count would burn the links' six attempts during a
-    // lost permission and, since reconnecting does not reset them, keep them from writing once it is back. The batch goes on,
-    // so one event never keeps the ones behind it from running; three in a row mean the permission is gone: stop.
+    transientRun = 0;
+    // "Forbidden" while the stored grant carries the events permission (the plan checked it): record as an error so
+    // persistent per-event refusals back off and eventually stop holding back events behind them, while stopping after three
+    // in a row if the permission was removed for the connection. Reconnecting or re-enabling write-back resets attempts.
     if ('scope' in result) {
+      await record(a, 'error', 'forbidden');
       forbiddenRun += 1;
       if (forbiddenRun >= 3) return null;
       continue;
@@ -402,9 +400,8 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     forbiddenRun = 0;
     // A booking that asked for a Google Meet (C7, #1375): the event is written, so the booking learns the outcome now, the join link or that there is none. Before
     // the record below: a crash between the two repeats the write (it makes no second Meet), and the settle of a booking that is no longer pending does nothing.
-    // A settle that fails must not stall the write-back (the event is written, and an event that asks for a conference skips the attempt cap of its link):
-    // the error is named in the log, never quoted, the event is recorded as written below, and the booking learns its outcome from the delayed crm-booking-meet job
-    // within minutes. The settle is the crm module's command: with crm off there is no booking to tell.
+    // A settle that fails must not stall the write-back (the error is named in the log, never quoted, the event is recorded as written below, and the booking learns its
+    // outcome from the delayed crm-booking-meet job within minutes). The settle is the crm module's command: with crm off there is no booking to tell.
     if (a.kind === 'upsert' && a.conference && 'ok' in result && b.runtime.installed('crm')) {
       try {
         await b.runtime.execute('crm.booking.meeting_settle', { calendarEventId: a.eventId, url: result.meetUrl ?? null }, b.options);
@@ -417,7 +414,6 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // until its booking changes.
     await record(a, written ? (a.kind === 'delete' || 'gone' in result ? 'removed' : 'written') : 'error', 'failed' in result ? result.failed : 'failed');
   }
-  // A failure with nothing after it to compare with (the last event of the plan) is left unrecorded and tried again.
   return null;
 }
 

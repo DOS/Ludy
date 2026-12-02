@@ -144,6 +144,7 @@ export const calendarConnect = defineCommand({
       // The read of the member's meetings stays on only if the new grant still carries its scope (a grant is exactly what was asked for this time: connecting again for
       // write-back alone drops it), so the switch never reads on without the grant.
       await ctx.trx.updateTable('ludy_kernel.calendar_connection').set({ ...values, read_events: existing.read_events && canReadEventsWith(input.provider, input.scopes) }).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
+      await resetErrorLinkAttempts(ctx, userId, existing.id);
       id = existing.id;
     } else {
       const row = await ctx.trx
@@ -734,6 +735,26 @@ const PLAN_LIMIT = 100;
 // The events one query of the plan reads, and the most queries one plan makes.
 const PLAN_PAGE = 1000;
 const PLAN_MAX_PAGES = 50;
+const LINK_BACKOFF_BASE_MS = 20 * 60_000;
+const LINK_BACKOFF_MAX_MS = 4 * 3_600_000;
+
+/** How long an unchanged error link waits before its next write-back attempt, so failing links do not hold back healthy bookings or burn six attempts during a brief outage. */
+export function writeBackBackoffMs(attempts: number): number {
+  if (attempts <= 0) return 0;
+  return Math.min(LINK_BACKOFF_MAX_MS, LINK_BACKOFF_BASE_MS * 2 ** (attempts - 1));
+}
+
+async function resetErrorLinkAttempts(ctx: TrxContext & { now: Date }, userId: string, connectionId: string): Promise<void> {
+  await ctx.trx
+    .updateTable('ludy_kernel.calendar_event_link')
+    .set({ attempts: 0, updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('connection_id', '=', connectionId)
+    .where('user_id', '=', userId)
+    .where('state', '=', 'error')
+    .where('attempts', '>', 0)
+    .execute();
+}
 
 export const calendarWriteBackSet = defineCommand({
   name: 'kernel.calendar.write_back.set',
@@ -758,6 +779,7 @@ export const calendarWriteBackSet = defineCommand({
       if (!canWriteBackWith(row.provider, row.scopes)) throw new DomainError('CALENDAR_SCOPE_MISSING', 409, 'Hãy kết nối lại lịch này và cho phép ghi lịch hẹn');
     }
     await ctx.trx.updateTable('ludy_kernel.calendar_connection').set({ write_back: input.enabled }).where('org_id', '=', ctx.orgId).where('id', '=', input.connectionId).execute();
+    if (input.enabled) await resetErrorLinkAttempts(ctx, userId, input.connectionId);
     ctx.audit({ connection_id: input.connectionId, provider: row.provider, write_back: input.enabled });
     return { connectionId: input.connectionId, writeBack: input.enabled };
   },
@@ -814,7 +836,7 @@ export interface WriteBackAction {
 // member deleted by hand and that has not changed since, produce nothing.
 export const calendarWriteBackPlan = defineQuery({
   name: 'kernel.calendar.writeback_plan',
-  input: z.strictObject({ connectionId: zId }),
+  input: z.strictObject({ connectionId: zId, now: zInstant.optional() }),
   access: 'system',
   handler: async (ctx, input): Promise<{ actions: WriteBackAction[] }> => {
     const conn = await ctx.trx
@@ -824,7 +846,8 @@ export const calendarWriteBackPlan = defineQuery({
       .where('id', '=', input.connectionId)
       .executeTakeFirst();
     if (!conn || conn.status !== 'active' || !conn.write_back || !canWriteBackWith(conn.provider, conn.scopes)) return { actions: [] };
-    const since = new Date(Date.now() - WRITE_BACK_BACK_MS);
+    const nowMs = input.now === undefined ? Date.now() : Date.parse(input.now);
+    const since = new Date(nowMs - WRITE_BACK_BACK_MS);
     // A host with two Google connections that write back has the event written to both, but only one asks for the Meet (C7, #1375): the one connected first, so a
     // booking has one join link and the one the booking records is the one its event holds.
     const meetConnection = await ctx.trx
@@ -842,18 +865,23 @@ export const calendarWriteBackPlan = defineQuery({
       .executeTakeFirst();
     const asksForMeet = meetConnection?.id === input.connectionId;
     type PlanEvent = { id: string; starts_at: Date | string; ends_at: Date | string; title: string | null; status: string; conference: boolean };
-    type PlanLink = { event_id: string; external_id: string; state: string; synced_hash: string; attempts: number };
+    type PlanLink = { event_id: string; external_id: string; state: string; synced_hash: string; attempts: number; updated_at: Date | string };
     const actions: WriteBackAction[] = [];
     const linksOf = async (ids: string[]): Promise<Map<string, PlanLink>> => {
       if (ids.length === 0) return new Map();
       const rows = await ctx.trx
         .selectFrom('ludy_kernel.calendar_event_link')
-        .select(['event_id', 'external_id', 'state', 'synced_hash', 'attempts'])
+        .select(['event_id', 'external_id', 'state', 'synced_hash', 'attempts', 'updated_at'])
         .where('org_id', '=', ctx.orgId)
         .where('connection_id', '=', input.connectionId)
         .where('event_id', 'in', ids)
         .execute();
       return new Map(rows.map((l) => [l.event_id, l]));
+    };
+    const inBackoff = (link: PlanLink | undefined, sameWork: boolean): boolean => {
+      if (!link || link.state !== 'error' || !sameWork || link.attempts <= 0) return false;
+      const updatedMs = new Date(link.updated_at).getTime();
+      return nowMs - updatedMs < writeBackBackoffMs(link.attempts);
     };
     const deleteNeeded = (link: PlanLink | undefined, window: boolean): boolean => {
       // No link: a write may have reached the provider without its record (a crash between the two), so a booking cancelled
@@ -861,7 +889,10 @@ export const calendarWriteBackPlan = defineQuery({
       // only a link that says something is there is looked at.
       if (!link) return window;
       if (link.state === 'written') return true;
-      if (link.state === 'error') return link.synced_hash !== DELETED_HASH || link.attempts < CALENDAR_LINK_MAX_ATTEMPTS;
+      if (link.state === 'error') {
+        if (link.synced_hash !== DELETED_HASH) return true;
+        return link.attempts < CALENDAR_LINK_MAX_ATTEMPTS && !inBackoff(link, true);
+      }
       return false;
     };
     const planEvents = (events: PlanEvent[], links: Map<string, PlanLink>, window: boolean) => {
@@ -880,7 +911,8 @@ export const calendarWriteBackPlan = defineQuery({
         // the event without (the first one went away), or Google had not finished the Meet. The request names the event, so a repeat makes no second Meet, and the settle clears the
         // flag (a settled booking is never asked again).
         const wantsMeet = e.conference && asksForMeet;
-        if (unchanged && !wantsMeet && (link.state === 'written' || link.state === 'removed' || link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS)) continue;
+        if (unchanged && link.state === 'error' && (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS || inBackoff(link, true))) continue;
+        if (unchanged && !wantsMeet && (link.state === 'written' || link.state === 'removed')) continue;
         actions.push({ eventId: e.id, externalId, kind: 'upsert', summary: e.title ?? 'Lịch hẹn', startsAt: new Date(e.starts_at).toISOString(), endsAt: new Date(e.ends_at).toISOString(), conference: e.conference && asksForMeet, hash });
       }
     };
@@ -920,7 +952,7 @@ export const calendarWriteBackPlan = defineQuery({
         .where('e.ends_at', '<=', since)
         .where((eb) => eb.or([eb('l.state', '=', 'written'), eb.and([eb('l.state', '=', 'error'), eb.or([eb('l.synced_hash', '<>', DELETED_HASH), eb('l.attempts', '<', CALENDAR_LINK_MAX_ATTEMPTS)])])]))
         .orderBy('e.ends_at')
-        .limit(PLAN_LIMIT)
+        .limit(PLAN_PAGE)
         .execute();
       planEvents(owed, await linksOf(owed.map((e) => e.id)), false);
     }

@@ -4,8 +4,8 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { CalendarAdapter, CalendarWriteResult } from '@ludy/channel';
-import { busyPieces, cutOut } from '@ludy/kernel';
-import { calendarBinding } from '@ludy/kernel-contract';
+import { busyPieces, cutOut, writeBackBackoffMs } from '@ludy/kernel';
+import { CALENDAR_LINK_MAX_ATTEMPTS, calendarBinding } from '@ludy/kernel-contract';
 import { CredentialVault, DomainError, parseVaultKey, type Runtime } from '@ludy/kernel-runtime';
 import { runCalendarDisconnect, runCalendarSync, runCalendarWriteBack, syncCalendars } from '../src/calendar-sync.ts';
 
@@ -488,7 +488,7 @@ describe('write-back in the sweep', () => {
     }
   });
 
-  it('leaves the rest of the batch for the next sweep on an outage or a limit, counting nothing, and still reads the busy times', async () => {
+  it('stops the batch after two 5xx/network failures during an outage, recording those two so they back off, and still reads the busy times', async () => {
     const { runtime, calls } = fakeRuntime(on, seal(SECRET), { actions: [upsert, { ...upsert, eventId: 'e3', externalId: 'ext3ext3ext3' }, remove] });
     const a = adapter({
       writeEvent: async (_secret, event) => {
@@ -497,8 +497,26 @@ describe('write-back in the sweep', () => {
       },
     });
     expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
-    // The second event fails the same way, so it is an outage: no more calls, and neither failure is counted.
+    // Two failures in a row stop the batch before the third event; each records one attempt so backoff protects the rest.
     expect(a.writes).toEqual(['write ext1ext1ext1', 'write ext3ext3ext3']);
+    expect(records(calls)).toEqual([
+      { eventId: 'e1', state: 'error', hash: 'sha256:aaa', error: 'UNAVAILABLE' },
+      { eventId: 'e3', state: 'error', hash: 'sha256:aaa', error: 'UNAVAILABLE' },
+    ]);
+    expect(calls.some((c) => c.name === 'kernel.calendar.busy_replace')).toBe(true);
+  });
+
+  it('stops at once on a rate or quota limit without counting an attempt, even on a flapping partial outage (#2178)', async () => {
+    const e3 = { ...upsert, eventId: 'e3', externalId: 'ext3ext3ext3' };
+    const { runtime, calls } = fakeRuntime(on, seal(SECRET), { actions: [upsert, e3] });
+    const a = adapter({
+      writeEvent: async (_secret, event) => {
+        a.writes.push(`write ${event.externalId}`);
+        return event.externalId === 'ext1ext1ext1' ? { failed: 'rateLimitExceeded', transient: true, limited: true } : { ok: true };
+      },
+    });
+    expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
+    expect(a.writes).toEqual(['write ext1ext1ext1']);
     expect(records(calls)).toEqual([]);
     expect(calls.some((c) => c.name === 'kernel.calendar.busy_replace')).toBe(true);
   });
@@ -514,7 +532,6 @@ describe('write-back in the sweep', () => {
     });
     expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
     expect(a.writes).toEqual(['write ext1ext1ext1', 'write ext3ext3ext3', 'remove ext2ext2ext2']);
-    // The failed event is recorded as an error once the next one has answered, before that one's own record.
     expect(records(calls)).toEqual([
       { eventId: 'e1', state: 'error', hash: 'sha256:aaa', error: 'backendError' },
       { eventId: 'e3', state: 'written', hash: 'sha256:aaa', error: undefined },
@@ -522,7 +539,7 @@ describe('write-back in the sweep', () => {
     ]);
   });
 
-  it('records a held-back failure before the next event\'s own failure, in plan order', async () => {
+  it('records a transient failure before the next event\'s own failure, in plan order', async () => {
     const e3 = { ...upsert, eventId: 'e3', externalId: 'ext3ext3ext3' };
     const { runtime, calls } = fakeRuntime(on, seal(SECRET), { actions: [upsert, e3] });
     const a = adapter({ writeEvent: async (_secret, event) => (event.externalId === 'ext1ext1ext1' ? { failed: 'backendError', transient: true } : { failed: 'invalidArgument' }) });
@@ -533,25 +550,152 @@ describe('write-back in the sweep', () => {
     ]);
   });
 
-  it('drops a held-back failure when the connection is switched off before the next event (nothing is counted)', async () => {
+  it('stops sending the rest of the plan when the connection is switched off after a transient failure', async () => {
     const live = { ...on };
     const e3 = { ...upsert, eventId: 'e3', externalId: 'ext3ext3ext3' };
     const { runtime, calls } = fakeRuntime(live, seal(SECRET), { actions: [upsert, e3] });
     const a = adapter({
-      writeEvent: async () => {
+      writeEvent: async (_secret, event) => {
+        a.writes.push(`write ${event.externalId}`);
         Object.assign(live, { writeBack: false });
         return { failed: 'backendError', transient: true };
       },
     });
     expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
-    expect(records(calls)).toEqual([]);
+    expect(a.writes).toEqual(['write ext1ext1ext1']);
+    expect(records(calls)).toEqual([{ eventId: 'e1', state: 'error', hash: 'sha256:aaa', error: 'backendError' }]);
   });
 
-  it('leaves a lone failure of the last event unrecorded: nothing shows it is that event\'s own', async () => {
-    const { runtime, calls } = fakeRuntime(on, seal(SECRET), { actions: [upsert] });
-    const a = adapter({ writeEvent: async () => ({ failed: 'backendError', transient: true }) });
-    expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
-    expect(records(calls)).toEqual([]);
+  // A stateful in-memory link store mirroring kernel.calendar.writeback_plan + link.record across sweeps.
+  function statefulHarness(actions: Array<typeof upsert>) {
+    let clockMs = NOW.getTime();
+    const links = new Map<string, { state: string; syncedHash: string; attempts: number; updatedAtMs: number; error: string | null }>();
+    const writes: string[] = [];
+    const runtime = {
+      installed: () => false,
+      appOn: async () => true,
+      query: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'kernel.calendar.connection_state') return on;
+        if (name === 'kernel.calendar.credential') return seal(SECRET);
+        if (name === 'kernel.calendar.writeback_plan') {
+          const atMs = typeof input.now === 'string' ? Date.parse(input.now) : clockMs;
+          return {
+            actions: actions.filter((a) => {
+              const link = links.get(a.eventId);
+              if (!link) return true;
+              if (link.syncedHash !== a.hash) return true;
+              if (link.state === 'written' || link.state === 'removed') return false;
+              if (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS) return false;
+              return atMs - link.updatedAtMs >= writeBackBackoffMs(link.attempts);
+            }),
+          };
+        }
+        throw new Error(`unexpected query ${name}`);
+      },
+      execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'kernel.calendar.link.record') {
+          const eventId = String(input.eventId);
+          const state = String(input.state);
+          const syncedHash = String(input.syncedHash);
+          const prev = links.get(eventId);
+          const sameWork = prev?.syncedHash === syncedHash;
+          links.set(eventId, {
+            state,
+            syncedHash,
+            attempts: state === 'error' ? (sameWork ? prev.attempts : 0) + 1 : 0,
+            updatedAtMs: clockMs,
+            error: state === 'error' ? String(input.error ?? 'failed') : null,
+          });
+          return { connectionId: CONNECTION, eventId, state };
+        }
+        if (name === 'kernel.calendar.busy_replace') return { replaced: true, added: 0, removed: 0 };
+        throw new Error(`unexpected execute ${name}`);
+      },
+    } as unknown as Runtime;
+    const sweep = (a: CalendarAdapter) =>
+      runCalendarSync({ runtime, broker: vault, adapters: { google_calendar: a }, now: () => new Date(clockMs) }, { orgId: ORG, connectionId: CONNECTION });
+    return {
+      links,
+      writes,
+      advance: (ms: number) => {
+        clockMs += ms;
+      },
+      sweep,
+    };
+  }
+
+  it('counts a lone failing last event and two adjacent transient failures to six attempts while letting events behind them run during backoff (#2178)', async () => {
+    // Lone last event hits the 6-attempt cap cleanly across sweeps.
+    const lone = statefulHarness([upsert]);
+    const loneAdapter = adapter({
+      writeEvent: async (_secret, event) => {
+        lone.writes.push(event.externalId);
+        return { failed: 'backendError', transient: true };
+      },
+    });
+    for (let i = 1; i <= CALENDAR_LINK_MAX_ATTEMPTS; i++) {
+      await lone.sweep(loneAdapter);
+      expect(lone.links.get('e1')?.attempts).toBe(i);
+      lone.advance(writeBackBackoffMs(i));
+    }
+    await lone.sweep(loneAdapter);
+    expect(lone.writes).toHaveLength(CALENDAR_LINK_MAX_ATTEMPTS);
+
+    // Two adjacent transient failing events (e1, e3) stop sweep 1, then back off so e4 runs on sweep 2, and both hit 6 attempts.
+    const e3 = { ...upsert, eventId: 'e3', externalId: 'ext3ext3ext3' };
+    const e4 = { ...upsert, eventId: 'e4', externalId: 'ext4ext4ext4' };
+    const adj = statefulHarness([upsert, e3, e4]);
+    const adjAdapter = adapter({
+      writeEvent: async (_secret, event) => {
+        adj.writes.push(event.externalId);
+        return event.externalId === 'ext4ext4ext4' ? { ok: true } : { failed: 'backendError', transient: true };
+      },
+    });
+    await adj.sweep(adjAdapter);
+    expect(adj.writes).toEqual(['ext1ext1ext1', 'ext3ext3ext3']);
+    expect(adj.links.get('e1')?.attempts).toBe(1);
+    expect(adj.links.get('e3')?.attempts).toBe(1);
+    // 15 minutes later (still inside the 20m backoff of e1 and e3), e4 runs and succeeds.
+    adj.advance(15 * 60_000);
+    await adj.sweep(adjAdapter);
+    expect(adj.links.get('e4')?.state).toBe('written');
+    // Subsequent sweeps take e1 and e3 to 6 attempts and then stop retrying them.
+    adj.advance(writeBackBackoffMs(1));
+    for (let i = 2; i <= CALENDAR_LINK_MAX_ATTEMPTS; i++) {
+      await adj.sweep(adjAdapter);
+      expect(adj.links.get('e1')?.attempts).toBe(i);
+      expect(adj.links.get('e3')?.attempts).toBe(i);
+      adj.advance(writeBackBackoffMs(i));
+    }
+    const callsAtCap = adj.writes.length;
+    await adj.sweep(adjAdapter);
+    expect(adj.writes).toHaveLength(callsAtCap);
+  });
+
+  it('absorbs a flapping 503 partial outage (followed by success) as one backed-off attempt and resets on the next eligible sweep (#2178)', async () => {
+    const e3 = { ...upsert, eventId: 'e3', externalId: 'ext3ext3ext3' };
+    const flap = statefulHarness([upsert, e3]);
+    let failFirst = true;
+    const flapAdapter = adapter({
+      writeEvent: async (_secret, event) => {
+        flap.writes.push(event.externalId);
+        if (event.externalId === 'ext1ext1ext1' && failFirst) {
+          failFirst = false;
+          return { failed: 'UNAVAILABLE', transient: true };
+        }
+        return { ok: true };
+      },
+    });
+    await flap.sweep(flapAdapter);
+    expect(flap.links.get('e1')).toMatchObject({ state: 'error', attempts: 1, error: 'UNAVAILABLE' });
+    expect(flap.links.get('e3')).toMatchObject({ state: 'written', attempts: 0 });
+    // Still backed off at 15 minutes; succeeds at 20 minutes and resets attempts to 0.
+    flap.advance(15 * 60_000);
+    await flap.sweep(flapAdapter);
+    expect(flap.links.get('e1')?.attempts).toBe(1);
+    flap.advance(5 * 60_000);
+    await flap.sweep(flapAdapter);
+    expect(flap.links.get('e1')).toMatchObject({ state: 'written', attempts: 0 });
   });
 
   it('reads the busy times even when the write-back step itself throws', async () => {
@@ -580,7 +724,7 @@ describe('write-back in the sweep', () => {
     expect(calls.some((c) => c.name === 'kernel.calendar.busy_replace')).toBe(true);
   });
 
-  it('skips a forbidden answer of one event without counting it, and goes on with the others (#2163)', async () => {
+  it('records a forbidden answer as an error and goes on with the others (#2163, #2178)', async () => {
     const e3 = { ...upsert, eventId: 'e3', externalId: 'ext3ext3ext3' };
     const { runtime, calls } = fakeRuntime(on, seal(SECRET), { actions: [upsert, e3, remove] });
     const a = adapter({
@@ -591,8 +735,8 @@ describe('write-back in the sweep', () => {
     });
     expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
     expect(a.writes).toEqual(['write ext1ext1ext1', 'write ext3ext3ext3', 'remove ext2ext2ext2']);
-    // Nothing is recorded for the forbidden one: reconnecting does not reset the attempts a lost permission would burn.
     expect(records(calls)).toEqual([
+      { eventId: 'e1', state: 'error', hash: 'sha256:aaa', error: 'forbidden' },
       { eventId: 'e3', state: 'written', hash: 'sha256:aaa', error: undefined },
       { eventId: 'e2', state: 'removed', hash: 'deleted', error: undefined },
     ]);
@@ -608,22 +752,36 @@ describe('write-back in the sweep', () => {
     const a = adapter({ writeEvent: async () => answers[n++] as { scope: true } | { ok: true } });
     expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
     expect(n).toBe(4);
-    expect(records(calls).map((r) => r.state)).toEqual(['written']);
+    expect(records(calls).map((r) => r.state)).toEqual(['error', 'written', 'error', 'error']);
   });
 
-  it('stops writing after three forbidden answers in a row: the member took the permission away, and the busy read goes on', async () => {
-    const more = ['e3', 'e4', 'e5'].map((eventId) => ({ ...upsert, eventId, externalId: `ext${eventId}${eventId}${eventId}` }));
-    const { runtime, calls } = fakeRuntime(on, seal(SECRET), { actions: [upsert, ...more] });
+  it('stops writing after three forbidden answers in a row, and lets events behind them run on the next sweep while backing off (#2178)', async () => {
+    const actions = ['e1', 'e3', 'e4', 'e5'].map((eventId) => ({ ...upsert, eventId, externalId: `ext${eventId}${eventId}${eventId}` }));
+    const h = statefulHarness(actions);
     const a = adapter({
       writeEvent: async (_secret, event) => {
-        a.writes.push(`write ${event.externalId}`);
-        return { scope: true };
+        h.writes.push(event.externalId);
+        return event.externalId === 'exte5e5e5' ? { ok: true } : { scope: true };
       },
     });
-    expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
-    expect(a.writes).toHaveLength(3);
-    expect(records(calls)).toEqual([]);
-    expect(calls.some((c) => c.name === 'kernel.calendar.busy_replace')).toBe(true);
+    // Sweep 1 hits three forbidden answers in a row and stops before e5, recording each so they back off.
+    await h.sweep(a);
+    expect(h.writes).toEqual(['exte1e1e1', 'exte3e3e3', 'exte4e4e4']);
+    expect(h.links.get('e5')).toBeUndefined();
+    // Next sweep 15 minutes later skips the three backed-off forbidden links and writes e5 behind them.
+    h.advance(15 * 60_000);
+    await h.sweep(a);
+    expect(h.links.get('e5')).toMatchObject({ state: 'written', attempts: 0 });
+    // The three persistent forbidden events hit 6 attempts and stop retrying.
+    h.advance(writeBackBackoffMs(1));
+    for (let i = 2; i <= CALENDAR_LINK_MAX_ATTEMPTS; i++) {
+      await h.sweep(a);
+      h.advance(writeBackBackoffMs(i));
+    }
+    const callsAtCap = h.writes.length;
+    await h.sweep(a);
+    expect(h.writes).toHaveLength(callsAtCap);
+    expect(['e1', 'e3', 'e4'].map((id) => h.links.get(id)?.attempts)).toEqual([6, 6, 6]);
   });
 });
 
