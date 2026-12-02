@@ -52,12 +52,11 @@ describe('ZOOM_WEBHOOK_SECRET_TOKEN and ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS', () 
 
 describe('MEETINGS_BOT_ZOOM_RTMS (L4b, #6079)', () => {
   const TOKEN = 'zoom-secret-token-not-real-0001';
-  it('is off by default, true or false only, and needs the webhook secret token', () => {
-    expect(loadConfig({ ...BASE }).MEETINGS_BOT_ZOOM_RTMS).toBeUndefined();
-    expect(loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: '' }).MEETINGS_BOT_ZOOM_RTMS).toBeUndefined();
-    expect(loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: 'false' }).MEETINGS_BOT_ZOOM_RTMS).toBe('false');
-    expect(loadConfig({ ...BASE, ...ZOOM, ZOOM_WEBHOOK_SECRET_TOKEN: TOKEN, MEETINGS_BOT_ZOOM_RTMS: 'true' }).MEETINGS_BOT_ZOOM_RTMS).toBe('true');
-    expect(() => loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: 'true' })).toThrow(/needs ZOOM_WEBHOOK_SECRET_TOKEN/);
-    expect(() => loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: 'yes' })).toThrow(/true or false/);
+  it('is off by default, on or off only, and on needs the webhook secret token', () => {
+    expect(loadConfig({ ...BASE }).MEETINGS_BOT_ZOOM_RTMS).toBe('off');
+    expect(loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: 'off' }).MEETINGS_BOT_ZOOM_RTMS).toBe('off');
+    expect(loadConfig({ ...BASE, ...ZOOM, ZOOM_WEBHOOK_SECRET_TOKEN: TOKEN, MEETINGS_BOT_ZOOM_RTMS: 'on' }).MEETINGS_BOT_ZOOM_RTMS).toBe('on');
+    expect(() => loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: 'on' })).toThrow(/needs ZOOM_WEBHOOK_SECRET_TOKEN/);
+    for (const bad of ['true', 'yes']) expect(() => loadConfig({ ...BASE, MEETINGS_BOT_ZOOM_RTMS: bad }), bad).toThrow();
   });
 });

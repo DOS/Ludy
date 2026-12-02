@@ -110,6 +110,13 @@ describe('parseZoomNotice: Realtime Media Streams events (L4b, #6079)', () => {
     expect(parseZoomNotice(body({ event: 'meeting.rtms_stopped', event_ts: 5, payload: { object: { meeting_uuid: 'u/1+2=', rtms_stream_id: 's' } } }))).toEqual({ kind: 'rtms', event: 'meeting.rtms_stopped', uuid: 'u/1+2=', streamId: 's', eventTs: '5' });
   });
 
+  it('reads the meeting of a concurrency limit from id_field, where Zoom puts it, and has no stream id for it', () => {
+    const limited = { event: 'rtms.concurrency_limited', event_ts: 7, payload: { operator_id: 'op', concurrency_number: 5, id_field: { meeting_uuid: 'uuid-limited' } } };
+    expect(parseZoomNotice(body(limited))).toEqual({ kind: 'rtms', event: 'rtms.concurrency_limited', uuid: 'uuid-limited', streamId: '', eventTs: '7' });
+    // With no meeting anywhere in it, it is ignored.
+    expect(parseZoomNotice(body({ ...limited, payload: { operator_id: 'op', concurrency_number: 5 } }))).toEqual({ kind: 'ignored' });
+  });
+
   it('ignores a notice with no usable meeting id or event time, and takes no stream id of a bad shape', () => {
     for (const uuid of [undefined, '', 5, 'has space', 'x'.repeat(201)]) expect(parseZoomNotice(body(rtms({}, { meeting_uuid: uuid }))), String(uuid)).toEqual({ kind: 'ignored' });
     for (const ts of [undefined, 'soon', null]) expect(parseZoomNotice(body(rtms({ event_ts: ts }))), String(ts)).toEqual({ kind: 'ignored' });

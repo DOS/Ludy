@@ -84,6 +84,34 @@ describe('the Zoom webhook doorbell for the meeting bot (#6079)', () => {
     expect(calls).toEqual([]);
   });
 
+  it('refuses an unsigned notice with the flag off exactly as with it on, and reaches nothing', async () => {
+    for (const enabled of [false, true]) {
+      const { post, seen, calls } = app({ enabled });
+      const response = await post(started());
+      expect(response.status).toBe(401);
+      expect(await bodyOf(response)).toEqual({ code: 'WEBHOOK_SIGNATURE' });
+      expect(seen).toEqual([]);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('answers 200 and remembers the notice when the handler throws, logging one fixed line with nothing of the notice or the error', async () => {
+    let calls = 0;
+    const { signed } = app({
+      handler: () => {
+        calls += 1;
+        throw new Error('boom wss://rtms.example.invalid/never-called uuid-rtms-1');
+      },
+    });
+    const first = await signed(started());
+    expect(first.status).toBe(200);
+    expect(await bodyOf(first)).toEqual({ ok: true });
+    // Zoom's retry of the same notice is answered from the replay cache, so a handler that always fails is not called again.
+    expect((await signed(started())).status).toBe(200);
+    expect(calls).toBe(1);
+    expect(logs).toEqual(['zoom rtms handler failed']);
+  });
+
   it('refuses a forged, stale or malformed one with the one answer of the route, and reaches nothing', async () => {
     const { post, signed, seen, calls } = app();
     const text = started();

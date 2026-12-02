@@ -113,8 +113,10 @@ export function parseZoomNotice(body: Uint8Array): ZoomNotice {
   if (ZOOM_RTMS_EVENTS.includes(parsed.event)) {
     // Zoom puts the meeting and stream ids in the payload itself; the object under it is read too, so either shape of the documentation is taken. A notice with no usable meeting id or event time cannot be replay-guarded and is ignored.
     const inner = isRecord(payload.object) ? payload.object : {};
+    // `rtms.concurrency_limited` carries its meeting under `id_field` (Zoom's webhook reference, read 2026-12-02: operator_id, concurrency_number, id_field { meeting_uuid }), and no stream id.
+    const idField = isRecord(payload.id_field) ? payload.id_field : {};
     const pick = (key: string): string => {
-      const value = typeof payload[key] === 'string' ? (payload[key] as string) : typeof inner[key] === 'string' ? (inner[key] as string) : '';
+      const value = typeof payload[key] === 'string' ? (payload[key] as string) : typeof inner[key] === 'string' ? (inner[key] as string) : typeof idField[key] === 'string' ? (idField[key] as string) : '';
       return RTMS_ID.test(value.trim()) ? value.trim() : '';
     };
     const uuid = pick('meeting_uuid') || pick('webinar_uuid');

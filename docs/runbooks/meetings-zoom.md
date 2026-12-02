@@ -53,4 +53,4 @@ If the webhook never rings: check that the URL is the API's and reachable from t
 
 ## Meeting bot doorbell (L4b, not for operators yet)
 
-`MEETINGS_BOT_ZOOM_RTMS` is a switch for the meeting bot's first slice (issue #6079, ADR-0052). Leave it empty. With it off the webhook above ignores Realtime Media Streams notices (`meeting.rtms_started` and the like) and answers them like any other event; with it on, a verified notice is only handed to a handler that the bot's later slices add. Nothing is stored, no media is read and no Zoom address is called.
+`MEETINGS_BOT_ZOOM_RTMS` is a switch for the meeting bot's first slice (issue #6079, ADR-0052). Leave it `off` (the default). With it off the webhook above ignores Realtime Media Streams notices (`meeting.rtms_started` and the like) and answers them like any other event; with it `on` (which needs `ZOOM_WEBHOOK_SECRET_TOKEN`), a verified notice is only handed to a handler that the bot's later slices add. Nothing is stored, no media is read and no Zoom address is called.

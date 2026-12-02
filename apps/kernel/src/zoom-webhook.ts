@@ -23,7 +23,7 @@ export interface ZoomWebhookConfig {
   // The clock the age of a notice is read against; the real one when absent.
   now?: (() => number) | undefined;
   // The meeting bot's doorbell (L4b, #6079, ADR-0052; MEETINGS_BOT_ZOOM_RTMS): off unless true. Off, a Realtime Media Streams notice is answered as any event the route has no use for (200, nothing else). On, a
-  // verified, fresh and not repeated one is handed to `onRtms` (at least once: a replay is answered from the cache, but two identical notices in flight together can both reach it, so a handler must be idempotent; nothing is stored here, no media is read and no Zoom address is called); with no handler it is answered and dropped.
+  // verified, fresh and not repeated one is handed to `onRtms` (at least once: a replay is answered from the cache, but two identical notices in flight together can both reach it, so a handler must be idempotent; a handler that throws is logged as one fixed line and the notice is still answered 200 and remembered; nothing is stored here, no media is read and no Zoom address is called); with no handler it is answered and dropped.
   rtmsEnabled?: boolean | undefined;
   onRtms?: ((notice: ZoomRtmsNotice) => void | Promise<void>) | undefined;
 }
@@ -100,7 +100,12 @@ export async function acceptZoomWebhook(
   if (notice.kind === 'rtms' && config.rtmsEnabled === true) {
     const key = `rtms:${notice.event}:${notice.uuid}:${notice.streamId}:${notice.eventTs}`;
     if (!replays?.has(key)) {
-      await config.onRtms?.(notice);
+      try {
+        await config.onRtms?.(notice);
+      } catch {
+        // One fixed line and nothing of the notice or the error (an error can carry an address or an id): Zoom is answered 200 either way, and the replay key is written, so a handler that always fails is not asked again by Zoom's retries.
+        console.error('zoom rtms handler failed');
+      }
       replays?.add(key);
     }
   }
