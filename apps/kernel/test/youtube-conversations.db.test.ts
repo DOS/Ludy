@@ -715,7 +715,9 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_cursor = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
     const small1 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
     const small2 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
-    expect(small1.uncertainComments?.slice(0, 2).map((u) => u.messageId)).toEqual(['UgxROT00AAAAAAAAAAAAAAAAAAAA', 'UgxROT01AAAAAAAAAAAAAAAAAAAA']);
-    expect(small2.uncertainComments?.slice(0, 2).map((u) => u.messageId)).toEqual(['UgxROT04AAAAAAAAAAAAAAAAAAAA', 'UgxROT05AAAAAAAAAAAAAAAAAAAA']);
+    expect(small1.uncertainComments).toHaveLength(6);
+    expect(small2.uncertainComments).toHaveLength(6);
+    expect(small2.uncertainComments?.slice(0, 2)).toEqual(small1.uncertainComments?.slice(4, 6));
+    expect(small2.uncertainComments?.slice(2)).toEqual(small1.uncertainComments?.slice(0, 4));
   });
 });
