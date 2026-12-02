@@ -189,10 +189,12 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
   });
 
   it('removes the note when the text retention of the meeting runs (the worker\'s meetings.retention.shred, kind text)', async () => {
-    const meetingId = await seedMeeting('recorder', ['attendee'], { textRetentionDaysOffset: -1 });
+    const meetingId = await seedMeeting('recorder', ['attendee']);
     const keptId = await seedMeeting('recorder', ['attendee']);
+    // The note is saved while the text is still kept (a meeting past its text date is gone for readers); then the date passes.
     const { noteId } = await saveProcedure(meetingId);
     const kept = await saveProcedure(keptId);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, meetingId]);
 
     const outcome = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId, kind: 'text' }, { actor: { type: 'system', component: 'procedure-note-inv' }, orgId });
     expect(outcome.applied).toBe(true);
