@@ -110,6 +110,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#5950 the erasure drops the private Vy results of the meetings it rewrote', expires: '2026-12-31' },
   ],
   [
+    'ludy_meetings.redact_drop_private_results(uuid)',
+    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command',
+    { reason: '#6038 the redaction drops every member\'s private Vy results of the meeting it rewrote', expires: '2026-12-31' },
+  ],
+  [
     'ludy_projects.personal_erase_portal_machinery(text)',
     'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
     {

@@ -757,6 +757,13 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      postSealDraft: async () => ({
+        output: {
+          invoiceDescription: 'Thanh toan Hop dong dich vu thiet ke Website 2026 - CERT-2026-001',
+          summaryNote: 'Ho so da niem phong gia tri 25.000.000 VND, doi tac Cong ty TNHH Minh Anh (ma coc CK-AB12CD).',
+        },
+        usage: zeroUsage,
+      }),
       auditReadiness: async () => ({
         output: {
           summaryText: 'Co 1 ho so thieu bien ban nghiem thu/thanh ly lien ket.',

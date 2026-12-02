@@ -851,6 +851,10 @@ export type SignEnvelopeDocumentSummary = z.infer<typeof zSignEnvelopeDocumentSu
 
 export const zSignContractDecimal = z.string().regex(/^\d+(\.\d{1,4})?$/, 'Non-negative decimal string (up to 4 decimal places)');
 
+export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
+export const zSignDepositAmountMode = z.enum(SIGN_DEPOSIT_AMOUNT_MODES);
+export type SignDepositAmountMode = z.infer<typeof zSignDepositAmountMode>;
+
 export const zSignDepositProfile = z.strictObject({
   id: zId,
   bankCode: z.string(),
@@ -916,7 +920,10 @@ export const zSignEnvelopeDepositRecord = z.strictObject({
   id: zId,
   orgId: zId,
   envelopeId: zId,
-  amount: zSignContractDecimal,
+  amountMode: zSignDepositAmountMode,
+  amount: zSignContractDecimal.nullable(),
+  formulaFieldKey: zSignFieldKey.nullable(),
+  depositPercent: z.number().int().min(1).max(100).nullable(),
   currency: z.literal('VND'),
   memoToken: z.string().regex(SIGN_DEPOSIT_MEMO_TOKEN_PATTERN),
   dueDays: z.number().int().min(0).max(SIGN_DEPOSIT_DUE_DAYS_MAX).nullable(),
@@ -942,15 +949,42 @@ export const zSignEnvelopeDepositRecord = z.strictObject({
 });
 export type SignEnvelopeDepositRecordContract = z.infer<typeof zSignEnvelopeDepositRecord>;
 
-export const zSignEnvelopeDepositSetInput = z.strictObject({
-  envelopeId: zId,
-  amount: z.string().trim().min(1).max(40),
-  dueDays: z.number().int().min(0).max(SIGN_DEPOSIT_DUE_DAYS_MAX).nullable().optional(),
-  depositProfileId: zId.optional(),
-  memoToken: z.string().trim().toUpperCase().regex(SIGN_DEPOSIT_MEMO_TOKEN_PATTERN).optional(),
-  note: z.string().trim().max(SIGN_DEPOSIT_NOTE_MAX).nullable().optional(),
-});
-export type SignEnvelopeDepositSetInput = z.infer<typeof zSignEnvelopeDepositSetInput>;
+export const zSignEnvelopeDepositSetInput = z
+  .strictObject({
+    envelopeId: zId,
+    amountMode: zSignDepositAmountMode.default('fixed'),
+    amount: z.string().trim().min(1).max(40).nullable().optional(),
+    formulaFieldKey: zSignFieldKey.nullable().optional(),
+    depositPercent: z.number().int().min(1).max(100).nullable().optional(),
+    dueDays: z.number().int().min(0).max(SIGN_DEPOSIT_DUE_DAYS_MAX).nullable().optional(),
+    depositProfileId: zId.optional(),
+    memoToken: z.string().trim().toUpperCase().regex(SIGN_DEPOSIT_MEMO_TOKEN_PATTERN).optional(),
+    note: z.string().trim().max(SIGN_DEPOSIT_NOTE_MAX).nullable().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.amountMode === 'fixed') {
+      if (!v.amount || !v.amount.trim()) {
+        ctx.addIssue({ code: 'custom', path: ['amount'], message: 'Deposit amount is required in fixed mode' });
+      }
+      if (v.formulaFieldKey !== undefined && v.formulaFieldKey !== null) {
+        ctx.addIssue({ code: 'custom', path: ['formulaFieldKey'], message: 'formulaFieldKey is only valid in formula mode' });
+      }
+      if (v.depositPercent !== undefined && v.depositPercent !== null) {
+        ctx.addIssue({ code: 'custom', path: ['depositPercent'], message: 'depositPercent is only valid in formula mode' });
+      }
+    } else {
+      if (!v.formulaFieldKey) {
+        ctx.addIssue({ code: 'custom', path: ['formulaFieldKey'], message: 'formulaFieldKey is required in formula mode' });
+      }
+      if (v.depositPercent === undefined || v.depositPercent === null) {
+        ctx.addIssue({ code: 'custom', path: ['depositPercent'], message: 'depositPercent is required in formula mode' });
+      }
+      if (v.amount !== undefined && v.amount !== null && v.amount.trim() !== '') {
+        ctx.addIssue({ code: 'custom', path: ['amount'], message: 'Fixed amount must be omitted in formula mode' });
+      }
+    }
+  });
+export type SignEnvelopeDepositSetInput = z.input<typeof zSignEnvelopeDepositSetInput>;
 
 export const zSignEnvelopeDepositClearInput = z.strictObject({
   envelopeId: zId,
@@ -1469,6 +1503,20 @@ export const zSignAiSuggestLogicResult = z.strictObject({
   fieldKeyPatches: z.array(zSignAiFieldKeyPatch).optional(),
 });
 export type SignAiSuggestLogicResult = z.infer<typeof zSignAiSuggestLogicResult>;
+
+export const zSignPostSealDraftInput = z.strictObject({
+  envelopeId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignPostSealDraftInput = z.infer<typeof zSignPostSealDraftInput>;
+
+export const zSignPostSealDraftResult = z.strictObject({
+  ai: zSignAiOutcomeState,
+  invoiceDescription: z.string(),
+  summaryNote: z.string(),
+  proposedByAi: z.boolean(),
+});
+export type SignPostSealDraftResult = z.infer<typeof zSignPostSealDraftResult>;
 
 // eSign Slice 2a (#3526): reusable templates, Approver/CC template roles, and direct signing link management.
 export const SIGN_TEMPLATE_STATUSES = ['draft', 'active', 'archived'] as const;
