@@ -310,7 +310,7 @@ describe('Graph', () => {
   });
 
   it('extracts the longest estimated_time_to_regain_access from x-business-use-case-usage onto GraphError', async () => {
-    const callWithHeader = async (headerValue: string | null) => {
+    const callWithHeader = async (headerValue: string | null): Promise<GraphError> => {
       const graph = new Graph(
         APP.appSecret,
         'v24.0',
@@ -323,7 +323,15 @@ describe('Graph', () => {
             },
           }),
       );
-      return graph.call('GET', 'act_1001/insights', { token: 'user-token' }).catch((e: unknown) => e as GraphError);
+      return graph.call('GET', 'act_1001/insights', { token: 'user-token' }).then(
+        () => {
+          throw new Error('expected GraphError');
+        },
+        (e: unknown) => {
+          expect(e).toBeInstanceOf(GraphError);
+          return e as GraphError;
+        },
+      );
     };
 
     const withBuc = await callWithHeader(

@@ -133,8 +133,18 @@ describe('the Meta ad platform', () => {
   });
 
   it('honors x-business-use-case-usage estimated_time_to_regain_access when rate limited, falling back to fixed delays when absent', async () => {
-    const failWithHeaders = (status: number, error: Record<string, unknown>, headers?: Record<string, string>) =>
-      platform(recorded([{ status, body: { error }, headers }]).fetch).accounts(SECRET).catch((e: unknown) => e as AdPlatformError);
+    const failWithHeaders = (status: number, error: Record<string, unknown>, headers?: Record<string, string>): Promise<AdPlatformError> =>
+      platform(recorded([{ status, body: { error }, headers }]).fetch)
+        .accounts(SECRET)
+        .then(
+          () => {
+            throw new Error('expected AdPlatformError');
+          },
+          (e: unknown) => {
+            expect(e).toBeInstanceOf(AdPlatformError);
+            return e as AdPlatformError;
+          },
+        );
 
     const bucAccount = await failWithHeaders(
       400,
