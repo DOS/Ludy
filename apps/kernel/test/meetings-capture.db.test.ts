@@ -35,8 +35,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
   let runtime: Runtime;
   let orgA = '';
   let orgB = '';
-  const users = { ownerA: '', m1: '', m2: '', m3: '', ownerB: '', mB: '' };
-  const tokens = { m1: randomUUID(), m1Two: randomUUID(), m1Desktop: randomUUID(), m2: randomUUID(), m2Desktop: randomUUID(), m3: randomUUID() };
+  const users = { ownerA: '', m1: '', m2: '', m3: '', m4: '', m5: '', m6: '', m7: '', ownerB: '', mB: '' };
+  const tokens = { m1: randomUUID(), m1Two: randomUUID(), m1Desktop: randomUUID(), m2: randomUUID(), m2Desktop: randomUUID(), m3: randomUUID(), m4: randomUUID(), m5: randomUUID(), m6: randomUUID(), m7: randomUUID() };
 
   const app = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const ext = (userId: string, tokenId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', mfaAt: null, extension: { tokenId, scopes: ['meetings'], client: 'extension' } });
@@ -86,7 +86,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     );
   }
   // An event of the member's own calendar, with the join address the sweep would have read.
-  async function agendaEvent(orgId: string, userId: string, joinUrl: string | null) {
+  async function agendaEvent(orgId: string, userId: string, joinUrl: string | null, startsInMinutes = 0, hours = 1) {
     // A member has one calendar connection: made on the first event, used for the rest.
     const existing = await rows<{ id: string }>('SELECT id FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND user_id = $2', [orgId, userId]);
     const connection = existing[0]?.id ?? randomUUID();
@@ -100,8 +100,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     }
     await rows(
       `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, join_url)
-       VALUES ($1, $2, $3, $4, $5, 'Họp khách', now(), now() + interval '1 hour', 'Asia/Ho_Chi_Minh', $6)`,
-      [orgId, event, connection, userId, `ext-${event}`, joinUrl],
+       VALUES ($1, $2, $3, $4, $5, 'Họp khách', now() + ($7 || ' minutes')::interval, now() + ($7 || ' minutes')::interval + ($8 || ' hours')::interval, 'Asia/Ho_Chi_Minh', $6)`,
+      [orgId, event, connection, userId, `ext-${event}`, joinUrl, String(startsInMinutes), String(hours)],
     );
     return event;
   }
@@ -127,13 +127,13 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     for (const key of Object.keys(users) as Array<keyof typeof users>) users[key] = await upsertIdentity(db, { issuer: 'capture', subject: key, email: `${key}@capture.test`, name: null });
     orgA = (await createOrg(runtime, app(users.ownerA), 'Org A')).orgId;
     orgB = (await createOrg(runtime, app(users.ownerB), 'Org B')).orgId;
-    await rows(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($4, $5, 'member'), ($1, $6, 'member')`, [orgA, users.m1, users.m2, orgB, users.mB, users.m3]);
+    await rows(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($4, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member'), ($1, $9, 'member'), ($1, $10, 'member')`, [orgA, users.m1, users.m2, orgB, users.mB, users.m3, users.m4, users.m5, users.m6, users.m7]);
     await insertToken(orgA, users.m1, tokens.m1);
     await insertToken(orgA, users.m1, tokens.m1Two);
     await insertToken(orgA, users.m1, tokens.m1Desktop, 'desktop');
     await insertToken(orgA, users.m2, tokens.m2);
     await insertToken(orgA, users.m2, tokens.m2Desktop, 'desktop');
-    await insertToken(orgA, users.m3, tokens.m3, 'desktop');
+    for (const name of ['m3', 'm4', 'm5', 'm6', 'm7'] as const) await insertToken(orgA, users[name], tokens[name], 'desktop');
   }, 300_000);
 
   afterAll(async () => {
@@ -469,9 +469,124 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     expect((await sessionsOf(lost))[0]).toMatchObject({ ended_at: null, ended_reason: null });
   });
 
-  it('a desktop start that names nothing is not given a calendar event: taking one needs a person to confirm (ADR-0055 3.1 item 3, #5830)', async () => {
+  it('a desktop start that names nothing is not given a calendar event: taking one needs the person to confirm it (ADR-0055 3.1 item 3, #5830)', async () => {
     await agendaEvent(orgA, users.m3, meetUrl(meet()));
     const meetingId = await create(desk(users.m3, tokens.m3), orgA);
     expect((await sessionsOf(meetingId))[0]).toMatchObject({ kind: 'desktop', agenda_id: null, meeting_key: null, ended_at: null });
+    await endOpen(users.m3);
+  });
+
+  const suggest = (actor: UserActor) => runtime.query<{ enabled: boolean; events: Array<{ id: string; title: string; joinHost: string | null }>; suggestedId: string | null }>('meetings.capture.suggest', {}, { actor, orgId: orgA });
+
+  it('the start window is offered the recorder\'s own near events with ids, and the one to ask about only when it is the only one that starts within 15 minutes (#5830)', async () => {
+    // No calendar read at all: nothing to offer.
+    expect(await suggest(desk(users.m7, tokens.m7))).toEqual({ enabled: false, events: [], suggestedId: null });
+    // One event starting now: offered and suggested; the address is told as its host only.
+    const code = meet();
+    const one = await agendaEvent(orgA, users.m4, meetUrl(code));
+    const answer = await suggest(desk(users.m4, tokens.m4));
+    expect(answer).toMatchObject({ enabled: true, suggestedId: one });
+    expect(answer.events).toHaveLength(1);
+    expect(answer.events[0]).toMatchObject({ id: one, joinHost: 'meet.google.com' });
+    expect(JSON.stringify(answer)).not.toContain(code);
+    // Two events near: both are offered, none is suggested. One 25 minutes ahead is offered but is not a suggestion by itself.
+    const a = await agendaEvent(orgA, users.m5, meetUrl(meet()));
+    const b = await agendaEvent(orgA, users.m5, meetUrl(meet()), 5);
+    const two = await suggest(desk(users.m5, tokens.m5));
+    expect(two.events.map((e) => e.id).sort()).toEqual([a, b].sort());
+    expect(two.suggestedId).toBeNull();
+    const later = await agendaEvent(orgA, users.m6, meetUrl(meet()), 25);
+    const ahead = await suggest(desk(users.m6, tokens.m6));
+    expect(ahead).toMatchObject({ enabled: true, suggestedId: null });
+    expect(ahead.events.map((e) => e.id)).toEqual([later]);
+    // Not offered: more than 30 minutes ahead, a block of more than 12 hours, one already linked to a meeting, and another member's.
+    await agendaEvent(orgA, users.m6, meetUrl(meet()), 90);
+    await agendaEvent(orgA, users.m6, meetUrl(meet()), -60, 24);
+    const linked = await agendaEvent(orgA, users.m6, meetUrl(meet()));
+    await rows('UPDATE ludy_meetings.calendar_agenda SET meeting_id = $2 WHERE id = $1', [linked, await create(app(users.m6), orgA)]);
+    expect((await suggest(desk(users.m6, tokens.m6))).events.map((e) => e.id)).toEqual([later]);
+    // The app (a member's session) may ask; a browser extension token with the agenda scope may not; a desktop token without it may not.
+    expect((await suggest(app(users.m4))).suggestedId).toBe(one);
+    const browser: UserActor = { type: 'user', userId: users.m4, aal: 'aal1', mfaAt: null, extension: { tokenId: tokens.m1, scopes: ['agenda'], client: 'extension' } };
+    expect((await refusal(suggest(browser))).code).toBe('FORBIDDEN');
+    const noScope: UserActor = { type: 'user', userId: users.m4, aal: 'aal1', mfaAt: null, extension: { tokenId: tokens.m4, scopes: ['meetings'], client: 'desktop' } };
+    expect((await refusal(suggest(noScope))).code).toBe('FORBIDDEN');
+    // A read is audited naming the reader, never a title.
+    const audits = await rows<{ detail: unknown }>("SELECT detail FROM ludy_kernel.audit_event WHERE command = 'meetings.capture.suggest' AND org_id = $1", [orgA]);
+    expect(audits.length).toBeGreaterThan(0);
+    expect(JSON.stringify(audits)).not.toContain('Họp khách');
+  });
+
+  it('a desktop start that names an event must name one of the recorder\'s near events: it is then the capture\'s call; any other id is refused alike and leaves no meeting (#5830)', async () => {
+    await endOpen(users.m3, users.m4, users.m5, users.m6);
+    const code = meet();
+    // m3 confirms its event: the capture's identity is the event and its address, and the audit says an event was confirmed (an id, no title, no address).
+    const mine = await agendaEvent(orgA, users.m3, meetUrl(code, '?authuser=1'));
+    const confirmed = await create(desk(users.m3, tokens.m3), orgA, { agendaId: mine });
+    expect((await sessionsOf(confirmed))[0]).toMatchObject({ kind: 'desktop', agenda_id: mine, meeting_key: keyOf(orgA, code), ended_at: null });
+    const audit = (await rows<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE command = 'meetings.meeting.create' AND detail->>'meetingId' = $1", [confirmed]))[0]!.detail;
+    expect(audit).toMatchObject({ capture: 'desktop', eventConfirmed: true });
+    expect(JSON.stringify(audit)).not.toContain(code);
+    await endOpen(users.m3);
+    // Refused alike (422 CAPTURE_EVENT_NOT_NEAR, no meeting): another member's event, an unknown id, one more than 30 minutes ahead, a long block, an event already linked.
+    const before = await meetingCount(users.m3);
+    const others = await agendaEvent(orgA, users.m4, meetUrl(meet()));
+    const far = await agendaEvent(orgA, users.m3, meetUrl(meet()), 120);
+    const day = await agendaEvent(orgA, users.m3, meetUrl(meet()), -30, 24);
+    const done = await agendaEvent(orgA, users.m3, meetUrl(meet()));
+    await rows('UPDATE ludy_meetings.calendar_agenda SET meeting_id = $2 WHERE id = $1', [done, await create(app(users.m3), orgA)]);
+    const afterApp = await meetingCount(users.m3);
+    for (const agendaId of [others, randomUUID(), far, day, done]) {
+      const refused = await refusal(create(desk(users.m3, tokens.m3), orgA, { agendaId }));
+      expect(refused.code).toBe('CAPTURE_EVENT_NOT_NEAR');
+      expect(refused.status).toBe(422);
+    }
+    expect(await meetingCount(users.m3)).toBe(afterApp);
+    expect(afterApp).toBe(before + 1);
+    // The extension and the app keep ignoring an id that is not theirs (slice 1).
+    const app1 = await create(app(users.m3), orgA, { agendaId: others });
+    expect((await sessionsOf(app1))[0]).toMatchObject({ agenda_id: null });
+  });
+
+  it('the recorder rule also holds for a desktop start that names an event or an address: a keyless capture that is live blocks it (#5830)', async () => {
+    await endOpen(users.m1, users.m2);
+    await rows('DELETE FROM ludy_meetings.calendar_agenda WHERE user_id = $1', [users.m2]);
+    const m2 = desk(users.m2, tokens.m2Desktop);
+    const keyless = await create(m2, orgA);
+    const event = await agendaEvent(orgA, users.m2, meetUrl(meet()));
+    expect((await refusal(create(m2, orgA, { agendaId: event }))).code).toBe('CAPTURE_ALREADY_RUNNING');
+    expect((await refusal(create(m2, orgA, { joinUrl: meetUrl(meet()) }))).code).toBe('CAPTURE_ALREADY_RUNNING');
+    await beat(m2, orgA, keyless, true);
+    const named = await create(m2, orgA, { agendaId: event });
+    expect((await sessionsOf(named))[0]).toMatchObject({ agenda_id: event, ended_at: null });
+  });
+
+  it('"Không phải cuộc họp này": the recorder detaches the event; the capture keeps recording, a teammate\'s capture of that call is no longer refused, and no one else can detach it (#5830)', async () => {
+    await endOpen(users.m3, users.m4);
+    const code = meet();
+    const m3 = desk(users.m3, tokens.m3);
+    const m4 = desk(users.m4, tokens.m4);
+    const mine = await agendaEvent(orgA, users.m3, meetUrl(code, '?authuser=1'));
+    const theirs = await agendaEvent(orgA, users.m4, meetUrl(code, '?authuser=2'));
+    const wrong = await create(m3, orgA, { agendaId: mine });
+    // The teammate's real capture of the same call is refused while the wrong one holds it.
+    expect((await refusal(create(m4, orgA, { agendaId: theirs }))).code).toBe('CAPTURE_ALREADY_RUNNING');
+    // Only the recorder, and only through the token that created the meeting.
+    expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: wrong }, { actor: m4, orgId: orgA }))).code).toBe('FORBIDDEN');
+    expect((await refusal(runtime.execute('meetings.capture.detach_event', { meetingId: randomUUID() }, { actor: m3, orgId: orgA }))).code).toBe('MEETING_NOT_FOUND');
+    const detached = await runtime.execute<{ meetingId: string; detached: boolean }>('meetings.capture.detach_event', { meetingId: wrong }, { actor: m3, orgId: orgA });
+    expect(detached).toEqual({ meetingId: wrong, detached: true });
+    expect((await sessionsOf(wrong))[0]).toMatchObject({ kind: 'desktop', agenda_id: null, meeting_key: null, ended_at: null });
+    // Nothing more to take off: false, and the audit row holds ids only.
+    expect((await runtime.execute<{ detached: boolean }>('meetings.capture.detach_event', { meetingId: wrong }, { actor: m3, orgId: orgA })).detached).toBe(false);
+    const audit = JSON.stringify(await rows("SELECT detail FROM ludy_kernel.audit_event WHERE command = 'meetings.capture.detach_event' AND detail->>'meetingId' = $1", [wrong]));
+    expect(audit).not.toContain(code);
+    // The capture is still the recorder's one live capture: a second start of theirs is refused; the teammate's start now goes through.
+    expect((await refusal(create(m3, orgA))).code).toBe('CAPTURE_ALREADY_RUNNING');
+    const real = await create(m4, orgA, { agendaId: theirs });
+    expect((await sessionsOf(real))[0]).toMatchObject({ agenda_id: theirs, meeting_key: keyOf(orgA, code), ended_at: null });
+    // A capture that is not a desktop one, or is over, has nothing to detach.
+    const viaExtension = await create(ext(users.m1, tokens.m1), orgA, { joinUrl: meetUrl(meet()) });
+    expect((await runtime.execute<{ detached: boolean }>('meetings.capture.detach_event', { meetingId: viaExtension }, { actor: ext(users.m1, tokens.m1), orgId: orgA })).detached).toBe(false);
   });
 });
