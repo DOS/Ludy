@@ -68,6 +68,9 @@ DECLARE
   v_kinds text[];
   v_marks text[];
   v_seen integer := 0;
+  v_total integer := 0;
+  -- The most items and the most spans one call may hold: REDACTION_SELECTIONS_MAX of the contract (a selection is one span of one item), the bound the command keeps; the definer keeps it too, whoever calls it.
+  v_max constant integer := 500;
   v_k integer;
 BEGIN
   IF v_org IS NULL OR p_meeting_id IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR NOT ludy_meetings.is_meeting_recorder(v_org, p_meeting_id) THEN
@@ -75,7 +78,7 @@ BEGIN
   END IF;
   -- The shape of the call: the same number of ids and stamps, no id twice, and the spans an object of objects.
   IF p_item_ids IS NULL OR p_stamps IS NULL OR p_spans IS NULL OR pg_catalog.jsonb_typeof(p_spans) IS DISTINCT FROM 'object'
-     OR pg_catalog.cardinality(p_item_ids) = 0 OR pg_catalog.cardinality(p_item_ids) IS DISTINCT FROM pg_catalog.cardinality(p_stamps)
+     OR pg_catalog.cardinality(p_item_ids) = 0 OR pg_catalog.cardinality(p_item_ids) > v_max OR pg_catalog.cardinality(p_item_ids) IS DISTINCT FROM pg_catalog.cardinality(p_stamps)
      OR pg_catalog.cardinality(p_item_ids) IS DISTINCT FROM (SELECT pg_catalog.count(DISTINCT x) FROM pg_catalog.unnest(p_item_ids) AS u(x))
      OR EXISTS (SELECT 1 FROM pg_catalog.unnest(p_item_ids) AS u(x) WHERE x IS NULL) THEN
     RAISE EXCEPTION 'REDACTION_SPAN_MISMATCH' USING ERRCODE = '22023';
@@ -124,6 +127,11 @@ BEGIN
                OR NOT COALESCE((e.v ->> 'kind') IN ('email', 'phone', 'national_id', 'tax_code', 'bank_account') AND pg_catalog.jsonb_typeof(e.v -> 'kind') = 'string', false)
                OR EXISTS (SELECT 1 FROM pg_catalog.jsonb_object_keys(e.v) AS ok(key) WHERE ok.key NOT IN ('start', 'kind'))
          ) THEN
+        RAISE EXCEPTION 'REDACTION_SPAN_MISMATCH' USING ERRCODE = '22023';
+      END IF;
+      -- The spans of the whole call, counted as they are met: more than the bound is refused (an exception rolls back what the loop wrote).
+      v_total := v_total + pg_catalog.jsonb_array_length(v_arr);
+      IF v_total > v_max THEN
         RAISE EXCEPTION 'REDACTION_SPAN_MISMATCH' USING ERRCODE = '22023';
       END IF;
       SELECT pg_catalog.array_agg((e.v ->> 'start')::integer ORDER BY e.o), pg_catalog.array_agg(e.v ->> 'kind' ORDER BY e.o)

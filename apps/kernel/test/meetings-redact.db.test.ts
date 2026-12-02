@@ -16,6 +16,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   REDACTION_MARK_BY_KIND,
+  REDACTION_SELECTIONS_MAX,
   type MeetingSearchResult,
   type TranscriptRedactCandidates,
   type TranscriptRedacted,
@@ -1355,6 +1356,10 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     await mismatch('an item with no field', { [accepted]: {} });
     await mismatch('spans of an id not given', { ...good, [suggested]: { title: [{ start: 1, kind: 'phone' }] } });
     await mismatch('the same id twice', good, [accepted, accepted], [stamp, stamp]);
+    // The cap of the contract (REDACTION_SELECTIONS_MAX): more ids, or more spans in all, than the command may hold is refused by the definer too.
+    const many = Array.from({ length: REDACTION_SELECTIONS_MAX + 1 }, () => randomUUID());
+    await mismatch('more ids than the cap', Object.fromEntries(many.map((id) => [id, { title: [{ start: 1, kind: 'phone' }] }])), many, many.map(() => stamp));
+    await mismatch('more spans than the cap in one item', { [accepted]: { title: Array.from({ length: REDACTION_SELECTIONS_MAX + 1 }, () => ({ start: phone.startPos, kind: phone.kind })) } });
     await mismatch('stamps of another length', good, [accepted], [stamp, stamp]);
     await mismatch('spans that are not an object', [good]);
 
@@ -1391,10 +1396,17 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     expect(scan.candidates.map((c) => c.kind).sort()).toEqual(Object.keys(texts).sort());
     const done = await exec<TranscriptRedacted>('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(scan.candidates) });
     expect(done.redactedCount).toBe(5);
+    // The whole title of each, not a part: the text around the value is untouched and the mark is exactly the contract's.
+    const expectedTitle: Record<string, string> = {
+      email: `Gửi ${REDACTION_MARK_BY_KIND.email} bản chốt`,
+      phone: `Gọi ${REDACTION_MARK_BY_KIND.phone} nhé`,
+      national_id: `CCCD người đại diện: ${REDACTION_MARK_BY_KIND.national_id}`,
+      tax_code: `Xuất hóa đơn theo MST ${REDACTION_MARK_BY_KIND.tax_code}`,
+      bank_account: `Chuyển khoản STK ${REDACTION_MARK_BY_KIND.bank_account}`,
+    };
     for (const [kind, id] of Object.entries(ids)) {
       const row = await itemRow(id);
-      const mark = REDACTION_MARK_BY_KIND[kind as keyof typeof REDACTION_MARK_BY_KIND];
-      expect(row.title, kind).toContain(mark);
+      expect(row.title, kind).toBe(expectedTitle[kind]);
       expect(row.title, kind).not.toMatch(/\d{8}|@/);
     }
   });
