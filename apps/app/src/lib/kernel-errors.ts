@@ -670,6 +670,8 @@ export const KERNEL_ERROR_CODES = [
   'SUMMARY_OFF',
   'SUMMARY_RESULT_INVALID',
   'SUMMARY_SOURCE_CHANGED',
+  // The running notes were made from live lines or notes that have changed since (#5932).
+  'LIVE_NOTES_STALE',
   'TRANSCRIPT_ALREADY_COPIED',
   'SUMMARY_RESULT_NOT_FOUND',
   'SUMMARY_RESULT_NOT_READY',

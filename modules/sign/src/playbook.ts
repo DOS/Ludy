@@ -3,11 +3,12 @@
 // Every state change runs through Runtime.execute() with zero noIdempotency commands.
 // AI findings are tainted proposals verified against extracted PDF pages; core checklist review works identically with AI off.
 import { createHash, randomUUID } from 'node:crypto';
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import {
   SIGN_PLAYBOOK_MODES,
   SIGN_PLAYBOOK_SEVERITIES,
+  type Database,
   type MemberRole,
   type SignPlaybookMode,
   type SignPlaybookSeverity,
@@ -1705,6 +1706,35 @@ function toPlaybookCheckRecord(
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: updatedAtIso,
   };
+}
+
+/**
+ * Returns ONLY non-stale playbook findings keyed by envelope_id for Vault search & portfolio rollups (#6023).
+ */
+export async function loadFreshPlaybookFindingsByEnvelope(
+  trx: Transaction<Database>,
+  orgId: string,
+  checks: ReadonlyArray<{
+    envelope_id: string;
+    source_sha256: string;
+    findings_json: unknown;
+    current_sha256: string;
+  }>,
+): Promise<Map<string, SignPlaybookFindingContract[]>> {
+  const out = new Map<string, SignPlaybookFindingContract[]>();
+  const shaMatched = checks.filter((c) => c.source_sha256 === c.current_sha256);
+  if (shaMatched.length === 0) return out;
+  const effectiveRules = await listEffectivePlaybookRulesOnTrx(trx, orgId);
+  for (const row of shaMatched) {
+    const parsed = parseStoredFindingsInternal(row.findings_json);
+    if (!isCheckStaleByRules(parsed, effectiveRules.items)) {
+      out.set(
+        row.envelope_id,
+        parsed.map((item) => item.finding),
+      );
+    }
+  }
+  return out;
 }
 
 function verifyQuoteOnExtractedPages(

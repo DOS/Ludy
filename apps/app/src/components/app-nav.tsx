@@ -50,7 +50,7 @@ import { Logo } from './ui.tsx';
 // Clearer names inside the menu: Engage's posts item says what it holds, since the app itself is named "Engage" in the
 // switcher; Tài chính names its jobs (lean nav F2, #4792): the sales invoices open Bán hàng (with the customers and the reminders as tabs), the vendors are Mua hàng, the journal opens Sổ sách (with the ledger and the
 // assets as tabs). Ctrl K and the tabs keep the screens' own names. None may contain another item's name: a link is found by its name (e2e), and a name inside another matches both.
-const IN_MENU_LABEL: Partial<Record<NavLabel, NavMessage>> = { social: 'socialPosts', ...MENU_JOB_NAME };
+const IN_MENU_LABEL: Partial<Record<NavLabel, NavMessage>> = { ...MENU_JOB_NAME };
 
 export interface ShellNavProps {
   slug: string;
@@ -61,6 +61,8 @@ export interface ShellNavProps {
   app: AppId | null;
   // Installed Settings sub-pages (#4499); defaults from installedModules() when omitted in standalone component renders.
   settingsItems?: readonly SettingsNavItem[];
+  // Apps that show the dot on their rail icon for a count that sits on a tab, not on a menu item (the unread post updates on Engage's Bài đăng, lean nav F5, #4795).
+  appDots?: Partial<Record<AppId, boolean>>;
   // The count shown on an item (pending proposals on the inbox, unread notifications); an app with a count gets a dot.
   badges: Partial<Record<string, string | number | null | undefined>>;
   orgs: readonly { orgId: string; slug: string; name: string }[];
@@ -90,6 +92,7 @@ export function ShellNav({
   apps,
   app,
   settingsItems,
+  appDots,
   badges,
   orgs,
   email,
@@ -146,7 +149,7 @@ export function ShellNav({
         return {
           id: group.id,
           heading,
-          ...(heading && group.id !== MORE_GROUP ? {} : { ariaLabel: group.id === 'reports' ? t('reports') : t(`appNames.${current.id}`) }),
+          ...(heading && group.id !== MORE_GROUP ? {} : { ariaLabel: t(`appNames.${current.id}`) }),
           items: group.items,
         };
       })
@@ -192,7 +195,7 @@ export function ShellNav({
                   >
                     <NavIcon name={APP_ICON[a.id]} className="size-5 md:size-4" />
                     <span>{t(`apps.${a.id}`)}</span>
-                    {hasBadge(a.groups.flatMap((g) => g.items)) && <span className="absolute top-1.5 right-2.5 size-2 rounded-full bg-primary md:top-1" aria-hidden="true" />}
+                    {(hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true) && <span className="absolute top-1.5 right-2.5 size-2 rounded-full bg-primary md:top-1" aria-hidden="true" />}
                   </Link>
                 </li>
               );
