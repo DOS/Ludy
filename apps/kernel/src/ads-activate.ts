@@ -14,7 +14,7 @@
 // 3. `ads.activate.record` settles the row (`succeeded`; `failed`; or `ambiguous` when the answer cannot be told). When every object is on, the record moves the launch to live.
 // The secret lives in one function's scope and is never logged, never put in an error, never sent to a command.
 import { AdPlatformError, type AdActivator } from '@ludy/ad-platform';
-import type { ActivateBegin, ActivateRecorded, ActivateResult } from '@ludy/mod-ads';
+import type { ActivateBegin, ActivateRecorded, ActivateResult, ConnectionNote } from '@ludy/mod-ads';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { recordAfterCall } from './record-after-call.ts';
 
@@ -90,8 +90,11 @@ function failure(error: unknown): ActivateResult {
 // One object from the work begin handed out. Returns whether the run goes on to the next object.
 async function runStep(deps: AdsActivateDeps, job: AdsActivateJob, activator: AdActivator, work: Extract<ActivateBegin, { action: 'call' | 'reconcile' }>): Promise<{ next: boolean; ended: string }> {
   const options = { actor: SYSTEM, orgId: job.orgId };
+  let connectionNote: ConnectionNote | undefined;
   const record = (phase: 'call' | 'reconcile', result: ActivateResult) =>
-    recordAfterCall('ads.activate.record', () => deps.runtime.execute<ActivateRecorded>('ads.activate.record', { launchId: work.launchId, callKey: work.callKey, phase, result }, options));
+    recordAfterCall('ads.activate.record', () =>
+      deps.runtime.execute<ActivateRecorded>('ads.activate.record', { launchId: work.launchId, callKey: work.callKey, phase, result, ...(connectionNote ? { connection: connectionNote } : {}) }, options),
+    );
   const ended = (recorded: ActivateRecorded, why: string) => ({
     next: recorded.recorded && recorded.next === 'continue',
     ended: recorded.recorded ? (recorded.state === 'live' ? 'live' : why) : (recorded.reason ?? 'stale'),
@@ -105,6 +108,7 @@ async function runStep(deps: AdsActivateDeps, job: AdsActivateJob, activator: Ad
     secret = deps.broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId: job.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
   } catch (error) {
     const code = error instanceof DomainError ? error.code.replace(/[^A-Za-z0-9_.]/g, '_').slice(0, 64) : 'CREDENTIAL_UNREADABLE';
+    if (error instanceof DomainError && error.code === 'CHANNEL_OWNER_LEFT') connectionNote = { action: 'close_orphan' };
     // A read that could not ask leaves the row unclear (the object may be on); a call that was not made ends the run.
     const result: ActivateResult = work.action === 'reconcile' ? { kind: 'unknowable', code } : { kind: 'blocked', code };
     return ended(await record(work.action, result), code);
@@ -119,10 +123,12 @@ async function runStep(deps: AdsActivateDeps, job: AdsActivateJob, activator: Ad
       // more). Anything else (archived, deleted, a status Ludy does not name) cannot be told apart from an object that was changed by someone else, so a person is told.
       result = read.status === 'active' ? { kind: 'found' } : read.status === 'paused' ? { kind: 'missing' } : { kind: 'unknowable', code: `STATUS_${read.status}`.toUpperCase() };
     } catch (error) {
+      if (error instanceof AdPlatformError && error.kind === 'token_expired') connectionNote = { action: 'mark_expired', reason: 'token_expired', ifVersion: work.connectionUpdatedAt };
       result = { kind: 'unknowable', code: codeOf(error) };
     }
     const recorded = await record('reconcile', result);
     if (!(result.kind === 'missing' && recorded.recorded && recorded.next === 'call')) return ended(recorded, result.kind);
+    connectionNote = undefined;
   }
 
   let result: ActivateResult;
@@ -132,6 +138,8 @@ async function runStep(deps: AdsActivateDeps, job: AdsActivateJob, activator: Ad
   } catch (error) {
     result = failure(error);
   }
+  if (result.kind === 'token') connectionNote = { action: 'mark_expired', reason: 'token_expired', ifVersion: work.connectionUpdatedAt };
+  else if (result.kind === 'rejected' && result.error === 'permission') connectionNote = { action: 'mark_expired', reason: result.code ?? 'permission', ifVersion: work.connectionUpdatedAt };
   return ended(await record('call', result), result.kind);
 }
 

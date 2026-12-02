@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Quarterly & filtered tax/accountant audit dossier export dialog (#5965, Slice 7c-5).
+// Provides deterministic readiness checks (100% AI-off parity), optional Vy summary ('sign.audit_readiness'),
+// and 1-click ZIP export (formula-safe CSV + sealed PDFs + certificates + KYC/deposit proofs + README).
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import { SIGN_ENVELOPE_STATUSES } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { AiMeter } from '../ai-meter.tsx';
+import { Empty, ErrorText } from '../ui.tsx';
+import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
+import { errorMessage } from '../../lib/api.ts';
+import {
+  SIGN_DOSSIER_MAX_ENVELOPES,
+  downloadSignAuditDossierZip,
+  signApi,
+  type SignAuditReadinessAiResult,
+  type SignDossierEnvelopeReadiness,
+  type SignDossierFilterInput,
+} from '../../lib/sign-api.ts';
+import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
+import { toast } from '../../lib/toast.ts';
+
+export interface AuditDossierDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  orgSlug?: string | undefined;
+  canUseVy?: boolean | undefined;
+}
+
+const READINESS_BADGE_VARIANT = {
+  ready: 'success',
+  incomplete: 'warning',
+  attention: 'destructive',
+} as const;
+
+const AI_SEVERITY_VARIANT = {
+  info: 'secondary',
+  warn: 'warning',
+  critical: 'destructive',
+} as const;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function vietnamQuarterRange(offsetQuarters = 0, now = new Date()): { dateFrom: string; dateTo: string } {
+  const vnParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const year = Number(vnParts.find((p) => p.type === 'year')?.value ?? now.getUTCFullYear());
+  const month = Number(vnParts.find((p) => p.type === 'month')?.value ?? now.getUTCMonth() + 1);
+  const currentQ = Math.floor((month - 1) / 3);
+  const totalQuarters = year * 4 + currentQ + offsetQuarters;
+  const targetYear = Math.floor(totalQuarters / 4);
+  const targetQ = ((totalQuarters % 4) + 4) % 4;
+  const startMonth = targetQ * 3 + 1;
+  const endMonth = startMonth + 2;
+  const lastDay = new Date(Date.UTC(targetYear, endMonth, 0)).getUTCDate();
+  return {
+    dateFrom: `${targetYear}-${pad2(startMonth)}-01`,
+    dateTo: `${targetYear}-${pad2(endMonth)}-${pad2(lastDay)}`,
+  };
+}
+
+function triggerZipDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function kycBadgeMeta(
+  item: SignDossierEnvelopeReadiness,
+  t: (key: string) => string,
+): { variant: 'success' | 'warning' | 'destructive' | 'outline'; label: string } | null {
+  if (item.sourceKind === 'hr_contract' || item.sourceKind === 'meeting_minutes') {
+    return null;
+  }
+  if (item.kycStatus === 'matched') {
+    return { variant: 'success', label: t('kycBadge.matched') };
+  }
+  if (item.kycStatus === 'pending') {
+    return { variant: 'warning', label: t('kycBadge.pending') };
+  }
+  if (item.kycStatus === 'mismatch') {
+    return { variant: 'destructive', label: t('kycBadge.mismatch') };
+  }
+  if (item.kycStatus === 'needs_review') {
+    return { variant: 'warning', label: t('kycBadge.needs_review') };
+  }
+  return { variant: 'outline', label: t('kycBadge.missing') };
+}
+
+export function AuditDossierDialog({
+  open,
+  onOpenChange,
+  orgSlug,
+  canUseVy = true,
+}: AuditDossierDialogProps) {
+  const t = useTranslations('sign.dossier');
+  const tSign = useTranslations('sign');
+  const common = useTranslations('common');
+  const f = useFormat();
+  const { locale } = useLocaleSetting();
+
+  const initialQuarter = vietnamQuarterRange(0);
+  const [dateFrom, setDateFrom] = useState(initialQuarter.dateFrom);
+  const [dateTo, setDateTo] = useState(initialQuarter.dateTo);
+  const [status, setStatus] = useState<SignEnvelopeStatus | ''>('completed');
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [includeConfidential, setIncludeConfidential] = useState(false);
+  const [vyState, setVyState] = useState<{ key: string; result: SignAuditReadinessAiResult } | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const filters: SignDossierFilterInput = {
+    ...(dateFrom.trim() ? { dateFrom: dateFrom.trim() } : {}),
+    ...(dateTo.trim() ? { dateTo: dateTo.trim() } : {}),
+    ...(status ? { status } : {}),
+    ...(search.trim() ? { search: search.trim() } : {}),
+    ...(includeConfidential ? { includeConfidential: true } : {}),
+  };
+  const debouncedFilters: SignDossierFilterInput = {
+    ...(dateFrom.trim() ? { dateFrom: dateFrom.trim() } : {}),
+    ...(dateTo.trim() ? { dateTo: dateTo.trim() } : {}),
+    ...(status ? { status } : {}),
+    ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
+    ...(includeConfidential ? { includeConfidential: true } : {}),
+  };
+  const vyLanguage: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
+  const vyRequestKey = JSON.stringify({ orgSlug: orgSlug ?? '', ...filters, language: vyLanguage });
+  const vyResult = vyState?.key === vyRequestKey ? vyState.result : null;
+
+  const readinessQuery = useQuery({
+    queryKey: ['sign', 'dossier', 'readiness', orgSlug ?? '', debouncedFilters],
+    queryFn: () => signApi.getDossierReadiness(debouncedFilters),
+    enabled: open,
+  });
+
+  const vyMutation = useMutation({
+    mutationFn: (req: { key: string; input: SignDossierFilterInput & { language: 'vi' | 'en' } }) =>
+      signApi.analyzeDossierReadiness(req.input),
+    onSuccess: (res, req) => {
+      setVyState({ key: req.key, result: res });
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
+
+  const applyQuarter = (offset: number) => {
+    const q = vietnamQuarterRange(offset);
+    setDateFrom(q.dateFrom);
+    setDateTo(q.dateTo);
+    setVyState(null);
+  };
+
+  const handleDownloadZip = async () => {
+    if (downloading) return;
+    setDownloadError(null);
+    setDownloading(true);
+    try {
+      const blob = await downloadSignAuditDossierZip(filters, orgSlug);
+      const periodTag =
+        filters.dateFrom && filters.dateTo
+          ? `${filters.dateFrom}_${filters.dateTo}`
+          : new Date().toISOString().slice(0, 10);
+      triggerZipDownload(blob, `ho-so-kiem-toan-${periodTag}.zip`);
+      toast(t('downloadingToast'));
+    } catch (err) {
+      const msg = errorMessage(err);
+      setDownloadError(msg);
+      toast(msg, 'error');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const readiness = readinessQuery.data;
+  const canDownload = Boolean(readiness && readiness.items.length > 0 && !readiness.truncated);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="max-h-[90vh] overflow-y-auto sm:max-w-4xl"
+        closeLabel={common('close')}
+        data-testid="sign-audit-dossier-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{t('dialogTitle')}</DialogTitle>
+          <DialogDescription>{t('dialogDescription')}</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => applyQuarter(0)}
+            >
+              {t('currentQuarterButton')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => applyQuarter(-1)}
+            >
+              {t('previousQuarterButton')}
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="sign-dossier-date-from">{t('dateFromLabel')}</Label>
+              <Input
+                id="sign-dossier-date-from"
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setVyState(null);
+                }}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="sign-dossier-date-to">{t('dateToLabel')}</Label>
+              <Input
+                id="sign-dossier-date-to"
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  setVyState(null);
+                }}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="sign-dossier-status">{t('statusLabel')}</Label>
+              <NativeSelect
+                id="sign-dossier-status"
+                value={status}
+                onChange={(e) => {
+                  setStatus((e.target.value as SignEnvelopeStatus | '') || '');
+                  setVyState(null);
+                }}
+              >
+                <NativeSelectOption value="">{t('statusAll')}</NativeSelectOption>
+                {SIGN_ENVELOPE_STATUSES.map((st) => (
+                  <NativeSelectOption key={st} value={st}>
+                    {tSign(`statuses.${st}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="sign-dossier-search">{t('searchLabel')}</Label>
+              <Input
+                id="sign-dossier-search"
+                type="search"
+                value={search}
+                placeholder={t('searchPlaceholder')}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setVyState(null);
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+            <div className="flex items-center gap-2.5">
+              <Checkbox
+                id="sign-dossier-include-confidential"
+                checked={includeConfidential}
+                onCheckedChange={(checked) => {
+                  setIncludeConfidential(checked === true);
+                  setVyState(null);
+                }}
+              />
+              <Label htmlFor="sign-dossier-include-confidential" className="cursor-pointer text-xs font-normal">
+                {t('includeConfidentialLabel')}
+              </Label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                loading={readinessQuery.isFetching}
+                onClick={() => void readinessQuery.refetch()}
+              >
+                {t('refreshButton')}
+              </Button>
+              {canUseVy ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  loading={vyMutation.isPending}
+                  disabled={!readiness || readiness.items.length === 0}
+                  onClick={() =>
+                    vyMutation.mutate({
+                      key: vyRequestKey,
+                      input: { ...filters, language: vyLanguage },
+                    })
+                  }
+                  data-testid="sign-audit-dossier-vy-btn"
+                >
+                  {t('vyCheckButton')}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {canUseVy ? <AiMeter module="sign" /> : null}
+
+          {readinessQuery.isError ? <ErrorText>{errorMessage(readinessQuery.error)}</ErrorText> : null}
+          {downloadError ? <ErrorText>{downloadError}</ErrorText> : null}
+
+          {readiness ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2" data-testid="sign-audit-dossier-summary">
+                <Badge variant="outline">{t('summaryTotal', { count: String(readiness.totalMatched) })}</Badge>
+                <Badge variant="success">{t('summaryReady', { count: String(readiness.readyCount) })}</Badge>
+                <Badge variant="warning">{t('summaryIncomplete', { count: String(readiness.incompleteCount) })}</Badge>
+                <Badge variant="destructive">{t('summaryAttention', { count: String(readiness.attentionCount) })}</Badge>
+              </div>
+
+              {readiness.truncated ? (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    {t('truncatedWarning', {
+                      count: String(readiness.totalMatched),
+                      max: String(SIGN_DOSSIER_MAX_ENVELOPES),
+                    })}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              {vyResult ? (
+                vyResult.ai === 'used' && (vyResult.summaryText || vyResult.findings.length > 0) ? (
+                  <ProposalSurface proposed data-testid="sign-audit-dossier-vy-panel">
+                    <div className="space-y-2.5">
+                      <CoworkerAttribution
+                        coworker="gm"
+                        badgeLabel={t('vySuggestionBadge')}
+                        badgeVariant="proposal"
+                      />
+                      {vyResult.summaryText ? (
+                        <p className="text-sm text-foreground">{vyResult.summaryText}</p>
+                      ) : null}
+                      {vyResult.findings.length > 0 ? (
+                        <ul className="space-y-2">
+                          {vyResult.findings.map((finding, idx) => {
+                            const matchedEnvelope = vyResult.readiness.items.find(
+                              (item) => item.envelopeId === finding.envelopeId,
+                            );
+                            return (
+                              <li
+                                key={`${finding.envelopeId}-${idx}`}
+                                className="rounded-lg border border-border bg-card p-2.5 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Badge variant={AI_SEVERITY_VARIANT[finding.severity]}>{finding.severity}</Badge>
+                                  {matchedEnvelope ? (
+                                    <Badge variant="outline">
+                                      {matchedEnvelope.certificateCode
+                                        ? `${matchedEnvelope.certificateCode} - ${matchedEnvelope.title}`
+                                        : matchedEnvelope.title}
+                                    </Badge>
+                                  ) : null}
+                                  <span className="font-medium text-foreground">{finding.title}</span>
+                                </div>
+                                <p className="mt-1 text-muted-foreground">{finding.recommendation}</p>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
+                    </div>
+                  </ProposalSurface>
+                ) : vyResult.ai === 'off' || vyResult.ai === 'budget' || vyResult.ai === 'busy' ? (
+                  <Alert>
+                    <AlertDescription>{t('vyOffNotice')}</AlertDescription>
+                  </Alert>
+                ) : vyResult.ai === 'failed' ? (
+                  <Alert variant="destructive">
+                    <AlertDescription>{t('vyFailedNotice')}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <Alert>
+                    <AlertDescription>{t('vyEmptyNotice')}</AlertDescription>
+                  </Alert>
+                )
+              ) : null}
+
+              {readiness.items.length === 0 ? (
+                <Empty title={t('emptyTitle')} />
+              ) : (
+                <div className="max-h-72 overflow-auto rounded-lg border border-border">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead className="sticky top-0 bg-muted/80 text-muted-foreground">
+                      <tr className="border-b border-border">
+                        <th className="px-3 py-2 font-medium">{t('colEnvelope')}</th>
+                        <th className="px-3 py-2 font-medium">{t('colCounterparty')}</th>
+                        <th className="px-3 py-2 font-medium">{t('colValue')}</th>
+                        <th className="px-3 py-2 font-medium">{t('colReadiness')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border bg-card">
+                      {readiness.items.map((item) => {
+                        const kycBadge = kycBadgeMeta(item, (k) => t(k as never));
+                        return (
+                          <tr key={item.envelopeId} data-testid={`sign-dossier-row-${item.envelopeId}`}>
+                            <td className="px-3 py-2.5 align-top">
+                              <div className="font-medium text-foreground">{item.title}</div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                                <Badge variant="outline">{tSign(`statuses.${item.status}`)}</Badge>
+                                {item.certificateCode ? (
+                                  <span className="font-mono">{item.certificateCode}</span>
+                                ) : null}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 align-top">
+                              <div className="text-foreground">
+                                {item.counterpartyName ?? (
+                                  <span className="text-muted-foreground">{t('noCounterparty')}</span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 font-mono text-muted-foreground">
+                                {item.taxCode ?? t('missingTaxCode')}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 align-top tabular-nums">
+                              <div className="text-foreground">
+                                {item.contractValue
+                                  ? `${f.number(item.contractValue)} ${item.currency}`
+                                  : '-'}
+                              </div>
+                              {item.formulaTotal ? (
+                                <div className="mt-0.5 text-muted-foreground">
+                                  {t('formulaLabel', {
+                                    amount: `${f.number(item.formulaTotal)} ${item.currency}`,
+                                  })}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="px-3 py-2.5 align-top">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant={READINESS_BADGE_VARIANT[item.readinessStatus]}>
+                                  {t(`readinessBadge.${item.readinessStatus}`)}
+                                </Badge>
+                                {kycBadge ? (
+                                  <Badge variant={kycBadge.variant}>{kycBadge.label}</Badge>
+                                ) : null}
+                              </div>
+                              {item.issues.length > 0 ? (
+                                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
+                                  {item.issues.map((issue, iIdx) => (
+                                    <li key={`${issue.code}-${iIdx}`}>{t(`issues.${issue.code}`)}</li>
+                                  ))}
+                                </ul>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+
+        <DialogFooter className="gap-2 sm:justify-between">
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            onClick={() => onOpenChange(false)}
+          >
+            {common('close')}
+          </Button>
+          <Button
+            type="button"
+            className="min-h-11"
+            loading={downloading}
+            disabled={!canDownload}
+            onClick={() => void handleDownloadZip()}
+            data-testid="sign-audit-dossier-download-btn"
+          >
+            {t('downloadZipButton')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

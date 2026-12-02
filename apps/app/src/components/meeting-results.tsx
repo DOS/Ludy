@@ -152,6 +152,7 @@ function SummaryEditor({
   decisions,
   template,
   copy,
+  basedOn,
   onDirtyChange,
 }: {
   meetingId: string;
@@ -159,6 +160,8 @@ function SummaryEditor({
   decisions: string[];
   template: MeetingSummaryTemplate;
   copy: MinutesTemplateCopy | null;
+  // The `updatedAt` of the draft the form was given, null when there is none (#5926): a draft changed since (a redaction, an erase, a new draft) is refused, DRAFT_STALE.
+  basedOn?: string | null | undefined;
   onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }) {
   const t = useTranslations('meetings.results');
@@ -194,7 +197,10 @@ function SummaryEditor({
   const tooLong = defs.some((d) => (values[d.key] ?? '').length > 1200);
   const save = useMutation({
     mutationFn: () =>
-      orpc.meetings.results.saveSummary.call(defs.length === 0 ? { meetingId, summary: text.trim(), decisions: decisionList } : { meetingId, sections, decisions: decisionList }),
+      orpc.meetings.results.saveSummary.call({
+        ...(defs.length === 0 ? { meetingId, summary: text.trim(), decisions: decisionList } : { meetingId, sections, decisions: decisionList }),
+        ...(basedOn === undefined ? {} : { basedOn }),
+      }),
     onSuccess: async () => {
       if (defs.length === 0) setText((current) => current.trim());
       else setValues((current) => Object.fromEntries(defs.map((d) => [d.key, (current[d.key] ?? '').trim()])));
@@ -370,7 +376,8 @@ function Item({ item, isRecorder, redactedEpoch = 0 }: { item: ActionItemView; i
   // The seat is preselected only when that person holds exactly one; otherwise a person picks it (the code never picks).
   const [seat, setSeat] = useState(offered.length === 1 ? (offered[0] as { id: string }).id : '');
   const accept = useMutation({
-    mutationFn: () => orpc.meetings.actionItems.accept.call({ itemId: item.id, confirmed: true, title: title.trim(), due: due || null, positionId: seat }),
+    mutationFn: () =>
+      orpc.meetings.actionItems.accept.call({ itemId: item.id, confirmed: true, title: title.trim(), due: due || null, positionId: seat, ...(item.updatedAt === undefined ? {} : { basedOn: item.updatedAt }) }),
     onSuccess: refresh,
   });
   const remove = useMutation({ mutationFn: () => orpc.meetings.actionItems.delete.call({ itemId: item.id }), onSuccess: refresh });
@@ -499,6 +506,8 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
   const ask = useMutation({
     mutationFn: () => {
       setSuggestRun(null);
+      // The copy of the earlier run is over: the suggestions of this run show only after its own copy (#5922).
+      copy.reset();
       return orpc.meetings.results.summarize.call({ meetingId });
     },
     onSuccess: (r) => setSuggestRun(r.state === 'ready' ? r.runId : null),
@@ -523,7 +532,8 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
         {answer?.state === 'ready' && !copy.isSuccess && <p data-testid="vy-ready">{t('vy.ready')}</p>}
         {copy.isSuccess && <p>{t('vy.copied')}</p>}
       </div>
-      {suggestRun !== null && <SpeakerSuggestions meetingId={meetingId} runId={suggestRun} />}
+      {/* Only once the summary is copied: a name accepted before it changes the speaker labels the run was made from, and the copy of a run whose text changed is refused (#5922). */}
+      {suggestRun !== null && copy.isSuccess && <SpeakerSuggestions meetingId={meetingId} runId={suggestRun} />}
       {answer?.state === 'ready' && !copy.isSuccess && (
         <div className="space-y-2">
           {hasModelDraft && <p className="text-xs text-muted-foreground">{t('vy.copyReplaces')}</p>}
@@ -834,6 +844,7 @@ export function MeetingResults({
               decisions={draft?.decisions ?? []}
               template={template}
               copy={minutesTemplate}
+              basedOn={draft === null ? null : draft.updatedAt}
               onDirtyChange={setHasUnsavedDraft}
             />
             {hasDraft && <MeetingTranslation meetingId={meetingId} stage="draft" original={{ summary: draft?.summary ?? '', decisions: draft?.decisions ?? [], items: items.filter((i) => i.stage === 'draft') }} />}

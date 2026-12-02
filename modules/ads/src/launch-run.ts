@@ -87,6 +87,7 @@ export type LaunchBegin =
       tail: string;
       otherTails: string[];
       connectionId: string;
+      connectionUpdatedAt: string;
       provider: string;
       account: { externalAccountId: string; currency: string };
       // Before the first create of a launch and before every reconcile (and any create that follows a missing result): the job verifies the token and currency up front.
@@ -144,7 +145,12 @@ export async function launchAccountOf(ctx: Db, adAccountId: string) {
     .executeTakeFirst();
   if (!account) return null;
   const connection = account.write_connection_id
-    ? await ctx.trx.selectFrom('ludy_kernel.channel_connection').select(['id', 'provider', 'status']).where('org_id', '=', ctx.orgId).where('id', '=', account.write_connection_id).executeTakeFirst()
+    ? await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['id', 'provider', 'status', 'updated_at', sql<boolean>`ludy_kernel.channel_connector_is_owner(id)`.as('connectorIsOwner')])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', account.write_connection_id)
+        .executeTakeFirst()
     : undefined;
   return { account, connection: connection ?? null };
 }
@@ -170,12 +176,12 @@ export const needAttention = (ctx: Db, launchId: string, reason: string) => setL
 export function stopConditionOf(
   setting: { write_enabled: boolean; launches_blocked: boolean } | undefined,
   account: { write_enabled: boolean },
-  connection: { status: string } | null,
+  connection: { status: string; connectorIsOwner?: boolean } | null,
 ): 'switch_off' | 'launches_blocked' | 'account_off' | 'connection_closed' | null {
   if (setting?.write_enabled !== true) return 'switch_off';
   if (setting.launches_blocked) return 'launches_blocked';
   if (account.write_enabled !== true) return 'account_off';
-  if (!connection || connection.status !== 'active') return 'connection_closed';
+  if (!connection || connection.status !== 'active' || connection.connectorIsOwner === false) return 'connection_closed';
   return null;
 }
 
@@ -439,6 +445,7 @@ export const adsLaunchBegin = defineCommand({
         .filter((s) => s !== next && stepLevel(s) === level)
         .map((s) => nameTail(tag, s)),
       connectionId: connection.id,
+      connectionUpdatedAt: connection.updated_at.toISOString(),
       provider: connection.provider,
       account: { externalAccountId: account.external_account_id, currency: launch.currency },
       verify: action === 'reconcile' || objects.length === 0,
@@ -448,11 +455,60 @@ export const adsLaunchBegin = defineCommand({
   },
 });
 
+export const zConnectionNote = z.strictObject({
+  action: z.enum(['mark_expired', 'close_orphan']),
+  reason: z.string().regex(/^[A-Za-z0-9_.]{1,64}$/).optional(),
+  ifVersion: z.iso.datetime({ offset: true }).optional(),
+});
+export type ConnectionNote = z.infer<typeof zConnectionNote>;
+
+const CONCURRENCY_CODES = new Set(['CHANNEL_NOT_ACTIVE', 'CHANNEL_STALE', 'CHANNEL_NOT_ORPHAN', 'CHANNEL_NOT_FOUND']);
+
+// Applies connection state changes (`close_orphan` or `mark_expired`) inside the caller's record transaction (#2365).
+export async function applyConnectionNote(
+  ctx: Pick<CommandContext, 'run'>,
+  connection: { id: string; status: string; updated_at: Date } | null,
+  result: { kind: string; code?: string | null; error?: string | null },
+  note?: ConnectionNote,
+): Promise<void> {
+  if (!connection) return;
+  const code = 'code' in result && typeof result.code === 'string' ? result.code : null;
+  try {
+    if (note?.action === 'close_orphan' || code === 'CHANNEL_OWNER_LEFT') {
+      if (connection.status === 'active' || connection.status === 'expired') {
+        await ctx.run('kernel.channel.close_orphan', { connectionId: connection.id });
+      }
+      return;
+    }
+    if (connection.status !== 'active') return;
+    const reason =
+      note?.action === 'mark_expired'
+        ? (note.reason ?? 'token_expired')
+        : result.kind === 'token'
+          ? 'token_expired'
+          : result.kind === 'blocked' && code === 'cannot_run_ads'
+            ? 'cannot_run_ads'
+            : result.kind === 'rejected' && result.error === 'permission'
+              ? (code ?? 'permission')
+              : null;
+    if (reason !== null) {
+      await ctx.run('kernel.channel.mark_expired', {
+        connectionId: connection.id,
+        reason,
+        ifVersion: note?.ifVersion ?? connection.updated_at.toISOString(),
+      });
+    }
+  } catch (error) {
+    if (error instanceof DomainError && CONCURRENCY_CODES.has(error.code)) return;
+    throw error;
+  }
+}
+
 export const callErrorKind = (code: string): 'token_expired' | 'permission' | 'bad_request' => (/token|expired/.test(code) ? 'token_expired' : /connector|connection|cannot_run|permission|owner/.test(code) ? 'permission' : 'bad_request');
 
 export const adsLaunchRecord = defineCommand({
   name: 'ads.launch.record',
-  input: z.strictObject({ launchId: zId, callKey: z.string().min(1).max(200), phase: z.enum(['call', 'reconcile']), result: zLaunchResult }),
+  input: z.strictObject({ launchId: zId, callKey: z.string().min(1).max(200), phase: z.enum(['call', 'reconcile']), result: zLaunchResult, connection: zConnectionNote.optional() }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -547,6 +603,7 @@ export const adsLaunchRecord = defineCommand({
         await needAttention(ctx, launch.id, 'reconcile_unclear');
         return { recorded: true, state: 'needs_attention', step: launch.step, next: 'stop' };
       }
+      if (input.connection) await applyConnectionNote(ctx, found.connection, result, input.connection);
       return { recorded: true, state: 'launching', step: launch.step, next: 'stop' };
     }
     // The rest ends this run of the launch: the platform refused the call, the token is refused, or the call was not made.
@@ -568,6 +625,7 @@ export const adsLaunchRecord = defineCommand({
       // The names the platform does not know are listed for the person (business text of the plan's targeting, never a customer's; bounded).
       ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, step, attempt: launch.attempt, phase: input.phase, outcome: 'blocked', code: result.code, unknownTargeting: result.names ?? [] });
     }
+    await applyConnectionNote(ctx, found.connection, result, input.connection);
     return { recorded: true, state: 'needs_attention', step: launch.step, next: 'stop' };
   },
 });

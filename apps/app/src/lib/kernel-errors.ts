@@ -153,6 +153,7 @@ export const KERNEL_ERROR_CODES = [
   'CALENDAR_EVENT_IS_EXTERNAL',
   'CALENDAR_NOT_ACTIVE',
   'CALENDAR_NOT_FOUND',
+  'CALENDAR_DISCONNECT_PENDING',
   'CALENDAR_SCOPE_MISSING',
   'CALENDAR_READ_SCOPE_MISSING',
   'OAUTH_ADMIN_CONSENT_REQUIRED',
@@ -667,6 +668,8 @@ export const KERNEL_ERROR_CODES = [
   'SUMMARY_ALREADY_COPIED',
   'SUMMARY_OFF',
   'SUMMARY_RESULT_INVALID',
+  'SUMMARY_SOURCE_CHANGED',
+  'TRANSCRIPT_ALREADY_COPIED',
   'SUMMARY_RESULT_NOT_FOUND',
   'SUMMARY_RESULT_NOT_READY',
   // The minutes templates (Meetings A4, #3162).
@@ -703,6 +706,8 @@ export const KERNEL_ERROR_CODES = [
   'NOTES_EMPTY',
   'NOTES_TOO_LONG',
   'NOTES_STALE',
+  // A draft of the meeting changed since the form opened it (#5926): a redaction, an erase, a new draft or another tab.
+  'DRAFT_STALE',
   // The member's Vy translating the summary they read (meetings integrations E1, #3184).
   'TRANSLATE_OFF',
   // The same for the transcript (E2, #3185).
@@ -730,6 +735,13 @@ export const KERNEL_ERROR_CODES = [
   'TEMPLATE_SUGGEST_NOT_NEEDED',
   // Vy listing what a meeting left open (#4768).
   'OPEN_POINTS_BUSY',
+  // Vy writing a procedure from a meeting and the recorder's save of it (#5888).
+  'PROCEDURE_BUSY',
+  'PROCEDURE_STEP_REFUSED',
+  'PROCEDURE_STALE',
+  'PROCEDURE_RESULT_GONE',
+  'PROCEDURE_RESULT_INVALID',
+  'PROCEDURE_ALREADY_SAVED',
   // Catch-up summary for a member who missed a meeting (#5130).
   'CATCH_UP_OFF',
   'CATCH_UP_BUSY',
@@ -1911,6 +1923,11 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_DEPOSIT_QR_FILE_INVALID',
   'SIGN_INVALID_BANK_ACCOUNT',
   'SIGN_INVALID_BANK_CODE',
+  // eSign Slice 7c-5 audit dossier ZIP export (#5965).
+  'SIGN_DOSSIER_INVALID_ENTRY_NAME',
+  'SIGN_DOSSIER_TOO_LARGE',
+  'SIGN_DOSSIER_TOO_MANY_ENTRIES',
+  'SIGN_DOSSIER_TOO_MANY_ENVELOPES',
   // Projects GitHub integration (#5158).
   'GITHUB_APP_NOT_CONFIGURED',
   'GITHUB_BAD_REQUEST',
@@ -2032,6 +2049,10 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'SIGN_DEPOSIT_QR_FILE_INVALID',
   'SIGN_INVALID_BANK_ACCOUNT',
   'SIGN_INVALID_BANK_CODE',
+  'SIGN_DOSSIER_INVALID_ENTRY_NAME',
+  'SIGN_DOSSIER_TOO_LARGE',
+  'SIGN_DOSSIER_TOO_MANY_ENTRIES',
+  'SIGN_DOSSIER_TOO_MANY_ENVELOPES',
   'REDACTION_DUPLICATE_SELECTION',
   'REDACTION_PUBLISHED_IMMUTABLE',
   'REDACTION_SPAN_MISMATCH',

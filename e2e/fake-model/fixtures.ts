@@ -15,7 +15,7 @@ export const TRANSCRIPT: ReadonlyArray<{ from: number; to: number; who: string; 
   { from: 20, to: 30, who: 'Hà', said: 'Được, họp tiếp tuần sau.' },
 ];
 
-export type Route = 'title' | 'commitments' | 'adherence' | 'digest' | 'brief' | 'todo_plan' | 'organize' | 'ask' | 'open_points' | 'template_suggest';
+export type Route = 'title' | 'commitments' | 'adherence' | 'digest' | 'brief' | 'todo_plan' | 'organize' | 'ask' | 'open_points' | 'template_suggest' | 'procedure';
 export type Scenario = 'default' | 'bad' | 'garbage' | 'down';
 
 // A phrase of each feature's instruction, copied from the first line of its INSTRUCTION in the member-Vy feature files of the agent package; tools/test/fake-model.test.ts fails when a source stops holding its phrase, so the
@@ -31,6 +31,7 @@ export const ROUTE_MARKERS: Readonly<Record<Route, string>> = {
   ask: 'You answer one question about meetings',
   open_points: 'You list what one meeting left open',
   template_suggest: 'You choose which minutes template best fits one meeting',
+  procedure: 'You write a procedure from one meeting',
 };
 
 export const SCENARIO_TOKENS: Readonly<Record<Exclude<Scenario, 'default'>, string>> = { bad: '[fake:bad]', garbage: '[fake:garbage]', down: '[fake:down]' };
@@ -243,6 +244,23 @@ const OPEN_POINTS_DEFAULT = [
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// procedure (#5888): the transcript the specs store has the lines at 0, 10 and 20 seconds. Three steps are kept (a step on each line, two of them with the speaker the transcript has); an address, a figure the cited
+// line does not write and a second no line starts at are dropped, so "bad" is a model whose every step is refused.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+const PROCEDURE_TITLE = 'Quy trình báo giá cho khách A';
+const PROCEDURE_DROPPED = [
+  { text: 'Gửi cho nam@example.com', who: 'Nam', cites: [10] }, // an address
+  { text: 'Thu 3.000.000 đồng của khách A', who: 'Hà', cites: [0] }, // a figure and an amount the line does not write
+  { text: 'Báo lại khách A', who: 'Giám đốc', cites: [90] }, // a second no line starts at
+];
+const PROCEDURE_DEFAULT = [
+  { text: 'Chốt giá cũ cho khách A.', who: 'Hà', cites: [0] }, // kept
+  { text: 'Gửi báo giá vào thứ sáu.', who: 'Nam', cites: [10] }, // kept
+  { text: 'Họp tiếp vào tuần sau.', who: null, cites: [20] }, // kept
+  ...PROCEDURE_DROPPED,
+];
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // template_suggest (#4772): the customer template with a one-line reason resting on the line at 10 seconds; "bad" is the model saying that no template fits clearly.
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 const TEMPLATE_DEFAULT = { template: 'customer', reason: 'Cuộc họp bàn giá và báo giá cho khách A.', second: 10 };
@@ -272,5 +290,7 @@ export function answerFor(route: Route, subject: string, scenario: Scenario): st
       return JSON.stringify({ points: scenario === 'bad' ? OPEN_POINTS_DROPPED : OPEN_POINTS_DEFAULT });
     case 'template_suggest':
       return JSON.stringify(scenario === 'bad' ? TEMPLATE_NONE : TEMPLATE_DEFAULT);
+    case 'procedure':
+      return JSON.stringify({ title: PROCEDURE_TITLE, steps: scenario === 'bad' ? PROCEDURE_DROPPED : PROCEDURE_DEFAULT });
   }
 }

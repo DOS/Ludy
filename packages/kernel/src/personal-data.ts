@@ -240,6 +240,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The member's own address in an outside calendar (their Google account); disconnecting removes it, and it is not exported with the org. Its row policy hides it from the admin who runs an erasure: the member disconnects it",
   },
+  'ludy_kernel.calendar_connection.url_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed HMAC-SHA256 hash of the CalDAV calendar URL (pre-upgrade SHA-256 rows are upgraded on reconnect, refresh, or credential reseal); used only to detect URL changes on reconnect, removed on disconnect, and not exported with the org',
+  },
   // A member's connected meeting platform (meetings integrations C1, #3173): the member's own account on Google Meet, Zoom or Microsoft Teams, kept only for them.
   'ludy_kernel.meeting_platform_connection.display_name': {
     kind: 'email',
@@ -1422,7 +1427,9 @@ async function findPersonalData(
         ? roadmapSignalRowExpr('t')
         : schema === 'ludy_kernel' && table === 'mail_message'
           ? sql`CASE WHEN t.source IN (${sql.join(MAIL_SOURCES_LEFT_OUT)}) THEN pg_catalog.jsonb_build_object('id', t.id, 'to_address', t.to_address, 'status', t.status, 'created_at', t.created_at) ELSE pg_catalog.to_jsonb(t) - 'search' END`
-          : sql`pg_catalog.to_jsonb(t) - 'search'`;
+          : schema === 'ludy_kernel' && table === 'calendar_connection'
+            ? sql`pg_catalog.to_jsonb(t) - 'search' - 'url_hash'`
+            : sql`pg_catalog.to_jsonb(t) - 'search'`;
     const isUnsealedExpr =
       schema === 'ludy_sign' && table === 'signer'
         ? sql<boolean>`EXISTS (
@@ -2358,19 +2365,23 @@ export const personalDataErase = defineCommand({
     // A number of fewer than 10 digits may as well be a date or a figure in the text (#3064), and a redaction cannot be undone: the definer is not called, nothing of the meeting text (nor its
     // follow-up mails, nor the retention dates it would have reported) changes, and the rows are counted below, as the activity lines and tasks are (ACTIVITY_REDACT_MIN_DIGITS).
     const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
-    const briefLinesErased = shortNumber
-      ? 0
-      : await meetingScan(ctx.trx, async () =>
-          Number(
-            (
-              await sql<{ erased: string }>`
-                SELECT ludy_meetings.morning_brief_lines_erase(${probe.kind}, ${probeValue(probe)})::text AS erased`.execute(ctx.trx)
-            ).rows[0]?.erased ?? 0,
-          ),
-        );
-    add('ludy_meetings.morning_brief_lines.lines', briefLinesErased ?? 0);
     const matchedPartyIds = parties.map((p) => p.id);
     const matchedPartySql = matchedPartyIds.length > 0 ? sql`${matchedPartyIds}::uuid[]` : sql`ARRAY[]::uuid[]`;
+    const briefLinesErased =
+      shortNumber && matchedPartyIds.length === 0
+        ? 0
+        : await meetingScan(ctx.trx, async () =>
+            Number(
+              (
+                await sql<{ erased: string }>`
+                  SELECT ludy_meetings.morning_brief_lines_erase_for(${probe.kind}, ${probeValue(probe)}, ${matchedPartySql}, ${!shortNumber}, ARRAY[]::uuid[])::text AS erased`.execute(ctx.trx)
+              ).rows[0]?.erased ?? 0,
+            ),
+          );
+    if (briefLinesErased === null) {
+      throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Một bản tin buổi sáng đang được cập nhật; hãy thử lại sau ít phút');
+    }
+    add('ludy_meetings.morning_brief_lines.lines', briefLinesErased);
     const briefDraftsErased =
       shortNumber && matchedPartyIds.length === 0
         ? 0
@@ -2392,6 +2403,22 @@ export const personalDataErase = defineCommand({
                 FROM ludy_meetings.personal_erase(${probe.kind}, ${probeValue(probe)})`.execute(ctx.trx)
           ).rows,
         );
+    const erasedMeetingIds = (redaction ?? []).map((r) => r.meeting_id);
+    if (erasedMeetingIds.length > 0) {
+      const erasedMeetingSql = sql`${erasedMeetingIds}::uuid[]`;
+      const meetingBriefLinesErased = await meetingScan(ctx.trx, async () =>
+        Number(
+          (
+            await sql<{ erased: string }>`
+              SELECT ludy_meetings.morning_brief_lines_erase_for(${probe.kind}, ${probeValue(probe)}, ARRAY[]::uuid[], false, ${erasedMeetingSql})::text AS erased`.execute(ctx.trx)
+          ).rows[0]?.erased ?? 0,
+        ),
+      );
+      if (meetingBriefLinesErased === null) {
+        throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Một bản tin buổi sáng đang được cập nhật; hãy thử lại sau ít phút');
+      }
+      add('ludy_meetings.morning_brief_lines.lines', meetingBriefLinesErased);
+    }
     // The recorders' rough notes (A5, #3163): the value is redacted in the notes of every recorder of the org (the org is the data controller and the owner's erasure is its authority, as it is for
     // the machine translations), and the changed notes are counted per recorder. A short number is left (as above) and counted below.
     const noteErase = shortNumber

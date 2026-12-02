@@ -173,6 +173,201 @@ describe('CHANNEL_INSTAGRAM_APP_ID and CHANNEL_INSTAGRAM_APP_SECRET', () => {
         CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: OLD,
       }),
     ).toThrow(/CHANNEL_META_ADS_WRITE_APP_ID is the read ads app or the Pages app/);
+    expect(() =>
+      loadConfig({
+        ...publicEnv,
+        ...PAGES,
+        CHANNEL_META_APP_SECRET_PREVIOUS: OLD,
+        ...WRITE,
+        CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: OLD,
+      }),
+    ).toThrow(/CHANNEL_META_ADS_WRITE_APP_ID is the read ads app or the Pages app/);
+    expect(() =>
+      loadConfig({
+        ...publicEnv,
+        ...INSTAGRAM,
+        CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS: OLD,
+        ...WRITE,
+        CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: OLD,
+      }),
+    ).toThrow(/CHANNEL_META_ADS_WRITE_APP_ID is the read ads app or the Pages app/);
+  });
+
+  it('uses the effective Instagram previous secret for shared-ID checks and allows shared-ID rotation (#5904)', () => {
+    const OLD = 'previous-app-secret-0123456789ab';
+    // When CHANNEL_META_APP_SECRET is unset, Instagram inherits CHANNEL_META_APP_SECRET_PREVIOUS: shared Ads/Write IDs match against it.
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...INSTAGRAM,
+        CHANNEL_META_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_META_ADS_APP_ID: INSTAGRAM.CHANNEL_INSTAGRAM_APP_ID,
+        CHANNEL_META_ADS_APP_SECRET: INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET,
+        CHANNEL_META_ADS_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_META_ADS_WRITE_APP_ID: INSTAGRAM.CHANNEL_INSTAGRAM_APP_ID,
+        CHANNEL_META_ADS_WRITE_APP_SECRET: INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET,
+        CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: OLD,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...INSTAGRAM,
+        CHANNEL_META_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_META_ADS_APP_ID: INSTAGRAM.CHANNEL_INSTAGRAM_APP_ID,
+        CHANNEL_META_ADS_APP_SECRET: INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET,
+      }),
+    ).toThrow(/previous secret is not CHANNEL_META_APP_SECRET_PREVIOUS/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...INSTAGRAM,
+        CHANNEL_META_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_META_ADS_WRITE_APP_ID: INSTAGRAM.CHANNEL_INSTAGRAM_APP_ID,
+        CHANNEL_META_ADS_WRITE_APP_SECRET: INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET,
+      }),
+    ).toThrow(/previous secret is not CHANNEL_META_APP_SECRET_PREVIOUS/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...INSTAGRAM,
+        CHANNEL_META_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_META_ADS_APP_ID: INSTAGRAM.CHANNEL_INSTAGRAM_APP_ID,
+        CHANNEL_META_ADS_APP_SECRET: INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET,
+        CHANNEL_META_ADS_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_META_ADS_WRITE_APP_ID: INSTAGRAM.CHANNEL_INSTAGRAM_APP_ID,
+        CHANNEL_META_ADS_WRITE_APP_SECRET: INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET,
+      }),
+    ).toThrow(/previous secret is not CHANNEL_META_ADS_APP_SECRET_PREVIOUS/);
+
+    // When CHANNEL_META_APP_ID is also set with the same ID, both settings must declare the same *_PREVIOUS value.
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        CHANNEL_META_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_INSTAGRAM_APP_ID: PAGES.CHANNEL_META_APP_ID,
+        CHANNEL_INSTAGRAM_APP_SECRET: PAGES.CHANNEL_META_APP_SECRET,
+      }),
+    ).toThrow(/previous secret is not CHANNEL_META_APP_SECRET_PREVIOUS/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        CHANNEL_META_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_INSTAGRAM_APP_ID: PAGES.CHANNEL_META_APP_ID,
+        CHANNEL_INSTAGRAM_APP_SECRET: PAGES.CHANNEL_META_APP_SECRET,
+        CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_META_ADS_APP_ID: PAGES.CHANNEL_META_APP_ID,
+        CHANNEL_META_ADS_APP_SECRET: PAGES.CHANNEL_META_APP_SECRET,
+        CHANNEL_META_ADS_APP_SECRET_PREVIOUS: OLD,
+        CHANNEL_META_ADS_WRITE_APP_ID: PAGES.CHANNEL_META_APP_ID,
+        CHANNEL_META_ADS_WRITE_APP_SECRET: PAGES.CHANNEL_META_APP_SECRET,
+        CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: OLD,
+      }),
+    ).not.toThrow();
+  });
+
+  it('rejects a Meta *_PREVIOUS secret equal to another distinct Meta app current secret (#5904)', () => {
+    const THREADS = { CHANNEL_THREADS_APP_ID: '3333333333', CHANNEL_THREADS_APP_SECRET: 'threads-app-secret-0123456789abcd' };
+    const ADS = { CHANNEL_META_ADS_APP_ID: '4444444444', CHANNEL_META_ADS_APP_SECRET: 'ads-read-app-secret-0123456789ab' };
+    const WRITE = { CHANNEL_META_ADS_WRITE_APP_ID: '5555555555', CHANNEL_META_ADS_WRITE_APP_SECRET: 'ads-write-app-secret-0123456789a' };
+    const publicEnv = { ...BASE, PUBLIC_URL: 'https://books.example.com', PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1' };
+
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        ...INSTAGRAM,
+        CHANNEL_META_APP_SECRET_PREVIOUS: INSTAGRAM.CHANNEL_INSTAGRAM_APP_SECRET,
+      }),
+    ).toThrow(/CHANNEL_META_APP_SECRET_PREVIOUS is the same as CHANNEL_INSTAGRAM_APP_SECRET of another Meta app/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        ...INSTAGRAM,
+        CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS: PAGES.CHANNEL_META_APP_SECRET,
+      }),
+    ).toThrow(/CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS is the same as CHANNEL_META_APP_SECRET of another Meta app/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...INSTAGRAM,
+        ...THREADS,
+        CHANNEL_META_APP_SECRET_PREVIOUS: THREADS.CHANNEL_THREADS_APP_SECRET,
+      }),
+    ).toThrow(/CHANNEL_META_APP_SECRET_PREVIOUS is the same as CHANNEL_THREADS_APP_SECRET of another Meta app/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        ...THREADS,
+        CHANNEL_THREADS_APP_SECRET_PREVIOUS: PAGES.CHANNEL_META_APP_SECRET,
+      }),
+    ).toThrow(/CHANNEL_THREADS_APP_SECRET_PREVIOUS is the same as CHANNEL_META_APP_SECRET of another Meta app/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...ADS,
+        CHANNEL_META_ADS_APP_SECRET_PREVIOUS: WRITE.CHANNEL_META_ADS_WRITE_APP_SECRET,
+        ...WRITE,
+      }),
+    ).toThrow(/CHANNEL_META_ADS_APP_SECRET_PREVIOUS is the same as CHANNEL_META_ADS_WRITE_APP_SECRET of another Meta app/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...ADS,
+        ...WRITE,
+        CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: ADS.CHANNEL_META_ADS_APP_SECRET,
+      }),
+    ).toThrow(/CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS is the same as CHANNEL_META_ADS_APP_SECRET of another Meta app/);
+    // Symmetric check on public deployment when write current secret reuses a read/social previous secret.
+    expect(() =>
+      loadConfig({
+        ...publicEnv,
+        ...ADS,
+        CHANNEL_META_ADS_APP_SECRET_PREVIOUS: WRITE.CHANNEL_META_ADS_WRITE_APP_SECRET,
+        ...WRITE,
+      }),
+    ).toThrow(/CHANNEL_META_ADS_APP_SECRET_PREVIOUS is the same as CHANNEL_META_ADS_WRITE_APP_SECRET of another Meta app/);
+    // Threads sharing an app ID must also follow one-app-one-secret rules.
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        CHANNEL_THREADS_APP_ID: PAGES.CHANNEL_META_APP_ID,
+        CHANNEL_THREADS_APP_SECRET: THREADS.CHANNEL_THREADS_APP_SECRET,
+      }),
+    ).toThrow(/one Meta app has one secret/);
+
+    // WhatsApp participates in the cross-app previous-secret check while still allowing shared Pages/WhatsApp secrets.
+    const WHATSAPP = { CHANNEL_WHATSAPP_APP_SECRET: 'whatsapp-app-secret-0123456789abcd' };
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        CHANNEL_WHATSAPP_APP_SECRET: PAGES.CHANNEL_META_APP_SECRET,
+        CHANNEL_META_APP_SECRET_PREVIOUS: 'previous-app-secret-0123456789ab',
+        CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS: 'previous-app-secret-0123456789ab',
+      }),
+    ).not.toThrow();
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        ...WHATSAPP,
+        CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS: PAGES.CHANNEL_META_APP_SECRET,
+      }),
+    ).toThrow(/CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is the same as CHANNEL_META_APP_SECRET of another Meta app/);
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        ...PAGES,
+        ...WHATSAPP,
+        CHANNEL_META_APP_SECRET_PREVIOUS: WHATSAPP.CHANNEL_WHATSAPP_APP_SECRET,
+      }),
+    ).toThrow(/CHANNEL_META_APP_SECRET_PREVIOUS is the same as CHANNEL_WHATSAPP_APP_SECRET/);
   });
 });
 

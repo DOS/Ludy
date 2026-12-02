@@ -21,7 +21,7 @@ import {
   type TranscriptRedacted,
 } from '@ludy/kernel-contract';
 import { Runtime, type AgentActor, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
-import { encodeTranscriptResult, meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { encodeTranscriptResult, meetingsCommands, meetingsQueries, setSummaryEnabled, transcriptSourceKey } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const SYSTEM_ACTOR: SystemActor = { type: 'system', component: 'redact-test' };
@@ -597,6 +597,38 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
   });
 
   // #4540: a mark is longer than the value it replaces, so a field close to its cap can grow past it. The command refuses the whole redaction instead of cutting the end of the user's text.
+  it('removes a procedure saved as a note from this meeting\'s transcript when the recorder redacts it, and leaves the note of another meeting (#5888)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có quy trình' });
+    const otherMeetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp khác có quy trình' });
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: `Liên hệ ${PHONE_PII}` }],
+    });
+    // Two procedure notes, written the way notes.note.from_meeting_procedure writes them (this suite does not register the Notes module).
+    const noteIds: string[] = [];
+    for (const source of [meetingId, otherMeetingId]) {
+      const row = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, source_meeting_id)
+         VALUES ($1, $2, 'private', 'Quy trình', '1. Gọi khách (00:00)', true, $3) RETURNING id`,
+        [orgId, users.recorder, source],
+      );
+      noteIds.push(row[0]!.id);
+    }
+    const left = async () => (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_notes.note WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, noteIds])).map((r) => r.id);
+    expect((await left()).sort()).toEqual([...noteIds].sort());
+
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    const onText = scan.candidates.filter((c) => c.surface === 'transcript_segment.text');
+    expect(onText.length).toBeGreaterThanOrEqual(1);
+    await exec('recorder', 'meetings.transcript.redact', {
+      meetingId,
+      confirmed: true,
+      items: onText.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version })),
+    });
+    // The note of this meeting is gone; the other meeting's note stays.
+    expect(await left()).toEqual([noteIds[1]]);
+  });
+
   it('refuses a redaction whose marks would push a field past its cap, whole, and cuts nothing', async () => {
     const meetingId = await seedMeeting({ readers: ['attendee'] });
     // 72 characters (the cap of a speaker label is 80) holding five phone numbers: each mark is 10 characters longer than its number.
@@ -1158,9 +1190,18 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
       expect(t1.stored).toBe(1);
       expect(t2.stored).toBe(1);
 
+      // A result carries the key of the lines it was made from (#5922); the lines are the ones the two copies above left.
+      const serialKey = async (): Promise<string> => {
+        const lines = await sqlAdmin<{ s: string; e: string; label: string; text: string; stage: string }>(
+          `SELECT start_seconds::text AS s, end_seconds::text AS e, speaker_label AS label, text, stage FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2 ORDER BY start_seconds, id`,
+          [orgId, mSerial],
+        );
+        const shown = lines.some((l) => l.stage === 'draft') ? lines.filter((l) => l.stage === 'draft') : lines;
+        return transcriptSourceKey(shown.map((l) => ({ startSeconds: Number(l.s), endSeconds: Number(l.e), speakerLabel: l.label, text: l.text })));
+      };
       const rS = await startAndStore(
         'meetings.summary',
-        JSON.stringify({ template: 'general', summary: 'Tóm tắt sạch', decisions: [], items: [], dropped: 0 }),
+        JSON.stringify({ template: 'general', summary: 'Tóm tắt sạch', decisions: [], items: [], dropped: 0, sourceKey: await serialKey() }),
         mSerial,
       );
       const [s1, s2] = await Promise.allSettled([
@@ -1175,7 +1216,7 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
 
       const rC = await startAndStore(
         'meetings.chapters',
-        JSON.stringify({ chapters: [{ title: 'Chương sạch', startSeconds: 0 }], dropped: 0 }),
+        JSON.stringify({ chapters: [{ title: 'Chương sạch', startSeconds: 0 }], dropped: 0, sourceKey: await serialKey() }),
         mSerial,
       );
       const [ch1, ch2] = await Promise.allSettled([
