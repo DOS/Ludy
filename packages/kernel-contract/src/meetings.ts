@@ -915,8 +915,18 @@ export const zSpeakerName = z.strictObject({
 export const zSpeakerNamed = z.strictObject({ meetingId: zId, label: z.string(), name: z.string(), lines: z.number().int().min(1) });
 
 // The recorder's rough notes of a meeting (A5, #3163): theirs alone to read and write. Saving an empty text deletes them.
-export const zNotesSave = z.strictObject({ meetingId: zId, body: z.string().max(NOTES_BODY_MAX) });
-export const zNotesSaved = z.strictObject({ meetingId: zId, saved: z.boolean() });
+// The limit is counted in code points (put_to_notes and the database's char_length count so), so an astral character is one: the schema bounds the UTF-16 length loosely (two units a character at most) and counts
+// the rest, as zLabelValue does (#5785). `basedOn` is the `updatedAt` of the note the editor loaded (null when there was none): a save whose note has changed since is refused, NOTES_STALE (#5786). Left out, the
+// save replaces whatever is there, as it always did. `updatedAt` of the answer is the saved note's (null when the note was cleared), for the next save's `basedOn`.
+export const zNotesSave = z.strictObject({
+  meetingId: zId,
+  body: z
+    .string()
+    .max(NOTES_BODY_MAX * 2)
+    .refine((text) => [...text].length <= NOTES_BODY_MAX),
+  basedOn: z.string().max(64).nullable().optional(),
+});
+export const zNotesSaved = z.strictObject({ meetingId: zId, saved: z.boolean(), updatedAt: z.string().nullable() });
 export const zNotes = z.strictObject({ meetingId: zId, body: z.string(), updatedAt: z.string().nullable() });
 export type Notes = z.infer<typeof zNotes>;
 // What the recorder reads of a finished expansion before copying it into their draft: their own lines and Vy's, by section, and how many lines the checks removed.
