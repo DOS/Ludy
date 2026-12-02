@@ -63,6 +63,8 @@ describe('the routes an extension token may reach', () => {
       'POST /api/rpc/meetings/recordingStopped meetings write=true',
       'POST /api/rpc/meetings/captureHeartbeat meetings write=true',
       'POST /api/rpc/meetings/agenda/next agenda write=false',
+      'POST /api/rpc/meetings/captureSuggest agenda write=false',
+      'POST /api/rpc/meetings/captureDetachEvent meetings write=true',
       'POST /api/files/uploads meetings write=true',
       'POST /api/meetings/:id/media meetings write=true',
       'POST /api/meetings/:id/live-chunk meetings write=true',
@@ -141,6 +143,7 @@ describe('the routes an extension token may reach', () => {
       ['POST', '/api/rpc/meetings/extensionStatus'],
       ['POST', '/api/rpc/meetings/recordingStopped'],
       ['POST', '/api/rpc/meetings/captureHeartbeat'],
+      ['POST', '/api/rpc/meetings/captureDetachEvent'],
       ['POST', '/api/files/uploads'],
       ['POST', `/api/meetings/${ID}/media`],
       ['POST', `/api/meetings/${ID}/live-chunk`],
@@ -148,6 +151,8 @@ describe('the routes an extension token may reach', () => {
       expect(refuseOutsideScopes(['meetings'], method, path, 'desktop'), `${method} ${path}`).toBeNull();
     }
     expect(refuseOutsideScopes(['meetings', 'agenda'], 'POST', '/api/rpc/meetings/agenda/next', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['agenda'], 'POST', '/api/rpc/meetings/captureSuggest', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['meetings'], 'POST', '/api/rpc/meetings/captureSuggest', 'desktop')).not.toBeNull();
     expect(refuseOutsideScopes(['meetings'], 'GET', `/api/meetings/${ID}/audio`, 'desktop')).toMatchObject({ status: 403 });
     expect(refuseOutsideScopes(['notes'], 'POST', '/api/rpc/notes/clip', 'desktop')).toBeNull();
     expect(refuseOutsideScopes(['notes'], 'POST', '/api/rpc/notes/todos/quickCapture', 'desktop')).toBeNull();

@@ -44,19 +44,36 @@ const config: ExpoConfig = {
       NSFaceIDUsageDescription: 'Ludy dùng Face ID để mở khóa ứng dụng và xác nhận các việc quan trọng. Dữ liệu khuôn mặt không rời khỏi điện thoại.',
       NSCameraUsageDescription: 'Ludy dùng máy ảnh để chụp ảnh hóa đơn, biên lai và chứng từ đưa vào hàng đợi kế toán của công ty bạn.',
       NSPhotoLibraryUsageDescription: 'Ludy dùng thư viện ảnh để bạn chọn ảnh hóa đơn hoặc chứng từ sẵn có trên điện thoại và tải lên công ty.',
+      NSMicrophoneUsageDescription: 'Ludy dùng micro để ghi âm cuộc họp trực tiếp theo sự đồng ý của các thành viên và lập biên bản.',
+      UIBackgroundModes: ['audio'],
     },
   },
   android: {
     package: 'vn.ludy.app',
     // The secure-storage ciphertext must not travel in a cloud backup to another phone, where it could not be opened anyway.
     allowBackup: false,
-    // Receipt and invoice capture permissions for Phase 2b; microphone and location stay omitted until Phase 3.
-    permissions: ['android.permission.CAMERA', 'android.permission.READ_MEDIA_IMAGES'],
+    // Receipt capture (Phase 2b) and in-person meeting audio recording with foreground microphone service (Phase 3b).
+    permissions: [
+      'android.permission.CAMERA',
+      'android.permission.READ_MEDIA_IMAGES',
+      'android.permission.RECORD_AUDIO',
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+    ],
   },
   plugins: [
     'expo-secure-store',
     'expo-web-browser',
     ['expo-local-authentication', { faceIDPermission: 'Ludy dùng Face ID để mở khóa ứng dụng và xác nhận các việc quan trọng.' }],
+    [
+      'expo-audio',
+      {
+        microphonePermission: 'Ludy dùng micro để ghi âm cuộc họp trực tiếp theo sự đồng ý của các thành viên và lập biên bản.',
+        recordAudioAndroid: true,
+        enableBackgroundRecording: true,
+        enableBackgroundPlayback: false,
+      },
+    ],
   ],
 };
 

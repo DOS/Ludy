@@ -62,14 +62,22 @@ describe('build configuration', () => {
     for (const word of ['secret', 'password', 'apikey', 'api_key', 'token', 'privatekey']) expect(text).not.toContain(word);
   });
 
-  it('asks for biometric, camera, and photo library permissions in Vietnamese without secrets', () => {
+  it('asks for biometric, camera, photo library, and microphone permissions in Vietnamese without secrets', () => {
     expect(appConfig.version).toBe(APP_VERSION);
     expect(appConfig.ios?.bundleIdentifier).toBe('vn.ludy.app');
     expect(appConfig.android?.package).toBe('vn.ludy.app');
     expect(String(appConfig.ios?.infoPlist?.['NSFaceIDUsageDescription'])).toMatch(/Face ID/);
     expect(String(appConfig.ios?.infoPlist?.['NSCameraUsageDescription'])).toMatch(/chứng từ|hóa đơn/i);
     expect(String(appConfig.ios?.infoPlist?.['NSPhotoLibraryUsageDescription'])).toMatch(/thư viện ảnh/i);
-    expect(appConfig.android?.permissions).toEqual(['android.permission.CAMERA', 'android.permission.READ_MEDIA_IMAGES']);
+    expect(String(appConfig.ios?.infoPlist?.['NSMicrophoneUsageDescription'])).toMatch(/ghi âm|cuộc họp|micro/i);
+    expect(appConfig.ios?.infoPlist?.['UIBackgroundModes']).toEqual(['audio']);
+    expect(appConfig.android?.permissions).toEqual([
+      'android.permission.CAMERA',
+      'android.permission.READ_MEDIA_IMAGES',
+      'android.permission.RECORD_AUDIO',
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+    ]);
   });
 
   it('defines secret-free EAS Update runtimeVersion and update policy', () => {
