@@ -23,7 +23,7 @@
 // and refuses none of them (`ads_management` and `business_management` are what it is for).
 import type { AuthorizeInput, ConnectedAccount, ExchangeInput, Fetch, MetaAppConfig, OAuthConnector } from '@ludy/channel';
 import { MetaLogin, asProviderError } from '@ludy/channel';
-import { ACT_ID, META_USER_ID, accountName, graphHostOnly, listAdAccounts, platformUserHash } from './meta.ts';
+import { ACCOUNT_FIELDS, ACT_ID, META_USER_ID, accountName, graphHostOnly, hasMetaWriteTask, listAdAccounts, platformUserHash } from './meta.ts';
 
 export const META_WRITE_PROVIDER = 'metawrite_ads' as const;
 // What the login asks for and requires: reading reports, and changing campaigns. A grant without either is refused.
@@ -66,7 +66,7 @@ export class MetaWriteConnector implements OAuthConnector {
       // A failed call is only that: the connection is made without a hash, and the link says so (it drops an earlier one).
       const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({}) as { id?: unknown });
       if (typeof me.id === 'string' && META_USER_ID.test(me.id)) grantedByHash = platformUserHash(this.appSecret, me.id);
-      rows = await listAdAccounts(this.login.graph, token);
+      rows = await listAdAccounts(this.login.graph, token, `${ACCOUNT_FIELDS},user_tasks`);
     } catch (error) {
       throw asProviderError(error);
     }
@@ -76,6 +76,8 @@ export class MetaWriteConnector implements OAuthConnector {
     const accounts: ConnectedAccount[] = [];
     for (const row of rows) {
       if (typeof row.id !== 'string' || !ACT_ID.test(row.id)) continue;
+      // Only connect accounts where Meta confirms write tasks (`ADVERTISE` or `MANAGE`); fail closed if missing or analyst-only (#2365).
+      if (!hasMetaWriteTask(row.user_tasks)) continue;
       accounts.push({
         provider: META_WRITE_PROVIDER,
         externalAccountId: row.id,
