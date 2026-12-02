@@ -12,7 +12,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { isAdProviderId, isAdWriteProviderId, zId } from '@ludy/kernel-contract';
+import { AD_PROVIDERS, isAdProviderId, isAdWriteProviderId, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireChannelLocks, acquireChannelLocksForStoredRow } from './advisory-lock.ts';
@@ -743,8 +743,9 @@ export const channelsList = defineQuery({
       // module's, listed with its accounts by finance.bank_feed.accounts. Left out before the limit, so they never
       // crowd a channel out.
       .where('provider', 'not like', 'bank\\_%')
-      // Nor an ad account's (provider ..._ads, ADR-0040): the ads module lists it with its settings.
-      .where('provider', 'not like', '%\\_ads')
+      // Nor an ad account's (AD_PROVIDERS, ADR-0040 / ADR-0043): the ads module lists it with its settings; using the
+      // explicit list instead of `%\_ads` keeps any Social provider whose id ends in `_ads` visible (#2249).
+      .where('provider', 'not in', [...AD_PROVIDERS])
       // Nor an e-invoice provider's (provider einvoice_..., ADR-0044): its external account id holds the seller's tax code and the legal entity, which only the
       // finance module's list shows, to the members of that entity.
       .where('provider', 'not like', 'einvoice\\_%')

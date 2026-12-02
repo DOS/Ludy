@@ -8,19 +8,24 @@ import { zAdsManageSlot } from './ads-manage.ts';
 import { zTimeZone } from './calendar.ts';
 import { zAccountCode, zId, zLocalDate, zMoney } from './schemas.ts';
 
-// An ad account's connection names its provider as a channel connection does (ADR-0025). The ad platforms' ids end in
-// `_ads` (`sandbox_ads`, later `meta_ads`, `google_ads`, `tiktok_ads`), which is how the Social screens leave them out.
-const AD_PROVIDER_ID = /^[a-z][a-z0-9]{0,26}_ads$/;
-export const isAdProviderId = (provider: string): boolean => AD_PROVIDER_ID.test(provider);
+// An ad account's connection names its provider as a channel connection does (ADR-0025). Read providers are listed
+// explicitly (kept equal to `@ludy/ad-platform` `AD_PLATFORM_PROVIDERS` by `ads-providers.test.ts`), alongside their
+// write twins below, so a future Social provider whose id ends in `_ads` is not mistaken for an ad platform or hidden
+// by Social screens (#2249).
+export const AD_READ_PROVIDERS = ['sandbox_ads', 'meta_ads', 'google_ads'] as const;
+export type AdReadProviderId = (typeof AD_READ_PROVIDERS)[number];
 
 // Running ads (ADR-0043, #2294, W0b): a second connection of an ad account, with its own sealed token, that can change campaigns. Its
-// provider id is the read provider's own kind with a write twin (the ids match the pattern above, so the Social screens leave them
-// out too): `metawrite_ads` beside `meta_ads`, `sandboxwrite_ads` beside `sandbox_ads`. A write connection is never an ad account of
-// its own: it hangs off the account the read connection linked (`ad_account.write_connection_id`), and it never goes through
-// `ads.account.link`. The readers (@ludy/ad-platform adPlatforms) never see these ids.
+// provider id is the read provider's own kind with a write twin: `metawrite_ads` beside `meta_ads`, `sandboxwrite_ads` beside `sandbox_ads`.
+// A write connection is never an ad account of its own: it hangs off the account the read connection linked (`ad_account.write_connection_id`),
+// and it never goes through `ads.account.link`. The readers (@ludy/ad-platform adPlatforms) never see these ids.
 export const AD_WRITE_PROVIDERS = ['metawrite_ads', 'sandboxwrite_ads'] as const;
 export type AdWriteProviderId = (typeof AD_WRITE_PROVIDERS)[number];
 export const isAdWriteProviderId = (provider: string): provider is AdWriteProviderId => (AD_WRITE_PROVIDERS as readonly string[]).includes(provider);
+
+export const AD_PROVIDERS = [...AD_READ_PROVIDERS, ...AD_WRITE_PROVIDERS] as const;
+export type AdProviderId = (typeof AD_PROVIDERS)[number];
+export const isAdProviderId = (provider: string): provider is AdProviderId => (AD_PROVIDERS as readonly string[]).includes(provider);
 // The read provider whose accounts a write provider's connections belong to.
 export const READ_PROVIDER_OF_WRITE: Readonly<Record<AdWriteProviderId, string>> = { metawrite_ads: 'meta_ads', sandboxwrite_ads: 'sandbox_ads' };
 // The permissions that can change campaigns or the business behind them: a connection whose recorded scopes hold one is spend-capable.
