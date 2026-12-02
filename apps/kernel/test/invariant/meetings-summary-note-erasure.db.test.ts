@@ -52,7 +52,6 @@ suite('A note saved from a meeting summary goes with the meeting (#6036)', () =>
 
   const asUser = (who: UserKey) => ({ type: 'user' as const, userId: users[who], aal: 'aal1' as const });
   const exec = <O = unknown>(who: UserKey, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
-  const query = <O = unknown>(who: UserKey, name: string, input: unknown) => runtime.query<O>(name, input, { actor: asUser(who), orgId });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
