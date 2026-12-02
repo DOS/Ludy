@@ -188,6 +188,7 @@ async function runChange(deps: AdsManageDeps, job: AdsManageJob, manager: AdMana
     result = failure(error);
   }
   if (result.kind === 'token') connectionNote = { action: 'mark_expired', reason: 'token_expired', ifVersion: work.connectionUpdatedAt };
+  else if (result.kind === 'rejected' && result.error === 'permission') connectionNote = { action: 'mark_expired', reason: result.code ?? 'permission', ifVersion: work.connectionUpdatedAt };
   return ended(await record('call', result), result.kind);
 }
 

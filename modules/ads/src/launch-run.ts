@@ -468,16 +468,19 @@ const CONCURRENCY_CODES = new Set(['CHANNEL_NOT_ACTIVE', 'CHANNEL_STALE', 'CHANN
 export async function applyConnectionNote(
   ctx: Pick<CommandContext, 'run'>,
   connection: { id: string; status: string; updated_at: Date } | null,
-  result: { kind: string; code?: string | null },
+  result: { kind: string; code?: string | null; error?: string | null },
   note?: ConnectionNote,
 ): Promise<void> {
-  if (!connection || connection.status !== 'active') return;
+  if (!connection) return;
   const code = 'code' in result && typeof result.code === 'string' ? result.code : null;
   try {
     if (note?.action === 'close_orphan' || code === 'CHANNEL_OWNER_LEFT') {
-      await ctx.run('kernel.channel.close_orphan', { connectionId: connection.id });
+      if (connection.status === 'active' || connection.status === 'expired') {
+        await ctx.run('kernel.channel.close_orphan', { connectionId: connection.id });
+      }
       return;
     }
+    if (connection.status !== 'active') return;
     const reason =
       note?.action === 'mark_expired'
         ? (note.reason ?? 'token_expired')
@@ -485,7 +488,9 @@ export async function applyConnectionNote(
           ? 'token_expired'
           : result.kind === 'blocked' && code === 'cannot_run_ads'
             ? 'cannot_run_ads'
-            : null;
+            : result.kind === 'rejected' && result.error === 'permission'
+              ? (code ?? 'permission')
+              : null;
     if (reason !== null) {
       await ctx.run('kernel.channel.mark_expired', {
         connectionId: connection.id,

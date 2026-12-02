@@ -562,6 +562,19 @@ suite('ads write-connection invariants (#2365)', () => {
     expect(chg?.state).toBe('failed');
     expect(await connState()).toEqual({ status: 'expired', status_reason: 'token_expired' });
 
+    // Reconnect and verify `runAdsManage` permission refusal (`200`) also marks the write connection expired.
+    await connectWriteChannel(owner, ext, true);
+    const { changeId: permChangeId } = await app.execute<{ changeId: string }>('ads.budget.lower', { launchId, dailyBudget: '45000' }, { actor: asUser(owner), orgId });
+    const permFailingManager: AdManager = {
+      ...failingManager,
+      setBudget: async () => {
+        throw new AdPlatformError('permission', '200');
+      },
+    };
+    await expect(runAdsManage({ runtime: worker, broker: vault, managers: { sandboxwrite_ads: permFailingManager } }, { orgId, changeId: permChangeId })).resolves.toEqual({ steps: 1, ended: 'rejected' });
+    expect((await rows<{ state: string }>(`SELECT state FROM ludy_ads.ad_manage_change WHERE org_id = $1 AND id = $2`, [orgId, permChangeId]))[0]?.state).toBe('failed');
+    expect(await connState()).toEqual({ status: 'expired', status_reason: '200' });
+
     // 6. Owner disabled between `ads.launch.begin` and `kernel.channel.credential`:
     //    real `runAdsLaunch` emits `CHANNEL_OWNER_LEFT`, and real `ads.launch.record` atomically calls `kernel.channel.close_orphan`.
     const midOwner = await upsertIdentity(appDb, { issuer: 'inv-adswrite', subject: 'mid-owner', email: 'mid-owner@inv-ads.test', name: null });
@@ -597,6 +610,46 @@ suite('ads write-connection invariants (#2365)', () => {
       [orgId, midConn],
     );
     expect(midRevokes).toEqual([{ state: 'pending', reason: 'member_left', seals: '1' }]);
+
+    // 7. `close_orphan` inside `applyConnectionNote` also revokes an already-`expired` write connection (race between expiry and owner exit).
+    const expRaceOwner = await upsertIdentity(appDb, { issuer: 'inv-adswrite', subject: 'exp-race-owner', email: 'exp-race@inv-ads.test', name: null });
+    await adminQuery((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [orgId, expRaceOwner]));
+    const expRaceExt = 'sbxads-exp-race';
+    const expRaceAcc = await seedReadAccount(expRaceExt, expRaceOwner);
+    const expRaceConn = await connectWriteChannel(expRaceOwner, expRaceExt, true);
+    const expRaceLaunch = await prepareLaunch(expRaceAcc.adAccountId, pageId, 'Expire race close orphan');
+    const expRaceWorker = new Proxy(worker, {
+      get: (target, prop) => {
+        if (prop === 'execute') {
+          return async (name: string, input: never, options: never) => {
+            const out = await target.execute(name, input, options);
+            if (name === 'ads.launch.begin') {
+              await adminQuery((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [expRaceOwner]));
+            }
+            return out;
+          };
+        }
+        if (prop === 'query') {
+          return async (name: string, input: never, options: never) => {
+            try {
+              return await target.query(name, input, options);
+            } catch (error) {
+              if (name === 'kernel.channel.credential') {
+                await target.execute('kernel.channel.mark_expired', { connectionId: expRaceConn, reason: 'token_expired' }, { actor: SYSTEM, orgId });
+              }
+              throw error;
+            }
+          };
+        }
+        const m = Reflect.get(target, prop, target) as unknown;
+        return typeof m === 'function' ? (m as (...args: unknown[]) => unknown).bind(target) : m;
+      },
+    });
+    await expect(runAdsLaunch({ runtime: expRaceWorker, broker: vault, writers: adLaunchWriters({ sandbox }) }, { orgId, launchId: expRaceLaunch })).resolves.toEqual({
+      steps: 1,
+      ended: 'CHANNEL_OWNER_LEFT',
+    });
+    expect(await connState(expRaceConn)).toEqual({ status: 'revoked', status_reason: 'member_left' });
 
     await app.execute('ads.write.disable', {}, { actor: asUser(owner), orgId });
   });

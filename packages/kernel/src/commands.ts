@@ -161,7 +161,11 @@ async function closeMemberAdWriteConnections(ctx: Pick<CommandContext, 'orgId' |
     .orderBy('external_account_id', 'asc')
     .orderBy('id', 'asc')
     .execute();
+  const lockedKeys = new Set<string>();
   for (const row of candidates) {
+    const key = `${row.provider}\0${row.external_account_id}`;
+    if (lockedKeys.has(key)) continue;
+    lockedKeys.add(key);
     await acquireChannelLocksForStoredRow(ctx.trx, ctx.orgId, row.provider, row.external_account_id);
   }
   for (const row of candidates) {

@@ -865,7 +865,7 @@ export const adsManageRecord = defineCommand({
       await settleRow({ state: 'failed', error_kind: /token|expired/.test(result.code.toLowerCase()) ? 'token_expired' : 'permission', error_code: result.code, finished_at: ctx.now });
       await setChange('failed', result.code);
     }
-    if (input.connection || result.kind === 'token' || (result.kind === 'blocked' && result.code === 'CHANNEL_OWNER_LEFT')) {
+    if (input.connection || result.kind === 'token' || (result.kind === 'rejected' && result.error === 'permission') || (result.kind === 'blocked' && result.code === 'CHANNEL_OWNER_LEFT')) {
       await applyConnectionNote(ctx, await writeConnectionForAccount(ctx, change.ad_account_id), result, input.connection);
     }
     ctx.audit({ changeId: change.id, launchId: change.launch_id, adAccountId: change.ad_account_id, kind: change.kind, slot: change.slot, phase: input.phase, outcome: result.kind });
