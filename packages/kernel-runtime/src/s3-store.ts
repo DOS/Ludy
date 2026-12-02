@@ -417,7 +417,10 @@ export class S3BlobStore implements BlobStore {
     );
     const uploadId = created.UploadId;
     if (!uploadId) throw new Error(`multipart upload not started: ${staging}`);
-    const parts: Array<{ ETag: string; PartNumber: number; ChecksumSHA256: string }> = [];
+    // The per-part checksums ride on the algorithm chosen at create: where none was (GCS, whose XML API takes only MD5 or CRC32C per part and lists only PartNumber and ETag in the complete body, #5870),
+    // neither the part request nor the complete body carries one. The staged object is then verified by digestCurrent() after the copy, as for any part the server does not confirm.
+    const partChecksums = this.flavor === 's3';
+    const parts: Array<{ ETag: string; PartNumber: number; ChecksumSHA256?: string }> = [];
     const whole = createHash('sha256');
     const part = Buffer.allocUnsafe(MULTIPART_PART_BYTES);
     let partLength = 0;
@@ -437,13 +440,13 @@ export class S3BlobStore implements BlobStore {
           PartNumber: parts.length + 1,
           Body: body,
           ContentLength: body.byteLength,
-          ChecksumSHA256: checksum,
+          ...(partChecksums ? { ChecksumSHA256: checksum } : {}),
         }),
       );
       if (!out.ETag) throw new Error(`part ${parts.length + 1} was not acknowledged: ${staging}`);
       if (out.ChecksumSHA256 !== undefined && out.ChecksumSHA256 !== checksum) throw new Error(`part ${parts.length + 1} failed its sha256 check: ${staging}`);
       if (out.ChecksumSHA256 === undefined) allPartsConfirmed = false;
-      parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ChecksumSHA256: checksum });
+      parts.push({ ETag: out.ETag, PartNumber: parts.length + 1, ...(partChecksums ? { ChecksumSHA256: checksum } : {}) });
       partLength = 0;
     };
     const cleanup = async () => {
