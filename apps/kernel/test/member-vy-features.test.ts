@@ -25,6 +25,7 @@ describe('member-Vy features (kernel side)', () => {
       'meetings.commitments': { module: 'meetings', expiryMinutes: 30 },
       'meetings.template_suggest': { module: 'meetings', expiryMinutes: 30 },
       'meetings.open_points': { module: 'meetings', expiryMinutes: 30 },
+      'meetings.procedure': { module: 'meetings', expiryMinutes: 30 },
       'meetings.catch_up': { module: 'meetings', expiryMinutes: 30 },
       'meetings.notes_minutes': { module: 'meetings', expiryMinutes: 30 },
       'meetings.sales_insight': { module: 'meetings', expiryMinutes: 30 },

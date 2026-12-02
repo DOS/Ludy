@@ -4644,6 +4644,7 @@ export interface NotesNoteTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   summary_run_ids: Generated<string[]>;
   notebook_id: string | null;
+  source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_notes.note_template */
