@@ -625,47 +625,32 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(0);
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideEventId: currentEventId })).toBe('done');
     expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
-  });
 
-  it('refuses mark_sent on email replies whose mail_message failed or was suppressed, while allowing bounced (#2331 item 5)', async () => {
-    const o = await org();
-    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-email-1', 'Hello', { kind: 'email', messageId: 'm-email-1' })] }));
-    await intake();
-    const tEmail = await threadOf(o, 'c-email-1');
-    const thread = await detail(o, tEmail);
-    const outMsgId = randomUUID();
-    const suppressedHeader = `<suppressed-${outMsgId}@example.test>`;
-    const bouncedHeader = `<bounced-${outMsgId}@example.test>`;
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, author_user_id, body, send_state, send_attempt, send_error_code, external_message_id)
-         VALUES ($1, $2, $3, $4, 'email', 99, 'out', now(), 'member', $5, 'Reply text', 'failed', 1, 'SUPPRESSED', $6)`,
-        [o.orgId, outMsgId, thread.conversation.id, o.connectionId, o.lan, suppressedHeader],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, status, message_id_header)
-         VALUES ($1, 'transactional', 'kernel.conversation.reply', $2, 'conversation.reply', 'customer@example.test', 'hash-suppressed', 'Re: Hello', '{}'::jsonb, 'suppressed', $3)`,
-        [o.orgId, outMsgId, suppressedHeader],
-      );
-    });
-    await expect(rt.execute('kernel.conversation.reply_settle', { messageId: outMsgId, action: 'mark_sent' }, { actor: asUser(o.lan), orgId: o.orgId })).rejects.toMatchObject({
-      code: 'MESSAGE_NOT_SETTLEABLE',
-      status: 409,
-    });
+    // Same-receivedAt hide then unhide in one notice batch preserves batch order (ends visible), and a newer
+    // same-state history sync advances hide_observed_at so an older slow sync cannot revert state.
+    const sameNoticeReceivedAt = new Date(Date.now() + 120_000).toISOString();
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: sameNoticeReceivedAt,
+      events: [
+        event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true }),
+        event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true }),
+      ],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
 
-    const bouncedMsgId = randomUUID();
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, author_user_id, body, send_state, send_attempt, send_error_code, external_message_id)
-         VALUES ($1, $2, $3, $4, 'email', 100, 'out', now(), 'member', $5, 'Reply 2', 'failed', 1, 'BOUNCED', $6)`,
-        [o.orgId, bouncedMsgId, thread.conversation.id, o.connectionId, o.lan, bouncedHeader],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, status, message_id_header)
-         VALUES ($1, 'transactional', 'kernel.conversation.reply', $2, 'conversation.reply', 'customer@example.test', 'hash-bounced', 'Re: Hello', '{}'::jsonb, 'bounced', $3)`,
-        [o.orgId, bouncedMsgId, bouncedHeader],
-      );
-    });
-    await expect(rt.execute('kernel.conversation.reply_settle', { messageId: bouncedMsgId, action: 'mark_sent' }, { actor: asUser(o.lan), orgId: o.orgId })).resolves.toMatchObject({ state: 'sent' });
+    const newerSyncAt = new Date(Date.now() + 180_000).toISOString();
+    const olderSyncAt = new Date(Date.now() + 150_000).toISOString();
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: newerSyncAt,
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: olderSyncAt,
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
   });
 });

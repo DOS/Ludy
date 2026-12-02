@@ -534,6 +534,7 @@ async function ingestEvents(
   const observedAtMs = Number.isFinite(parsedObservedAt) ? parsedObservedAt : null;
   const parsedReceivedAt = receivedAt ? new Date(receivedAt).getTime() : Number.NaN;
   const receivedAtMs = Number.isFinite(parsedReceivedAt) ? parsedReceivedAt : null;
+  const observedInBatch = new Set<string>();
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
   const connection = await connectionOf(ctx, connectionId, true);
@@ -626,7 +627,7 @@ async function ingestEvents(
       out.ignored++;
       continue;
     }
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedAtMs, receivedAtMs);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedAtMs, receivedAtMs, observedInBatch);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -890,6 +891,7 @@ async function ingestEvent(
   reserved: MailImageSlot[],
   observedAtMs: number | null = null,
   receivedAtMs: number | null = null,
+  observedInBatch: Set<string> = new Set(),
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
@@ -932,18 +934,21 @@ async function ingestEvent(
         const hiddenChanged = event.hidden ? existing.hidden_at === null : existing.hidden_at !== null;
         const incomingObservedMs = observedAtMs ?? receivedAtMs ?? ctx.now.getTime();
         const storedObservedMs = existing.hide_observed_at?.getTime() ?? null;
-        const isNewerObservation = storedObservedMs === null || incomingObservedMs > storedObservedMs;
+        const isNewerObservation =
+          storedObservedMs === null ||
+          incomingObservedMs > storedObservedMs ||
+          (observedInBatch.has(existing.id) && incomingObservedMs >= storedObservedMs);
         const applyObservedUpdate = async (
           observedAt: Date,
+          setHidden: boolean,
           extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: null },
-          requirePending: string | null,
+          requirePending: typeof existing.hide_request,
           requireUncertain: boolean | null,
         ) => {
           let q = ctx.trx
             .updateTable('ludy_kernel.conversation_message')
             .set({
-              hidden_at: event.hidden ? ctx.now : null,
-              ...(event.hidden ? {} : { hidden_by: null }),
+              ...(setHidden ? { hidden_at: event.hidden ? ctx.now : null, ...(event.hidden ? {} : { hidden_by: null }) } : {}),
               hide_observed_at: observedAt,
               ...extraSet,
             })
@@ -956,17 +961,26 @@ async function ingestEvent(
           q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
           if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
           await q.execute();
+          observedInBatch.add(existing.id);
         };
         if (existing.hide_request !== null) {
           // Record an observed platform state change without cancelling the pending hide/unhide request, ignoring
           // snapshots that predate the request or an already-recorded newer observation.
           const requestedAtMs = existing.hide_requested_at?.getTime() ?? 0;
           if (hiddenChanged && isNewerObservation && (observedAtMs === null || observedAtMs > requestedAtMs)) {
-            await applyObservedUpdate(new Date(incomingObservedMs), {}, existing.hide_request, null);
+            await applyObservedUpdate(new Date(incomingObservedMs), true, {}, existing.hide_request, null);
           }
         } else if (!existing.hide_uncertain) {
-          if (hiddenChanged && isNewerObservation) {
-            await applyObservedUpdate(new Date(incomingObservedMs), { hide_error_code: null }, null, false);
+          // Always advance hide_observed_at on newer fresh history syncs (even when hidden state already matches) so
+          // a delayed older sync cannot overwrite current state.
+          if (isNewerObservation && (hiddenChanged || observedAtMs !== null)) {
+            await applyObservedUpdate(
+              new Date(incomingObservedMs),
+              hiddenChanged,
+              hiddenChanged ? { hide_error_code: null } : {},
+              null,
+              false,
+            );
           }
         } else if (observedAtMs !== null) {
           // A fresh history sync strictly newer than both hide_uncertain_at and hide_observed_at confirms the
@@ -975,6 +989,7 @@ async function ingestEvent(
           if (uncertainSinceMs !== null && observedAtMs > uncertainSinceMs && isNewerObservation) {
             await applyObservedUpdate(
               new Date(observedAtMs),
+              true,
               { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null },
               null,
               true,
@@ -1316,7 +1331,9 @@ async function ingestEvent(
       body: event.text,
       author_identity_id: event.direction === 'in' ? identity.id : null,
       send_state: event.direction === 'in' ? null : 'sent',
-      ...(event.direction === 'in' && event.hidden ? { hidden_at: ctx.now } : {}),
+      ...(event.direction === 'in' && event.hidden !== undefined
+        ? { ...(event.hidden ? { hidden_at: ctx.now } : {}), hide_observed_at: new Date(observedAtMs ?? receivedAtMs ?? ctx.now.getTime()) }
+        : {}),
       // A customer's text is tainted external text; the org's own message seen as an echo is its own.
       tainted: event.direction === 'in',
       email_refs: event.kind === 'email' ? [...new Set(event.refs ?? [])] : [],
@@ -1324,6 +1341,7 @@ async function ingestEvent(
     })
     .returning('id')
     .executeTakeFirstOrThrow();
+  if (event.direction === 'in' && event.hidden !== undefined) observedInBatch.add(stored.id);
   // A mail the receiving server vouched for proves its sender controls the address: the thread's mark goes.
   if (event.kind === 'email' && event.direction === 'in' && event.verified === true && conversation.sender_unverified) {
     await ctx.trx.updateTable('ludy_kernel.conversation').set({ sender_unverified: false }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();

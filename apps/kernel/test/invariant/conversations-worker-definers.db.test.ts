@@ -109,7 +109,7 @@ describe.skipIf(!ADMIN)('conversation worker definers: security, search_path, an
     await workerClient.connect();
     try {
       await adminClient.query('DELETE FROM ludy_kernel.conversation_inbound_pending');
-      await adminClient.query("INSERT INTO ludy_kernel.conversation_inbound_pending (provider, body) SELECT 'sandbox', 'x'::bytea FROM generate_series(1, 5)");
+      await adminClient.query("INSERT INTO ludy_kernel.conversation_inbound_pending (provider, body) SELECT 'sandbox', 'x'::bytea FROM generate_series(1, 1005)");
 
       const nullClaim = await workerClient.query<{ seq: string }>('SELECT seq FROM ludy_kernel.conversation_inbound_claim(NULL, 60)');
       expect(nullClaim.rows).toHaveLength(1);
@@ -118,7 +118,10 @@ describe.skipIf(!ADMIN)('conversation worker definers: security, search_path, an
       expect(negClaim.rows).toHaveLength(1);
 
       const maxClaim = await workerClient.query<{ seq: string }>('SELECT seq FROM ludy_kernel.conversation_inbound_claim(5000, 60)');
-      expect(maxClaim.rows).toHaveLength(3);
+      expect(maxClaim.rows).toHaveLength(1000);
+
+      const restClaim = await workerClient.query<{ seq: string }>('SELECT seq FROM ludy_kernel.conversation_inbound_claim(10, 60)');
+      expect(restClaim.rows).toHaveLength(3);
     } finally {
       await adminClient.query('DELETE FROM ludy_kernel.conversation_inbound_pending').catch(() => undefined);
       await workerClient.end().catch(() => undefined);

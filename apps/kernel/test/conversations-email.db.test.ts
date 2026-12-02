@@ -506,6 +506,33 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
     const two = await send(2);
     expect((await messagesOf(thread?.id as string)).slice(-1)[0]).toMatchObject({ send_state: 'failed', send_error_code: 'SUPPRESSED' });
     expect(two.mailId).toBeTruthy();
+
+    // Suppressed / failed email replies cannot be marked sent, while unknown and post-send bounced replies can (#2331 item 5).
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: two.reply.messageId, action: 'mark_sent' })).rejects.toMatchObject({
+      code: 'MESSAGE_NOT_SETTLEABLE',
+      status: 409,
+    });
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: one.reply.messageId, action: 'mark_sent' })).resolves.toMatchObject({ state: 'sent' });
+
+    // A rejected send (mail_message = failed) also refuses mark_sent; a sent email that later bounces hard allows it.
+    await deliver(o.address, raw({ to: o.address, messageId: '<s2@mau.test>', from: 'other@mau.test' }));
+    const thread2 = (await threads(o))[1];
+    const rFailed = await exec<{ messageId: string }>(o, o.owner, 'kernel.conversation.reply', { conversationId: thread2?.id, lastSeenSeq: 1, body: 'Fail test' });
+    const [mFailed] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2', [o.orgId, rFailed.messageId]);
+    const bFailed = await sys<{ attempt: number }>(o, 'kernel.mail.queue.begin', { messageId: mFailed?.id, provider: 'smtp', safety: 'never' });
+    await sys(o, 'kernel.mail.queue.record', { messageId: mFailed?.id, attempt: bFailed.attempt, outcome: 'failed', errorCode: 'INVALID_RECIPIENT' });
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: rFailed.messageId, action: 'mark_sent' })).rejects.toMatchObject({
+      code: 'MESSAGE_NOT_SETTLEABLE',
+      status: 409,
+    });
+
+    const rBounced = await exec<{ messageId: string }>(o, o.owner, 'kernel.conversation.reply', { conversationId: thread2?.id, lastSeenSeq: 2, body: 'Bounce test' });
+    const [mBounced] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2', [o.orgId, rBounced.messageId]);
+    const bBounced = await sys<{ attempt: number }>(o, 'kernel.mail.queue.begin', { messageId: mBounced?.id, provider: 'smtp', safety: 'never' });
+    await sys(o, 'kernel.mail.queue.record', { messageId: mBounced?.id, attempt: bBounced.attempt, outcome: 'sent', providerMessageId: `msg-${randomUUID()}` });
+    await sys(o, 'kernel.mail.event.record', { messageId: mBounced?.id, provider: 'smtp', providerEventId: `dsn:${randomUUID()}`, kind: 'bounce_hard', occurredAt: new Date().toISOString(), detail: {} });
+    expect((await messagesOf(thread2?.id as string)).slice(-1)[0]).toMatchObject({ send_state: 'failed' });
+    await expect(exec(o, o.owner, 'kernel.conversation.reply_settle', { messageId: rBounced.messageId, action: 'mark_sent' })).resolves.toMatchObject({ state: 'sent' });
   });
 
   it('is deleted like any conversation: when the customer is erased (the reply mail loses its address), by the retention purge, and with the org', async () => {
