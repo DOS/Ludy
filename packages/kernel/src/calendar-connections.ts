@@ -139,6 +139,10 @@ export const calendarConnect = defineCommand({
     if (!member || !EDITORS.includes(member.role)) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới kết nối được lịch');
     }
+    // Serialize cross-org Google grant retirement/reconnect checks on the shared OAuth account before taking row locks.
+    if (input.provider === 'google') {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.calendar.google:${input.externalAccount}`}, 0))`.execute(ctx.trx);
+    }
     // Two connects of one account at once serialize here, so the second finds the first's row and reconnects
     // instead of failing on the unique index.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.calendar:${ctx.orgId}:${userId}:${input.provider}:${input.externalAccount}`}, 0))`.execute(ctx.trx);
@@ -154,6 +158,15 @@ export const calendarConnect = defineCommand({
       .executeTakeFirst();
     if (existing && existing.status === 'disconnecting' && existing.status_reason === 'member_removed') {
       throw new DomainError('CALENDAR_DISCONNECT_PENDING', 409, 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút');
+    }
+    if (input.provider === 'google') {
+      const { rows } = await sql<{ pending: boolean }>`
+        SELECT ludy_kernel.calendar_google_disconnect_pending(${input.externalAccount}) AS pending`
+        .execute(ctx.trx)
+        .catch(calendarError);
+      if (rows[0]?.pending) {
+        throw new DomainError('CALENDAR_DISCONNECT_PENDING', 409, 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút');
+      }
     }
     let id: string;
     if (existing) {
@@ -1071,9 +1084,9 @@ export const calendarLinkRecord = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!conn) throw new DomainError('CALENDAR_NOT_FOUND', 404, 'Không tìm thấy lịch đã kết nối này');
-    // Late write-back outcomes after the connection left active state (e.g. retired to disconnecting on member drop)
-    // must not recreate links that were already cleared.
-    if (conn.status !== 'active') return { connectionId: input.connectionId, eventId: input.eventId, state: input.state, skipped: true as const };
+    // Late write-back outcomes after the connection started disconnecting (including member removal/disable) must
+    // not recreate links that were already cleared; expired rows still record links so reconnect can clean them up.
+    if (conn.status === 'disconnecting') return { connectionId: input.connectionId, eventId: input.eventId, state: input.state, skipped: true as const };
     // Only a booking event of the connection's own member is linked.
     const event = await ctx.trx
       .selectFrom('ludy_kernel.calendar_event')

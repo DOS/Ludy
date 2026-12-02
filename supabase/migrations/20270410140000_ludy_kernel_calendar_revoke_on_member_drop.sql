@@ -3,32 +3,92 @@
 -- the OAuth grant at the provider before deleting the connection row (issue #5839, follow-up of #5732 / #2135).
 -- Idempotent; applied files stay untouched.
 --
--- 1. calendar_connections_retire_locked  internal-only VOLATILE SECURITY DEFINER helper (no EXECUTE for any role).
+-- 1. calendar_connection_google_account_idx
+--                                        partial index on calendar_connection(external_account) WHERE provider = 'google'
+--                                        for cross-org/cross-user Google grant lookup.
+-- 2. calendar_google_lock_accounts       internal-only VOLATILE SECURITY DEFINER helper (no EXECUTE for any role) that
+--                                        serializes retirement and connect checks on Google external_account values
+--                                        in deterministic order via pg_advisory_xact_lock.
+-- 3. calendar_google_disconnect_pending  SECURITY DEFINER helper (ludy_app, ludy_worker) that refuses connecting a
+--                                        Google account in another org or after member removal while a disconnecting
+--                                        grant for that Google account is still awaiting worker revocation.
+-- 4. calendar_connections_retire_locked  internal-only VOLATILE SECURITY DEFINER helper (no EXECUTE for any role).
 --                                        For already-locked calendar_connection rows with status <> 'disconnecting':
 --                                        - non-expired credentialed rows move to status = 'disconnecting' with
 --                                          status_reason = 'member_removed', updated_at = now(), and their busy blocks
 --                                          (calendar_event), booking links (calendar_event_link), and agenda cache
 --                                          (ludy_meetings.calendar_agenda) deleted immediately, UNLESS provider = 'google'
---                                          and another active org outside this batch still actively uses the same
---                                          (user_id, provider, external_account) grant (in which case deleting the
---                                          row directly preserves the other org's live Google grant);
+--                                          and any other active connection outside this batch (in any active org, any
+--                                          user_id) still actively uses the same Google external_account grant (in which
+--                                          case deleting the row directly preserves the active Google grant);
 --                                        - expired rows, credential-less rows, and shared-grant rows are deleted
 --                                          directly (cascading any remaining child rows).
 --                                        Returns total rows retired (v_deleted + v_disconnecting).
--- 2. calendar_connections_drop_for_member
--- 3. calendar_connections_drop_orphans
--- 4. user_set_disabled (2-arg and 3-arg)
---                                        restated from 20270409150000 to call calendar_connections_retire_locked
---                                        and mark pre-existing disconnecting rows for the retired member with
---                                        status_reason = 'member_removed' (without changing updated_at) so a re-add
---                                        or re-enable cannot hijack a pending revoke before the worker finishes it.
--- 5. calendar_sync_due                   restated from 20261110090000 with ludy_* identifiers: also includes
---                                        disconnecting connections in offboarding orgs (so disabled-user or removed-
---                                        member grants in offboarding orgs still revoke) while keeping active sync
+-- 5. calendar_connections_drop_for_member
+-- 6. calendar_connections_drop_orphans
+-- 7. user_set_disabled (2-arg and 3-arg)
+--                                        restated from 20270409150000 to lock Google external_accounts before locking
+--                                        calendar_connection rows, call calendar_connections_retire_locked, and stamp
+--                                        status_reason = 'member_removed' on pre-existing disconnecting rows without
+--                                        changing updated_at.
+-- 8. calendar_sync_due                   restated from 20261110090000 with ludy_* identifiers: also includes
+--                                        disconnecting connections in offboarding orgs while keeping active sync
 --                                        restricted to active orgs.
--- 6. One-time idempotent backfill        retires any remaining orphaned non-disconnecting calendar_connection rows
---                                        in active and offboarding orgs using calendar_connections_retire_locked.
+-- 9. One-time idempotent backfill        marks existing orphaned disconnecting rows with status_reason = 'member_removed'
+--                                        (preserving updated_at) and retires any remaining orphaned non-disconnecting
+--                                        calendar_connection rows in active and offboarding orgs.
 SET LOCAL lock_timeout = '2s';
+
+CREATE INDEX IF NOT EXISTS calendar_connection_google_account_idx
+  ON ludy_kernel.calendar_connection (external_account)
+  WHERE provider = 'google';
+
+CREATE OR REPLACE FUNCTION ludy_kernel.calendar_google_lock_accounts(p_accounts text[])
+RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_acct text;
+BEGIN
+  IF p_accounts IS NULL OR pg_catalog.cardinality(p_accounts) = 0 THEN
+    RETURN;
+  END IF;
+  FOR v_acct IN
+    SELECT DISTINCT a
+    FROM pg_catalog.unnest(p_accounts) AS a
+    WHERE a IS NOT NULL
+    ORDER BY 1
+  LOOP
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ludy.calendar.google:' || v_acct, 0));
+  END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.calendar_google_disconnect_pending(p_external_account text)
+RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor_type text := ludy_kernel.ctx_actor_type();
+  v_user uuid := ludy_kernel.ctx_user_id();
+BEGIN
+  IF v_org IS NULL THEN
+    RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  IF v_actor_type IS DISTINCT FROM 'user' OR v_user IS NULL THEN
+    RAISE EXCEPTION 'CALENDAR_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF p_external_account IS NULL THEN
+    RETURN false;
+  END IF;
+  RETURN EXISTS (
+    SELECT 1
+    FROM ludy_kernel.calendar_connection c
+    JOIN ludy_kernel.tenant t ON t.org_id = c.org_id AND t.status IN ('active', 'offboarding')
+    WHERE c.provider = 'google'
+      AND c.external_account = p_external_account
+      AND c.status = 'disconnecting'
+      AND (c.status_reason = 'member_removed' OR c.org_id <> v_org OR c.user_id <> v_user)
+  );
+END $$;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.calendar_connections_retire_locked(p_org_ids uuid[], p_ids uuid[])
 RETURNS integer
@@ -67,8 +127,7 @@ BEGIN
             JOIN ludy_kernel.tenant_member m2 ON m2.org_id = c2.org_id AND m2.user_id = c2.user_id
             JOIN ludy_kernel.user_account u2 ON u2.id = m2.user_id
             JOIN ludy_kernel.calendar_credential k2 ON k2.org_id = c2.org_id AND k2.id = c2.id
-            WHERE c2.user_id = c.user_id
-              AND c2.provider = 'google'
+            WHERE c2.provider = 'google'
               AND c2.external_account = c.external_account
               AND c2.status = 'active'
               AND m2.role IN ('owner', 'admin', 'member')
@@ -133,6 +192,7 @@ DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_actor_type text := ludy_kernel.ctx_actor_type();
   v_actor uuid := ludy_kernel.ctx_user_id();
+  v_google_accounts text[];
   v_orgs uuid[];
   v_ids uuid[];
 BEGIN
@@ -162,6 +222,12 @@ BEGIN
     RAISE EXCEPTION 'CALENDAR_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
+  SELECT pg_catalog.array_agg(DISTINCT c.external_account ORDER BY c.external_account)
+  INTO v_google_accounts
+  FROM ludy_kernel.calendar_connection c
+  WHERE c.org_id = v_org AND c.user_id = p_user_id AND c.provider = 'google' AND c.status <> 'disconnecting';
+  PERFORM ludy_kernel.calendar_google_lock_accounts(v_google_accounts);
+
   UPDATE ludy_kernel.calendar_connection c
   SET status_reason = 'member_removed'
   WHERE c.org_id = v_org AND c.user_id = p_user_id AND c.status = 'disconnecting' AND c.status_reason IS DISTINCT FROM 'member_removed';
@@ -186,6 +252,9 @@ RETURNS integer
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 1000), 1), 1000);
+  v_cand_orgs uuid[];
+  v_cand_ids uuid[];
+  v_google_accounts text[];
   v_orgs uuid[];
   v_ids uuid[];
 BEGIN
@@ -220,10 +289,11 @@ BEGIN
 
   SELECT
     pg_catalog.array_agg(d.org_id ORDER BY d.org_id, d.id),
-    pg_catalog.array_agg(d.id ORDER BY d.org_id, d.id)
-  INTO v_orgs, v_ids
+    pg_catalog.array_agg(d.id ORDER BY d.org_id, d.id),
+    pg_catalog.array_agg(DISTINCT d.external_account ORDER BY d.external_account) FILTER (WHERE d.provider = 'google')
+  INTO v_cand_orgs, v_cand_ids, v_google_accounts
   FROM (
-    SELECT c.org_id, c.id
+    SELECT c.org_id, c.id, c.provider, c.external_account
     FROM ludy_kernel.calendar_connection c
     JOIN ludy_kernel.tenant t ON t.org_id = c.org_id AND t.status IN ('active', 'offboarding')
     WHERE c.status <> 'disconnecting'
@@ -239,6 +309,25 @@ BEGIN
       )
     ORDER BY c.org_id, c.id
     LIMIT v_limit
+  ) d;
+
+  IF v_cand_ids IS NULL OR pg_catalog.cardinality(v_cand_ids) = 0 THEN
+    RETURN 0;
+  END IF;
+
+  PERFORM ludy_kernel.calendar_google_lock_accounts(v_google_accounts);
+
+  SELECT
+    pg_catalog.array_agg(d.org_id ORDER BY d.org_id, d.id),
+    pg_catalog.array_agg(d.id ORDER BY d.org_id, d.id)
+  INTO v_orgs, v_ids
+  FROM (
+    SELECT c.org_id, c.id
+    FROM ludy_kernel.calendar_connection c
+    JOIN ROWS FROM (pg_catalog.unnest(v_cand_orgs), pg_catalog.unnest(v_cand_ids)) AS cand(org_id, id)
+      ON c.org_id = cand.org_id AND c.id = cand.id
+    WHERE c.status <> 'disconnecting'
+    ORDER BY c.org_id, c.id
     FOR UPDATE OF c SKIP LOCKED
   ) d;
 
@@ -254,6 +343,7 @@ DECLARE
   v_id uuid;
   v_before timestamptz;
   v_after timestamptz;
+  v_google_accounts text[];
   v_conn_orgs uuid[];
   v_conn_ids uuid[];
 BEGIN
@@ -287,6 +377,12 @@ BEGIN
     v_after := v_before;
   END IF;
   IF p_disabled THEN
+    SELECT pg_catalog.array_agg(DISTINCT c.external_account ORDER BY c.external_account)
+    INTO v_google_accounts
+    FROM ludy_kernel.calendar_connection c
+    WHERE c.user_id = v_id AND c.provider = 'google' AND c.status <> 'disconnecting';
+    PERFORM ludy_kernel.calendar_google_lock_accounts(v_google_accounts);
+
     UPDATE ludy_kernel.calendar_connection c
     SET status_reason = 'member_removed'
     WHERE c.user_id = v_id AND c.status = 'disconnecting' AND c.status_reason IS DISTINCT FROM 'member_removed';
@@ -322,6 +418,7 @@ DECLARE
   v_id uuid;
   v_before timestamptz;
   v_after timestamptz;
+  v_google_accounts text[];
   v_conn_orgs uuid[];
   v_conn_ids uuid[];
 BEGIN
@@ -356,6 +453,12 @@ BEGIN
     v_after := v_before;
   END IF;
   IF p_disabled THEN
+    SELECT pg_catalog.array_agg(DISTINCT c.external_account ORDER BY c.external_account)
+    INTO v_google_accounts
+    FROM ludy_kernel.calendar_connection c
+    WHERE c.user_id = v_id AND c.provider = 'google' AND c.status <> 'disconnecting';
+    PERFORM ludy_kernel.calendar_google_lock_accounts(v_google_accounts);
+
     UPDATE ludy_kernel.calendar_connection c
     SET status_reason = 'member_removed'
     WHERE c.user_id = v_id AND c.status = 'disconnecting' AND c.status_reason IS DISTINCT FROM 'member_removed';
@@ -410,6 +513,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 REVOKE ALL ON FUNCTION
+  ludy_kernel.calendar_google_lock_accounts(text[]),
+  ludy_kernel.calendar_google_disconnect_pending(text),
   ludy_kernel.calendar_connections_retire_locked(uuid[], uuid[]),
   ludy_kernel.calendar_connections_drop_for_member(uuid),
   ludy_kernel.calendar_connections_drop_orphans(integer),
@@ -427,32 +532,67 @@ BEGIN
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION ludy_kernel.calendar_connections_retire_locked(uuid[], uuid[]), ludy_kernel.calendar_connections_drop_for_member(uuid), ludy_kernel.calendar_connections_drop_orphans(integer), ludy_kernel.user_set_disabled(text, boolean), ludy_kernel.user_set_disabled(text, boolean, text), ludy_kernel.calendar_sync_due(uuid, uuid, integer) FROM %I',
+      'REVOKE ALL ON FUNCTION ludy_kernel.calendar_google_lock_accounts(text[]), ludy_kernel.calendar_google_disconnect_pending(text), ludy_kernel.calendar_connections_retire_locked(uuid[], uuid[]), ludy_kernel.calendar_connections_drop_for_member(uuid), ludy_kernel.calendar_connections_drop_orphans(integer), ludy_kernel.user_set_disabled(text, boolean), ludy_kernel.user_set_disabled(text, boolean, text), ludy_kernel.calendar_sync_due(uuid, uuid, integer) FROM %I',
       r.rolname);
   END LOOP;
 END $$;
 
+GRANT EXECUTE ON FUNCTION ludy_kernel.calendar_google_disconnect_pending(text) TO ludy_app, ludy_worker;
 GRANT EXECUTE ON FUNCTION ludy_kernel.calendar_connections_drop_for_member(uuid) TO ludy_app, ludy_worker;
 GRANT EXECUTE ON FUNCTION ludy_kernel.calendar_connections_drop_orphans(integer) TO ludy_worker;
 GRANT EXECUTE ON FUNCTION ludy_kernel.user_set_disabled(text, boolean) TO ludy_worker;
 GRANT EXECUTE ON FUNCTION ludy_kernel.user_set_disabled(text, boolean, text) TO ludy_worker;
 GRANT EXECUTE ON FUNCTION ludy_kernel.calendar_sync_due(uuid, uuid, integer) TO ludy_worker;
 
--- One-time idempotent backfill: retire any existing orphaned non-disconnecting calendar connections in active and
--- offboarding orgs (non-expired credentialed rows move to disconnecting unless another active org shares that Google
--- grant; expired, credential-less, or shared-grant rows delete directly).
+-- One-time idempotent backfill: first mark pre-existing orphaned disconnecting rows with status_reason = 'member_removed'
+-- (without altering updated_at), then retire any remaining orphaned non-disconnecting calendar connections in active and
+-- offboarding orgs.
 DO $$
 DECLARE
+  v_cand_orgs uuid[];
+  v_cand_ids uuid[];
+  v_google_accounts text[];
   v_orgs uuid[];
   v_ids uuid[];
+  v_marked integer;
 BEGIN
+  LOOP
+    WITH pending_disc AS (
+      SELECT c.org_id, c.id
+      FROM ludy_kernel.calendar_connection c
+      JOIN ludy_kernel.tenant t ON t.org_id = c.org_id AND t.status IN ('active', 'offboarding')
+      WHERE c.status = 'disconnecting'
+        AND c.status_reason IS DISTINCT FROM 'member_removed'
+        AND (
+          NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.tenant_member m
+            WHERE m.org_id = c.org_id AND m.user_id = c.user_id
+          )
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.user_account u
+            WHERE u.id = c.user_id AND u.disabled_at IS NOT NULL
+          )
+        )
+      ORDER BY c.org_id, c.id
+      LIMIT 1000
+      FOR UPDATE OF c SKIP LOCKED
+    )
+    UPDATE ludy_kernel.calendar_connection c
+    SET status_reason = 'member_removed'
+    FROM pending_disc d
+    WHERE c.org_id = d.org_id AND c.id = d.id;
+    GET DIAGNOSTICS v_marked = ROW_COUNT;
+    EXIT WHEN v_marked = 0;
+  END LOOP;
+
   LOOP
     SELECT
       pg_catalog.array_agg(d.org_id ORDER BY d.org_id, d.id),
-      pg_catalog.array_agg(d.id ORDER BY d.org_id, d.id)
-    INTO v_orgs, v_ids
+      pg_catalog.array_agg(d.id ORDER BY d.org_id, d.id),
+      pg_catalog.array_agg(DISTINCT d.external_account ORDER BY d.external_account) FILTER (WHERE d.provider = 'google')
+    INTO v_cand_orgs, v_cand_ids, v_google_accounts
     FROM (
-      SELECT c.org_id, c.id
+      SELECT c.org_id, c.id, c.provider, c.external_account
       FROM ludy_kernel.calendar_connection c
       JOIN ludy_kernel.tenant t ON t.org_id = c.org_id AND t.status IN ('active', 'offboarding')
       WHERE c.status <> 'disconnecting'
@@ -468,6 +608,22 @@ BEGIN
         )
       ORDER BY c.org_id, c.id
       LIMIT 1000
+    ) d;
+    EXIT WHEN v_cand_ids IS NULL OR pg_catalog.cardinality(v_cand_ids) = 0;
+
+    PERFORM ludy_kernel.calendar_google_lock_accounts(v_google_accounts);
+
+    SELECT
+      pg_catalog.array_agg(d.org_id ORDER BY d.org_id, d.id),
+      pg_catalog.array_agg(d.id ORDER BY d.org_id, d.id)
+    INTO v_orgs, v_ids
+    FROM (
+      SELECT c.org_id, c.id
+      FROM ludy_kernel.calendar_connection c
+      JOIN ROWS FROM (pg_catalog.unnest(v_cand_orgs), pg_catalog.unnest(v_cand_ids)) AS cand(org_id, id)
+        ON c.org_id = cand.org_id AND c.id = cand.id
+      WHERE c.status <> 'disconnecting'
+      ORDER BY c.org_id, c.id
       FOR UPDATE OF c SKIP LOCKED
     ) d;
     EXIT WHEN v_ids IS NULL OR pg_catalog.cardinality(v_ids) = 0;
