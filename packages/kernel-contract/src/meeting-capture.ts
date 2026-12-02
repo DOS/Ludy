@@ -56,8 +56,9 @@ export const zCaptureDetachEvent = z.strictObject({ meetingId: zId });
 export const zCaptureDetached = z.strictObject({ meetingId: zId, detached: z.boolean() });
 export type CaptureDetached = z.infer<typeof zCaptureDetached>;
 
-// The details of the refusal CAPTURE_ALREADY_RUNNING (409): the kind of client that holds the call and since when (ISO time). Nothing else: no name, no meeting.
-export const zCaptureRunning = z.strictObject({ kind: zCaptureKind, since: z.string() });
+// The details of the refusal CAPTURE_ALREADY_RUNNING (409): the kind of client that holds the call and since when (ISO time), and `own` when the capture that holds it is the caller's own, of another meeting (the recorder rule, #5917).
+// Nothing else: no name, no meeting.
+export const zCaptureRunning = z.strictObject({ kind: zCaptureKind, since: z.string(), own: z.literal(true).optional() });
 export type CaptureRunning = z.infer<typeof zCaptureRunning>;
 
 export const CAPTURE_PLATFORMS = ['google_meet', 'zoom', 'microsoft_teams'] as const;

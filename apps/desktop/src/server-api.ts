@@ -191,9 +191,9 @@ export function readCaptureSuggestion(raw: unknown): CaptureSuggestion | null {
 
 export function parseCaptureHeld(details: unknown): CaptureHeld | null {
   if (typeof details !== 'object' || details === null) return null;
-  const { kind, since } = details as { kind?: unknown; since?: unknown };
+  const { kind, since, own } = details as { kind?: unknown; since?: unknown; own?: unknown };
   return (kind === 'extension' || kind === 'app' || kind === 'desktop') && typeof since === 'string' && !Number.isNaN(new Date(since).getTime())
-    ? { kind, since }
+    ? { kind, since, ...(own === true ? { own: true as const } : {}) }
     : null;
 }
 
