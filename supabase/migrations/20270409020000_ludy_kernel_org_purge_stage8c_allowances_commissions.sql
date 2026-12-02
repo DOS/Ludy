@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Include ludy_hr.kpi_commission_entry and ludy_hr.recurring_allowance in ludy_kernel.org_purge (#5424, Stage 8C).
--- Restates ludy_kernel.org_purge from 20270409000000_ludy_kernel_org_purge_stage8a_trip_expense.sql,
+-- Restates ludy_kernel.org_purge from 20270409060000_ludy_projects_workload_capacity.sql,
 -- deleting ludy_hr.kpi_commission_entry and ludy_hr.recurring_allowance inside the ludy.org_purge block
 -- ahead of ludy_hr.payroll_line, ludy_hr.payroll_run, and ludy_hr.payroll_employee.
 -- Idempotent; applied migrations stay untouched.
@@ -57,7 +57,7 @@ DECLARE
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
-    'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_member', 'ludy_projects.project',
+    'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project',
     'ludy_kernel.activity', 'ludy_kernel.agent_wakeup', 'ludy_kernel.extraction',
     'ludy_kernel.push_subscription', 'ludy_kernel.native_push_device', 'ludy_kernel.native_push_sent', 'ludy_kernel.notification', 'ludy_kernel.notification_mute', 'ludy_kernel.inbox_item',
     'ludy_kernel.mail_event', 'ludy_kernel.mail_suppression', 'ludy_kernel.mail_message',

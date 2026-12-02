@@ -357,6 +357,105 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
       ),
     ).toEqual([]);
 
+    // Removed member (tenant_member row deleted) fails closed in ordinary user context, on entry and when sealed with le_scope ['*'].
+    await expect(inContext(appUrl, enterMember(orgA, users.orphanMember), readMails)).rejects.toThrow(/NOT_A_MEMBER/);
+    for (const claimedRole of ['member', 'owner'] as const) {
+      expect(
+        await asSealed(
+          {
+            v: 1,
+            org: orgA,
+            actor: 'user',
+            user: users.orphanMember,
+            role: claimedRole,
+            le_scope: ['*'],
+            flags: [],
+          },
+          readMails,
+        ),
+      ).toEqual([]);
+      expect(
+        await asSealed(
+          {
+            v: 1,
+            org: orgA,
+            actor: 'user',
+            user: users.orphanMember,
+            role: claimedRole,
+            le_scope: ['*'],
+            flags: [],
+          },
+          readBodies,
+        ),
+      ).toEqual([]);
+    }
+
+    // Temporary member and secondary owner read org A while in tenant_member, then fail closed once removed.
+    const removedTag = randomUUID().slice(0, 8);
+    for (const role of ['member', 'owner'] as const) {
+      const tempUserId = await upsertIdentity(db, {
+        issuer: 'inbound-read-inv',
+        subject: `removed-${role}-${removedTag}`,
+        email: `removed-${role}-${removedTag}@inbound-read.test`,
+        name: null,
+      });
+      await admin((c) =>
+        c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [
+          orgA,
+          tempUserId,
+          role,
+        ]),
+      );
+      try {
+        const sealedRemovedUser = {
+          v: 1,
+          org: orgA,
+          actor: 'user',
+          user: tempUserId,
+          role,
+          le_scope: ['*'],
+          flags: [],
+        };
+        expect((await asSealed(sealedRemovedUser, readMails)).map((r) => r.id)).toEqual([mailAId]);
+        await admin((c) =>
+          c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, tempUserId]),
+        );
+        await expect(inContext(appUrl, enterMember(orgA, tempUserId), readMails)).rejects.toThrow(/NOT_A_MEMBER/);
+        expect(await asSealed(sealedRemovedUser, readMails)).toEqual([]);
+        expect(await asSealed(sealedRemovedUser, readBodies)).toEqual([]);
+      } finally {
+        await admin((c) =>
+          c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, tempUserId]),
+        );
+      }
+    }
+
+    // Sealed user context for an active member with empty, NULL, or omitted le_scope fails closed.
+    const emptyScopeCases: Array<{ ctx: Record<string, unknown>; expectedScope: string[] | null }> = [
+      {
+        ctx: { v: 1, org: orgA, actor: 'user', user: users.member, role: 'member', le_scope: [], flags: [] },
+        expectedScope: [],
+      },
+      {
+        ctx: { v: 1, org: orgA, actor: 'user', user: users.member, role: 'member', le_scope: null, flags: [] },
+        expectedScope: null,
+      },
+      {
+        ctx: { v: 1, org: orgA, actor: 'user', user: users.member, role: 'member', flags: [] },
+        expectedScope: null,
+      },
+    ];
+    for (const { ctx, expectedScope } of emptyScopeCases) {
+      const probe = await asSealed(ctx, async (c) => ({
+        scope: (await c.query<{ scope: string[] | null }>('SELECT ludy_kernel.ctx_le_scope() AS scope')).rows[0]?.scope,
+        mails: await readMails(c),
+        bodies: await readBodies(c),
+      }));
+      expect(probe.scope).toEqual(expectedScope);
+      expect(probe.mails).toEqual([]);
+      expect(probe.bodies).toEqual([]);
+    }
+
     // Sealed MCP and member_briefing contexts read zero rows.
     expect(
       await asSealed(

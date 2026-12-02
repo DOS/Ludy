@@ -138,7 +138,7 @@ describe('brand name (#1040)', () => {
       finance: /^(auth\.|bank\.(?:payroll|signDeposit)\.aiState\.|bank\.match\.candidatesNote|vouchers\.form\.accountSuggestAi|household\.qttExplain\.|marketplaceBalance\.line|vendors\.payable\.lineAi\.|misaCheck\.lineAi\.|misaAmisPreview\.notes\.|financeOverview\.|financeCashForecast\.|hrMy\.coworker\.|hrPayroll\.coworker\.|hrPayroll\.stage8c\.|hrEmployees\.addendum\.|hrOkr\.|inboxDetail\.|paymentReminders\.|salesInvoices\.ai\.|stock\.(suggest|low)\.|stock\.counts\.surplusAiLabel|vat\.lateSummary\.|vat\.workingNote\.|inbox\.(?!socialMails))/,
       sales: /^(bookings\.|conversations\.|commands\.|contacts\.company\.|quotes\.(suggest|dealOffer)\.|deals\.nextSteps\.followup\.)/,
       marketing: /^(social\.|ads\.|inbox\.socialMails\.|kernelErrors\.codes\.(AI_|ALT_TEXT_))/,
-      gm: /^(aiMeter\.|today\.brief\.|today\.weekly\.|projects\.(weeklyStatus|cycles\.summary)\.|kernelErrors\.codes\.AI_BUDGET_EXHAUSTED)/,
+      gm: /^(aiMeter\.|today\.brief\.|today\.weekly\.|projects\.(weeklyStatus|cycles\.summary|workload)\.|kernelErrors\.codes\.AI_BUDGET_EXHAUSTED)/,
     };
     for (const [role, where] of Object.entries(APP_OF)) {
       expect(named('vi', role).length, role).toBeGreaterThan(0);

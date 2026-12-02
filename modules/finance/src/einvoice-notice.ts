@@ -291,6 +291,7 @@ export const einvoiceNoticeSend = defineCommand({
 
 export const einvoiceNoticeMailSettle = defineCommand({
   name: 'finance.einvoice.notice_mail_settle',
+  runsWhenOff: 'Records the settled send status of an already-queued e-invoice buyer notice email while Finance is off (#5257).',
   input: z.strictObject({ mailId: zId }),
   risk: 'R1',
   sideEffect: 'internal',

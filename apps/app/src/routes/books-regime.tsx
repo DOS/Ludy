@@ -76,6 +76,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   const [cancelKey, setCancelKey] = useState(() => crypto.randomUUID());
   const opener = useRef<HTMLElement | null>(null);
   const form = useRef<HTMLDivElement>(null);
+  const section = useRef<HTMLElement>(null);
 
   // The books change what every screen that posts or reads postings shows, so every query is refreshed.
   const set = useMutation(
@@ -104,7 +105,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   );
 
   // The focus moves into the form when it opens: onto the checkbox of a choice, onto "Đóng" of a take back (never onto the button that changes the books, so Enter right away does nothing).
-  // The buttons that open a form stay on the page, so Close gives the focus back to the one that opened it.
+  // Close returns focus to the opener button while it is still mounted, or falls back to the entity section when a refreshed state (such as BOOKS_PENDING_PROPOSALS) removed it.
   useEffect(() => {
     if (mode) form.current?.querySelector<HTMLElement>('[role="checkbox"], [data-initial-focus]')?.focus();
   }, [mode]);
@@ -120,7 +121,8 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
     setNotified(false);
     set.reset();
     cancel.reset();
-    opener.current?.focus();
+    const target = opener.current?.isConnected ? opener.current : section.current;
+    target?.focus();
   };
 
   const offered = entity.nextSwitchDate;
@@ -131,7 +133,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   const stepUpCancel = isStepUpRequired(cancel.error);
 
   return (
-    <section aria-label={entity.name} className="pt-4 first:pt-0" data-testid="books-regime-entity" data-regime={entity.regime}>
+    <section ref={section} tabIndex={-1} aria-label={entity.name} className="pt-4 first:pt-0 outline-none" data-testid="books-regime-entity" data-regime={entity.regime}>
       {named && <h3 className="text-sm font-semibold text-foreground">{entity.name}</h3>}
       <p className="text-sm text-foreground">{entity.regime === 'tt99' ? t('current99', { date: f.date(entity.since) }) : t('current133')}</p>
       {scheduled && (

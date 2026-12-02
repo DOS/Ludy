@@ -14,7 +14,9 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
+import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
+import type { SignAiSuggestLogicResult } from '@ludy/kernel-contract';
 import {
   DocxWarningsAlert,
   clearCreatedDocxWarnings,
@@ -73,6 +75,7 @@ import { canManageSignCa } from './sign-settings.tsx';
 import {
   SIGN_FIELD_TYPES,
   SIGN_DELIVERY_MODES,
+  autoFieldKeyFromLabel,
   checkSendReadiness,
   clampFieldBox,
   createPlacedFieldBox,
@@ -262,6 +265,9 @@ function toDraftPlacements(fields: readonly SignFieldRecord[]): DraftFieldPlacem
     proposedByAi: f.proposedByAi,
     fontSizePt: f.fontSizePt,
     options: f.options ? [...f.options] : null,
+    fieldKey: f.fieldKey ?? null,
+    condition: f.condition ?? null,
+    formula: f.formula ?? null,
   }));
 }
 
@@ -499,6 +505,7 @@ export function SignEnvelopeDetailPage() {
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
   const [followupOpen, setFollowupOpen] = useState(false);
   const [vyOpen, setVyOpen] = useState(false);
+  const [vyLogicResult, setVyLogicResult] = useState<SignAiSuggestLogicResult | null>(null);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
   const [voidDialogOpen, setVoidDialogOpen] = useState(false);
   const [voidReason, setVoidReason] = useState('');
@@ -949,6 +956,11 @@ export function SignEnvelopeDetailPage() {
           proposedByAi: fItem.proposedByAi,
           ...(fItem.fontSizePt ? { fontSizePt: fItem.fontSizePt } : {}),
           ...(isChoiceFieldType(fItem.fieldType) ? { options: normalizeChoiceOptions(fItem.options) } : {}),
+          ...(fItem.fieldKey?.trim() ? { fieldKey: fItem.fieldKey.trim() } : {}),
+          ...(fItem.condition ? { condition: fItem.condition } : { condition: null }),
+          ...(fItem.fieldType === 'formula'
+            ? { formula: fItem.formula ?? { expression: '', decimals: 0, currency: 'VND' } }
+            : { formula: null }),
         })),
       );
       return { result, revision };
@@ -1074,6 +1086,21 @@ export function SignEnvelopeDetailPage() {
       if (typeof err === 'object' && err !== null && 'status' in err && (err as { status?: unknown }).status === 409) {
         void detailQuery.refetch();
       }
+    },
+  });
+
+  const suggestLogicMutation = useMutation({
+    mutationFn: async () => {
+      if (fieldsDirty) {
+        await saveFieldsMutation.mutateAsync(draftFields);
+      }
+      return signApi.suggestAiLogic(id);
+    },
+    onSuccess: (res) => {
+      setVyLogicResult(res);
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -1333,21 +1360,29 @@ export function SignEnvelopeDetailPage() {
       existingOnPageCount,
     });
     const localId = `draft-${globalThis.crypto.randomUUID()}`;
-    updateDraftFields((prev) => [
-      ...prev,
-      {
-        localId,
-        documentId: activeDocId,
-        signerId: activeSignerId,
-        fieldType,
-        pageNumber: targetPage,
-        ...box,
-        label: fieldType === 'attachment' ? t('fields.attachmentPresets.idCard') : null,
-        required: true,
-        proposedByAi: false,
-        options: isChoiceFieldType(fieldType) ? defaultChoiceOptions() : null,
-      },
-    ]);
+    const label = fieldType === 'attachment' ? t('fields.attachmentPresets.idCard') : null;
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(label, fieldType, existingKeys);
+      return [
+        ...prev,
+        {
+          localId,
+          documentId: activeDocId,
+          signerId: activeSignerId,
+          fieldType,
+          pageNumber: targetPage,
+          ...box,
+          label,
+          required: fieldType === 'formula' ? false : true,
+          proposedByAi: false,
+          options: isChoiceFieldType(fieldType) ? defaultChoiceOptions() : null,
+          fieldKey,
+          condition: null,
+          formula: fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
+        },
+      ];
+    });
     setSelectedFieldId(localId);
   };
 
@@ -1402,23 +1437,30 @@ export function SignEnvelopeDetailPage() {
     const localId = `prop-${globalThis.crypto.randomUUID()}`;
     const cleanedOpts = isChoiceFieldType(proposal.fieldType) ? normalizeChoiceOptions(proposal.options) : [];
     const doc1PageCount = Math.max(1, documents[0]?.pageCount ?? envelope?.pageCount ?? effectivePageCount);
-    updateDraftFields((prev) => [
-      ...prev,
-      {
-        localId,
-        documentId: doc1Id,
-        signerId,
-        fieldType: proposal.fieldType,
-        pageNumber: Math.min(doc1PageCount, Math.max(1, proposal.pageNumber)),
-        ...box,
-        label: proposal.label,
-        required: proposal.required,
-        proposedByAi: true,
-        options: isChoiceFieldType(proposal.fieldType)
-          ? (cleanedOpts.length > 0 ? cleanedOpts : defaultChoiceOptions())
-          : null,
-      },
-    ]);
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(proposal.label, proposal.fieldType, existingKeys);
+      return [
+        ...prev,
+        {
+          localId,
+          documentId: doc1Id,
+          signerId,
+          fieldType: proposal.fieldType,
+          pageNumber: Math.min(doc1PageCount, Math.max(1, proposal.pageNumber)),
+          ...box,
+          label: proposal.label,
+          required: proposal.required,
+          proposedByAi: true,
+          options: isChoiceFieldType(proposal.fieldType)
+            ? (cleanedOpts.length > 0 ? cleanedOpts : defaultChoiceOptions())
+            : null,
+          fieldKey,
+          condition: null,
+          formula: proposal.fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
+        },
+      ];
+    });
     setDismissedProposalIds((prev) => [...prev, proposal.proposalId]);
     setSelectedFieldId(localId);
   };
@@ -1450,7 +1492,20 @@ export function SignEnvelopeDetailPage() {
       appliedIds.push(proposal.proposalId);
     }
     if (nextFields.length === 0) return;
-    updateDraftFields((prev) => [...prev, ...nextFields]);
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const keyed = nextFields.map((nf) => {
+        const fieldKey = autoFieldKeyFromLabel(nf.label, nf.fieldType, existingKeys);
+        existingKeys.add(fieldKey);
+        return {
+          ...nf,
+          fieldKey,
+          condition: null,
+          formula: nf.fieldType === 'formula' ? { expression: '0', decimals: 0 as const, currency: 'VND' as const } : null,
+        };
+      });
+      return [...prev, ...keyed];
+    });
     setDismissedProposalIds((prev) => [...prev, ...appliedIds]);
   };
 
@@ -1473,7 +1528,20 @@ export function SignEnvelopeDetailPage() {
         ? (item.options && item.options.length > 0 ? item.options : defaultChoiceOptions())
         : null,
     }));
-    updateDraftFields((prev) => [...prev, ...placed]);
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const keyed = placed.map((item) => {
+        const fieldKey = autoFieldKeyFromLabel(item.label, item.fieldType, existingKeys);
+        existingKeys.add(fieldKey);
+        return {
+          ...item,
+          fieldKey,
+          condition: null,
+          formula: item.fieldType === 'formula' ? { expression: '0', decimals: 0 as const, currency: 'VND' as const } : null,
+        };
+      });
+      return [...prev, ...keyed];
+    });
     setSelectedFieldId(placed[0]!.localId);
     setPageNumber(placed[0]!.pageNumber);
     toast(t('tags.appliedToast', { count: String(placed.length) }));
@@ -2029,6 +2097,101 @@ export function SignEnvelopeDetailPage() {
                     </Button>
                   </div>
                 ) : null}
+
+                <div className="space-y-2 border-t border-border pt-2" data-testid="vy-logic-suggest-section">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 text-xs"
+                      disabled={draftFields.length === 0 || suggestLogicMutation.isPending}
+                      loading={suggestLogicMutation.isPending}
+                      onClick={() => suggestLogicMutation.mutate()}
+                      data-testid="vy-suggest-logic-btn"
+                    >
+                      {suggestLogicMutation.isPending ? t('vy.suggestingLogic') : t('vy.suggestLogicButton')}
+                    </Button>
+                  </div>
+
+                  {vyLogicResult ? (
+                    vyLogicResult.ai === 'off' ? (
+                      <p className="text-xs text-muted-foreground">{t('vy.aiOffNotice')}</p>
+                    ) : vyLogicResult.suggestions.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{t('vy.noLogicSuggestions')}</p>
+                    ) : (
+                      <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-foreground">
+                            {t('vy.logicSuggestionsHeading')}
+                          </span>
+                          <span className="text-xs text-muted-foreground">{t('vy.humanGateNote')}</span>
+                        </div>
+                        <div className="space-y-2">
+                          {vyLogicResult.suggestions.map((suggestion) => (
+                            <div
+                              key={`${suggestion.fieldId}-${suggestion.fieldKey}`}
+                              className="flex flex-wrap items-start justify-between gap-2 rounded border border-border bg-background p-2 text-xs"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="outline" className="font-mono text-xs">
+                                    {suggestion.fieldKey}
+                                  </Badge>
+                                  <Badge variant="secondary" className="text-xs">
+                                    {t('fields.proposedBadge')}
+                                  </Badge>
+                                </div>
+                                <p className="text-muted-foreground">{suggestion.reason}</p>
+                                {suggestion.formula ? (
+                                  <p className="font-mono text-foreground">{suggestion.formula.expression}</p>
+                                ) : null}
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="min-h-11 text-xs"
+                                onClick={() => {
+                                  const patchesById = new Map(
+                                    (vyLogicResult.fieldKeyPatches ?? []).map((p) => [p.fieldId, p.fieldKey]),
+                                  );
+                                  updateDraftFields((prev) =>
+                                    prev.map((item) => {
+                                      const patchedUpstreamKey = patchesById.get(item.localId);
+                                      if (item.localId === suggestion.fieldId || item.fieldKey === suggestion.fieldKey) {
+                                        return {
+                                          ...item,
+                                          fieldKey: suggestion.fieldKey,
+                                          condition: suggestion.condition ?? item.condition ?? null,
+                                          formula:
+                                            item.fieldType === 'formula'
+                                              ? (suggestion.formula ?? item.formula ?? null)
+                                              : item.formula ?? null,
+                                          proposedByAi: true,
+                                        };
+                                      }
+                                      if (patchedUpstreamKey && !item.fieldKey?.trim()) {
+                                        return {
+                                          ...item,
+                                          fieldKey: patchedUpstreamKey,
+                                        };
+                                      }
+                                      return item;
+                                    }),
+                                  );
+                                  toast(t('vy.appliedLogicToast', { fieldKey: suggestion.fieldKey }));
+                                }}
+                              >
+                                {t('vy.applyLogicSuggestion')}
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )
+                  ) : null}
+                </div>
               </CardContent>
             </Card>
           ) : null}
@@ -2225,6 +2388,56 @@ export function SignEnvelopeDetailPage() {
                     updateDraftFields((prev) =>
                       prev.map((item) =>
                         item.localId === selectedField.localId ? { ...item, label: nextLabel } : item,
+                      ),
+                    );
+                  }}
+                />
+
+                <FieldLogicEditor
+                  field={{
+                    localId: selectedField.localId,
+                    ownerId: selectedField.signerId,
+                    fieldType: selectedField.fieldType,
+                    label: selectedField.label,
+                    options: selectedField.options,
+                    fieldKey: selectedField.fieldKey ?? null,
+                    condition: selectedField.condition ?? null,
+                    formula: selectedField.formula ?? null,
+                  }}
+                  allFields={draftFields.map((item) => ({
+                    localId: item.localId,
+                    ownerId: item.signerId,
+                    fieldType: item.fieldType,
+                    label: item.label,
+                    options: item.options,
+                    fieldKey: item.fieldKey ?? null,
+                    condition: item.condition ?? null,
+                    formula: item.formula ?? null,
+                  }))}
+                  owners={signers.map((s) => ({
+                    id: s.id,
+                    label: s.name,
+                    routingOrder: s.routingOrder,
+                  }))}
+                  routingMode={envelope.routingMode}
+                  onChangeFieldKey={(nextKey) => {
+                    updateDraftFields((prev) =>
+                      prev.map((item) =>
+                        item.localId === selectedField.localId ? { ...item, fieldKey: nextKey } : item,
+                      ),
+                    );
+                  }}
+                  onChangeCondition={(nextCond) => {
+                    updateDraftFields((prev) =>
+                      prev.map((item) =>
+                        item.localId === selectedField.localId ? { ...item, condition: nextCond } : item,
+                      ),
+                    );
+                  }}
+                  onChangeFormula={(nextFormula) => {
+                    updateDraftFields((prev) =>
+                      prev.map((item) =>
+                        item.localId === selectedField.localId ? { ...item, formula: nextFormula } : item,
                       ),
                     );
                   }}

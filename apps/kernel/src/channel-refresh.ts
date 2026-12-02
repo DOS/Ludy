@@ -93,8 +93,8 @@ async function recordRefreshFailure(deps: RefreshDeps, row: Due, rawCode: string
       );
     }
   } catch (error) {
-    // Do not mask the original failure; log only ids and error code/name, never raw message or tokens.
-    const errCode = error instanceof DomainError ? sanitizeChannelRefreshError(error.code) : error instanceof Error ? error.name : typeof error;
+    // Do not mask the original failure; log only ids and sanitized DomainError code or UNEXPECTED_ERROR, never raw name, message, or tokens.
+    const errCode = error instanceof DomainError ? sanitizeChannelRefreshError(error.code) : 'UNEXPECTED_ERROR';
     console.error(`[channel-refresh] record_fail connection=${row.connection_id} org=${row.org_id} provider=${row.provider} err=${errCode}`);
   }
   return 'failed';
