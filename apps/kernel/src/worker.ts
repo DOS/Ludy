@@ -4205,7 +4205,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (row.type === 'kernel.conversation.reply_queued' || row.type === 'kernel.conversation.hide_queued') {
                 const messageId = String(row.payload.messageId);
                 const action = row.type === 'kernel.conversation.reply_queued' ? 'reply' : 'hide';
-                const job = { orgId: row.org_id, messageId, connectionId: String(row.payload.connectionId), action } satisfies ConversationJob;
+                const hideAttempt = typeof row.payload.hideAttempt === 'number' && Number.isInteger(row.payload.hideAttempt) && row.payload.hideAttempt >= 1 ? row.payload.hideAttempt : undefined;
+                const job = {
+                  orgId: row.org_id,
+                  messageId,
+                  connectionId: String(row.payload.connectionId),
+                  action,
+                  ...(action === 'hide' && hideAttempt !== undefined ? { hideAttempt } : {}),
+                } satisfies ConversationJob;
                 if (deps.channels?.publishers && deps.channels.broker) {
                   await boss.send(QUEUES.conversationsReply, job, {
                     singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `${action}:${messageId}:${row.event_id}`),

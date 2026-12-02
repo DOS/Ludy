@@ -21,7 +21,11 @@ const stubRuntime = () => {
     orgless: async (fn: (db: unknown) => Promise<unknown>) => {
       enqueued.push('called');
       const fakeDb = {
-        executeQuery: async () => ({ rows: [{ conversation_inbound_enqueue: '1' }] }),
+        getExecutor: () => ({
+          transformQuery: (node: unknown) => node,
+          compileQuery: () => ({ query: {}, sql: '', parameters: [] }),
+          executeQuery: async () => ({ rows: [{ conversation_inbound_enqueue: '1' }] }),
+        }),
       };
       return fn(fakeDb);
     },
@@ -72,7 +76,7 @@ describe('sandboxComment gate and per-org stamp pruning (#2331 item 3)', () => {
     const res = await handler.handle(sandboxRequest(), { prefix: '/api/rpc', context: rpcContext(ORG_A) });
     expect(res.matched).toBe(true);
     expect(res.response?.status).toBe(404);
-    expect(await res.response?.json()).toMatchObject({ code: 'CHANNEL_PROVIDER_DISABLED' });
+    expect(await res.response?.json()).toMatchObject({ json: { code: 'CHANNEL_PROVIDER_DISABLED' } });
     expect(executed).toHaveLength(0);
     expect(enqueued).toHaveLength(0);
   });

@@ -132,3 +132,26 @@ describe('takeDeadLetter for sign docx_convert (#4721)', () => {
     await expect(takeDeadLetter(failRuntime, docxLetter())).rejects.toThrow('transient db outage');
   });
 });
+
+describe('takeDeadLetter for conversation hide (#2331 item 6)', () => {
+  const messageId = randomUUID();
+  const connectionId = randomUUID();
+  const hideLetter = (hideAttempt = 2): DeadLetter =>
+    letter({
+      sourceName: QUEUES.conversationsReply,
+      singletonKey: jobKey(orgA, QUEUES.conversationsReply, `hide:${messageId}:${randomUUID()}`),
+      data: { orgId: orgA, messageId, connectionId, action: 'hide', hideAttempt },
+    });
+
+  it('settles stale hide requests via kernel.conversation.hide_stale with force and hideAttempt', async () => {
+    const execute = vi.fn(async (command: string, input?: unknown) => {
+      if (command === 'kernel.job.dead_letter') return { raised: true, failures: 1 };
+      expect(command).toBe('kernel.conversation.hide_stale');
+      expect(input).toEqual({ messageId, force: true, hideAttempt: 2 });
+      return { settled: true };
+    });
+    const fakeRuntime = { execute } as unknown as Runtime;
+    await expect(takeDeadLetter(fakeRuntime, hideLetter(2))).resolves.toBe('raised');
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+});

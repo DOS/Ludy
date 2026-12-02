@@ -353,10 +353,15 @@ export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; no
   const now = (deps.now ?? Date.now)();
   if (!deps.force && now - lastStaleHideSweep < STALE_SWEEP_MS) return 0;
   lastStaleHideSweep = now;
-  const { rows } = await sql<{ org_id: string; message_id: string }>`SELECT org_id, message_id FROM ludy_kernel.conversation_stale_hides(50::int)`.execute(deps.workerDb);
+  const { rows } = await sql<{ org_id: string; message_id: string; dead_lettered: boolean }>`
+    SELECT org_id, message_id, dead_lettered FROM ludy_kernel.conversation_stale_hides(50::int)`.execute(deps.workerDb);
   let settled = 0;
   for (const row of rows) {
-    const res = await deps.runtime.execute<{ settled: boolean }>('kernel.conversation.hide_stale', { messageId: row.message_id }, { actor: SYSTEM, orgId: row.org_id });
+    const res = await deps.runtime.execute<{ settled: boolean }>(
+      'kernel.conversation.hide_stale',
+      { messageId: row.message_id, ...(row.dead_lettered ? { force: true } : {}) },
+      { actor: SYSTEM, orgId: row.org_id },
+    );
     if (res.settled) settled++;
   }
   return settled;
@@ -1164,6 +1169,7 @@ export interface ConversationJob {
   messageId: string;
   connectionId: string;
   action: 'reply' | 'hide';
+  hideAttempt?: number;
 }
 
 export interface SendDeps {

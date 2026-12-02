@@ -106,6 +106,11 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
   const deadEnvelopeId = deadJobData && typeof deadJobData.envelopeId === 'string' && UUID.test(deadJobData.envelopeId) ? deadJobData.envelopeId : null;
   const deadTemplateId = deadJobData && typeof deadJobData.templateId === 'string' && UUID.test(deadJobData.templateId) ? deadJobData.templateId : null;
   const deadDocumentId = deadJobData && typeof deadJobData.documentId === 'string' && UUID.test(deadJobData.documentId) ? deadJobData.documentId : null;
+  const deadMessageId = deadJobData && typeof deadJobData.messageId === 'string' && UUID.test(deadJobData.messageId) ? deadJobData.messageId : null;
+  const deadHideAttempt =
+    deadJobData && typeof deadJobData.hideAttempt === 'number' && Number.isInteger(deadJobData.hideAttempt) && deadJobData.hideAttempt >= 1
+      ? deadJobData.hideAttempt
+      : undefined;
   const deadDocxSha256 =
     deadJobData && typeof deadJobData.sourceDocxSha256 === 'string' && /^[0-9a-f]{64}$/.test(deadJobData.sourceDocxSha256)
       ? deadJobData.sourceDocxSha256
@@ -154,7 +159,19 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
                 label: 'Sign Template Document Inspect',
                 idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
               }
-            : null;
+            : queue === 'kernel-conversation-reply' && deadJobData?.action === 'hide' && deadMessageId
+              ? {
+                  command: 'kernel.conversation.hide_stale',
+                  input: {
+                    messageId: deadMessageId,
+                    force: true,
+                    ...(deadHideAttempt !== undefined ? { hideAttempt: deadHideAttempt } : {}),
+                  },
+                  component: 'conversations',
+                  label: 'Conversation Hide',
+                  idemKey: `dead-letter-hide:${queue}:${deadMessageId}:${job.sourceId as string}`,
+                }
+              : null;
   if (deadExtractCommand) {
     try {
       await runtime.execute(deadExtractCommand.command, deadExtractCommand.input, {

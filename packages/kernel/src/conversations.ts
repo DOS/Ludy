@@ -225,11 +225,12 @@ interface MessageRow {
   hidden_by: string | null;
   hide_request: string | null;
   hide_attempt: number;
+  hide_error_code: string | null;
   platform_removed_at: Date | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'platform_removed_at',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'platform_removed_at',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -2465,13 +2466,14 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       if (already && message.hide_request === null) return { messageId: message.id };
       // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent or the org's daily cap is reached.
       if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
+      const nextAttempt = message.hide_attempt + 1;
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: message.hide_attempt + 1, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
+        .set({ hide_request: input.hidden ? 'hide' : 'unhide', hide_attempt: nextAttempt, hide_error_code: null, hidden_by: input.hidden ? me : message.hidden_by })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
-      await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id });
+      await ctx.emit(HIDE_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id, hideAttempt: nextAttempt });
       ctx.audit({ message_id: message.id, hidden: input.hidden });
       return { messageId: message.id };
     },
@@ -2617,7 +2619,11 @@ export const conversationHideRecord = defineCommand({
 // not show "hiding" forever; a person may request the hide again.
 export const conversationHideStale = defineCommand({
   name: 'kernel.conversation.hide_stale',
-  input: z.strictObject({ messageId: zId }),
+  input: z.strictObject({
+    messageId: zId,
+    force: z.boolean().optional(),
+    hideAttempt: z.number().int().positive().optional(),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -2626,6 +2632,7 @@ export const conversationHideStale = defineCommand({
     requireSystem(ctx);
     const message = await lockMessage(ctx, input.messageId);
     if (!message.hide_request) return { settled: false };
+    if (input.hideAttempt !== undefined && input.hideAttempt !== message.hide_attempt) return { settled: false };
     const callKey = hideCallKey(message.id, message.hide_attempt);
     const call = await ctx.trx
       .selectFrom('ludy_kernel.external_call')
@@ -2633,9 +2640,13 @@ export const conversationHideStale = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('key', '=', callKey)
       .executeTakeFirst();
-    if (!call || (call.state !== 'started' && call.state !== 'ambiguous')) return { settled: false };
-    if (ctx.now.getTime() - call.updated_at.getTime() <= CONVERSATION_CALL_STALE_MS) return { settled: false };
-    const errorCode = message.hide_error_code ?? (call.state === 'started' ? 'WORKER_LOST' : 'UNKNOWN');
+    if (input.force) {
+      if (call && call.state !== 'started' && call.state !== 'ambiguous') return { settled: false };
+    } else {
+      if (!call || (call.state !== 'started' && call.state !== 'ambiguous')) return { settled: false };
+      if (ctx.now.getTime() - call.updated_at.getTime() <= CONVERSATION_CALL_STALE_MS) return { settled: false };
+    }
+    const errorCode = message.hide_error_code ?? (call?.state === 'started' ? 'WORKER_LOST' : call?.state === 'ambiguous' ? 'UNKNOWN' : 'HIDE_FAILED');
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       .set({
@@ -2646,19 +2657,21 @@ export const conversationHideStale = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
-    await ctx.trx
-      .updateTable('ludy_kernel.external_call')
-      .set({
-        state: 'failed',
-        error_kind: 'unknown',
-        error_code: call.error_code ?? errorCode,
-        finished_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', call.id)
-      .where('state', 'in', ['started', 'ambiguous'])
-      .execute();
+    if (call) {
+      await ctx.trx
+        .updateTable('ludy_kernel.external_call')
+        .set({
+          state: 'failed',
+          error_kind: 'unknown',
+          error_code: call.error_code ?? errorCode,
+          finished_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', call.id)
+        .where('state', 'in', ['started', 'ambiguous'])
+        .execute();
+    }
     return { settled: true };
   },
 });

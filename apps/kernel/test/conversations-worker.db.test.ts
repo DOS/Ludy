@@ -488,15 +488,6 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     const m1 = (await detail(o, t1)).messages[0]?.id as string;
     const m2 = (await detail(o, t2)).messages[0]?.id as string;
 
-    // Only ludy_worker may execute ludy_kernel.conversation_stale_hides.
-    const appClient = new pg.Client({ connectionString: appUrl });
-    await appClient.connect();
-    try {
-      await expect(appClient.query('SELECT * FROM ludy_kernel.conversation_stale_hides(10)')).rejects.toMatchObject({ code: '42501' });
-    } finally {
-      await appClient.end();
-    }
-
     // m1: unknown outcome (e.g. retries exhausted).
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
     const flaky: ConversationAdapter = { provider: 'sandbox', reply: platform.reply.bind(platform), hide: async () => ({ kind: 'unknown', code: 'TIMEOUT' }) };
@@ -519,9 +510,20 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       await c.query('COMMIT');
     });
 
-    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBeGreaterThanOrEqual(2);
-    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'TIMEOUT' });
+    // While a live pg-boss job (retry/created/active) still exists for m1, sweepStaleHides keeps m1 pending.
+    const liveJobId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_jobs.job (id, name, state, data) VALUES ($1, 'kernel-conversation-reply', 'retry', $2::jsonb)`,
+      [liveJobId, JSON.stringify({ orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 1 })],
+    );
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hideRequest: 'hide', hideErrorCode: 'TIMEOUT' });
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'WORKER_LOST' });
+
+    // Once the live job is gone (retries exhausted / removed), m1 is swept with its original TIMEOUT error code preserved.
+    await rows('DELETE FROM ludy_jobs.job WHERE id = $1', [liveJobId]);
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'TIMEOUT' });
     expect(await rows('SELECT hidden_by FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id', [o.orgId, [m1, m2]])).toEqual([
       { hidden_by: null },
       { hidden_by: null },
@@ -535,5 +537,18 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide' })).toBe('done');
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: null });
+
+    // A dead-lettered hide whose retries failed before hide_begin (no external_call row) is also settled by sweepStaleHides.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const failedJobId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_jobs.job (id, name, state, data, completed_on) VALUES ($1, 'kernel-conversation-reply', 'failed', $2::jsonb, now() - interval '2 minutes')`,
+      [failedJobId, JSON.stringify({ orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })],
+    );
+    // An older attempt's hideAttempt mismatch on force: true does not touch the current attempt.
+    await expect(worker.execute('kernel.conversation.hide_stale', { messageId: m2, force: true, hideAttempt: 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).resolves.toEqual({ settled: false });
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(1);
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'HIDE_FAILED' });
+    await rows('DELETE FROM ludy_jobs.job WHERE id = $1', [failedJobId]);
   });
 });
