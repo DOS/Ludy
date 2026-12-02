@@ -307,11 +307,13 @@ export function HrOffboardingPanel({
               <div className="text-xs text-muted-foreground">{t('readinessLabel')}</div>
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 <Badge variant={view.readyToCompleteTermination ? 'success' : 'warning'}>
-                  {view.readyToCompleteTermination ? t('readyBadge') : t('pendingBadge', { count: view.pendingTasksCount })}
+                  {view.readyToCompleteTermination
+                    ? t('readyBadge')
+                    : t('pendingBadge', { count: String(view.pendingTasksCount) })}
                 </Badge>
                 {view.unreturnedAssetsCount > 0 && (
                   <Badge variant="warning" data-testid="hr-offboarding-assets-warning">
-                    {t('unreturnedAssetsBadge', { count: view.unreturnedAssetsCount })}
+                    {t('unreturnedAssetsBadge', { count: String(view.unreturnedAssetsCount) })}
                   </Badge>
                 )}
               </div>
@@ -349,7 +351,7 @@ export function HrOffboardingPanel({
           )}
 
           {view.tasks.length === 0 ? (
-            <Empty title={t('emptyTasksTitle')} description={t('emptyTasksHint')} />
+            <Empty title={t('emptyTasksTitle')} hint={t('emptyTasksHint')} />
           ) : (
             <div className="space-y-2" data-testid="hr-offboarding-task-list">
               {view.tasks.map((task) => (
@@ -571,11 +573,14 @@ export function HrOffboardingPanel({
 
       {stepUpTarget && (
         <StepUpPrompt
-          open={stepUpTarget !== null}
           action={t(stepUpTarget === 'revoke' ? 'stepUpRevokeAction' : 'stepUpCompleteAction')}
-          onVerified={() =>
-            stepUpTarget === 'revoke' ? revokeAccessMut.mutate() : completeTerminationMut.mutate()
-          }
+          onVerified={() => {
+            if (stepUpTarget === 'revoke') {
+              revokeAccessMut.mutate();
+            } else {
+              completeTerminationMut.mutate();
+            }
+          }}
           onCancel={() => {
             revokeAccessMut.reset();
             completeTerminationMut.reset();
@@ -927,7 +932,7 @@ export function HrOneOnOnePanel({ mode }: { mode: 'manager' | 'self' }) {
       ) : listQ.error ? (
         <ErrorText>{errorMessage(listQ.error)}</ErrorText>
       ) : (listQ.data?.notes.length ?? 0) === 0 ? (
-        <Empty title={t('emptyTitle')} description={t('emptyHint')} />
+        <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
       ) : (
         <div className="space-y-3" data-testid="hr-one-on-one-list">
           {listQ.data!.notes.map((note) => {
@@ -1133,7 +1138,7 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
         <div>
           <h2 className="text-base font-medium text-foreground">{t('adminTitle')}</h2>
           <p className="mt-1 text-xs text-subtle-foreground">
-            {t('adminSubtitle', { min: HR_PULSE_MIN_RESPONSES })}
+            {t('adminSubtitle', { min: String(HR_PULSE_MIN_RESPONSES) })}
           </p>
         </div>
         <Button
@@ -1234,7 +1239,7 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
       ) : surveysQ.error ? (
         <ErrorText>{errorMessage(surveysQ.error)}</ErrorText>
       ) : (surveysQ.data?.length ?? 0) === 0 ? (
-        <Empty title={t('emptyAdminTitle')} description={t('emptyAdminHint')} />
+        <Empty title={t('emptyAdminTitle')} hint={t('emptyAdminHint')} />
       ) : (
         <div className="space-y-3" data-testid="hr-pulse-survey-list">
           {surveysQ.data!.map((s) => {
@@ -1257,7 +1262,7 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
                       </Badge>
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      {t('closesOnMeta', { date: s.closesOn, count: agg.responseCount })}
+                      {t('closesOnMeta', { date: s.closesOn, count: String(agg.responseCount) })}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1303,13 +1308,13 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
                   >
                     <Badge variant="warning" className="mr-2">
                       {s.status !== 'closed'
-                        ? t('openLockBadge', { count: agg.responseCount, min: agg.minThreshold })
-                        : t('privacyLockBadge', { count: agg.responseCount, min: agg.minThreshold })}
+                        ? t('openLockBadge', { count: String(agg.responseCount), min: String(agg.minThreshold) })
+                        : t('privacyLockBadge', { count: String(agg.responseCount), min: String(agg.minThreshold) })}
                     </Badge>
                     <span>
                       {s.status !== 'closed'
-                        ? t('openLockBody', { min: agg.minThreshold })
-                        : t('privacyLockBody', { min: agg.minThreshold })}
+                        ? t('openLockBody', { min: String(agg.minThreshold) })
+                        : t('privacyLockBody', { min: String(agg.minThreshold) })}
                     </span>
                   </div>
                 ) : (
@@ -1364,7 +1369,7 @@ export function HrPulseAdminPanel({ departments = [] }: { departments?: readonly
                     {agg.anonymizedComments.length > 0 && (
                       <div className="space-y-1.5">
                         <div className="text-xs font-medium text-muted-foreground">
-                          {t('anonymousCommentsHeading', { count: agg.anonymizedComments.length })}
+                          {t('anonymousCommentsHeading', { count: String(agg.anonymizedComments.length) })}
                         </div>
                         <ul className="space-y-1 text-xs text-foreground">
                           {agg.anonymizedComments.map((comment, idx) => (
@@ -1429,7 +1434,7 @@ export function HrSelfPulseCard() {
       <div>
         <h2 className="text-base font-medium text-foreground">{t('selfTitle')}</h2>
         <p className="mt-1 text-xs text-subtle-foreground">
-          {t('selfPrivacyNotice', { min: HR_PULSE_MIN_RESPONSES })}
+          {t('selfPrivacyNotice', { min: String(HR_PULSE_MIN_RESPONSES) })}
         </p>
       </div>
 
@@ -1438,7 +1443,7 @@ export function HrSelfPulseCard() {
       ) : listQ.error ? (
         <ErrorText>{errorMessage(listQ.error)}</ErrorText>
       ) : (listQ.data?.length ?? 0) === 0 ? (
-        <Empty title={t('emptySelfTitle')} description={t('emptySelfHint')} />
+        <Empty title={t('emptySelfTitle')} hint={t('emptySelfHint')} />
       ) : (
         <div className="space-y-3">
           {listQ.data!.map((s) => {
@@ -1466,7 +1471,7 @@ export function HrSelfPulseCard() {
                   <div className="flex items-center gap-2">
                     {s.privacyLocked ? (
                       <Badge variant="warning" data-testid="hr-self-pulse-locked-badge">
-                        {t('privacyLockBadge', { count: s.responseCount, min: s.minThreshold })}
+                        {t('privacyLockBadge', { count: String(s.responseCount), min: String(s.minThreshold) })}
                       </Badge>
                     ) : (
                       <Button
@@ -1496,7 +1501,7 @@ export function HrSelfPulseCard() {
                             variant={chosen === score ? 'default' : 'outline'}
                             className="min-h-11 min-w-11 tabular-nums"
                             aria-pressed={chosen === score}
-                            aria-label={`${t('scoreButtonAria', { score })}`}
+                            aria-label={`${t('scoreButtonAria', { score: String(score) })}`}
                             onClick={() => setSelectedScores((cur) => ({ ...cur, [s.id]: score }))}
                             data-testid={`hr-self-pulse-score-${score}`}
                           >
