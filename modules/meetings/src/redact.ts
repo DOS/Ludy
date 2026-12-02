@@ -58,6 +58,7 @@ interface LockedActionItem {
   id: string;
   stage: string;
   status: string;
+  task_id: string | null;
   title: string;
   who_drafted: string;
   when_drafted: string;
@@ -154,14 +155,31 @@ async function lockResults(trx: Trx, orgId: string, meetingId: string, ids: read
 
 async function lockActionItems(trx: Trx, orgId: string, meetingId: string, ids: readonly string[]): Promise<Map<string, LockedActionItem>> {
   if (ids.length === 0) return new Map();
+  // Suggested draft items: the lock of the table's own policy (the update policy shows the recorder those rows only).
   const { rows } = await sql<LockedActionItem>`
-    SELECT id, stage, status, title, who_drafted, when_drafted, flags,
+    SELECT id, stage, status, task_id, title, who_drafted, when_drafted, flags,
            pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
     FROM ludy_meetings.action_item
     WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND id = ANY(${sql.val(ids)}::uuid[])
     ORDER BY id
     FOR NO KEY UPDATE`.execute(trx);
-  return new Map(rows.map((r) => [r.id, r]));
+  const locked = new Map(rows.map((r) => [r.id, r]));
+  // Accepted draft items (#6071): the update policy hides them from the tenant role, so the lock is a definer (recorder only, accepted draft items only, ids and stamps back, no text); the text is then
+  // read with the recorder's own SELECT, which the policy allows, under that lock. An id that is none of these is not found, and the caller refuses it as stale.
+  const rest = ids.filter((id) => !locked.has(id));
+  if (rest.length === 0) return locked;
+  const taken = await sql<{ item_id: string }>`
+    SELECT item_id FROM ludy_meetings.action_item_redact_lock(${meetingId}::uuid, ${sql.val(rest)}::uuid[])`.execute(trx);
+  const takenIds = taken.rows.map((r) => r.item_id);
+  if (takenIds.length === 0) return locked;
+  const accepted = await sql<LockedActionItem>`
+    SELECT id, stage, status, task_id, title, who_drafted, when_drafted, flags,
+           pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+    FROM ludy_meetings.action_item
+    WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND id = ANY(${sql.val(takenIds)}::uuid[])
+    ORDER BY id`.execute(trx);
+  for (const r of accepted.rows) locked.set(r.id, r);
+  return locked;
 }
 
 async function lockChapters(trx: Trx, orgId: string, meetingId: string, ids: readonly string[]): Promise<Map<string, LockedChapter>> {
@@ -402,7 +420,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.title) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
 
         UNION ALL
 
@@ -414,7 +432,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.who_drafted) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
 
         UNION ALL
 
@@ -426,7 +444,7 @@ export const transcriptRedactCandidates = defineQuery({
           i.transcript_seconds::double precision
         FROM ludy_meetings.action_item i
         CROSS JOIN LATERAL ludy_kernel.text_detect(i.when_drafted) d
-        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft' AND i.status = 'suggested'
+        WHERE i.org_id = ${ctx.orgId}::uuid AND i.meeting_id = ${input.meetingId}::uuid AND i.stage = 'draft'
 
         UNION ALL
 
@@ -543,7 +561,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         if (st && st !== 'draft') throw publishedError();
       } else if (item.surface === 'action_item.title' || item.surface === 'action_item.who_drafted' || item.surface === 'action_item.when_drafted') {
         const st = itemState.get(item.targetId);
-        if (st && (st.stage !== 'draft' || st.status !== 'suggested')) throw publishedError();
+        // An accepted draft item is scanned like any other draft item (#6071): the follow-up mail and the draft translations read it. Only a published item is immutable.
+        if (st && st.stage !== 'draft') throw publishedError();
       } else {
         const st = chapStage.get(item.targetId);
         if (st && st !== 'draft') throw publishedError();
@@ -579,7 +598,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       } else if (item.surface === 'action_item.title' || item.surface === 'action_item.who_drafted' || item.surface === 'action_item.when_drafted') {
         const row = itemMap.get(item.targetId);
         if (!row) throw staleError();
-        if (row.stage !== 'draft' || row.status !== 'suggested') throw publishedError();
+        if (row.stage !== 'draft') throw publishedError();
         if (row.version !== item.version) throw staleError();
       } else {
         const row = chapMap.get(item.targetId);
@@ -825,8 +844,13 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
           AND r.meeting_id = ${input.meetingId}::uuid
           AND r.id = u.id`.execute(ctx.trx);
     }
-    if (actionUpdates.size > 0) {
-      const ids = [...actionUpdates.keys()];
+    // Suggested draft items: the table's own update. Accepted draft items (#6071): the update policy hides them, so the write is the definer that takes spans and stamps and never text; it
+    // re-detects each span under the row lock and puts the fixed mark of its kind there, so the text the command computed above is only what the checks (length, mismatch) ran on.
+    const isAccepted = (id: string) => (itemMap.get(id) as LockedActionItem).status === 'accepted';
+    const suggestedIds = [...actionUpdates.keys()].filter((id) => !isAccepted(id));
+    const acceptedIds = [...actionUpdates.keys()].filter((id) => isAccepted(id));
+    if (suggestedIds.length > 0) {
+      const ids = suggestedIds;
       const titles = ids.map((id) => actionUpdates.get(id)!.title);
       const whoList = ids.map((id) => actionUpdates.get(id)!.whoDrafted);
       const whenList = ids.map((id) => actionUpdates.get(id)!.whenDrafted);
@@ -848,6 +872,40 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         WHERE i.org_id = ${ctx.orgId}::uuid
           AND i.meeting_id = ${input.meetingId}::uuid
           AND i.id = u.id`.execute(ctx.trx);
+    }
+    if (acceptedIds.length > 0) {
+      const FIELD_OF_SURFACE: Record<string, 'title' | 'who_drafted' | 'when_drafted'> = {
+        'action_item.title': 'title',
+        'action_item.who_drafted': 'who_drafted',
+        'action_item.when_drafted': 'when_drafted',
+      };
+      const spans: Record<string, Partial<Record<'title' | 'who_drafted' | 'when_drafted', Array<{ start: number; kind: string }>>>> = {};
+      for (const id of acceptedIds) {
+        const byField: Partial<Record<'title' | 'who_drafted' | 'when_drafted', Array<{ start: number; kind: string }>>> = {};
+        for (const sel of actionGroups.get(id) ?? []) {
+          const field = FIELD_OF_SURFACE[sel.surface]!;
+          (byField[field] ??= []).push({ start: sel.startPos, kind: sel.kind });
+        }
+        spans[id] = byField;
+      }
+      const stamps = acceptedIds.map((id) => (itemMap.get(id) as LockedActionItem).version);
+      try {
+        const { rows } = await sql<{ n: number }>`
+          SELECT ludy_meetings.action_item_redact_write(
+            ${input.meetingId}::uuid,
+            ${sql.val(acceptedIds)}::uuid[],
+            ${sql.val(stamps)}::timestamptz[],
+            ${JSON.stringify(spans)}::jsonb
+          ) AS n`.execute(ctx.trx);
+        if (rows[0]?.n !== acceptedIds.length) throw staleError();
+      } catch (error) {
+        // The definer refuses with fixed codes; the command answers with the same errors as for every other surface.
+        if (error instanceof DomainError) throw error;
+        const message = error instanceof Error ? error.message : '';
+        if (message.includes('REDACTION_STALE')) throw staleError();
+        if (message.includes('REDACTION_SPAN_MISMATCH')) throw mismatchError();
+        throw error;
+      }
     }
     if (chapterUpdates.size > 0) {
       const ids = [...chapterUpdates.keys()];
@@ -878,6 +936,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       else bankAccountCount += 1;
     }
     const redactedCount = input.items.length;
+    // The items whose title was redacted and that already have a task: the task was made from the title as it was and keeps it (#6071).
+    const tasksKeepTitle = [...actionGroups].filter(([itemId, list]) => list.some((i) => i.surface === 'action_item.title') && (itemMap.get(itemId) as LockedActionItem).task_id != null).length;
     const targetIds = [...new Set(input.items.map((i) => i.targetId))].sort();
 
     // Audit records target IDs and counts only; never raw text or hidden values.
@@ -896,6 +956,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       clearedLiveLines,
       mailPayloads,
       droppedQueuedMails,
+      tasksKeepTitle,
     });
 
     const countsByKind: RedactionCountsByKind = {
@@ -914,6 +975,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       droppedQueuedMails,
+      tasksKeepTitle,
     });
   },
   });

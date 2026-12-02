@@ -7893,6 +7893,7 @@ export const vi = {
       doneVyCancelled: 'Đã dừng {count, plural, other {# lượt Vy đang chạy}}.',
       doneTranslations: 'Đã xóa {count, plural, other {# bản dịch nháp}} của bạn.',
       doneMails: '{count, plural, other {# thư theo dõi}} chưa gửi đi và sẽ không được gửi nữa.',
+      doneTasks: '{count, plural, other {# việc}} đã tạo từ các việc vừa ẩn vẫn giữ tiêu đề như cũ: hãy sửa trong chính việc đó.',
       doneExport: 'Nếu tổ chức đã tạo bản xuất dữ liệu, bản xuất đó vẫn giữ nội dung đã công bố của cuộc họp trước khi ẩn, cho đến khi hết hạn (35 đến 90 ngày sau lần xuất).',
       dialogTitle: 'Rà soát thông tin cần ẩn trong bản nháp',
       dialogDesc: 'Chọn từng mục muốn thay bằng nhãn cố định trước khi chia sẻ cho người dự họp. Không có gì thay đổi khi bạn chưa bấm xác nhận.',
