@@ -26,7 +26,6 @@ import type {
   HrWritten,
   NoteWritten,
 } from '@ludy/kernel-contract';
-import { PAYROLL_RULES } from '@ludy/l10n-vn';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
@@ -39,7 +38,10 @@ import { TEST_MANIFESTS } from './manifests.ts';
 
 vi.mock('@ludy/l10n-vn', async (importOriginal) => {
   const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
-  return { ...real, PAYROLL_RULES: real.PAYROLL_RULES.map((row) => ({ ...row })) };
+  return {
+    ...real,
+    PAYROLL_RULES: Object.freeze(real.PAYROLL_RULES.map((row) => Object.freeze({ ...row, status: 'confirmed' as const }))),
+  };
 });
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -197,22 +199,14 @@ suite('HR Stage 7E payslip publishing & policy acknowledgements (#5382)', () => 
       status: 403,
     });
 
-    // Approve run (temporarily confirm payroll rules for this test).
+    // Approve run (uses isolated immutable confirmed payroll rules from vi.mock).
     const sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: opened.runId });
-    const savedStatuses = PAYROLL_RULES.map((r) => r.status);
-    for (const r of PAYROLL_RULES) (r as { status: string }).status = 'confirmed';
-    try {
-      await o.exec(
-        o.owner,
-        'hr.payroll.run.approve',
-        { runId: opened.runId, fingerprint: sheet.fingerprint, acceptFlags: true },
-        asMfa(o.owner),
-      );
-    } finally {
-      PAYROLL_RULES.forEach((r, idx) => {
-        (r as { status: string }).status = savedStatuses[idx]!;
-      });
-    }
+    await o.exec(
+      o.owner,
+      'hr.payroll.run.approve',
+      { runId: opened.runId, fingerprint: sheet.fingerprint, acceptFlags: true },
+      asMfa(o.owner),
+    );
 
     // 2. 1-click publish payslips internally (idempotent on re-run).
     const pub1 = await o.exec<HrPayslipPublishResult>(o.admin, 'hr.payslip.publish', { runId: opened.runId });
@@ -460,5 +454,274 @@ suite('HR Stage 7E payslip publishing & policy acknowledgements (#5382)', () => 
       ).rows[0]?.c;
       expect(left, tbl).toBe('0');
     }
+  });
+
+  it('enforces Stage 7E follow-ups (#5449): INSERT guards, CHECK, dropped index, self-dispute four-eyes, single authorize, receipt limit, batched notes', async () => {
+    const o = await setupOrg();
+
+    const addEmp = async (displayName: string, userId: string, wage: string) => {
+      const { employeeId } = await o.exec<HrWritten>(
+        o.owner,
+        'hr.payroll.employee.add',
+        {
+          displayName,
+          jobTitle: 'Nhân viên',
+          employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: wage },
+        },
+        asMfa(o.owner),
+      );
+      await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId, userId }, asMfa(o.owner));
+      return employeeId as string;
+    };
+
+    const empAdmin = await addEmp('Quản Trị Nhân Sự', o.admin, '18000000');
+    const empA = await addEmp('Nguyễn Văn An', o.staffA, '15000000');
+
+    const openApproveAndPublish = async (month: string) => {
+      const opened = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month });
+      const sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: opened.runId });
+      await o.exec(
+        o.owner,
+        'hr.payroll.run.approve',
+        { runId: opened.runId, fingerprint: sheet.fingerprint, acceptFlags: true },
+        asMfa(o.owner),
+      );
+      await o.exec<HrPayslipPublishResult>(o.owner, 'hr.payslip.publish', { runId: opened.runId });
+      return { runId: opened.runId, sheet };
+    };
+
+    const runOct = await openApproveAndPublish('2026-10');
+    const runNov = await openApproveAndPublish('2026-11');
+
+    // 1. Honor caller `limit` on `hr.self.payslip_receipt.list`.
+    const allStaffAReceipts = await o.query<HrSelfPayslipReceiptView[]>(o.staffA, 'hr.self.payslip_receipt.list', {});
+    expect(allStaffAReceipts).toHaveLength(2);
+    const limitedStaffAReceipts = await o.query<HrSelfPayslipReceiptView[]>(o.staffA, 'hr.self.payslip_receipt.list', { limit: 1 });
+    expect(limitedStaffAReceipts).toHaveLength(1);
+    expect(limitedStaffAReceipts[0]!.month).toBe('2026-11');
+
+    // 2. Self-dispute four-eyes rule: admin linked to an employee cannot resolve their own payslip dispute (app + DB trigger).
+    const adminSelfReceipts = await o.query<HrSelfPayslipReceiptView[]>(o.admin, 'hr.self.payslip_receipt.list', { limit: 1 });
+    expect(adminSelfReceipts).toHaveLength(1);
+    const adminRec = adminSelfReceipts[0]!;
+    await o.exec(o.admin, 'hr.self.payslip.dispute', { receiptId: adminRec.id, reason: 'Kiểm tra lại phụ cấp kỳ 11/2026' });
+
+    await expect(
+      o.exec(o.admin, 'hr.payslip.dispute.resolve', { receiptId: adminRec.id, resolutionNote: 'Tự chốt' }),
+    ).rejects.toMatchObject({
+      code: 'HR_PAYSLIP_DISPUTE_SELF_RESOLVE_FORBIDDEN',
+      status: 403,
+    });
+
+    // Direct SQL UPDATE as the same admin must also be rejected by `payslip_receipt_write_guard`.
+    const sqlClient = await appPool.connect();
+    try {
+      await sqlClient.query('BEGIN');
+      await enterUser(sqlClient, o.admin, o.orgId);
+      await expect(
+        sqlClient.query(
+          `UPDATE ludy_hr.payslip_receipt
+              SET status = 'confirmed',
+                  confirmed_at = pg_catalog.now(),
+                  resolved_by = $3,
+                  resolved_at = pg_catalog.now(),
+                  resolution_note = 'Tự chốt SQL'
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, adminRec.id, o.admin],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await sqlClient.query('ROLLBACK');
+    } finally {
+      sqlClient.release();
+    }
+
+    // Even after unlinking `empAdmin`, the admin who filed the dispute (`disputed_by`) still cannot resolve it (app + DB trigger).
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empAdmin, userId: null }, asMfa(o.owner));
+    await expect(
+      o.exec(o.admin, 'hr.payslip.dispute.resolve', { receiptId: adminRec.id, resolutionNote: 'Tự chốt sau gỡ liên kết' }),
+    ).rejects.toMatchObject({
+      code: 'HR_PAYSLIP_DISPUTE_SELF_RESOLVE_FORBIDDEN',
+      status: 403,
+    });
+    const relinkSqlClient = await appPool.connect();
+    try {
+      await relinkSqlClient.query('BEGIN');
+      await enterUser(relinkSqlClient, o.admin, o.orgId);
+      await expect(
+        relinkSqlClient.query(
+          `UPDATE ludy_hr.payslip_receipt
+              SET status = 'confirmed',
+                  confirmed_at = pg_catalog.now(),
+                  resolved_by = $3,
+                  resolved_at = pg_catalog.now(),
+                  resolution_note = 'Tự chốt SQL sau gỡ liên kết'
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, adminRec.id, o.admin],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await relinkSqlClient.query('ROLLBACK');
+    } finally {
+      relinkSqlClient.release();
+    }
+
+    // Another admin/owner can resolve the admin's dispute cleanly.
+    const ownerResolved = await o.exec<HrPayslipReceiptView>(o.owner, 'hr.payslip.dispute.resolve', {
+      receiptId: adminRec.id,
+      resolutionNote: 'Chủ doanh nghiệp đã đối chiếu và chốt',
+    });
+    expect(ownerResolved.status).toBe('confirmed');
+    expect(ownerResolved.resolvedBy).toBe(o.owner);
+
+    // 3. `explainSelfPayslip` calls `reads.authorize` strictly once (no double authorize).
+    const lineA = runNov.sheet.lines.find((l) => l.employeeId === empA && l.kind === 'pay')!;
+    let authorizeCalls = 0;
+    const countingReads: SelfPayrollExplainReads = {
+      authorize: async () => {
+        authorizeCalls += 1;
+        return o.query(o.staffA, 'hr.self.request_draft.context', {});
+      },
+      isAiStopped: async () => (await o.query<{ aiStopped: boolean }>(o.staffA, 'hr.self.ai_status', {})).aiStopped,
+      payslip: (lineId) => o.query<HrPayslip>(o.staffA, 'hr.self.payslip.get', { lineId }),
+    };
+    const explainAi: PayrollExplainAi = {
+      reader: {
+        payrollExplain: async () => ({ kind: 'text', text: 'Phiếu lương tháng 11 không thay đổi.' }),
+      },
+      budget: new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 20 }),
+    };
+    const explained = await explainSelfPayslip(explainAi, countingReads, o.orgId, o.staffA, lineA.id, 'vi');
+    expect(explained.ai).toBe('used');
+    expect(authorizeCalls).toBe(1);
+
+    authorizeCalls = 0;
+    const explainedOff = await explainSelfPayslip({ reader: null, budget: explainAi.budget }, countingReads, o.orgId, o.staffA, lineA.id, 'vi');
+    expect(explainedOff).toEqual({ ai: 'off', text: null });
+    expect(authorizeCalls).toBe(1);
+
+    // 4. Batched linked note reads in `selfPolicyList` (shared notes returned, private note hidden, title-only handled).
+    const note1 = await o.exec<NoteWritten>(o.owner, 'notes.note.create', {
+      title: 'Nội quy A',
+      body: 'Nội dung A',
+      visibility: 'org',
+    });
+    const note2 = await o.exec<NoteWritten>(o.owner, 'notes.note.create', {
+      title: 'Nội quy B',
+      body: 'Nội dung B',
+      visibility: 'org',
+    });
+    const noteToPrivatize = await o.exec<NoteWritten>(o.owner, 'notes.note.create', {
+      title: 'Nội quy C',
+      body: 'Nội dung C bí mật sau khi ẩn',
+      visibility: 'org',
+    });
+    await o.exec(o.owner, 'hr.policy.publish', { noteId: note1.noteId, policyVersion: 'v1' });
+    await o.exec(o.owner, 'hr.policy.publish', { noteId: note2.noteId, policyVersion: 'v1' });
+    await o.exec(o.owner, 'hr.policy.publish', { noteId: noteToPrivatize.noteId, policyVersion: 'v1' });
+    await o.exec(o.owner, 'hr.policy.publish', { policyTitle: 'Quy chế không gắn ghi chú', policyVersion: 'v1' });
+    await o.exec(o.owner, 'notes.note.set_visibility', { noteId: noteToPrivatize.noteId, visibility: 'private' });
+
+    const policies = await o.query<HrSelfPolicyAcknowledgementView[]>(o.staffA, 'hr.self.policy.acknowledgement.list', {});
+    expect(policies).toHaveLength(4);
+    const byTitle = new Map(policies.map((p) => [p.policyTitle, p]));
+    expect(byTitle.get('Nội quy A')).toMatchObject({ noteBody: 'Nội dung A', noteAvailable: true });
+    expect(byTitle.get('Nội quy B')).toMatchObject({ noteBody: 'Nội dung B', noteAvailable: true });
+    expect(byTitle.get('Nội quy C')).toMatchObject({ noteBody: null, noteAvailable: false });
+    expect(byTitle.get('Quy chế không gắn ghi chú')).toMatchObject({ noteId: null, noteBody: null, noteAvailable: false });
+
+    // 5. DB BEFORE INSERT guards, CHECK constraint, and dropped redundant index.
+    const idxRows = await adminPool.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname = 'ludy_hr' AND indexname = 'payslip_receipt_entity_org_idx'`,
+    );
+    expect(idxRows.rows).toHaveLength(0);
+
+    const chkRows = await adminPool.query<{ conname: string }>(
+      `SELECT conname FROM pg_catalog.pg_constraint
+        WHERE conrelid = 'ludy_hr.policy_acknowledgement'::regclass
+          AND conname = 'policy_acknowledgement_status_ack_at_chk'`,
+    );
+    expect(chkRows.rows).toHaveLength(1);
+
+    const openRunDec = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-12' });
+    const guardClient = await appPool.connect();
+    try {
+      await guardClient.query('BEGIN');
+      await enterUser(guardClient, o.owner, o.orgId);
+      await expect(
+        guardClient.query(
+          `INSERT INTO ludy_hr.payslip_receipt (org_id, run_id, employee_id, status)
+           VALUES ($1, $2, $3, 'confirmed')`,
+          [o.orgId, openRunDec.runId, empAdmin],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+      await guardClient.query('ROLLBACK');
+
+      await guardClient.query('BEGIN');
+      await enterUser(guardClient, o.owner, o.orgId);
+      await expect(
+        guardClient.query(
+          `INSERT INTO ludy_hr.payslip_receipt (org_id, run_id, employee_id, status, viewed_at)
+           VALUES ($1, $2, $3, 'published', pg_catalog.now())`,
+          [o.orgId, openRunDec.runId, empAdmin],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+      await guardClient.query('ROLLBACK');
+
+      await guardClient.query('BEGIN');
+      await enterUser(guardClient, o.owner, o.orgId);
+      await expect(
+        guardClient.query(
+          `INSERT INTO ludy_hr.policy_acknowledgement (org_id, employee_id, policy_title, policy_version, status, acknowledged_at)
+           VALUES ($1, $2, 'Chèn trực tiếp', 'v1', 'acknowledged', pg_catalog.now())`,
+          [o.orgId, empAdmin],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+      await guardClient.query('ROLLBACK');
+    } finally {
+      guardClient.release();
+    }
+
+    // CHECK constraint holds independently of triggers: update a valid pending row in an admin tx (`v_actor IS NULL`, bypassing write_guard).
+    const checkClient = await adminPool.connect();
+    try {
+      const leId = (
+        await checkClient.query<{ legal_entity_id: string }>(
+          `SELECT legal_entity_id FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+          [o.orgId, empAdmin],
+        )
+      ).rows[0]!.legal_entity_id;
+
+      await checkClient.query('BEGIN');
+      const seededId = (
+        await checkClient.query<{ id: string }>(
+          `INSERT INTO ludy_hr.policy_acknowledgement (org_id, legal_entity_id, employee_id, policy_title, policy_version, status, acknowledged_at)
+           VALUES ($1, $2, $3, 'Check seed', 'v1', 'pending', NULL)
+           RETURNING id`,
+          [o.orgId, leId, empAdmin],
+        )
+      ).rows[0]!.id;
+
+      await checkClient.query('SAVEPOINT chk1');
+      await expect(
+        checkClient.query(
+          `UPDATE ludy_hr.policy_acknowledgement SET status = 'acknowledged', acknowledged_at = NULL WHERE org_id = $1 AND id = $2`,
+          [o.orgId, seededId],
+        ),
+      ).rejects.toMatchObject({ code: '23514', constraint: 'policy_acknowledgement_status_ack_at_chk' });
+      await checkClient.query('ROLLBACK TO SAVEPOINT chk1');
+
+      await checkClient.query('SAVEPOINT chk2');
+      await expect(
+        checkClient.query(
+          `UPDATE ludy_hr.policy_acknowledgement SET status = 'pending', acknowledged_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+          [o.orgId, seededId],
+        ),
+      ).rejects.toMatchObject({ code: '23514', constraint: 'policy_acknowledgement_status_ack_at_chk' });
+      await checkClient.query('ROLLBACK TO SAVEPOINT chk2');
+
+      await checkClient.query('ROLLBACK');
+    } finally {
+      checkClient.release();
+    }
+    expect(runOct.runId).toBeTruthy();
   });
 });
