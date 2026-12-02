@@ -260,8 +260,11 @@ export class InstagramPublisher implements Publisher {
     // reading and hashing up to 100 MB only for Meta to fetch it again. A cover image is still fetched by URL.
     const uploaded = !first && reel;
     if (!first && !uploaded) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
-    const coverUrl = reel && !story && cover && !('atMs' in cover) ? await input.mediaUrl(cover.fileId).catch(() => null) : null;
-    if (reel && !story && cover && !('atMs' in cover) && !coverUrl) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
+    const coverImage = reel && !story && cover && !('atMs' in cover) ? cover : null;
+    // Check before reading up to 100 MB of video so an unavailable cover fails early; on resumable uploads we ask
+    // again right before container create (#5847) so a slow video read cannot leave cover_url with an expired URL.
+    const coverUrl = coverImage ? await input.mediaUrl(coverImage.fileId).catch(() => null) : null;
+    if (coverImage && !coverUrl) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
     // Read before anything is created: a file that cannot be read posts nothing.
     const bytes = uploaded ? await input.readMedia((media[0] as { fileId: string }).fileId).catch(() => null) : null;
     if (uploaded && !bytes) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
@@ -278,7 +281,8 @@ export class InstagramPublisher implements Publisher {
       } else if (media.length === 1) {
         // One video is a Reel, shown in the feed too unless the variant keeps it to the Reels tab or makes it a trial
         // (#1019); Meta fetches it from a pinned URL or takes a resumable upload, and processes it before publishing.
-        const coverForm = !cover ? {} : 'atMs' in cover ? { thumb_offset: String(cover.atMs) } : { cover_url: coverUrl as string };
+        const freshCoverUrl = uploaded && coverImage ? await urlOf(coverImage.fileId) : coverUrl;
+        const coverForm = !cover ? {} : 'atMs' in cover ? { thumb_offset: String(cover.atMs) } : { cover_url: freshCoverUrl as string };
         const single = reel ? { media_type: 'REELS', ...source(true), ...(reelForm ?? { share_to_feed: 'true' }), ...coverForm } : { ...source(false), ...altOf(media[0] as { mime: string; altText?: string | null }), ...userTagsForm(tagged) };
         container = await this.create(input.externalAccountId, s.accessToken, { ...single, caption, ...collaboratorsForm(collaborators) });
       } else {
