@@ -3611,3 +3611,131 @@ export const zSignPacketConsistencyCheckResult = z.strictObject({
   summaryText: z.string().nullable(),
 });
 export type SignPacketConsistencyCheckResult = z.infer<typeof zSignPacketConsistencyCheckResult>;
+
+// Slice 7c-5 (#5965): Per-envelope & quarterly tax/accountant audit dossier ZIP export & deterministic/Vy readiness checks.
+export const SIGN_DOSSIER_MAX_ENVELOPES = 50;
+export const SIGN_DOSSIER_MAX_ENTRIES = 65_535;
+export const SIGN_DOSSIER_MAX_RAW_BYTES = 150 * 1024 * 1024;
+
+export const SIGN_DOSSIER_READINESS_LEVELS = ['ready', 'incomplete', 'attention'] as const;
+export type SignDossierReadinessLevel = (typeof SIGN_DOSSIER_READINESS_LEVELS)[number];
+export const zSignDossierReadinessLevel = z.enum(SIGN_DOSSIER_READINESS_LEVELS);
+
+export const SIGN_DOSSIER_READINESS_ISSUE_CODES = [
+  'not_completed',
+  'not_sealed',
+  'missing_contract_value',
+  'formula_value_mismatch',
+  'kyc_missing',
+  'kyc_mismatch',
+  'kyc_needs_review',
+  'missing_followup_acceptance_or_termination',
+  'deposit_missing_proof',
+] as const;
+export type SignDossierReadinessIssueCode = (typeof SIGN_DOSSIER_READINESS_ISSUE_CODES)[number];
+export const zSignDossierReadinessIssueCode = z.enum(SIGN_DOSSIER_READINESS_ISSUE_CODES);
+
+function isIsoCalendarDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+const dossierFilterShape = {
+  dateFrom: zSignObligationDate.optional(),
+  dateTo: zSignObligationDate.optional(),
+  status: zSignEnvelopeStatus.optional(),
+  search: z.string().trim().max(120).refine(hasNoNul, 'NUL characters are not permitted').optional(),
+  includeConfidential: z.boolean().optional(),
+};
+
+function refineDossierDateRange(
+  val: { dateFrom?: string | undefined; dateTo?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (val.dateFrom && !isIsoCalendarDate(val.dateFrom)) {
+    ctx.addIssue({ code: 'custom', path: ['dateFrom'], message: 'dateFrom must be a valid calendar date' });
+  }
+  if (val.dateTo && !isIsoCalendarDate(val.dateTo)) {
+    ctx.addIssue({ code: 'custom', path: ['dateTo'], message: 'dateTo must be a valid calendar date' });
+  }
+  if (val.dateFrom && val.dateTo && val.dateFrom > val.dateTo) {
+    ctx.addIssue({ code: 'custom', path: ['dateTo'], message: 'dateTo must be on or after dateFrom' });
+  }
+}
+
+export const zSignDossierFilterInput = z.strictObject(dossierFilterShape).superRefine(refineDossierDateRange);
+export type SignDossierFilterInput = z.infer<typeof zSignDossierFilterInput>;
+
+export const zSignDossierReadinessIssue = z.strictObject({
+  code: zSignDossierReadinessIssueCode,
+  severity: z.enum(['warn', 'critical']),
+  detail: z.string().max(400),
+});
+export type SignDossierReadinessIssue = z.infer<typeof zSignDossierReadinessIssue>;
+
+export const zSignDossierEnvelopeReadiness = z.strictObject({
+  envelopeId: zId,
+  title: z.string(),
+  status: zSignEnvelopeStatus,
+  sealStatus: zSignSealStatus.nullable(),
+  certificateCode: z.string().nullable(),
+  sourceKind: z.string(),
+  counterpartyName: z.string().nullable(),
+  taxCode: z.string().nullable(),
+  contractValue: z.string().nullable(),
+  formulaTotal: z.string().nullable(),
+  currency: z.string(),
+  sentAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+  effectiveDate: z.string().nullable(),
+  expiryDate: z.string().nullable(),
+  depositMemo: z.string().nullable(),
+  depositAmount: z.string().nullable(),
+  hasDepositProof: z.boolean(),
+  kycStatus: zSignKycItemStatus.nullable(),
+  hasChildFollowup: z.boolean(),
+  readinessStatus: zSignDossierReadinessLevel,
+  missingItems: z.array(z.string()),
+  issues: z.array(zSignDossierReadinessIssue),
+});
+export type SignDossierEnvelopeReadiness = z.infer<typeof zSignDossierEnvelopeReadiness>;
+
+export const zSignDossierReadinessResult = z.strictObject({
+  totalMatched: z.number().int().min(0),
+  truncated: z.boolean(),
+  readyCount: z.number().int().min(0),
+  incompleteCount: z.number().int().min(0),
+  attentionCount: z.number().int().min(0),
+  items: z.array(zSignDossierEnvelopeReadiness),
+});
+export type SignDossierReadinessResult = z.infer<typeof zSignDossierReadinessResult>;
+
+export const zSignAuditReadinessAiInput = z
+  .strictObject({
+    ...dossierFilterShape,
+    language: z.enum(['vi', 'en']).optional(),
+  })
+  .superRefine(refineDossierDateRange);
+export type SignAuditReadinessAiInput = z.infer<typeof zSignAuditReadinessAiInput>;
+
+export const zSignAuditReadinessAiFinding = z.strictObject({
+  envelopeId: zId,
+  title: z.string().max(300),
+  severity: z.enum(['info', 'warn', 'critical']),
+  recommendation: z.string().max(600),
+  proposedByAi: z.literal(true),
+});
+export type SignAuditReadinessAiFinding = z.infer<typeof zSignAuditReadinessAiFinding>;
+
+export const zSignAuditReadinessAiResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'empty', 'failed']),
+  readiness: zSignDossierReadinessResult,
+  summaryText: z.string().nullable(),
+  findings: z.array(zSignAuditReadinessAiFinding),
+});
+export type SignAuditReadinessAiResult = z.infer<typeof zSignAuditReadinessAiResult>;

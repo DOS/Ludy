@@ -40,8 +40,11 @@ import {
   type SignAiFieldKeyPatch,
   type SignAiLogicSuggestion,
   type SignAiSuggestLogicResult,
+  type SignAuditReadinessAiInput,
+  type SignAuditReadinessAiResult,
   type SignDiffCompareInput,
   type SignDiffCompareResult,
+  type SignDossierReadinessResult,
   type SignDrafterProposeInput,
   type SignDrafterProposeResult,
   type SignEnvelopeObligationRecordContract,
@@ -108,6 +111,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'prefillTemplateVariables'
       | 'proposeAddendumDraft'
       | 'suggestFieldLogic'
+      | 'summarizeAuditReadiness'
     >
   >;
 
@@ -2191,6 +2195,123 @@ export async function suggestEnvelopeFieldLogic(
     }
     console.error('[sign-ai] logic suggest failed', error instanceof Error ? error.name : typeof error);
     return { ai: 'failed', suggestions: [] };
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface AnalyzeSignAuditReadinessParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: UserActor;
+  input: SignAuditReadinessAiInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions;
+}
+
+export async function analyzeSignAuditReadiness(
+  params: AnalyzeSignAuditReadinessParams,
+): Promise<SignAuditReadinessAiResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+
+  const { language, ...filters } = input;
+  const readiness = await runtime.query<SignDossierReadinessResult>(
+    'sign.dossier.readiness',
+    filters,
+    { actor, orgId },
+  );
+
+  if (readiness.items.length === 0) {
+    return { ai: 'empty', readiness, summaryText: null, findings: [] };
+  }
+  if (!ai.reader?.summarizeAuditReadiness || aiSource.aiStopped) {
+    return { ai: 'off', readiness, summaryText: null, findings: [] };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return { ai: 'busy', readiness, summaryText: null, findings: [] };
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const summarize = ai.reader.summarizeAuditReadiness.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      summarize({
+        language: language ?? 'vi',
+        totalMatched: readiness.totalMatched,
+        readyCount: readiness.readyCount,
+        incompleteCount: readiness.incompleteCount,
+        attentionCount: readiness.attentionCount,
+        candidates: readiness.items.map((item) => ({
+          envelopeId: item.envelopeId,
+          title: item.title,
+          status: item.status,
+          sealStatus: item.sealStatus,
+          certificateCode: item.certificateCode,
+          counterpartyName: item.counterpartyName,
+          taxCode: item.taxCode,
+          contractValue: item.contractValue,
+          formulaTotal: item.formulaTotal,
+          currency: item.currency,
+          depositMemo: item.depositMemo,
+          depositAmount: item.depositAmount,
+          hasDepositProof: item.hasDepositProof,
+          kycStatus: item.kycStatus,
+          hasChildFollowup: item.hasChildFollowup,
+          readinessStatus: item.readinessStatus,
+          missingItems: item.missingItems,
+        })),
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return { ai: 'off', readiness, summaryText: null, findings: [] };
+    }
+    if (aiRes.kind === 'none') {
+      return {
+        ai: aiRes.code === 'REFUSED' ? 'failed' : 'empty',
+        readiness,
+        summaryText: null,
+        findings: [],
+      };
+    }
+    return {
+      ai: 'used',
+      readiness,
+      summaryText: aiRes.summaryText,
+      findings: aiRes.findings,
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return { ai: 'off', readiness, summaryText: null, findings: [] };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return { ai: 'budget', readiness, summaryText: null, findings: [] };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] audit readiness failed', error instanceof Error ? error.name : typeof error);
+    return { ai: 'failed', readiness, summaryText: null, findings: [] };
   } finally {
     ticket.release();
   }

@@ -324,3 +324,27 @@ export {
   trimDepositDecimalString,
   type SignDepositMatchCandidate,
 } from './deposit.ts';
+export {
+  buildDossierZip,
+  buildDossierZipWithManifest,
+  sanitizeZipEntryPath,
+  sanitizeZipSegment,
+  type DossierZipBuildResult,
+  type DossierZipEntryInput,
+  type DossierZipManifestEntry,
+} from './dossier-zip.ts';
+export {
+  SIGN_DOSSIER_CSV_HEADERS,
+  buildAuditDossierCsv,
+  buildAuditDossierReadme,
+  buildAuditReadinessJson,
+  computeDossierReadiness,
+  dossierCsvCell,
+  signDossierCommands,
+  signDossierQueries,
+  type ComputeDossierReadinessInput,
+  type SignDossierDataResult,
+  type SignDossierEnvelopeItem,
+  type SignDossierFileKind,
+  type SignDossierFileRef,
+} from './dossier.ts';

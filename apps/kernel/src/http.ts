@@ -225,6 +225,7 @@ import {
 } from './hr-careers-http.ts';
 import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
+import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
   SIGN_DIRECT_EMAIL_OTP_REQUESTS_PER_MINUTE,
   SIGN_DIRECT_OTP_REQUESTS_PER_MINUTE,
@@ -5739,6 +5740,9 @@ export function createHttpApp(deps: HttpDeps) {
   // One user may hold two slots, so the buttons of one page (the journal has four) do not refuse each other. The slot
   // is held until the handler is done, the audit row included.
   const exportSlots = deps.exports ?? new ConcurrencyLimiter({ total: config.EXPORT_CONCURRENCY, perKey: Math.min(2, config.EXPORT_CONCURRENCY) });
+  if (runtime.installed('sign')) {
+    registerSignDossierRoutes(app, { runtime, store, exportSlots, requireAppOn, brandName: config.BRAND_NAME, problem, held });
+  }
   // The org export's owner-run tables (#2676) take a slot too, held until their response has ended.
 
   // A quote as a PDF (issue #2695, plan docs/plan/crm-quotes.md step Q3): the same quote a member reads on screen, in the org's own words and the

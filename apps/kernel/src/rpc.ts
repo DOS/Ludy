@@ -176,6 +176,7 @@ import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectG
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { quoteAi, suggestQuoteLines } from './quote-ai.ts';
 import {
+  analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
   askSignVault,
   compareSignPdfVersions,
@@ -7545,6 +7546,22 @@ export function createRpcHandler(
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),
         clear: os.sign.deposit.clear.handler(signNoIdempotencyCommand('sign.envelope.deposit.clear')),
+      },
+      dossier: {
+        readiness: os.sign.dossier.readiness.handler(signQuery('sign.dossier.readiness')),
+        ai_readiness: os.sign.dossier.ai_readiness.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            analyzeSignAuditReadiness({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
     },
   });
