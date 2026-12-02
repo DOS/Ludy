@@ -495,7 +495,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
   const cooldowns = createBucketCooldowns(['mcp_addr', 'mcp_grant', 'mcp_refusal_audit'], deps.now);
   const negativePairingCache = new BoundedTtlCache(MAX_NEGATIVE_PAIRING_ENTRIES, deps.now);
   const inFlight = new Map<string, number>();
-  const draftBudget = deps.draftBudget ?? new DraftBudget(deps.now ? { now: deps.now } : {});
+  const draftBudget = deps.draftBudget ?? new DraftBudget({ ...(deps.now ? { now: deps.now } : {}), replicas: config.LUDY_API_REPLICAS });
   const writeBudget = deps.writeBudget ?? new McpWriteBudget({ perGrantPerMinute: config.MCP_GRANT_WRITES_PER_MINUTE, ...(deps.now ? { now: deps.now } : {}) });
   // AUTH_ALLOWED_EMAILS for an MCP grant, which carries no email (issue #3223); null while the list is unset.
   const accountAccess = createAccountEmailAccess(config.AUTH_ALLOWED_EMAILS);
