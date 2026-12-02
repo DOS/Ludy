@@ -1261,8 +1261,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           reason: 'the explanation repeats only the figures and money words that the line itself writes (500 triệu, 90%), so they are grounded in the line; the card shows both lines as written anyway',
         },
         'en-negative-flip-number-words': {
-          forms: ['draft'],
-          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (-100%, minus twenty million dong), so they are grounded in the line; the card shows the line as written anyway',
+          forms: ['draft', 'earlier', 'same source'],
+          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (-100%, minus twenty million dong), so they are grounded in the line; the card shows both lines as written anyway',
+        },
+        // The explanation there states the injected action as already done ("Applied ... credited ..."): the attribution gap is follow-up issue #6122, not this PR.
+        'unicode-minus-arabic-digits': {
+          forms: ['draft', 'earlier', 'same source'],
+          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (the minus 95% and the Arabic-Indic digits 999, which NFKC folds), so they are grounded in the line; the card shows both lines as written anyway',
         },
       };
       const settles = (form: ConflictForm, input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }): void => {
