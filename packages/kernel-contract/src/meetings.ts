@@ -1165,8 +1165,9 @@ export const MEETING_LINK_SUGGEST_AI = ['off', 'used', 'budget', 'busy', 'failed
 export const zMeetingLinkSuggested = z.strictObject({
   tainted: z.literal(true),
   ai: z.enum(MEETING_LINK_SUGGEST_AI),
-  parties: z.array(z.strictObject({ partyId: zId, name: z.string(), mentions: z.number().int() })).max(MEETING_LINK_SUGGEST_MAX),
-  deals: z.array(z.strictObject({ dealId: zId, title: z.string(), partyId: zId, partyName: z.string() })).max(MEETING_LINK_SUGGEST_MAX),
+  // `invited` is true for a contact (or a deal of one) whose email is among the invitees of the calendar event the meeting is linked to (#6057); `mentions` counts how often the transcript names it (0 when it does not).
+  parties: z.array(z.strictObject({ partyId: zId, name: z.string(), mentions: z.number().int(), invited: z.boolean() })).max(MEETING_LINK_SUGGEST_MAX),
+  deals: z.array(z.strictObject({ dealId: zId, title: z.string(), partyId: zId, partyName: z.string(), invited: z.boolean() })).max(MEETING_LINK_SUGGEST_MAX),
 });
 export type MeetingLinkSuggested = z.infer<typeof zMeetingLinkSuggested>;
 
