@@ -104,7 +104,8 @@ describe('fetchCaptureSuggest and detachCaptureEvent (HTTP calls)', () => {
     expect(out?.suggestedId).toBe('ev-a');
     expect(seen[0]?.url).toBe(`${URL_BASE}/api/rpc/meetings/captureSuggest`);
     expect(seen[0]?.init?.method).toBe('POST');
-    expect((seen[0]?.init?.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
+    const headers = (seen[0]?.init?.headers ?? {}) as Record<string, string>;
+    expect(headers.authorization).toBe(`Bearer ${TOKEN}`);
     expect(JSON.parse(String(seen[0]?.init?.body))).toEqual({ json: {} });
   });
 
