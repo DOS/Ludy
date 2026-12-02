@@ -98,7 +98,7 @@ describe('the data: a flagged item moves to the foot group, an app with none get
       ['/o/$slug/stock', 'stock', true],
       ['/o/$slug/journal', 'journal', true],
     ]);
-    expect(finance?.groups[0]?.items.map((i) => i.label)).toEqual(['accountingOverview', 'documents', 'vouchers', 'salesInvoices', 'vendors', 'bank', 'tax']);
+    expect(finance?.groups[0]?.items.map((i) => i.label)).toEqual(['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax']);
     expect(APPS.find((a) => a.id === 'hr')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'recruiting' }] });
     expect(APPS.find((a) => a.id === 'sign')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'signVerify' }] });
   });
@@ -247,24 +247,28 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
 describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng, Ngân hàng, Thuế, and "Thêm" (Hàng hóa, Sổ sách)', () => {
   const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
 
-  it('draws one group of the jobs by name, then "Thêm" with the goods and the books, and no group heading', () => {
+  it('draws one group of the jobs by name (six, the vouchers being a tab of Chứng từ), then "Thêm" with the goods and the books, and no group heading', () => {
     const html = shell('/o/acme/accounting');
-    expect(menuNames(html)).toEqual(['Tổng quan tài chính', 'Chứng từ', 'Phiếu thu chi', 'Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Hàng hóa', 'Sổ sách']);
+    expect(menuNames(html)).toEqual(['Tổng quan tài chính', 'Chứng từ', 'Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Hàng hóa', 'Sổ sách']);
     expect(html).not.toMatch(/<p id="[^"]*-(sell|buy|ledger)"/);
     expect(html).not.toContain('Sổ sách &amp; Thuế');
-    for (const gone of ['customers', 'ledger', 'fixed-assets', 'payment-reminders']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
+    for (const gone of ['customers', 'ledger', 'fixed-assets', 'payment-reminders', 'vouchers']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
     expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
   });
 
   it('names them in English too', () => {
-    expect(menuNames(shell('/o/acme/accounting', 'en'))).toEqual(['Finance overview', 'Documents', 'Vouchers', 'Sales', 'Purchases', 'Bank', 'Tax', 'Stock', 'Ledgers']);
+    expect(menuNames(shell('/o/acme/accounting', 'en'))).toEqual(['Finance overview', 'Documents', 'Sales', 'Purchases', 'Bank', 'Tax', 'Stock', 'Ledgers']);
   });
 
   it('opens Bán hàng on the sales invoices and Sổ sách on the journal, and marks them current for every tab and screen under them', () => {
     const menu = (path: string) => currentMenuItem(`/o/acme/${path}`);
     for (const path of ['sales-invoices', 'sales-invoices/0190-abc', 'customers', 'customers/0190-abc', 'payment-reminders']) expect(menu(path), path).toBe('/o/$slug/sales-invoices');
     for (const path of ['journal', 'journal/opening-balances', 'ledger', 'fixed-assets']) expect(menu(path), path).toBe('/o/$slug/journal');
+    // Phiếu thu chi is the third tab of Chứng từ (F3, #4793): the item stays current on it, and it keeps its address and its app.
+    for (const path of ['inbox', 'documents', 'vouchers']) expect(menu(path), path).toBe('/o/$slug/inbox');
+    expect(TAB_GROUPS.find((g) => g.menu === 'inbox')?.tabs.map((tab) => tab.path)).toEqual(['inbox', 'documents', 'vouchers']);
+    expect(appOfPath('/o/acme/vouchers')).toBe('finance');
     expect(menu('vendors')).toBe('/o/$slug/vendors');
     expect(menu('bank')).toBe('/o/$slug/bank');
     expect(menu('bank/matched')).toBe('/o/$slug/bank');
@@ -281,6 +285,7 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
       ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: paletteName(item.label, (key) => messages[key] ?? key), ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) }));
     const entries = entriesIn(viMessages.nav as unknown as Record<string, string>);
     const finds = (query: string) => filterPalette(entries, query).map((e) => e.id);
+    expect(finds('phiếu thu chi')).toContain('go:/o/$slug/vouchers');
     expect(finds('khách hàng')).toContain('go:/o/$slug/customers');
     expect(finds('nhắc thu nợ')).toContain('go:/o/$slug/payment-reminders');
     expect(finds('nhà cung cấp')).toContain('go:/o/$slug/vendors');

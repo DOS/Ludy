@@ -157,7 +157,7 @@ suite('the recorder\'s Vy chapters of a meeting (#3844, step 3)', () => {
     const view = await get('recorder', meetingId);
     expect(view.draft.map((c) => [c.position, c.title, c.startSeconds, c.tainted])).toEqual([[1, 'Mở đầu', 0, true], [2, 'Báo giá', 10, true], [3, 'Giao hàng', 300, true]]);
     expect((await sqlAdmin<{ source_run_id: string }>(`SELECT source_run_id FROM ludy_meetings.meeting_chapter WHERE meeting_id = $1`, [meetingId])).rows.every((r) => r.source_run_id === runId)).toBe(true);
-    expect(await get('reader', meetingId)).toEqual({ meetingId, draft: [], published: [] });
+    expect(await get('reader', meetingId)).toEqual({ meetingId, draft: [], published: [], draftVersion: '' });
     expect(await refuses(exec('recorder', 'meetings.chapters.copy_result', { meetingId, runId }))).toBe('CHAPTERS_ALREADY_COPIED');
     // The audit row of the copy holds counts, no title.
     const audit = await sqlAdmin<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.chapters.copy_result' ORDER BY id DESC LIMIT 1`, [orgId]);

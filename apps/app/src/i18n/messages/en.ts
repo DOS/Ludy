@@ -3056,6 +3056,9 @@ export const en = {
       selectAll: 'Select all',
       exportButton: 'Generate and download export',
       exportDone: 'Generated export file for {count} employees.',
+      exportTruncatedTitle: 'Export reached the maximum row limit',
+      exportTruncatedWarning:
+        'Only the first {exported} employees were exported (each export is capped at {limit} rows). Narrow the scope by legal entity or employment status when the target group fits within this limit.',
       fileTooLarge: 'File exceeds the 5 MB limit.',
       unsupportedFile: 'Only .xlsx or .csv files are supported.',
       emptyRows: 'No employee rows found in the selected file.',
@@ -19825,6 +19828,7 @@ export const en = {
       NOTES_EMPTY: 'Type and save a few notes before asking Vy to write them out.',
       NOTES_TOO_LONG: 'The notes are too long. Shorten them.',
       NOTES_STALE: 'Your notes changed since you opened them (for example, a brief was added to them). Load the latest notes, then make your edit again.',
+      DRAFT_STALE: 'This draft changed since you opened it (for example, a redaction or another tab). Reload the page, then make your edit again.',
       TRANSLATE_OFF: 'Translation by Vy is not turned on on this system.',
       ASK_OFF: 'Asking Vy about meetings is not turned on on this system.',
       ASK_BUSY: 'Vy is busy answering questions. Try again in a few minutes.',

@@ -33,7 +33,8 @@ export const zChapterInput = z.strictObject({
 export type ChapterInput = z.infer<typeof zChapterInput>;
 
 // The recorder's set: it replaces the draft chapters of the meeting. An empty list deletes the draft. The seconds must be the starts of real lines of the transcript, each once.
-export const zChaptersSave = z.strictObject({ meetingId: zId, chapters: z.array(zChapterInput).max(CHAPTERS_MAX) });
+// `basedOn` is the `draftVersion` of the chapters the form loaded: a save over a draft set that has changed since (a redaction, an erase, the model's new draft, another tab) is refused, DRAFT_STALE (#5926). Left out, the save replaces the draft as it always did.
+export const zChaptersSave = z.strictObject({ meetingId: zId, chapters: z.array(zChapterInput).max(CHAPTERS_MAX), basedOn: z.string().max(80).optional() });
 export const zChaptersSaved = z.strictObject({ meetingId: zId, chapters: z.number().int().min(0).max(CHAPTERS_MAX) });
 
 export const zChapter = z.strictObject({
@@ -47,7 +48,8 @@ export const zChapter = z.strictObject({
 export type Chapter = z.infer<typeof zChapter>;
 
 // What the caller reads: the recorder both stages, a reader of the meeting the published set only (the table's row policy decides, the draft is empty for anyone else).
-export const zChapters = z.strictObject({ meetingId: zId, draft: z.array(zChapter), published: z.array(zChapter) });
+// `draftVersion` names the draft set as it is now (how many chapters and when the last one changed; empty for a reader and when there is no draft): what a form sends back as `basedOn` (#5926).
+export const zChapters = z.strictObject({ meetingId: zId, draft: z.array(zChapter), published: z.array(zChapter), draftVersion: z.string().max(80).optional() });
 export type Chapters = z.infer<typeof zChapters>;
 
 // What a finished chapters run stores for the recorder (private to them, read back strictly by the copy): the checked chapters and how many the checks removed.

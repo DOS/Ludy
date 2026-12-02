@@ -73,14 +73,32 @@ function normalizePositiveInt(value: unknown): number | null {
   return Math.trunc(value);
 }
 
+/**
+ * Minimum plausible Unix millisecond timestamp (~1973-03-03T09:46:40Z).
+ * Unix seconds from 1970 through year 5138 are below 1e11, whereas modern millisecond
+ * timestamps since 2001 are >= 1e12. Rejecting values below 1e11 prevents seconds-valued
+ * platform timestamps from being read as 1970 and losing the 7-day orphan grace window.
+ */
+const MIN_PLAUSIBLE_MODIFIED_MS = 1e11;
+
+function normalizeModifiedMs(value: unknown): number | null {
+  const ms = normalizePositiveInt(value);
+  if (ms === null || ms < MIN_PLAUSIBLE_MODIFIED_MS) return null;
+  return ms;
+}
+
+/**
+ * Reads a file's last modified time in milliseconds since epoch, returning `null` when
+ * missing, non-finite, non-positive, or below {@link MIN_PLAUSIBLE_MODIFIED_MS} (seconds or garbage).
+ */
 function readModifiedMs(file: ExpoFileLike): number | null {
-  // SDK 58 File.lastModified, File.modificationTime, and File.info().modificationTime are in milliseconds since epoch.
-  const direct = normalizePositiveInt(file.lastModified ?? file.modificationTime);
+  // SDK 58 File.lastModified, File.modificationTime, and File.info().modificationTime are documented as milliseconds since epoch.
+  const direct = normalizeModifiedMs(file.lastModified) ?? normalizeModifiedMs(file.modificationTime);
   if (direct !== null) return direct;
   if (typeof file.info === 'function') {
     try {
       const info = file.info();
-      return normalizePositiveInt(info?.modificationTime);
+      return normalizeModifiedMs(info?.modificationTime);
     } catch {
       return null;
     }

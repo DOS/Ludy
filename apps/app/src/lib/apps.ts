@@ -56,7 +56,7 @@ export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = { enga
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   teamwork: ['my-work', 'tasks', 'projects', 'notes', 'meetings'],
-  finance: ['accounting', 'inbox', 'vouchers', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
+  finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   sign: ['sign/envelopes', 'sign/verify'],
   ai: ['agents', 'ai-usage', 'ai-connections'],
 };
@@ -174,7 +174,8 @@ export interface TabGroup {
   tabs: readonly Tab[];
 }
 export const TAB_GROUPS: readonly TabGroup[] = [
-  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }] },
+  // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
+  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }] },
   // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.
   { menu: 'sales-invoices', tabs: [{ path: 'sales-invoices', label: 'salesInvoices' }, { path: 'customers', label: 'customers' }, { path: 'payment-reminders', label: 'paymentReminders' }] },
   // Sổ sách, in "Thêm" (lean nav F2, #4792): the entries, the ledger, the fixed assets.
