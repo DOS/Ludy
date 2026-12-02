@@ -135,7 +135,8 @@ export const meetingLinkAdd = defineCommand({
         // A deal that was deleted left its link behind (a deal has no foreign key): such a link is dropped, not a reason to refuse the new one.
         if (await dealIsGone(ctx, other.deal_id as string)) {
           await ctx.trx.deleteFrom('ludy_meetings.meeting_link').where('org_id', '=', ctx.orgId).where('id', '=', other.id).execute();
-          ctx.audit({ meetingId: input.meetingId, linkId: other.id, kind: 'deal', targetId: other.deal_id, removed: true, reason: 'DEAL_DELETED' });
+          // The audit facts of one command are merged into one detail and a later key wins, so the new link below would take over `linkId` and `targetId`: the dropped link is named by keys of its own (ids only).
+          ctx.audit({ meetingId: input.meetingId, droppedLinkId: other.id, droppedTargetId: other.deal_id, removed: true, reason: 'DEAL_DELETED' });
         } else {
           throw new DomainError('MEETING_HAS_DEAL', 409, 'This meeting is already linked to a deal; remove that link first');
         }

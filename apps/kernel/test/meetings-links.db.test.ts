@@ -245,8 +245,15 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d1 });
     await exec('recorder', 'crm.deal.delete', { dealId: d1, version: 1 });
     const d2 = await deal('recorder', p);
-    expect((await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d2 })).targetId).toBe(d2);
+    const dealLink = await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d2 });
+    expect(dealLink.targetId).toBe(d2);
     expect((await query<MeetingLink[]>('recorder', 'meetings.link.list', { meetingId: m })).filter((l) => l.kind === 'deal').map((l) => l.targetId)).toEqual([d2]);
+    // The audit row of that add names the new link and, apart, the link it dropped and its target (#5933): the later facts no longer hide which link went. Ids only.
+    const droppedAudit = (await audits('meetings.link.add', m)).filter((row) => row.detail.removed === true);
+    expect(droppedAudit).toHaveLength(1);
+    expect(droppedAudit[0]?.detail).toMatchObject({ meetingId: m, linkId: dealLink.id, kind: 'deal', targetId: d2, removed: true, reason: 'DEAL_DELETED', droppedTargetId: d1 });
+    expect(droppedAudit[0]?.detail.droppedLinkId).toEqual(expect.any(String));
+    expect(droppedAudit[0]?.detail.droppedLinkId).not.toBe(dealLink.id);
   });
 
   it('cannot link a deal in a deployment without the CRM module', async () => {
