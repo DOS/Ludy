@@ -798,5 +798,87 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     );
     expect(zeroRow.rows[0]?.hide_uncertain).toBe(false);
     expect(zeroRow.rows[0]?.hidden_at).not.toBeNull();
+
+    // When main history hits quota mid-pagination (page 1 has events, page 2 throws quotaExceeded), page 1's events ARE saved
+    // AND history_synced_at is preserved (NOT moved to now) so the next poll after quota reset still re-reads missed pages.
+    const tPage1BeforeQuota = 'UgxPAGEONEBEFOREQUOTAAAAAAAA';
+    const beforeSyncedRow = await admin((c) =>
+      c.query<{ history_synced_at: Date }>(
+        'SELECT history_synced_at FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    const prevSyncedAt = beforeSyncedRow.rows[0]?.history_synced_at;
+    let mainPageCall = 0;
+    const fetchMidPageQuota: Fetch = async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/youtube/v3/commentThreads') {
+        mainPageCall += 1;
+        if (mainPageCall === 1) {
+          return new Response(
+            JSON.stringify({
+              items: [{ id: tPage1BeforeQuota, snippet: { videoId: VIDEO, channelId: CHANNEL, totalReplyCount: 0, topLevelComment: comment(tPage1BeforeQuota, 'Saved before p2 quota', new Date().toISOString()) } }],
+              nextPageToken: 'MAIN_P2',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ error: { code: 403, errors: [{ reason: 'quotaExceeded' }] } }), { status: 403 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const depsMidQuota = { runtime: worker, broker, adapter: (p: string) => (p === 'youtube' ? new YouTubePublisher(APP, fetchMidPageQuota).conversations : undefined) };
+    expect(await runConversationSync(depsMidQuota, { action: 'history', orgId, connectionId })).toBe('gap');
+    const savedPage1 = await admin((c) =>
+      c.query('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = $3', [orgId, connectionId, tPage1BeforeQuota]),
+    );
+    expect(savedPage1.rows).toHaveLength(1);
+    const afterMidQuota = await admin((c) =>
+      c.query<{ history_synced_at: Date; quota_blocked_until: Date | null }>(
+        'SELECT history_synced_at, quota_blocked_until FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(afterMidQuota.rows[0]?.history_synced_at.getTime()).toBe(prevSyncedAt?.getTime());
+    expect(afterMidQuota.rows[0]?.quota_blocked_until).not.toBeNull();
+
+    // Erasing a customer strips their thread:<external_thread_id> target from hide_uncertain_pages.
+    const tEraseThread = 'UgxERASETHREADDDDDDDDDDDDDDD';
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId,
+        events: [{
+          kind: 'comment_thread',
+          threadId: tEraseThread,
+          postId: VIDEO,
+          messageId: tEraseThread,
+          direction: 'in',
+          contact: { id: 'UCerasecontact1234567890' },
+          text: 'Xóa tôi đi',
+          at: new Date().toISOString(),
+        }],
+      },
+      { actor: SYSTEM, orgId },
+    );
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_pages = $1::jsonb WHERE org_id = $2 AND id = $3', [
+        JSON.stringify({ targets: { [`thread:${tEraseThread}`]: 'R_TOK', [`video:${VIDEO}`]: 'V_TOK' } }),
+        orgId,
+        connectionId,
+      ]),
+    );
+    const eraseConv = await admin((c) =>
+      c.query<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [orgId, connectionId, tEraseThread]),
+    );
+    await rt.execute('kernel.conversation.erase_contact', { conversationId: eraseConv.rows[0]!.id }, asOwner);
+    const afterErase = await admin((c) =>
+      c.query<{ hide_uncertain_pages: { targets?: Record<string, string> } }>(
+        'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+        [orgId, connectionId],
+      ),
+    );
+    expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`thread:${tEraseThread}`]).toBeUndefined();
+    expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBe('V_TOK');
   });
 });

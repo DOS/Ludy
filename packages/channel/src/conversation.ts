@@ -129,6 +129,7 @@ export type ConversationProfileResult =
 export interface ConversationUncertainPageState {
   heldPageToken?: string;
   targets?: Record<string, string>;
+  preferTargets?: boolean;
 }
 
 // The recent history of the account's chats, read to fill what the webhook did not bring (CV5b, #2329).

@@ -212,6 +212,7 @@ export class YouTubeConversations implements ConversationAdapter {
     const confirmedUncertainIds = new Set<string>();
     const hasUnconfirmed = (): boolean => uncertain.some((u) => !confirmedUncertainIds.has(u.messageId));
     let nextHeldPageToken: string | undefined = validPageToken(input.uncertainPages?.heldPageToken) ?? undefined;
+    let nextPreferTargets = input.uncertainPages?.preferTargets === true;
     const nextTargets = new Map<string, string>();
     for (const [k, v] of Object.entries(input.uncertainPages?.targets ?? {})) {
       const tok = validPageToken(v);
@@ -251,10 +252,14 @@ export class YouTubeConversations implements ConversationAdapter {
         for (const key of presentTargets) {
           if (!unconfirmedTargets.has(key)) nextTargets.delete(key);
         }
+        if (!hasUnconfirmed()) {
+          nextPreferTargets = false;
+        }
       }
       const pages: ConversationUncertainPageState = {
         ...(nextHeldPageToken ? { heldPageToken: nextHeldPageToken } : {}),
         ...(nextTargets.size > 0 ? { targets: Object.fromEntries([...nextTargets.entries()].slice(-MAX_UNCERTAIN_PAGE_TARGETS)) } : {}),
+        ...(nextPreferTargets ? { preferTargets: true } : {}),
       };
       return {
         kind: 'ok',
@@ -381,7 +386,9 @@ export class YouTubeConversations implements ConversationAdapter {
     }
     if (incomplete.length > refreshCap) complete = false;
 
+    let heldRanThisPass = false;
     const runHeldPage = async (): Promise<{ quotaUntil?: Date }> => {
+      heldRanThisPass = true;
       const heldQuery = `part=snippet,replies&allThreadsRelatedToChannelId=${input.externalAccountId}&moderationStatus=heldForReview&order=time&maxResults=100&textFormat=plainText${nextHeldPageToken ? `&pageToken=${encodeURIComponent(nextHeldPageToken)}` : ''}`;
       try {
         const answer = await this.api.call<ListAnswer<ThreadResource>>('GET', `${API}/commentThreads?${heldQuery}`, token);
@@ -391,9 +398,10 @@ export class YouTubeConversations implements ConversationAdapter {
           const videoId = typeof thread?.snippet?.videoId === 'string' ? thread.snippet.videoId : '';
           const top = eventOf(input.externalAccountId, threadId, videoId, thread?.snippet?.topLevelComment, nowMs);
           if (!COMMENT_ID.test(threadId) || !VIDEO_ID.test(videoId) || !top) continue;
-          pushConfirmed(top, true);
+          if (uncertainIds.has(top.messageId)) pushConfirmed(top, true);
           for (const reply of Array.isArray(thread.replies?.comments) ? thread.replies.comments : []) {
-            pushConfirmed(eventOf(input.externalAccountId, threadId, videoId, reply, nowMs), true);
+            const rEvent = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
+            if (rEvent && uncertainIds.has(rEvent.messageId)) pushConfirmed(rEvent, true);
           }
         }
         nextHeldPageToken = validPageToken(answer.body?.nextPageToken) ?? undefined;
@@ -454,10 +462,18 @@ export class YouTubeConversations implements ConversationAdapter {
       return {};
     };
 
-    // Check heldForReview threads only if unconfirmed uncertain comments remain, then run 1 round-robin page per unique target
-    // in cursor order, followed by leftover-budget continuation across unfinished pages. Never drop already-read events on quota.
+    // Check heldForReview threads only if unconfirmed uncertain comments remain (alternating with targeted video/thread lookups
+    // when only 1 unit remains in pollBudget so neither lookup starves on busy channels), then run 1 round-robin page per unique target.
     if (uncertain.length > 0) {
-      if (hasUnconfirmed() && units < pollBudget) {
+      const hasTargetedWork = (): boolean =>
+        uncertain.some((u) => {
+          if (confirmedUncertainIds.has(u.messageId)) return false;
+          const k = targetOf(u);
+          return k !== null && !(k.startsWith('thread:') && exhaustedRefreshThreads.has(u.threadId));
+        });
+      const onlyOneUnitLeft = units + 1 === pollBudget;
+      const deferHeldForTargets = onlyOneUnitLeft && nextPreferTargets && hasTargetedWork();
+      if (hasUnconfirmed() && units < pollBudget && !deferHeldForTargets) {
         const heldRes = await runHeldPage();
         if (heldRes.quotaUntil) {
           return events.length > 0 || complete
@@ -467,6 +483,7 @@ export class YouTubeConversations implements ConversationAdapter {
       }
 
       const checkedTargetsThisPass = new Set<string>();
+      let starvedByBudget = false;
       for (const u of uncertain) {
         if (confirmedUncertainIds.has(u.messageId)) {
           lastCheckedMessageId = u.messageId;
@@ -485,7 +502,10 @@ export class YouTubeConversations implements ConversationAdapter {
           lastCheckedMessageId = u.messageId;
           continue;
         }
-        if (units >= pollBudget) break;
+        if (units >= pollBudget) {
+          starvedByBudget = true;
+          break;
+        }
         const res = await fetchTargetPage(key);
         if (res.quotaUntil) {
           return events.length > 0 || complete
@@ -495,10 +515,24 @@ export class YouTubeConversations implements ConversationAdapter {
         checkedTargetsThisPass.add(key);
         lastCheckedMessageId = u.messageId;
       }
+      if (checkedTargetsThisPass.size > 0) {
+        nextPreferTargets = false;
+      } else if (starvedByBudget && heldRanThisPass) {
+        nextPreferTargets = true;
+      }
 
       // Spend any remaining poll budget continuing unfinished paginated lookups (video/thread targets and heldForReview).
       while (hasUnconfirmed() && units < pollBudget) {
         let progressed = false;
+        if (!heldRanThisPass && hasUnconfirmed() && units < pollBudget) {
+          const heldRes = await runHeldPage();
+          if (heldRes.quotaUntil) {
+            return events.length > 0 || complete
+              ? buildOk(complete, heldRes.quotaUntil)
+              : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
+          }
+          progressed = true;
+        }
         const activeTargetKeys = [...nextTargets.keys()].filter((key) =>
           uncertain.some((u) => targetOf(u) === key && !confirmedUncertainIds.has(u.messageId)),
         );

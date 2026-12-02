@@ -4051,15 +4051,59 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
     WHERE mm.org_id = ${ctx.orgId}::uuid AND mm.source = ${EMAIL_REPLY_SOURCE} AND (mm.to_address IS NOT NULL OR mm.subject IS NOT NULL OR mm.payload IS NOT NULL)
       AND mm.source_id IN (SELECT m.id FROM ludy_kernel.conversation_message m JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
                            WHERE m.org_id = ${ctx.orgId}::uuid AND c.kind = 'email' AND ${filter})`.execute(ctx.trx);
-  const { rows } = await sql<{ threads: string; messages: string }>`
-    WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter} RETURNING c.id)
-    SELECT (SELECT count(*) FROM gone)::text AS threads,
-           (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
+  const goneRows = await sql<{ channel_connection_id: string; external_thread_id: string; messages: string }>`
+    WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter} RETURNING c.id, c.channel_connection_id, c.external_thread_id)
+    SELECT g.channel_connection_id, g.external_thread_id,
+           (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages
+    FROM gone g`.execute(ctx.trx);
+  const erasedThreadsByConn = new Map<string, Set<string>>();
+  for (const r of goneRows.rows) {
+    if (!r.channel_connection_id || !r.external_thread_id) continue;
+    const set = erasedThreadsByConn.get(r.channel_connection_id) ?? new Set<string>();
+    set.add(r.external_thread_id);
+    erasedThreadsByConn.set(r.channel_connection_id, set);
+  }
+  if (erasedThreadsByConn.size > 0) {
+    const conns = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'hide_uncertain_pages'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', [...erasedThreadsByConn.keys()])
+      .execute();
+    for (const conn of conns) {
+      const pages = parseUncertainPages(conn.hide_uncertain_pages);
+      if (!pages.targets) continue;
+      const goneIds = erasedThreadsByConn.get(conn.id);
+      if (!goneIds) continue;
+      let changed = false;
+      const nextTargets: Record<string, string> = {};
+      for (const [k, v] of Object.entries(pages.targets)) {
+        if (k.startsWith('thread:') && goneIds.has(k.slice('thread:'.length))) {
+          changed = true;
+        } else {
+          nextTargets[k] = v;
+        }
+      }
+      if (changed) {
+        const updated: HistoryUncertainPages = {
+          ...(pages.heldPageToken ? { heldPageToken: pages.heldPageToken } : {}),
+          ...(Object.keys(nextTargets).length > 0 ? { targets: nextTargets } : {}),
+          ...(pages.preferTargets ? { preferTargets: true } : {}),
+        };
+        await ctx.trx
+          .updateTable('ludy_kernel.channel_connection')
+          .set({ hide_uncertain_pages: JSON.stringify(updated) })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', conn.id)
+          .execute();
+      }
+    }
+  }
   // What an AI coworker proposed to send into these threads (E4 #3863: a reply, a private reply, hiding a comment) holds the thread's or the message's id and, for a reply, the text, in the proposal's payload. It goes
   // with the thread, pending or decided (a decided proposal is frozen against the tenant, so the database's definer does it). The definer runs after the delete and takes no ids: it blanks the proposals whose
   // thread or message no longer exists, so it cannot reach a live thread's, and a large purge builds no id lists (#4160).
   await eraseGoneProposals(ctx);
-  return { threads: Number(rows[0]?.threads ?? 0), messages: Number(rows[0]?.messages ?? 0) };
+  return { threads: goneRows.rows.length, messages: Number(goneRows.rows[0]?.messages ?? 0) };
 }
 
 // Blanks, rejects (a pending one) and audits the Engage proposals that name a conversation or a message the org no longer has; run after the deletes. Answers how many.
@@ -4460,6 +4504,12 @@ export const conversationPurgeExpired = defineCommand({
 // both run it, so there is no second delete path. Idempotent: a second run finds nothing and returns zeros.
 async function eraseConnectionConversations(ctx: CommandContext, connectionId: string): Promise<{ threads: number; messages: number; identities: number }> {
   const erased = await deleteThreads(ctx, sql`c.channel_connection_id = ${connectionId}::uuid`);
+  await ctx.trx
+    .updateTable('ludy_kernel.channel_connection')
+    .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', connectionId)
+    .execute();
   const identities = await deleteOrphanIdentities(ctx);
   return { ...erased, identities };
 }
@@ -4580,13 +4630,15 @@ export const conversationSyncRequest = defineCommand({
 export interface HistoryUncertainPages {
   heldPageToken?: string;
   targets?: Record<string, string>;
+  preferTargets?: boolean;
 }
 
 const UNCERTAIN_TARGET_KEY_RE = /^(thread:[A-Za-z0-9_.-]{10,160}|video:[A-Za-z0-9_-]{11})$/;
 function parseUncertainPages(raw: unknown): HistoryUncertainPages {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const obj = raw as { heldPageToken?: unknown; targets?: unknown };
+  const obj = raw as { heldPageToken?: unknown; targets?: unknown; preferTargets?: unknown };
   const heldPageToken = typeof obj.heldPageToken === 'string' && obj.heldPageToken.length >= 1 && obj.heldPageToken.length <= 200 ? obj.heldPageToken : undefined;
+  const preferTargets = obj.preferTargets === true;
   const targets: Record<string, string> = {};
   if (obj.targets && typeof obj.targets === 'object' && !Array.isArray(obj.targets)) {
     for (const [k, v] of Object.entries(obj.targets as Record<string, unknown>).slice(-50)) {
@@ -4598,6 +4650,7 @@ function parseUncertainPages(raw: unknown): HistoryUncertainPages {
   return {
     ...(heldPageToken ? { heldPageToken } : {}),
     ...(Object.keys(targets).length > 0 ? { targets } : {}),
+    ...(preferTargets ? { preferTargets: true } : {}),
   };
 }
 
@@ -4713,7 +4766,7 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
             ? await selectUncertain(null, row.hide_uncertain_cursor, UNC_LIMIT - firstBatch.length)
             : [];
         const batch = [...firstBatch, ...wrapped];
-        if (batch.length === 0 && (row.hide_uncertain_cursor !== null || uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0)) {
+        if (batch.length === 0 && (row.hide_uncertain_cursor !== null || uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0 || uncertainPages.preferTargets === true)) {
           await ctx.trx
             .updateTable('ludy_kernel.channel_connection')
             .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
@@ -4725,7 +4778,10 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
         uncertainComments = batch
           .filter((u): u is { messageId: string; threadId: string; postId: string | null } => u.messageId !== null);
       }
-      const hasPages = uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0;
+      const hasPages =
+        uncertainPages.heldPageToken !== undefined ||
+        Object.keys(uncertainPages.targets ?? {}).length > 0 ||
+        uncertainPages.preferTargets === true;
       return {
         action: 'call',
         provider: row.provider,
@@ -4819,13 +4875,19 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
         ctx.audit({ connection_id: input.connectionId, complete: false, outcome: input.quota.outcome, units: input.quota.units });
         return { complete: false };
       }
-      // A read that reached back everywhere leaves no gap (and clears an older one); else the period is kept for the threads to show.
+      // When main history was interrupted mid-pass by YouTube's quota (!complete && blockedUntil != null), keep the old
+      // history_synced_at cursor so the next poll after quota reset re-reads from before the missed pages while preserving ingested events.
+      const keepSyncCursor = !input.complete && input.quota?.blockedUntil != null;
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
         .set({
           ...(input.complete
             ? { history_synced_at: ctx.now, gap_from: null, gap_to: null }
-            : { history_synced_at: ctx.now, gap_from: input.gapFrom ? new Date(input.gapFrom) : null, gap_to: input.gapTo ? new Date(input.gapTo) : ctx.now }),
+            : {
+                ...(keepSyncCursor ? {} : { history_synced_at: ctx.now }),
+                gap_from: input.gapFrom ? new Date(input.gapFrom) : null,
+                gap_to: input.gapTo ? new Date(input.gapTo) : ctx.now,
+              }),
           ...uncertainPatch,
         })
         .where('org_id', '=', ctx.orgId)

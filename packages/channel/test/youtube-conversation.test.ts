@@ -483,6 +483,75 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(p2.events.find((e) => e.messageId === tDeepReply)).toMatchObject({ hidden: true, hiddenOnly: true });
     expect(p2.uncertainPages).toEqual({});
   });
+
+  it('filters heldForReview to uncertainIds only and alternates last-unit budget with targeted video lookups (#2331)', async () => {
+    const tHeldWanted = 'UgxHELDWANTEDDDDDDDDDDDDDDDD';
+    const tHeldUnrelated = 'UgxHELDUNRELATEDDDDDDDDDDDDD';
+    const tPublishedOld = 'UgxPUBLISHEDOLDDDDDDDDDDDDDD';
+    const fourThreads = Array.from({ length: 4 }, (_, i) =>
+      thread(`UgxBSY${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, comment(`UgxBSY${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }), [], 5),
+    );
+    // Poll 1: 3 main pages + 4 refreshes = 7 units, leaving 1 unit. Runs heldForReview (filters out tHeldUnrelated), sets preferTargets: true.
+    const g1 = google({
+      [LIST]: [
+        { body: { items: fourThreads, nextPageToken: 'M2' } },
+        { body: { items: [], nextPageToken: 'M3' } },
+        { body: { items: [] } },
+        {
+          body: {
+            items: [
+              thread(tHeldWanted, comment(tHeldWanted, { moderationStatus: 'heldForReview', at: '2026-10-01T00:00:00Z' })),
+              thread(tHeldUnrelated, comment(tHeldUnrelated, { moderationStatus: 'heldForReview', at: '2026-10-01T00:00:00Z' })),
+            ],
+          },
+        },
+      ],
+      'GET /youtube/v3/comments': fourThreads.map((t) => ({
+        body: { items: [comment(`${t.id}.AAAAAAAAAAA`, { parentId: t.id, at: '2026-11-13T10:00:00Z' })] },
+      })),
+    });
+    const p1 = await adapter(g1.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [
+        { messageId: tPublishedOld, threadId: tPublishedOld, postId: VIDEO },
+        { messageId: tHeldWanted, threadId: tHeldWanted, postId: VIDEO },
+      ],
+    });
+    expect(p1.kind).toBe('ok');
+    if (p1.kind !== 'ok') return;
+    expect(p1.events.map((e) => e.messageId)).toContain(tHeldWanted);
+    expect(p1.events.map((e) => e.messageId)).not.toContain(tHeldUnrelated);
+    expect(p1.uncertainPages?.preferTargets).toBe(true);
+
+    // Poll 2 (still 1 unit remaining after 3 main + 4 refreshes): preferTargets=true skips heldForReview and runs videoId lookup!
+    const g2 = google({
+      [LIST]: [
+        { body: { items: fourThreads, nextPageToken: 'M2' } },
+        { body: { items: [], nextPageToken: 'M3' } },
+        { body: { items: [] } },
+        { body: { items: [thread(tPublishedOld, comment(tPublishedOld, { moderationStatus: 'published', at: '2026-09-01T00:00:00Z' }))] } },
+      ],
+      'GET /youtube/v3/comments': fourThreads.map((t) => ({
+        body: { items: [comment(`${t.id}.AAAAAAAAAAA`, { parentId: t.id, at: '2026-11-13T10:00:00Z' })] },
+      })),
+    });
+    const p2 = await adapter(g2.fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: tPublishedOld, threadId: tPublishedOld, postId: VIDEO }],
+      uncertainPages: p1.uncertainPages,
+    });
+    expect(p2.kind).toBe('ok');
+    if (p2.kind !== 'ok') return;
+    expect(g2.calls.some((c) => c.url.searchParams.get('moderationStatus') === 'heldForReview')).toBe(false);
+    expect(p2.events.find((e) => e.messageId === tPublishedOld)).toMatchObject({ hidden: false, hiddenOnly: true });
+    expect(p2.uncertainPages?.preferTargets).toBeUndefined();
+  });
 });
 
 describe('YouTubeConversations.reply (#3134)', () => {
