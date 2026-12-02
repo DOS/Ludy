@@ -3542,7 +3542,8 @@ export async function runMeetingCatchUp(deps: MeetingBriefDeps, orgId: string, a
     try {
       facts = await deps.runtime.query<CatchUpFacts>('meetings.catch_up.facts', { meetingId }, as);
     } catch (error: unknown) {
-      await fail(catchUpCodeOf(error));
+      // A refusal of the query is a DomainError with its own fixed code (CATCH_UP_REDACTED, MEETING_NOT_FOUND); the run keeps that code, not the generic one.
+      await fail(error instanceof DomainError ? error.code : catchUpCodeOf(error));
       throw error;
     }
     if (facts.summary.trim() === '' && facts.decisions.length === 0 && facts.items.length === 0) {
