@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   # The checks run in parallel jobs (#1041, #5169): lint, typecheck, generated database types and web build run in
-  # `static`, unit tests run in `unit` across two parallel shards, the database tests in `db` split in eight balanced
+  # `static`, unit tests run in `unit` across two parallel shards, the database tests in `db` split in ten balanced
   # shards plus a heavy-files job, and `check` below, the required "Lint, typecheck, test", passes only when every one of them passed.
   static:
     name: Lint, typecheck, build
@@ -132,16 +132,18 @@ jobs:
 
   # The database tests run one file at a time (fileParallelism: false) and took 17 minutes in one job (#1041). Two
   # files take 44% of that (finance-search on 50,000 documents, about 260 s; archive, about 150 s), so they run in a
-  # job of their own and every other file in eight shards, each job on its own PostgreSQL. A renamed heavy file fails the
+  # job of their own and every other file in ten shards, each job on its own PostgreSQL. A renamed heavy file fails the
   # heavy job (no test files found) until this list follows it.
   # The shards are balanced by measured file time (tools/ci/db-shards.mjs, times in tools/ci/db-test-times.json), not by
   # file name as vitest's --shard does: the two name-based halves ran 13 and 19 minutes against the 20-minute timeout
   # (#2769). Every file is in exactly one shard (tools/test/db-shards.test.ts). Each job prints its planned and actual
-  # duration in its summary.
+  # duration in its summary, and shard 1 warns when the times are stale or the shards are too full (#5833).
+  # The shard count is DB_SHARD_COUNT in tools/ci/db-shards.mjs; a test checks the matrix below follows it.
   db:
     name: Database tests (${{ matrix.part.name }})
     runs-on: ubuntu-latest
-    # Eight balanced shards (#3756) keep every job well under the 30-minute limit.
+    # Ten balanced shards (#3756, #5833) keep every job well under the 30-minute limit: with eight, a shard ran 22 to 25
+    # minutes in a normal run and a slow runner cancelled it at 30 with every test passing. The limit stays 30.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -150,29 +152,35 @@ jobs:
           - name: heavy files
             shard: ''
             exclude: ''
-          - name: shard 1 of 8
+          - name: shard 1 of 10
             shard: '1'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 2 of 8
+          - name: shard 2 of 10
             shard: '2'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 3 of 8
+          - name: shard 3 of 10
             shard: '3'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 4 of 8
+          - name: shard 4 of 10
             shard: '4'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 5 of 8
+          - name: shard 5 of 10
             shard: '5'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 6 of 8
+          - name: shard 6 of 10
             shard: '6'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 7 of 8
+          - name: shard 7 of 10
             shard: '7'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 8 of 8
+          - name: shard 8 of 10
             shard: '8'
+            exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
+          - name: shard 9 of 10
+            shard: '9'
+            exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
+          - name: shard 10 of 10
+            shard: '10'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
     services:
       postgres:
@@ -217,7 +225,7 @@ jobs:
           if [ -z "$PART_SHARD" ]; then
             files=(apps/kernel/test/finance-search.db.test.ts apps/kernel/test/archive.db.test.ts)
           else
-            mapfile -t files < <(node tools/ci/db-shards.mjs "$PART_SHARD" 8)
+            mapfile -t files < <(node tools/ci/db-shards.mjs "$PART_SHARD")
           fi
           echo "Running ${#files[@]} database test files"
           pnpm exec vitest run --project db "${files[@]}"
@@ -234,9 +242,15 @@ jobs:
           elapsed=$(( $(date +%s) - started ))
           planned="n/a"
           if [ -n "$PART_SHARD" ]; then
-            planned=$(node tools/ci/db-shards.mjs --plan 8 | awk -F'|' -v n="$PART_SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
+            planned=$(node tools/ci/db-shards.mjs --plan | awk -F'|' -v n="$PART_SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
           fi
           printf '%s: tests ran %dm%02ds (planned file time %s, job timeout 30m)\n' "$PART_NAME" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
+          # One shard warns when the timing file is stale or the shards are too full; the warning never fails a job (#5833).
+          if [ "$PART_SHARD" = "1" ]; then
+            check=$(node tools/ci/db-shards.mjs --check)
+            echo "$check"
+            echo "$check" | { grep -v '^::' || true; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # The core invariants with LUDY_SHARED_DATABASE=true (#2284): the same migrations in shared-database mode, where PUBLIC keeps
   # TEMPORARY. The cross-org RLS matrix, the EXECUTE matrix of the login roles and the definer search_path hijack test (all in
