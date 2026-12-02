@@ -5,6 +5,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { generateText } from 'ai';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { callBounds } from '../src/call-bounds.ts';
 import { chatModel, metered, withAiScope, DEFAULT_MAX_OUTPUT_TOKENS, type AiCall, type AiMeter, type AiUsage } from '../src/index.ts';
 
 let server: Server;
@@ -89,5 +90,29 @@ describe('chatModel bounds every call (#5823)', () => {
       withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', () => generateText({ model: model(), prompt: 'hello', abortSignal: AbortSignal.abort() }))),
     ).rejects.toBeDefined();
     expect(events).toEqual(['release']);
+  });
+
+  it('counts a file or image part at a flat size and never serialises its bytes', async () => {
+    const { used, meter } = recording();
+    const bytes = new Uint8Array(20_000_000);
+    const prompt = [
+      { role: 'user', content: [{ type: 'text', text: 'x'.repeat(300) }, { type: 'file', mediaType: 'image/png', data: { type: 'data', data: bytes } }, { type: 'image', data: bytes }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 't', toolName: 'n', output: { type: 'json', value: bytes } }] },
+    ];
+    const started = Date.now();
+    await expect(
+      withAiScope({ orgId: 'org-1', meter }, () =>
+        metered('social.draft', async () => {
+          await callBounds.transformParams?.({ type: 'generate', params: { prompt } as never, model: {} as never });
+          throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        }),
+      ),
+    ).rejects.toBeDefined();
+    // 300 bytes of text at 3 a token, two files at 2000 each, and a tool result whose bytes count as nothing but its few JSON characters.
+    expect(used).toHaveLength(1);
+    const tokens = used[0]?.inputTokens ?? 0;
+    expect(tokens).toBeGreaterThanOrEqual(100 + 4_000);
+    expect(tokens).toBeLessThan(100 + 4_000 + 100);
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
