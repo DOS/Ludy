@@ -281,11 +281,7 @@ DECLARE
 BEGIN
   FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user LOOP
     EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION ludy_kernel.calendar_connections_drop_for_member(uuid), '
-      'ludy_kernel.calendar_connections_drop_orphans(integer), '
-      'ludy_kernel.user_set_disabled(text, boolean), '
-      'ludy_kernel.user_set_disabled(text, boolean, text), '
-      'ludy_kernel.calendar_credential_put(uuid, text, bytea) FROM %I',
+      'REVOKE ALL ON FUNCTION ludy_kernel.calendar_connections_drop_for_member(uuid), ludy_kernel.calendar_connections_drop_orphans(integer), ludy_kernel.user_set_disabled(text, boolean), ludy_kernel.user_set_disabled(text, boolean, text), ludy_kernel.calendar_credential_put(uuid, text, bytea) FROM %I',
       r.rolname);
   END LOOP;
 END $$;
