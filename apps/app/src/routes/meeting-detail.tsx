@@ -171,7 +171,9 @@ export function MeetingDetailPage() {
     hasTranscriptDraft ||
       (resultsData?.draft !== null && resultsData?.draft !== undefined) ||
       resultsData?.items.some((i) => i.stage === 'draft' && i.status === 'suggested') ||
-      (chaptersData?.draft.length ?? 0) > 0,
+      (chaptersData?.draft.length ?? 0) > 0 ||
+      // The place is not a published row, so the review stays open for it after everything is shared (#6039); the review lists the rough notes in the same pass.
+      Boolean(meeting?.place),
   );
   const canHaveDraftRedactions =
     isRecorder &&
