@@ -167,9 +167,10 @@ suite('the erasure in meeting text (#2594, L5 part 2)', () => {
     expect(audio?.reason).not.toMatch(/\d{4}-\d{2}-\d{2}/);
     expect(audio?.reason).toMatch(/1 more held in meetings the owner cannot read/);
     expect(erased.kept.find((k) => k.column === 'ludy_kernel.member_vy_result.body')?.reason).toMatch(/at most 31 days/);
-    // The translations and the preview lines of members are counted too, with the 30-day former-member purge named, and their text is not read.
+    // The translations of members are counted too, with the 30-day former-member purge named, and their text is not read.
+    // The hidden live_line row is covered by personal_erase notice rules (#6004) so it is kept under ludy_meetings.text instead of an unconditional org-wide live_line bucket.
     expect(erased.kept.find((k) => k.column === 'ludy_meetings.translation.body')).toMatchObject({ rows: 1, reason: expect.stringMatching(/30 days after that member is removed/) });
-    expect(erased.kept.find((k) => k.column === 'ludy_meetings.live_line.text')).toMatchObject({ rows: 1, reason: expect.stringMatching(/30 days after their recorder is removed/) });
+    expect(erased.kept.find((k) => k.column === 'ludy_meetings.live_line.text')).toBeUndefined();
     expect(await textOf('live_line', (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_meetings.live_line WHERE org_id = $1 AND meeting_id = $2`, [orgId, hidden])).rows[0]?.id as string, 'text')).toContain(EMAIL);
     // Nothing else changed.
     expect(await untouchedCounts()).toEqual(before);
@@ -359,5 +360,125 @@ suite('the erasure in meeting text (#2594, L5 part 2)', () => {
     }
     // And the finder is whole again.
     expect((await find('owner')).meetingTextSkipped).toBe(false);
+  });
+
+  it('redacts live_line.text in-place preserving seq/created_at and enforces 24h notice + short-number rules (#6004)', async () => {
+    const ownerEmail = 'live.own@khach.example';
+    const hiddenEmail = 'live.hidden@khach.example';
+    const shortNum = '1234567';
+    const runId = randomUUID();
+    const insertLive = async (meetingId: string, seq: number, text: string, org = orgId, sourceRun: string | null = null, createdOffset = '2 days') =>
+      (
+        await sqlAdmin<{ id: string }>(
+          `INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text, source_run_id, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() - $9::interval) RETURNING id`,
+          [org, randomUUID(), meetingId, seq, seq * 15, seq * 15 + 15, text, sourceRun, createdOffset],
+        )
+      ).rows[0]?.id as string;
+
+    // 1. Recorder-owner meeting: finder exposes live_line.text and erase redacts in-place while preserving seq, times, tainted, source_run_id, and created_at.
+    const ownMeeting = await meeting('owner', 'Họp live của chủ', 'attendees');
+    await insertLive(ownMeeting, 0, `Liên hệ ${ownerEmail} hoặc số ${shortNum}`, orgId, runId, '2 days');
+    await insertLive(ownMeeting, 1, '');
+    await insertLive(ownMeeting, 2, 'Không có dữ liệu cá nhân');
+
+    const ownFound = await find('owner', ownerEmail);
+    expect(ownFound.matches.filter((m) => m.column === 'ludy_meetings.live_line.text')).toHaveLength(1);
+
+    const ownErased = await erase(ownerEmail);
+    expect(erasedRows(ownErased, 'ludy_meetings.transcript_segment.text')).toBeGreaterThanOrEqual(1);
+    expect(ownErased.kept.find((k) => k.column === 'ludy_meetings.live_line.text')).toBeUndefined();
+
+    const ownLines = (
+      await sqlAdmin<{ seq: number; start_seconds: number; end_seconds: number; text: string; tainted: boolean; source_run_id: string | null; old: boolean }>(
+        `SELECT seq, start_seconds, end_seconds, text, tainted, source_run_id, created_at < now() - interval '1 day' AS old
+           FROM ludy_meetings.live_line WHERE org_id = $1 AND meeting_id = $2 ORDER BY seq`,
+        [orgId, ownMeeting],
+      )
+    ).rows;
+    expect(ownLines).toEqual([
+      { seq: 0, start_seconds: 0, end_seconds: 15, text: `Liên hệ ${MARK} hoặc số ${shortNum}`, tainted: true, source_run_id: runId, old: true },
+      { seq: 1, start_seconds: 15, end_seconds: 30, text: '', tainted: true, source_run_id: null, old: true },
+      { seq: 2, start_seconds: 30, end_seconds: 45, text: 'Không có dữ liệu cá nhân', tainted: true, source_run_id: null, old: true },
+    ]);
+
+    // Short number in own live_line stays untouched and is reported with the meeting-text short-number reason.
+    const shortErased = await erase(shortNum);
+    expect(shortErased.kept.find((k) => k.column === 'ludy_meetings.live_line.text')?.reason).toMatch(/fewer than 10 digits/i);
+    expect((await sqlAdmin<{ text: string }>(`SELECT text FROM ludy_meetings.live_line WHERE org_id = $1 AND meeting_id = $2 AND seq = 0`, [orgId, ownMeeting])).rows[0]?.text).toContain(shortNum);
+
+    // 2. Hidden meeting (org-shared where owner is NOT recorder) whose ONLY mention is in live_line.
+    const sharedOther = await meeting('recorder', 'Họp chỉ có live_line ẩn', 'org');
+    const hiddenLineId = await insertLive(sharedOther, 0, `Gửi mail tới ${hiddenEmail}`, orgId, runId, '3 days');
+    const foreignMeeting = await meeting('outsider', 'Họp org khác live_line', 'attendees', [], otherOrgId);
+    const foreignLineId = await insertLive(foreignMeeting, 0, `Của org khác ${hiddenEmail}`, otherOrgId);
+
+    const hiddenFound = await find('owner', hiddenEmail);
+    expect(hiddenFound.matches.filter((m) => m.column === 'ludy_meetings.live_line.text')).toHaveLength(0);
+    expect(hiddenFound.meetingText?.find((m) => m.recorderUserId === users.recorder)).toMatchObject({ meetings: 1, lines: 1 });
+
+    // Before notice: kept and counted under ludy_meetings.text.
+    const beforeNotice = await erase(hiddenEmail);
+    expect(await textOf('live_line', hiddenLineId, 'text')).toBe(`Gửi mail tới ${hiddenEmail}`);
+    expect(beforeNotice.kept.find((k) => k.column === 'ludy_meetings.text')?.reason).toMatch(/send the notice/);
+
+    // Notify + age 25h + mutate live_line -> stale stamp fails closed.
+    const firstNotice = await notify(hiddenEmail);
+    expect(firstNotice.authors).toEqual([{ authorUserId: users.recorder, notes: 0, todos: 0, meetings: 1 }]);
+    const firstEvent = (
+      await sqlAdmin<{ event: string }>(`SELECT detail ->> 'event' AS event FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.notify' ORDER BY id DESC LIMIT 1`, [orgId])
+    ).rows[0]?.event as string;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - interval '25 hours' WHERE org_id = $1 AND command = 'kernel.personal_data.notify'`, [orgId]);
+      await c.query('COMMIT');
+    });
+    await sqlAdmin(`INSERT INTO ludy_kernel.notification (org_id, user_id, kind, dedupe_key, created_at) VALUES ($1, $2, 'kernel.personal_data_notice', $3, now() - interval '25 hours')`, [
+      orgId,
+      users.recorder,
+      `personal_data_notice:${firstEvent}`,
+    ]);
+    await sqlAdmin(`UPDATE ludy_meetings.live_line SET text = text || ' (đã sửa)' WHERE id = $1`, [hiddenLineId]);
+    await erase(hiddenEmail);
+    expect(await textOf('live_line', hiddenLineId, 'text')).toBe(`Gửi mail tới ${hiddenEmail} (đã sửa)`);
+
+    // Fresh notice at current live_line text + 25h age -> redacted in-place, preserving seq/metadata and leaving foreign org untouched.
+    await notify(hiddenEmail);
+    const secondEvent = (
+      await sqlAdmin<{ event: string }>(`SELECT detail ->> 'event' AS event FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.notify' ORDER BY id DESC LIMIT 1`, [orgId])
+    ).rows[0]?.event as string;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - interval '25 hours' WHERE org_id = $1 AND command = 'kernel.personal_data.notify'`, [orgId]);
+      await c.query('COMMIT');
+    });
+    await sqlAdmin(`INSERT INTO ludy_kernel.notification (org_id, user_id, kind, dedupe_key, created_at) VALUES ($1, $2, 'kernel.personal_data_notice', $3, now() - interval '25 hours')`, [
+      orgId,
+      users.recorder,
+      `personal_data_notice:${secondEvent}`,
+    ]);
+    const afterNotice = await erase(hiddenEmail);
+    expect(afterNotice.kept.find((k) => k.column === 'ludy_meetings.text')).toBeUndefined();
+    const hiddenRow = (
+      await sqlAdmin<{ seq: number; start_seconds: number; end_seconds: number; text: string; tainted: boolean; source_run_id: string | null; old: boolean }>(
+        `SELECT seq, start_seconds, end_seconds, text, tainted, source_run_id, created_at < now() - interval '2 days' AS old
+           FROM ludy_meetings.live_line WHERE id = $1`,
+        [hiddenLineId],
+      )
+    ).rows[0];
+    expect(hiddenRow).toEqual({
+      seq: 0,
+      start_seconds: 0,
+      end_seconds: 15,
+      text: `Gửi mail tới ${MARK} (đã sửa)`,
+      tainted: true,
+      source_run_id: runId,
+      old: true,
+    });
+    expect(await textOf('live_line', foreignLineId, 'text')).toBe(`Của org khác ${hiddenEmail}`);
+    const audit = JSON.stringify((await sqlAdmin(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase' ORDER BY id DESC LIMIT 1`, [orgId])).rows);
+    expect(audit).not.toContain(hiddenEmail);
   });
 });
