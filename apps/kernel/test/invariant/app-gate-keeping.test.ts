@@ -86,7 +86,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off.
+    // Accepted present or absent here so Slice C can declare runsWhenOff on them, pass this file from the base branch, and move them into current.
+    const pending = new Set(['hr.minutes_copy.delete', 'meetings.minutes.detach_hr']);
+    expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });
 
   it('are exactly these queries', () => {

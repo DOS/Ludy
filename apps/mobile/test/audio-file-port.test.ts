@@ -275,17 +275,39 @@ describe('createExpoAudioFilePort', () => {
       throwingPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/raced.m4a'),
     ).resolves.toBeUndefined();
 
-    // Legacy deleteAsync fallback.
+    // Legacy deleteAsync fallback (requires Paths.cache and confirmed non-directory via getInfoAsync).
     const legacyDeletes: Array<{ uri: string; idempotent?: boolean }> = [];
     const legacyPort = createExpoAudioFilePort({
       loadModule: async () => ({
+        Paths: { cache: 'file:///var/mobile/Library/Caches' },
+        async getInfoAsync() {
+          return { exists: true, isDirectory: false };
+        },
         async deleteAsync(uri, opts) {
           legacyDeletes.push({ uri, idempotent: opts?.idempotent });
         },
       }),
     });
     await legacyPort.deleteFile?.('file:///var/mobile/legacy-del.m4a');
-    expect(legacyDeletes).toEqual([{ uri: 'file:///var/mobile/legacy-del.m4a', idempotent: true }]);
+    await legacyPort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
+    expect(legacyDeletes).toEqual([
+      { uri: 'file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a', idempotent: true },
+    ]);
+
+    // Missing Paths.cache makes deleteFile a safe no-op.
+    const noCacheDeletes: string[] = [];
+    const noCachePort = createExpoAudioFilePort({
+      loadModule: async () => ({
+        async getInfoAsync() {
+          return { exists: true, isDirectory: false };
+        },
+        async deleteAsync(uri) {
+          noCacheDeletes.push(uri);
+        },
+      }),
+    });
+    await noCachePort.deleteFile?.('file:///var/mobile/Library/Caches/ExpoAudio/legacy-del.m4a');
+    expect(noCacheDeletes).toEqual([]);
   });
 
   it('lists only safe audio recording files in configured recording subdirs, never scanning the cache root', async () => {
@@ -307,6 +329,7 @@ describe('createExpoAudioFilePort', () => {
         [`${cacheRoot}/ExpoAudio/meeting-2.caf`]: { size: 400, modificationTime: 1_764_700_004_000 },
         [`${cacheRoot}/ExpoAudio/meeting-3.aac`]: { size: 500, lastModified: null, modificationTime: null },
         [`${cacheRoot}/ExpoAudio/notes.txt`]: { size: 600, lastModified: 1_764_700_005_000 },
+        [`${cacheRoot}/ExpoAudio/music.mp3`]: { size: 650, lastModified: 1_764_700_005_500 },
         [`${cacheRoot}/ExpoAudio/recording.tmp`]: { size: 700, lastModified: 1_764_700_006_000 },
         [`${cacheRoot}/ExpoAudio/nested-subdir/deep.m4a`]: { size: 800, lastModified: 1_764_700_007_000 },
         [`${cacheRoot}/Audio/android-1.m4a`]: { size: 900, lastModified: 1_764_700_008_000 },
@@ -340,6 +363,37 @@ describe('createExpoAudioFilePort', () => {
 
     const unavailablePort = createExpoAudioFilePort({ loadModule: async () => null });
     expect(await unavailablePort.listFiles?.()).toEqual([]);
+
+    // Throwing Paths.cache getter returns [] cleanly even when Directory is present.
+    const throwingListPort = createExpoAudioFilePort({
+      loadModule: async () => ({
+        Directory: fake.mod.Directory,
+        Paths: {
+          get cache(): ExpoDirectoryLike {
+            throw new Error('Paths.cache is unavailable on web');
+          },
+        },
+      }),
+    });
+    expect(await throwingListPort.listFiles?.()).toEqual([]);
+
+    // Custom recordingSubdirs are deduplicated when scanning directories.
+    const scannedDirs: string[] = [];
+    const BaseDirectory = fake.mod.Directory;
+    if (!BaseDirectory) throw new Error('Expected MockDirectory');
+    class TrackingDirectory extends BaseDirectory {
+      constructor(...uris: unknown[]) {
+        super(...uris);
+        scannedDirs.push(this.uri);
+      }
+    }
+    const customPort = createExpoAudioFilePort({
+      recordingSubdirs: ['', '.', '..', 'a/b', 'a\\b', 'ExpoAudio', 'ExpoAudio'],
+      loadModule: async () => ({ ...fake.mod, Directory: TrackingDirectory }),
+    });
+    await customPort.listFiles?.();
+    expect(scannedDirs.filter((d) => d === `${cacheRoot}/ExpoAudio`)).toHaveLength(1);
+    expect(scannedDirs.some((d) => d.includes('/a/b'))).toBe(false);
   });
 
   it('rejects seconds-valued and implausible modified times as null while keeping valid millisecond timestamps', async () => {

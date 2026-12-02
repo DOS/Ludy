@@ -574,4 +574,329 @@ suite('HR Stage 7B team absence calendar, org chart, RBAC directory, celebration
       });
     }
   });
+
+  it('aligns has_team_visibility for wildcard le_scope with explicit legalEntityId and enforces narrowed le_scope on manager absence coverage (#5451)', async () => {
+    const o = await setupOrg();
+    const o2 = await setupOrg();
+
+    const branchId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh HCM', 'branch', $2) RETURNING id`,
+        [o.orgId, o.owner],
+      )
+    ).rows[0]!.id;
+
+    const { departmentId: deptEng } = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Kỹ thuật',
+      code: 'ENG',
+      payFunction: 'production',
+    });
+    const { departmentId: deptBranch } = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      legalEntityId: branchId,
+      name: 'Bán hàng HCM',
+      code: 'HCM',
+      payFunction: 'sales',
+    });
+    // Manager oversees departments across both legal entities
+    await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptEng, managerUserId: o.manager });
+    await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptBranch, managerUserId: o.manager });
+
+    let staffSeq = 0;
+    const addStaff = async (opts: {
+      name: string;
+      userId: string;
+      departmentId: string;
+      legalEntityId?: string;
+      jobTitle: string;
+    }) => {
+      const seq = String(++staffSeq).padStart(4, '0');
+      const { employeeId } = await o.exec<HrWritten>(
+        o.owner,
+        'hr.payroll.employee.add',
+        {
+          displayName: opts.name,
+          ...(opts.legalEntityId ? { legalEntityId: opts.legalEntityId } : {}),
+          departmentId: opts.departmentId,
+          jobTitle: opts.jobTitle,
+          birthDate: '1994-05-15',
+          address: '456 Private Street',
+          identityNumber: `00109400${seq}`,
+          bankCode: 'VCB',
+          accountNumber: `00008800${seq}`,
+          taxCode: `010000${seq}`,
+          employment: {
+            effectiveFrom: '2025-01-01',
+            contractType: 'indefinite',
+            region: 'I',
+            baseWage: '30000000',
+          },
+        },
+        asMfa(o.owner),
+      );
+      await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId, userId: opts.userId }, asMfa(o.owner));
+      return employeeId as string;
+    };
+
+    const empMgr = await addStaff({
+      name: 'Trưởng Phòng Kỹ Thuật',
+      userId: o.manager,
+      departmentId: deptEng,
+      jobTitle: 'Engineering Manager',
+    });
+    const empA = await addStaff({
+      name: 'Nguyễn Văn An',
+      userId: o.staffA,
+      departmentId: deptEng,
+      jobTitle: 'Backend Engineer',
+    });
+    const empB = await addStaff({
+      name: 'Trần Thị Bình',
+      userId: o.staffB,
+      departmentId: deptEng,
+      jobTitle: 'Frontend Engineer',
+    });
+    const empC = await addStaff({
+      name: 'Lê Minh Châu',
+      userId: o.staffC,
+      legalEntityId: branchId,
+      departmentId: deptBranch,
+      jobTitle: 'Sales Lead',
+    });
+
+    // Seed approved + pending absences in BOTH HQ (deptEng) and HCM branch (deptBranch)
+    const leaveHqApproved = await o.exec<HrSelfLeaveSubmitResult>(o.staffA, 'hr.self.leave.request_submit', {
+      startOn: '2026-12-08',
+      endOn: '2026-12-08',
+      kind: 'annual_leave',
+      days: '1',
+      reason: 'Nghỉ phép HQ',
+    });
+    await o.exec<HrLeaveRequestActionResult>(o.manager, 'hr.leave_request.approve_l1', { requestId: leaveHqApproved.requestId });
+    await o.exec<HrLeaveRequestActionResult>(o.owner, 'hr.leave_request.approve_final', { requestId: leaveHqApproved.requestId });
+
+    const leaveHqPending = await o.exec<HrSelfLeaveSubmitResult>(o.staffB, 'hr.self.leave.request_submit', {
+      startOn: '2026-12-09',
+      endOn: '2026-12-09',
+      kind: 'annual_leave',
+      days: '1',
+      reason: 'Nghỉ chờ duyệt HQ',
+    });
+    const tripHqPending = await o.exec<HrSelfTripSubmitResult>(o.staffB, 'hr.self.business_trip.submit', {
+      destination: 'Hải Phòng',
+      purpose: 'Công tác HQ',
+      startOn: '2026-12-10',
+      endOn: '2026-12-10',
+      estimatedAllowance: '1200000',
+    });
+
+    const leaveBranchApproved = await o.exec<HrSelfLeaveSubmitResult>(o.staffC, 'hr.self.leave.request_submit', {
+      startOn: '2026-12-08',
+      endOn: '2026-12-08',
+      kind: 'annual_leave',
+      days: '1',
+      reason: 'Nghỉ phép HCM',
+    });
+    await o.exec<HrLeaveRequestActionResult>(o.manager, 'hr.leave_request.approve_l1', { requestId: leaveBranchApproved.requestId });
+    await o.exec<HrLeaveRequestActionResult>(o.owner, 'hr.leave_request.approve_final', { requestId: leaveBranchApproved.requestId });
+
+    const leaveBranchPending = await o.exec<HrSelfLeaveSubmitResult>(o.staffC, 'hr.self.leave.request_submit', {
+      startOn: '2026-12-09',
+      endOn: '2026-12-09',
+      kind: 'annual_leave',
+      days: '1',
+      reason: 'Nghỉ chờ duyệt HCM',
+    });
+    const tripBranchPending = await o.exec<HrSelfTripSubmitResult>(o.staffC, 'hr.self.business_trip.submit', {
+      destination: 'Cần Thơ',
+      purpose: 'Công tác HCM',
+      startOn: '2026-12-10',
+      endOn: '2026-12-10',
+      estimatedAllowance: '1500000',
+    });
+
+    // 1. Wildcard v_le_scope ('*') + explicit p_legal_entity_id alignment for non-admin active members:
+    // staffA is an active employee in defaultEntityId (HQ) with wildcard le_scope ['*'] and passes explicit branchId.
+    const dirWildcardBranch = await o.query<HrTeamDirectoryResult>(o.staffA, 'hr.team.directory', {
+      legalEntityId: branchId,
+    });
+    expect(dirWildcardBranch.items.map((i) => i.id)).toEqual([empC]);
+    expect(dirWildcardBranch.totalActive).toBe(1);
+
+    const chartWildcardBranch = await o.query<HrTeamOrgChartResult>(o.staffA, 'hr.team.org_chart', {
+      legalEntityId: branchId,
+    });
+    expect(chartWildcardBranch.departments.map((d) => d.id)).toEqual([deptBranch]);
+    expect(chartWildcardBranch.totalActive).toBe(1);
+
+    const absencesWildcardBranch = await o.query<HrTeamAbsencesResult>(o.staffA, 'hr.team.absences', {
+      startOn: '2026-12-01',
+      endOn: '2026-12-15',
+      legalEntityId: branchId,
+    });
+    expect(absencesWildcardBranch.items.map((i) => i.requestId)).toEqual([leaveBranchApproved.requestId]);
+
+    // Cross-org foreign legalEntityId returns empty even when an active employee exists in o2
+    const { employeeId: o2EmpId } = await o2.exec<HrWritten>(
+      o2.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Nhân Viên Tổ Chức Khác',
+        legalEntityId: o2.defaultEntityId,
+        jobTitle: 'External Staff',
+        birthDate: '1993-04-10',
+        address: '789 Other Org Street',
+        identityNumber: '001093009999',
+        bankCode: 'VCB',
+        accountNumber: '000099009999',
+        taxCode: '0100009999',
+        employment: {
+          effectiveFrom: '2025-01-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '25000000',
+        },
+      },
+      asMfa(o2.owner),
+    );
+    const o2OwnDir = await o2.query<HrTeamDirectoryResult>(o2.owner, 'hr.team.directory', {
+      legalEntityId: o2.defaultEntityId,
+    });
+    expect(o2OwnDir.items.map((i) => i.id)).toEqual([o2EmpId]);
+
+    const dirForeignLe = await o.query<HrTeamDirectoryResult>(o.staffA, 'hr.team.directory', {
+      legalEntityId: o2.defaultEntityId,
+    });
+    expect(dirForeignLe.items).toEqual([]);
+    expect(dirForeignLe.totalActive).toBe(0);
+
+    // Unlinked non-manager member & viewer remain denied even with wildcard le_scope + explicit legalEntityId
+    await expect(o.query(o.unlinked, 'hr.team.directory', { legalEntityId: branchId })).rejects.toMatchObject({
+      code: 'HR_SELF_NOT_LINKED',
+    });
+    await expect(
+      o.query(o.unlinked, 'hr.team.absences', {
+        startOn: '2026-12-01',
+        endOn: '2026-12-15',
+        legalEntityId: branchId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED' });
+    await expect(o.query(o.viewer, 'hr.team.directory', { legalEntityId: branchId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+
+    // Narrowing staffA's le_scope to defaultEntityId blocks explicit out-of-scope branchId while keeping HQ accessible
+    await o.exec(
+      o.owner,
+      'kernel.member.role.assign',
+      { userId: o.staffA, roleKey: 'external_accountant', legalEntityId: o.defaultEntityId },
+      asMfa(o.owner),
+    );
+    const dirScopedHq = await o.query<HrTeamDirectoryResult>(o.staffA, 'hr.team.directory', {
+      legalEntityId: o.defaultEntityId,
+    });
+    expect(dirScopedHq.items.map((i) => i.id).sort()).toEqual([empMgr, empA, empB].sort());
+    await expect(o.query(o.staffA, 'hr.team.directory', { legalEntityId: branchId })).rejects.toMatchObject({
+      code: 'HR_SELF_NOT_LINKED',
+    });
+    await expect(
+      o.query(o.staffA, 'hr.team.absences', {
+        startOn: '2026-12-01',
+        endOn: '2026-12-15',
+        legalEntityId: branchId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED' });
+
+    // 2. Department manager absence coverage before vs after narrowing le_scope:
+    // Baseline: wildcard manager sees both managed departments (HQ + HCM branch) and can filter to branchId.
+    const wideCoverage = await o.query<HrAbsenceCoverageSnapshot>(o.manager, 'hr.team.absence_coverage.read', {
+      startOn: '2026-12-08',
+      endOn: '2026-12-10',
+    });
+    expect(wideCoverage.departments.map((d) => d.departmentId).sort()).toEqual([deptEng, deptBranch].sort());
+    expect(wideCoverage.absences.map((a) => a.requestId).sort()).toEqual(
+      [
+        leaveHqApproved.requestId,
+        leaveHqPending.requestId,
+        tripHqPending.requestId,
+        leaveBranchApproved.requestId,
+        leaveBranchPending.requestId,
+        tripBranchPending.requestId,
+      ].sort(),
+    );
+
+    const wideBranchCoverage = await o.query<HrAbsenceCoverageSnapshot>(o.manager, 'hr.team.absence_coverage.read', {
+      legalEntityId: branchId,
+      startOn: '2026-12-08',
+      endOn: '2026-12-10',
+    });
+    expect(wideBranchCoverage.departments.map((d) => d.departmentId)).toEqual([deptBranch]);
+    expect(wideBranchCoverage.absences.map((a) => a.requestId).sort()).toEqual(
+      [leaveBranchApproved.requestId, leaveBranchPending.requestId, tripBranchPending.requestId].sort(),
+    );
+
+    // Narrow manager's le_scope to defaultEntityId (HQ only) even though manager_user_id still holds deptBranch
+    await o.exec(
+      o.owner,
+      'kernel.member.role.assign',
+      { userId: o.manager, roleKey: 'external_accountant', legalEntityId: o.defaultEntityId },
+      asMfa(o.owner),
+    );
+
+    // Omitting legalEntityId must exclude out-of-scope deptBranch and all its approved/pending leaves & trips
+    const scopedCoverage = await o.query<HrAbsenceCoverageSnapshot>(o.manager, 'hr.team.absence_coverage.read', {
+      startOn: '2026-12-08',
+      endOn: '2026-12-10',
+    });
+    expect(scopedCoverage.departments.map((d) => d.departmentId)).toEqual([deptEng]);
+    expect(scopedCoverage.absences.map((a) => a.requestId).sort()).toEqual(
+      [leaveHqApproved.requestId, leaveHqPending.requestId, tripHqPending.requestId].sort(),
+    );
+    const scopedJson = JSON.stringify(scopedCoverage);
+    expect(scopedJson).not.toContain('Bán hàng HCM');
+    expect(scopedJson).not.toContain('Lê Minh Châu');
+
+    // Explicit in-scope legalEntityId still succeeds
+    const scopedHqCoverage = await o.query<HrAbsenceCoverageSnapshot>(o.manager, 'hr.team.absence_coverage.read', {
+      legalEntityId: o.defaultEntityId,
+      startOn: '2026-12-08',
+      endOn: '2026-12-10',
+    });
+    expect(scopedHqCoverage.departments.map((d) => d.departmentId)).toEqual([deptEng]);
+
+    // Explicit out-of-scope legalEntityId or departmentId is forbidden on both .read and .audit
+    await expect(
+      o.query(o.manager, 'hr.team.absence_coverage.read', {
+        legalEntityId: branchId,
+        startOn: '2026-12-08',
+        endOn: '2026-12-10',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      o.query(o.manager, 'hr.team.absence_coverage.read', {
+        departmentId: deptBranch,
+        startOn: '2026-12-08',
+        endOn: '2026-12-10',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      o.exec(o.manager, 'hr.team.absence_coverage.audit', {
+        legalEntityId: branchId,
+        departmentId: deptBranch,
+        startOn: '2026-12-08',
+        endOn: '2026-12-10',
+        aiReason: 'off',
+        absenceCount: 0,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      o.exec(o.manager, 'hr.team.absence_coverage.audit', {
+        legalEntityId: null,
+        departmentId: deptBranch,
+        startOn: '2026-12-08',
+        endOn: '2026-12-10',
+        aiReason: 'off',
+        absenceCount: 0,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 });

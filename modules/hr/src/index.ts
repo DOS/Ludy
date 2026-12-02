@@ -51,6 +51,13 @@ export * from './self-coworker.ts';
 export * from './payslip-policy.ts';
 export * from './payroll-run.ts';
 export * from './payroll-preview.ts';
+export {
+  evaluateExpenseDuplicates,
+  isUnrejectedExpenseStatus,
+  normalizeExpenseInvoiceNumber,
+  type DuplicateExpenseCandidate,
+  type DuplicateExpenseInfo,
+} from './business-trip-expenses.ts';
 export * from './payroll-posting.ts';
 export * from './declarations.ts';
 export * from './labor-register.ts';

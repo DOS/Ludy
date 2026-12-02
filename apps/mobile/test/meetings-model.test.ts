@@ -274,6 +274,7 @@ describe('error classification and safe error keys', () => {
     expect(safeMeetingErrorKey('module-disabled')).toBe('meetings.moduleDisabled');
     expect(safeMeetingErrorKey('not-found')).toBe('meetings.detail.error.notFound');
     expect(safeMeetingErrorKey('already-accepted')).toBe('meetings.detail.alreadyAccepted');
+    expect(safeMeetingErrorKey('stale')).toBe('meetings.detail.error.stale');
     expect(safeMeetingErrorKey('invalid-input')).toBe('meetings.detail.error.invalidInput');
     expect(safeMeetingErrorKey('rate-limited')).toBe('meetings.detail.error.rateLimited');
     expect(safeMeetingErrorKey('kernel-step-up')).toBe('stepUp.kernel');
