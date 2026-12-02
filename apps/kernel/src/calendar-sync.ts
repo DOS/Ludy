@@ -70,7 +70,8 @@ export async function calendarSyncDue(
   return rows.map((r) => ({ orgId: r.org_id, connectionId: r.connection_id, provider: r.provider }));
 }
 
-// Drops orphaned non-disconnecting calendar connections whose member left or was disabled (issue #2135).
+// Retires orphaned non-disconnecting calendar connections whose member left or was disabled (#2135, #5839: deletes
+// expired/credential-less rows and moves credentialed rows to disconnecting for provider grant revocation).
 export async function calendarConnectionsDropOrphans(workerDb: Db): Promise<number> {
   let total = 0;
   for (let page = 0; page < ORPHAN_SWEEP_MAX_PAGES; page += 1) {
