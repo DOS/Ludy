@@ -4512,6 +4512,8 @@ export interface MeetingsMorningBriefLinesTable {
   lines: ColumnType<unknown, NotGranted, NotGranted>;
   expires_at: ColumnType<Date, NotGranted, NotGranted>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
+  source_meeting_id: ColumnType<string | null, NotGranted, NotGranted>;
+  party_id: ColumnType<string | null, NotGranted, NotGranted>;
 }
 
 /** ludy_meetings.morning_notice */
