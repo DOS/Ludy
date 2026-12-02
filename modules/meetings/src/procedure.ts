@@ -64,7 +64,8 @@ export const procedureStatus = defineQuery({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const reason = !isSummaryEnabled() ? ('off' as const) : meeting.recorder_user_id !== userId ? ('not_recorder' as const) : null;
+    // The save writes a note through the Notes app: with Notes off for the org the recorder would pay for a model run and then fail to save, so the card is not offered.
+    const reason = !isSummaryEnabled() || !ctx.installed('notes') ? ('off' as const) : meeting.recorder_user_id !== userId ? ('not_recorder' as const) : null;
     return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },
 });
@@ -101,8 +102,8 @@ export const procedureSave = defineCommand({
     }
     const body = procedureBody(steps);
     const written = await ctx.run<{ noteId: string; revision: number }>('notes.note.from_meeting_procedure', { meetingId: input.meetingId, title, body });
-    // Ids and counts only: the title and the steps are the note's, never the audit's.
-    ctx.audit({ meetingId: input.meetingId, noteId: written.noteId, steps: steps.length, titleChars: Array.from(title).length, bodyChars: body.length });
+    // The meeting id and counts only: the title and the steps are the note's, and the note's id is left out so the audit never pairs a private note with the meeting it came from (the note's own audit row has it).
+    ctx.audit({ meetingId: input.meetingId, steps: steps.length, titleChars: Array.from(title).length, bodyChars: body.length });
     return zProcedureSaved.parse({ meetingId: input.meetingId, noteId: written.noteId, revision: written.revision });
   },
 });

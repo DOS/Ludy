@@ -58,6 +58,15 @@ describe('checkProcedure', () => {
     expect(Object.keys(out).sort()).toEqual(['dropped', 'steps', 'title']);
   });
 
+  it('keeps a speaker label that is not plain text (a link, an address, a tag, a bracket) out of the note: the step stays, its who becomes nobody', () => {
+    const odd = ['http://x.example/a', '[Lan](https://x.example)', 'a@b.example', '<b>Lan</b>'];
+    for (const label of odd) {
+      const segments = [seg(0, 20, label, 'Bước đầu tiên là khóa sổ cuối tháng cho khách A.')];
+      const out = checkProcedure(json({ title: 'Quy trình', steps: [step('Khóa sổ cuối tháng.', [0], label)] }), segments);
+      expect(out.steps.map((s) => s.who)).toEqual([null]);
+    }
+  });
+
   it('names a person only as the transcript spells the label: a made up name, another case or a number becomes nobody, a padded label is trimmed', () => {
     const answer = {
       title: 'Quy trình',

@@ -195,7 +195,9 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
     seen.add(key);
     // Only a label the transcript has is kept, as the transcript spells it: any other name the model wrote becomes nobody.
     const label = typeof step.who === 'string' ? labelOf(step.who) : '';
-    kept.push({ text, who: facts.labels.has(label) ? label : null, cites: [...(cites as number[])] });
+    // A label is a participant's display name and lands verbatim in the note, so one that is not plain text (a link, an address, a tag, a bracket) becomes nobody too.
+    const labelPlain = !hasContact(label) && !hasObfuscatedContactOrLink(label) && !/[<>`[\]@]/u.test(label) && !label.includes('://') && !label.toLowerCase().includes('www.');
+    kept.push({ text, who: facts.labels.has(label) && labelPlain ? label : null, cites: [...(cites as number[])] });
   }
   if (kept.length === 0) throw new ProcedureError('PROCEDURE_REFUSED', dropped);
   return { title, steps: kept, dropped: Math.min(dropped, DROPPED_MAX) };

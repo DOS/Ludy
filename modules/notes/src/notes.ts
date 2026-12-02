@@ -535,8 +535,8 @@ export const noteFromMeetingProcedure = defineCommand({
       title: auditValue(NOTE, 'title', input.title),
       tainted: true,
       linkId,
-      targetType: 'meetings.meeting',
-      targetId: input.meetingId,
+      // A private note's audit row never says which record the note is about (ADR-0037 section 3): the note is private, so only that is recorded.
+      ...linkTargetFact(row.visibility, 'meetings.meeting', input.meetingId),
     });
     return written(row);
   },

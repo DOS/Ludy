@@ -161,6 +161,19 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     expect(await noteRows(byHand.noteId)).toEqual([expect.objectContaining({ source_meeting_id: null })]);
   });
 
+  it('removes the note\'s saved versions too, after the recorder edited it', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const saved = await saveProcedure(meetingId);
+    // An edit keeps the earlier text as a version of the note (the note's history): it holds the same transcript-derived text, so it must go with the note.
+    await exec('recorder', 'notes.note.update', { noteId: saved.noteId, revision: saved.revision, body: '1. Khóa sổ (00:10)\n2. Đối chiếu ngân hàng (00:42)\n3. Gửi kế toán (01:05)' });
+    const versions = () => sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.note_version WHERE org_id = $1 AND note_id = $2', [orgId, saved.noteId]).then((r) => Number(r.rows[0]?.n ?? '0'));
+    expect(await versions()).toBeGreaterThan(0);
+
+    await exec('recorder', 'meetings.meeting.delete', { meetingId });
+    expect(await noteRows(saved.noteId)).toEqual([]);
+    expect(await versions()).toBe(0);
+  });
+
   it('removes the note on every other path that deletes the meeting row (text retention purge, archive shred replay, owner delete)', async () => {
     const meetingId = await seedMeeting('recorder', ['attendee']);
     const { noteId } = await saveProcedure(meetingId);

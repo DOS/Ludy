@@ -242,13 +242,20 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     // Linked to the meeting.
     const links = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.link WHERE org_id = $1 AND note_id = $2', [orgId, saved.noteId]);
     expect(Number(links.rows[0]?.n ?? '0')).toBe(1);
-    // The audit row of the save names the meeting and the note and counts; it holds no word of the note.
-    const audit = await sqlAdmin<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.procedure.save' AND outcome = 'ok' AND detail->>'noteId' = $2`, [orgId, saved.noteId]);
+    // The audit row of the save names the meeting and counts; it holds no word of the note and not the note's id (it never pairs a private note with its meeting).
+    const audit = await sqlAdmin<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.procedure.save' AND outcome = 'ok' AND detail->>'meetingId' = $2`, [orgId, meetingId]);
     const detail = JSON.stringify(audit.rows[0]?.detail ?? null);
-    expect(detail).toContain(saved.noteId);
+    expect(detail).toContain(meetingId);
+    expect(detail).not.toContain(saved.noteId);
     expect(detail).not.toContain('bảng giá');
     expect(detail).not.toContain('xác nhận');
     expect(detail).not.toContain('Quy trình báo giá');
+    // The audit row of the note itself names the note, and for a private note not the record it is about.
+    const noteAudit = await sqlAdmin<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.note.from_meeting_procedure' AND outcome = 'ok' AND detail->>'noteId' = $2`, [orgId, saved.noteId]);
+    const noteDetail = JSON.stringify(noteAudit.rows[0]?.detail ?? null);
+    expect(noteDetail).toContain(saved.noteId);
+    expect(noteDetail).not.toContain(meetingId);
+    expect(noteDetail).not.toContain('Quy trình báo giá');
   });
 
   it('works with AI off: the save needs no model and no switch', async () => {

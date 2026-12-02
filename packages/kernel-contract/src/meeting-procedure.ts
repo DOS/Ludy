@@ -25,7 +25,8 @@ export const PROCEDURE_REASONS = ['empty', 'refused', 'failed'] as const;
 export type ProcedureReason = (typeof PROCEDURE_REASONS)[number];
 
 export const zProcedureStep = z.strictObject({
-  text: z.string().min(PROCEDURE_STEP_TEXT_MIN).max(PROCEDURE_STEP_TEXT_MAX),
+  // The limits in code points are the checks' (an astral character is one); the schema's length counts UTF-16 units, so it allows twice as many and never refuses a text the checks kept.
+  text: z.string().min(PROCEDURE_STEP_TEXT_MIN).max(PROCEDURE_STEP_TEXT_MAX * 2),
   // A speaker label exactly as the transcript spells it, or null: the model never names a person otherwise.
   who: z.string().min(1).max(PROCEDURE_WHO_MAX).nullable(),
   // The whole start seconds of the transcript lines the step rests on, one to three, in the order shown.
@@ -34,7 +35,7 @@ export const zProcedureStep = z.strictObject({
 export type ProcedureStep = z.infer<typeof zProcedureStep>;
 
 export const zProcedureProposal = z.strictObject({
-  title: z.string().min(PROCEDURE_TITLE_MIN).max(PROCEDURE_TITLE_MAX),
+  title: z.string().min(PROCEDURE_TITLE_MIN).max(PROCEDURE_TITLE_MAX * 2),
   steps: z.array(zProcedureStep).min(1).max(PROCEDURE_STEPS_MAX),
 });
 export type ProcedureProposal = z.infer<typeof zProcedureProposal>;
@@ -107,7 +108,8 @@ export function procedureProblem(title: string, steps: readonly ProcedureStep[],
     if (step.cites.length === 0 || step.cites.length > PROCEDURE_CITES_MAX || new Set(step.cites).size !== step.cites.length) return { problem: 'CITE', step: at };
     const cited = step.cites.map((second) => lines.filter((l) => l.second === second));
     if (cited.some((found) => found.length === 0)) return { problem: 'CITE', step: at };
-    if (step.who !== null && !labels.has(step.who)) return { problem: 'WHO', step: at };
+    // A label is a participant's display name: it must be a label the transcript has AND plain text (no link, address, tag or bracket), as it ends up verbatim in the note.
+    if (step.who !== null && (!labels.has(step.who) || plainProblem(step.who) || /[[\]]/u.test(step.who))) return { problem: 'WHO', step: at };
     const said = new Set(cited.flat().flatMap((l) => figuresOf(l.text)));
     if (figuresOf(step.text).some((n) => !said.has(n))) return { problem: 'FIGURE', step: at };
   }

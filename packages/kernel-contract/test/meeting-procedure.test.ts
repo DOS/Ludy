@@ -21,6 +21,21 @@ const LINES: ProcedureLine[] = [
 ];
 const step = (text: string, cites: number[] = [20], who: string | null = null): ProcedureStep => ({ text, who, cites });
 
+describe('the label of a speaker and the length of a text', () => {
+  it('refuses a who that is a label the transcript has but is not plain text, since it lands verbatim in the note', () => {
+    const lines: ProcedureLine[] = [{ second: 0, speaker: '[Lan](https://x.example)', text: 'Chào mọi người.' }];
+    expect(procedureProblem('Quy trình', [step('Khóa sổ.', [0], '[Lan](https://x.example)')], lines)).toEqual({ problem: 'WHO', step: 1 });
+    const links: ProcedureLine[] = [{ second: 0, speaker: 'http://x.example', text: 'Chào mọi người.' }];
+    expect(procedureProblem('Quy trình', [step('Khóa sổ.', [0], 'http://x.example')], links)).toEqual({ problem: 'WHO', step: 1 });
+  });
+
+  it('counts the limits in code points but lets the schema hold the UTF-16 length of a kept text: 250 astral characters pass the shape', () => {
+    const text = '\u{1F600}'.repeat(250);
+    expect(zProcedureProposal.safeParse({ title: 'Quy trình', steps: [{ text, who: null, cites: [0] }] }).success).toBe(true);
+    expect(procedureProblem('Quy trình', [step(text, [0])], LINES)).toBeNull();
+  });
+});
+
 describe('procedureProblem', () => {
   it('accepts steps that cite real lines, say only figures those lines say and name a speaker the transcript has', () => {
     expect(procedureProblem('Quy trình khóa sổ', [step('Đối chiếu sổ phụ.', [20], 'Nam'), step('Duyệt trước 5 giờ chiều.', [65, 0], 'Lan'), step('Khóa sổ.', [0])], LINES)).toBeNull();
