@@ -5,7 +5,7 @@
 // encrypt (no key store, or Linux's plain-text fallback) nothing is written: the pieces stay in memory and end with the process, as the token does.
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { SecretBox } from '../token-store.ts';
 import type { LocalRecordingStore } from './live-sender.ts';
 
@@ -85,10 +85,32 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
     // A recording of an earlier run (the sweep of #5860): the key is unwrapped by the OS key store, or the recording cannot be read.
     if (!box.isAvailable()) throw new Error('RECORDING_KEY_UNAVAILABLE');
     const wrapped = await readFile(join(dirFor(recordingId), KEY_FILE));
-    const key = Buffer.from(box.decrypt(wrapped), 'base64');
+    // The OS key store throwing (a keyring still locked at login, a keychain prompt that was denied) is "not now", never "this key is bad": it is told apart from a key of the wrong length.
+    let unwrapped: string;
+    try {
+      unwrapped = box.decrypt(wrapped);
+    } catch {
+      throw new Error('RECORDING_KEY_UNAVAILABLE');
+    }
+    const key = Buffer.from(unwrapped, 'base64');
     if (key.length !== KEY_BYTES) throw new Error('RECORDING_KEY_INVALID');
     keys.set(recordingId, key);
     return key;
+  }
+
+  // The folder entry is on the disk too (POSIX: fsync of the directory); Windows has no such call and ignores it.
+  async function syncDir(path: string): Promise<void> {
+    if (process.platform === 'win32') return;
+    try {
+      const handle = await open(path, 'r');
+      try {
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      // A file system that cannot sync a directory is not a reason to lose the recording.
+    }
   }
 
   // The bytes are on the disk (fsync) before the name is: a power loss leaves the old file or the whole new one, never a torn piece under the final name.
@@ -102,6 +124,7 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
       await handle.close();
     }
     await rename(temp, path);
+    await syncDir(dirname(path));
   }
 
   return {
@@ -111,6 +134,7 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
         try {
           const wrapped = box.encrypt(key.toString('base64'));
           await mkdir(dirFor(recordingId), { recursive: true, mode: 0o700 });
+          await syncDir(join(baseDir, 'recordings'));
           await writeFileAtomic(join(dirFor(recordingId), KEY_FILE), wrapped);
           keys.set(recordingId, key);
           return;

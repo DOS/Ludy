@@ -228,4 +228,26 @@ describe('sealed recording store', () => {
       await expect(store.assemble('rec-b')).rejects.toThrow('RECORDING_PIECE_INVALID');
     });
   });
+  it('a key store that throws when it unwraps the key is "not now": the recording is not read and not called bad (#5863)', async () => {
+    await withRoot(async (root) => {
+      const first = createDiskRecordingStore(root, testBox());
+      await first.prepareDir('rec-locked-ring');
+      await first.appendChunk('rec-locked-ring', 0, PLAIN);
+      const throwing: SecretBox = {
+        isAvailable: () => true,
+        encrypt: (plain) => Buffer.from(plain),
+        decrypt: () => {
+          throw new Error('keyring is locked');
+        },
+      };
+      const later = createDiskRecordingStore(root, throwing);
+      await expect(later.assemble('rec-locked-ring')).rejects.toThrow('RECORDING_KEY_UNAVAILABLE');
+      // The library's words never reach a caller.
+      await expect(later.assemble('rec-locked-ring')).rejects.not.toThrow('keyring');
+      // A key that unwraps to the wrong length is bad: that one is told apart.
+      const wrong: SecretBox = { isAvailable: () => true, encrypt: (plain) => Buffer.from(plain), decrypt: () => 'AAAA' };
+      await expect(createDiskRecordingStore(root, wrong).assemble('rec-locked-ring')).rejects.toThrow('RECORDING_KEY_INVALID');
+    });
+  });
+
 });
