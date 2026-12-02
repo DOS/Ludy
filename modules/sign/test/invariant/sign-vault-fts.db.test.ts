@@ -468,7 +468,7 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       );
       await oblClient.query(
         `UPDATE ludy_sign.envelope
-         SET status = 'completed', completed_at = now(), source_id = NULL, retained_org_visible = false
+         SET status = 'completed', completed_at = now(), retained_org_visible = false, retained_reader_ids = ARRAY[]::uuid[]
          WHERE org_id = $1::uuid AND id = $2::uuid`,
         [orgA, mtgNullEnv.envelopeId],
       );
