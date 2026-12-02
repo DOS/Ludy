@@ -7,12 +7,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
+import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { MinutesLinkCreated, OrgMinutesLinkList } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { minutesView } from '../src/minutes-link.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -20,6 +21,14 @@ import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+
+// A probe: the link rows the caller's own row security shows, selected straight from the table (what a query of the module, or a later one, would see before its handler decides anything).
+const linkRowsProbe = defineQuery({
+  name: 'test.minutes_link_rows',
+  input: z.strictObject({}),
+  access: ['owner', 'admin', 'member', 'viewer'],
+  handler: async (ctx) => (await ctx.trx.selectFrom('ludy_meetings.minutes_link').select('id').orderBy('id').execute()).map((r) => r.id),
+});
 
 suite('the minutes link for people outside the org (#4822)', () => {
   const dbName = `ludy_test_minutes_link_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -198,11 +207,53 @@ suite('the minutes link for people outside the org (#4822)', () => {
     const id = await published();
     const a = await makeLink(id);
     const b = await makeLink(id);
-    expect(await refuses(exec('other', 'meetings.minutes_link.revoke', { meetingId: id, linkId: a.linkId }))).toBe('FORBIDDEN');
+    // A member who is not the recorder does not see the link at all (#5782): the same answer as for a link that is not there, not a refusal that tells them it exists.
+    expect(await refuses(exec('other', 'meetings.minutes_link.revoke', { meetingId: id, linkId: a.linkId }))).toBe('MINUTES_LINK_NOT_FOUND');
     await setSwitch(false);
     expect(await exec('rec', 'meetings.minutes_link.revoke', { meetingId: id, linkId: a.linkId })).toEqual({ linkId: a.linkId, revoked: true });
     expect(await exec('owner', 'meetings.minutes_link.revoke', { meetingId: id, linkId: b.linkId })).toEqual({ linkId: b.linkId, revoked: true });
     expect(await refuses(sqlAdmin(`INSERT INTO ludy_meetings.minutes_link (org_id, meeting_id, token_sha256, expires_at, created_by, created_at) VALUES ($1, $2, $3, now() + interval '31 days', $4, now())`, [orgId, id, 'a'.repeat(64), users.rec]))).not.toBeNull();
+  });
+
+  it('shows a link row to the recorder of its meeting, an owner and an admin alone: not to another member, an attendee, a viewer or an agent or system context (#5782)', async () => {
+    await setSwitch(true);
+    for (const [key, role] of [['adm5782', 'admin'], ['plain5782', 'member'], ['viewer5782', 'viewer']] as const) {
+      users[key] = await upsertIdentity(db, { issuer: 'mlink', subject: key, email: `${key}@mlink.test`, name: key });
+      await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [orgId, users[key], role]);
+    }
+    const mine = await published('Họp của người ghi', 'rec');
+    const theirs = await published('Họp của người khác', 'other');
+    const mineLink = await makeLink(mine, 'rec');
+    const theirsLink = await makeLink(theirs, 'other');
+    // An attendee (here the viewer) reads the first meeting and still no link of it.
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), mine, users.viewer5782]);
+    const probe = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, linkRowsProbe],
+    });
+    const rows = (who: string) => probe.query<string[]>('test.minutes_link_rows', {}, { actor: asUser(who), orgId });
+    const sees = async (who: string) => {
+      const found = await rows(who);
+      return { mine: found.includes(mineLink.linkId), theirs: found.includes(theirsLink.linkId) };
+    };
+    // Each recorder reads the links of their own meeting alone (other links of the org, made by earlier cases, are no business of this one); an owner and an admin read every link, whatever the meeting.
+    expect(await sees('rec')).toEqual({ mine: true, theirs: false });
+    expect(await sees('other')).toEqual({ mine: false, theirs: true });
+    expect(await sees('owner')).toEqual({ mine: true, theirs: true });
+    expect(await sees('adm5782')).toEqual({ mine: true, theirs: true });
+    // A member who recorded nothing, and a viewer who reads the meeting, read no link at all.
+    expect(await rows('plain5782')).toEqual([]);
+    expect(await rows('viewer5782')).toEqual([]);
+    // The handlers still do what they did: an owner lists the links of a meeting they do not read, the recorder lists their own.
+    expect((await ask<{ items: Array<{ id: string }> }>('owner', 'meetings.minutes_link.list', { meetingId: theirs })).items.map((i) => i.id)).toEqual([theirsLink.linkId]);
+    expect((await ask<{ items: Array<{ id: string }> }>('rec', 'meetings.minutes_link.list', { meetingId: mine })).items.map((i) => i.id)).toEqual([mineLink.linkId]);
+    // A member who is not the recorder cannot revoke another's link by id (the row is not theirs to see, and the update policy says the same), and the link still serves; an admin ends it.
+    expect(await refuses(exec('rec', 'meetings.minutes_link.revoke', { meetingId: theirs, linkId: theirsLink.linkId }))).toBe('MINUTES_LINK_NOT_FOUND');
+    expect(await view(theirsLink.token)).not.toBeNull();
+    expect(await exec('adm5782', 'meetings.minutes_link.revoke', { meetingId: theirs, linkId: theirsLink.linkId })).toEqual({ linkId: theirsLink.linkId, revoked: true });
+    expect(await view(theirsLink.token)).toBeNull();
+    // The public page reads a link of a meeting nobody else in the org reads (the definer, not the policy).
+    expect(await view(mineLink.token)).not.toBeNull();
   });
 
   it('stops serving a meeting past its text retention date and a link whose maker left the org, and lets an owner list the links to end one', async () => {
