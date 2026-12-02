@@ -112,6 +112,11 @@ describe('meeting notes minutes contract (#5129)', () => {
     // Not confirmed unless the recorder said so.
     expect(parsed.replace).toBe(false);
     expect(zNotesMinutesApply.parse({ ...base, replace: true }).replace).toBe(true);
+    // The version a DRAFT_EXISTS handed out goes back with a replace (#5802 review): optional, a string, bounded.
+    expect(zNotesMinutesApply.parse(base)).not.toHaveProperty('draftVersion');
+    expect(zNotesMinutesApply.parse({ ...base, replace: true, draftVersion: 'a'.repeat(32) }).draftVersion).toBe('a'.repeat(32));
+    expect(() => zNotesMinutesApply.parse({ ...base, draftVersion: 'a'.repeat(65) })).toThrow();
+    expect(() => zNotesMinutesApply.parse({ ...base, draftVersion: 7 })).toThrow();
     expect(() => zNotesMinutesApply.parse({ ...base, extra: 1 })).toThrow();
     expect(() => zNotesMinutesApply.parse({ ...base, summary: 'x'.repeat(NOTES_MINUTES_SUMMARY_MAX + 1) })).toThrow();
     expect(() => zNotesMinutesApply.parse({ ...base, decisions: Array.from({ length: NOTES_MINUTES_DECISIONS_MAX + 1 }, () => 'a') })).toThrow();

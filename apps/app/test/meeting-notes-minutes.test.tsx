@@ -29,6 +29,8 @@ const {
   MeetingNotesMinutes,
   NotesMinutesBody,
   buildApplyPayload,
+  draftVersionOf,
+  isDraftChanged,
   isDraftExists,
   notesMinutesRunCodeOf,
 } = await import('../src/components/meeting-notes-minutes.tsx');
@@ -187,6 +189,10 @@ describe('MeetingNotesMinutes (#5129)', () => {
       replace: false,
     });
     expect(buildApplyPayload(MEETING_ID, answer, true)?.replace).toBe(true);
+    // The version of the draft the recorder was asked about goes back with a replace, and only with one (#5802 review).
+    expect(buildApplyPayload(MEETING_ID, answer, true, 'v1')).toMatchObject({ replace: true, draftVersion: 'v1' });
+    expect(buildApplyPayload(MEETING_ID, answer, false, 'v1')).not.toHaveProperty('draftVersion');
+    expect(buildApplyPayload(MEETING_ID, answer, true)).not.toHaveProperty('draftVersion');
     expect(buildApplyPayload(MEETING_ID, { ...answer, summary: '', decisions: [], items: [] }, false)).toBeNull();
   });
 
@@ -212,5 +218,26 @@ describe('MeetingNotesMinutes (#5129)', () => {
     expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceWarning));
     expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceButton));
     expect(html).not.toContain(escaped(viMessages.meetings.notesMinutes.applyButton));
+  });
+
+  it('asks again, with its own wording, when the draft changed after the recorder was asked, and reads the version off the refusal (#5802 review)', () => {
+    const readyStatus: NotesMinutesStatus = { meetingId: MEETING_ID, available: true, reason: null, estimate: null };
+    const drafted: NotesMinutesAnswer = { state: 'drafted', errorCode: null, summary: 'Chot ngan sach.', decisions: [], items: [], dropped: 0 };
+    const exists = { code: 'DRAFT_EXISTS', status: 409, data: { draftVersion: 'abc123' } };
+    const changed = { code: 'DRAFT_CHANGED', status: 409, data: { draftVersion: 'def456' } };
+    expect(draftVersionOf(exists)).toBe('abc123');
+    expect(draftVersionOf(changed)).toBe('def456');
+    expect(draftVersionOf({ code: 'DRAFT_EXISTS' })).toBeUndefined();
+    expect(draftVersionOf({ data: { draftVersion: 7 } })).toBeUndefined();
+    expect(draftVersionOf({ data: { draftVersion: '' } })).toBeUndefined();
+    expect(draftVersionOf(null)).toBeUndefined();
+    expect(isDraftChanged(changed)).toBe(true);
+    expect(isDraftChanged(exists)).toBe(false);
+    expect(isDraftChanged(null)).toBe(false);
+    const html = renderBody({ status: readyStatus, answer: drafted, applyError: changed });
+    expect(html).toContain('notes-minutes-replace-warning');
+    expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceChangedWarning));
+    expect(html).not.toContain(escaped(viMessages.meetings.notesMinutes.replaceWarning));
+    expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceButton));
   });
 });

@@ -32,7 +32,7 @@ export const notesMinutesRunCodeOf = (code: string | null): (typeof NOTES_MINUTE
   NOTES_MINUTES_RUN_CODES.find((c) => c === code) ?? 'default';
 
 // What the apply command takes from the proposal: the text only (the note-line citations stay on the screen). Null when the proposal holds nothing to apply.
-export function buildApplyPayload(meetingId: string, answer: NotesMinutesAnswer, replace: boolean): NotesMinutesApply | null {
+export function buildApplyPayload(meetingId: string, answer: NotesMinutesAnswer, replace: boolean, draftVersion?: string): NotesMinutesApply | null {
   const decisions = answer.decisions.map((d) => d.text.trim()).filter((d) => d !== '');
   const summary = answer.summary.trim();
   const items = answer.items.filter((i) => i.title.trim() !== '').map((i) => ({ title: i.title, who: i.who, when: i.when }));
@@ -43,11 +43,20 @@ export function buildApplyPayload(meetingId: string, answer: NotesMinutesAnswer,
     decisions,
     items,
     replace,
+    ...(replace && draftVersion !== undefined ? { draftVersion } : {}),
   };
 }
 
 // Whether the apply was refused because the recorder already has a draft of their own: the screen then asks before it replaces it.
 export const isDraftExists = (error: unknown): boolean => typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'DRAFT_EXISTS';
+// Whether a replace was refused because the draft changed after the recorder was asked: they are asked again, about the draft as it is now (#5802 review).
+export const isDraftChanged = (error: unknown): boolean => typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'DRAFT_CHANGED';
+// The version of the draft the refusal speaks of; the replace sends it back, so it replaces that draft and no other.
+export const draftVersionOf = (error: unknown): string | undefined => {
+  const data = typeof error === 'object' && error !== null ? (error as { data?: unknown }).data : undefined;
+  const version = typeof data === 'object' && data !== null ? (data as { draftVersion?: unknown }).draftVersion : undefined;
+  return typeof version === 'string' && version !== '' ? version : undefined;
+};
 
 export function NotesMinutesBody({
   meetingId,
@@ -70,13 +79,14 @@ export function NotesMinutesBody({
   applied: boolean;
   applyError: unknown;
   onRun: () => void;
-  onApply: (draft: NotesMinutesAnswer, replace: boolean) => void;
+  onApply: (draft: NotesMinutesAnswer, replace: boolean, draftVersion?: string) => void;
 }) {
   const t = useTranslations('meetings.notesMinutes');
   const estimate = status.estimate;
   const totalTokens = estimate ? estimate.inputTokens + estimate.outputTokens : 0;
   const estimateCost = estimate?.cost ?? null;
-  const replaceNeeded = isDraftExists(applyError);
+  const replaceNeeded = isDraftExists(applyError) || isDraftChanged(applyError);
+  const replaceVersion = replaceNeeded ? draftVersionOf(applyError) : undefined;
 
   const blockedMessage =
     status.reason === 'no_notes'
@@ -190,7 +200,7 @@ export function NotesMinutesBody({
 
             {replaceNeeded && (
               <p role="alert" className="text-sm text-destructive" data-testid="notes-minutes-replace-warning">
-                {t('replaceWarning')}
+                {isDraftChanged(applyError) ? t('replaceChangedWarning') : t('replaceWarning')}
               </p>
             )}
             <Button
@@ -199,7 +209,7 @@ export function NotesMinutesBody({
               loading={applying}
               disabled={applying || applied}
               variant={replaceNeeded ? 'destructive' : 'default'}
-              onClick={() => onApply(answer, replaceNeeded)}
+              onClick={() => onApply(answer, replaceNeeded, replaceVersion)}
             >
               {replaceNeeded ? t('replaceButton') : t('applyButton')}
             </Button>
@@ -227,8 +237,8 @@ export function MeetingNotesMinutes({ meetingId }: { meetingId: string }) {
     }
   }, [isUnavailable]);
   const apply = useMutation({
-    mutationFn: async ({ draft, replace }: { draft: NotesMinutesAnswer; replace: boolean }) => {
-      const payload = buildApplyPayload(meetingId, draft, replace);
+    mutationFn: async ({ draft, replace, draftVersion }: { draft: NotesMinutesAnswer; replace: boolean; draftVersion?: string | undefined }) => {
+      const payload = buildApplyPayload(meetingId, draft, replace, draftVersion);
       if (payload === null) return null;
       try {
         return await orpc.meetings.notesMinutes.apply.call(payload);
@@ -259,7 +269,7 @@ export function MeetingNotesMinutes({ meetingId }: { meetingId: string }) {
         apply.reset();
         write.mutate();
       }}
-      onApply={(draft, replace) => apply.mutate({ draft, replace })}
+      onApply={(draft, replace, draftVersion) => apply.mutate({ draft, replace, draftVersion })}
     />
   );
 }

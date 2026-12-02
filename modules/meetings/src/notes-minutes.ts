@@ -2,7 +2,7 @@
 // Drafting structured minutes from the recorder's typed notes when a meeting has no audio recording (#5129, L32).
 // Recorder-only; requires zero transcript segments and non-empty, unredacted typed notes; returns only numbered note lines, language, and attendee display names (names only).
 // Never touches Vy output sinks; counts/IDs only in audit.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   ITEM_TEXT_MAX,
@@ -231,7 +231,8 @@ export const notesMinutesApply = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<NotesMinutesApplied> => {
     await recorderMeeting(ctx, input.meetingId, 'apply minutes drafted from notes');
-    // The meeting row first (the order a save, a copy and a publish take), so they serialize with this apply.
+    // The meeting row first (the order a save, a copy and a publish take), so they serialize with this apply. action_item.create and action_item.edit do not take it,
+    // and draft_review (which clears a taint) does not either, so the draft rows are locked one by one below, where they are read.
     const row = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['summary_template', 'minutes_template_sections'])
@@ -241,6 +242,10 @@ export const notesMinutesApply = defineCommand({
       .executeTakeFirst();
     // A meeting deleted since the check above is gone, not a server error.
     if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    // A proposal drafted from notes is for minutes still being written: once they are published it is refused (#5802 review).
+    const publishedResult = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'published').executeTakeFirst();
+    const publishedItem = publishedResult ? undefined : await ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'published').executeTakeFirst();
+    if (publishedResult || publishedItem) throw new DomainError('NOTES_MINUTES_PUBLISHED', 409, 'The minutes of this meeting are already published');
     // On a template the text goes under the first heading, as the recorder's own save does it; the headings are code's.
     const copy = row.minutes_template_sections === null ? null : parseStoredSections(row.minutes_template_sections);
     const defs = templateSections(row.summary_template, copy);
@@ -250,21 +255,26 @@ export const notesMinutesApply = defineCommand({
     if (lead !== '' && summary === '') throw new DomainError('SUMMARY_REQUIRED', 422, 'Write at least one section');
     // An item the recorder drafted from a cue spoken to Vy (#4807) is not part of this and stays.
     const items = input.items.map((i) => ({ title: i.title, who: itemFlags(i.who).length > 0 ? '' : i.who, when: itemFlags(i.when).length > 0 ? '' : i.when }));
+    // Read WITH A ROW LOCK: a concurrent edit (it renames, and clears the taint through draft_review) or a delete waits for this transaction, so what is read is what is
+    // replaced below, and the deletes name these ids. A row created after the read has another id and is left alone.
     const draft = await ctx.trx
       .selectFrom('ludy_meetings.meeting_result')
-      .select(['summary', 'decisions', 'tainted'])
+      .select(['id', 'summary', 'decisions', 'tainted', sql<string>`updated_at::text`.as('updated')])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
+      .forNoKeyUpdate()
       .executeTakeFirst();
     const drafted = await ctx.trx
       .selectFrom('ludy_meetings.action_item')
-      .select(['title', 'who_drafted', 'when_drafted', 'tainted'])
+      .select(['id', 'title', 'who_drafted', 'when_drafted', 'tainted', sql<string>`updated_at::text`.as('updated')])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
       .where('status', '=', 'suggested')
       .where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`)
+      .orderBy('id')
+      .forNoKeyUpdate()
       .execute();
     // What this apply leaves in the draft. The part a proposal brings (a summary, or items) replaces the draft's, a recorder's own one only when they confirmed it; a part it does
     // not bring leaves the recorder's own text alone, but the model's earlier unread text of that part goes, so an old suggestion never sits beside a new one.
@@ -281,17 +291,28 @@ export const notesMinutesApply = defineCommand({
     // What would be lost: a summary draft or a draft item the recorder wrote or read and kept, in a part this proposal brings.
     const ownResult = summary !== '' && draft !== undefined && !draft.tainted;
     const ownItems = items.length > 0 && drafted.some((i) => !i.tainted);
-    if ((ownResult || ownItems) && !input.replace) throw new DomainError('DRAFT_EXISTS', 409, 'You already have a draft; confirm to replace it');
-    const draftResults = ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft');
-    await (summary !== '' ? draftResults : draftResults.where('tainted', '=', true)).execute();
-    const draftItems = ctx.trx
-      .deleteFrom('ludy_meetings.action_item')
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('stage', '=', 'draft')
-      .where('status', '=', 'suggested')
-      .where(sql<boolean>`NOT (flags @> '["asked_aloud"]'::jsonb)`);
-    await (items.length > 0 ? draftItems : draftItems.where('tainted', '=', true)).execute();
+    if (ownResult || ownItems) {
+      // The version of the draft the recorder would lose: which rows, and when each last changed. DRAFT_EXISTS hands it out and a replace must send it back, so a draft
+      // that changed after the recorder was asked (a line edited, one added, a summary saved) is refused, not overwritten (#5802 review).
+      const draftVersion = createHash('sha256')
+        .update(JSON.stringify([ownResult && draft ? [draft.id, draft.updated] : null, ownItems ? drafted.filter((i) => !i.tainted).map((i) => [i.id, i.updated]) : []]))
+        .digest('hex')
+        .slice(0, 32);
+      if (!input.replace) throw new DomainError('DRAFT_EXISTS', 409, 'You already have a draft; confirm to replace it', { draftVersion });
+      if (input.draftVersion !== draftVersion) throw new DomainError('DRAFT_CHANGED', 409, 'Your draft changed since you were asked; review it and confirm again', { draftVersion });
+    }
+    // Only the rows that were read, and the model's text only while it is still the model's: the unread text always, the recorder's own only for a part the proposal
+    // brings (the replace they confirmed, for the version above). A row that was created or cleared of its taint after the read is not named here, so it stays.
+    if (draft !== undefined && summary !== '') {
+      await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('id', '=', draft.id).execute();
+    } else if (draft !== undefined && draft.tainted) {
+      await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('id', '=', draft.id).where('tainted', '=', true).execute();
+    }
+    const unread = drafted.filter((i) => i.tainted).map((i) => i.id);
+    const own = items.length > 0 ? drafted.filter((i) => !i.tainted).map((i) => i.id) : [];
+    const draftItems = () => ctx.trx.deleteFrom('ludy_meetings.action_item').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft');
+    if (unread.length > 0) await draftItems().where('id', 'in', unread).where('tainted', '=', true).execute();
+    if (own.length > 0) await draftItems().where('id', 'in', own).execute();
     if (items.length > 0) {
       const kept = await ctx.trx.selectFrom('ludy_meetings.action_item').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).executeTakeFirstOrThrow();
       if (kept.n + items.length > ITEMS_PER_MEETING_MAX) throw new DomainError('TOO_MANY_ITEMS', 422, 'A meeting holds at most 100 action items');

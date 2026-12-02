@@ -79,7 +79,8 @@ export const zNotesMinutesStarted = z.strictObject({
 export type NotesMinutesStarted = z.infer<typeof zNotesMinutesStarted>;
 
 // What the recorder applies to the draft after reading the proposal (#5787, #5789): the proposal's text only (the note-line citations stay on the screen), one command, one
-// transaction. `replace` is the recorder's confirmation that a draft of their own may be replaced; without it such a draft blocks the apply.
+// transaction. `replace` is the recorder's confirmation that a draft of their own may be replaced; without it such a draft blocks the apply (DRAFT_EXISTS, whose details carry
+// `draftVersion`). A replace sends that `draftVersion` back, and a draft that changed since (DRAFT_CHANGED, with the new version) is not overwritten (#5802 review).
 export const zNotesMinutesApply = z.strictObject({
   meetingId: zId,
   summary: z.string().trim().max(NOTES_MINUTES_SUMMARY_MAX),
@@ -94,6 +95,7 @@ export const zNotesMinutesApply = z.strictObject({
     )
     .max(NOTES_MINUTES_ITEMS_MAX),
   replace: z.boolean().default(false),
+  draftVersion: z.string().max(64).optional(),
 });
 export type NotesMinutesApply = z.infer<typeof zNotesMinutesApply>;
 
