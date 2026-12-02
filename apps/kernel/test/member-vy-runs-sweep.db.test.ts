@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Worker sweep that closes stale meetings.summary runs (#2906) on a real database:
+// Worker sweep that closes stale member-Vy runs (#2906, #5817, #5822) on a real database:
 //   - an expired running meetings.summary row is closed as failed on the next sweep;
 //   - a live (non-expired) running meetings.summary row stays running;
 //   - already finished (succeeded/failed) rows are untouched even past expiry;
 //   - other features (meetings.transcribe, notes.summary) are closed too when expired and running, and left alone while live (#5817);
+//   - works when the Meetings module is not installed, while keeping the legacy Meetings definer and queue intact for rollback (#5822);
 //   - an org that turned meetings off mid-run still has its expired meetings.summary run closed;
 //   - offboarding orgs are included while closed orgs are excluded;
 //   - perPass is clamped to [1, 500];
 //   - an anomalous running ai_run with an already-ready member_vy_result closes cleanly as succeeded via fallback;
-//   - the worker-only definer rejects non-worker logins, agent contexts (AGENT_FORBIDDEN), and system contexts.
+//   - the worker-only definer rejects non-worker logins, agent contexts (AGENT_FORBIDDEN), and system contexts (MEMBER_VY_WORKER_ONLY).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
@@ -20,21 +21,23 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
-import { runMeetingsSummarySweep } from '../src/meetings-summary-sweep.ts';
+import { QUEUES } from '../src/jobs-schema.ts';
+import { runMemberVyRunsSweep } from '../src/member-vy-runs-sweep.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-suite('meetings.summary stale-run worker sweep (#2906)', () => {
-  const dbName = `ludy_test_summary_sweep_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+suite('member-Vy stale-run worker sweep (#2906, #5817, #5822)', () => {
+  const dbName = `ludy_test_vy_runs_sweep_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appUrl = '';
   let workerUrl = '';
   const pools: pg.Pool[] = [];
   let appRuntime!: Runtime;
   let workerRuntime!: Runtime;
+  let workerNoMeetings!: Runtime;
   let workerDb!: Db;
   let orgId = '';
   let otherOrgId = '';
@@ -140,12 +143,18 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     };
     appRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
     workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
+    workerNoMeetings = new Runtime(workerDb, {
+      manifests: TEST_MANIFESTS.filter((m) => !('ludy_meetings' in m)),
+    }).register({
+      commands: [...kernelCommands, ...notesCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...notesQueries],
+    });
 
-    users.owner = await upsertIdentity(appDb, { issuer: 'summary-sweep', subject: 'owner', email: 'owner@summary-sweep.test', name: null });
-    users.recorder = await upsertIdentity(appDb, { issuer: 'summary-sweep', subject: 'recorder', email: 'recorder@summary-sweep.test', name: null });
-    users.other = await upsertIdentity(appDb, { issuer: 'summary-sweep', subject: 'other', email: 'other@summary-sweep.test', name: null });
-    orgId = (await createOrg(appRuntime, asUser(users.owner), 'Summary sweep org')).orgId;
-    otherOrgId = (await createOrg(appRuntime, asUser(users.other), 'Other sweep org')).orgId;
+    users.owner = await upsertIdentity(appDb, { issuer: 'vy-runs-sweep', subject: 'owner', email: 'owner@vy-runs-sweep.test', name: null });
+    users.recorder = await upsertIdentity(appDb, { issuer: 'vy-runs-sweep', subject: 'recorder', email: 'recorder@vy-runs-sweep.test', name: null });
+    users.other = await upsertIdentity(appDb, { issuer: 'vy-runs-sweep', subject: 'other', email: 'other@vy-runs-sweep.test', name: null });
+    orgId = (await createOrg(appRuntime, asUser(users.owner), 'Vy runs sweep org')).orgId;
+    otherOrgId = (await createOrg(appRuntime, asUser(users.other), 'Other vy runs sweep org')).orgId;
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users.recorder]);
   }, 300_000);
 
@@ -189,11 +198,11 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     await expireRun(failed.runId, otherOrgId);
 
     const due = await sql<{ org_id: string; run_id: string }>`
-      SELECT * FROM ludy_meetings.summary_runs_expired_due(100)`.execute(workerDb);
+      SELECT * FROM ludy_kernel.member_vy_runs_expired_due(100)`.execute(workerDb);
     expect(due.rows).toEqual([{ org_id: orgId, run_id: expired.runId }]);
     expect(Object.keys(due.rows[0] ?? {}).sort()).toEqual(['org_id', 'run_id']);
 
-    const firstPass = await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb });
+    const firstPass = await runMemberVyRunsSweep({ runtime: workerRuntime, workerDb });
     expect(firstPass).toEqual({ found: 1, closed: 1, failures: 0 });
 
     const closedRun = await readRun(expired.runId);
@@ -223,7 +232,7 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
       body: null,
     });
 
-    expect(await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 0, closed: 0, failures: 0 });
+    expect(await runMemberVyRunsSweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 0, closed: 0, failures: 0 });
   });
 
   it('closes an anomalous expired running ai_run whose member_vy_result is already ready via succeeded fallback without starving later runs', async () => {
@@ -238,7 +247,7 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     const later = await startRun(users.other, 'meetings.summary', otherOrgId);
     await expireRun(later.runId, otherOrgId);
 
-    const pass = await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb });
+    const pass = await runMemberVyRunsSweep({ runtime: workerRuntime, workerDb });
     expect(pass).toEqual({ found: 2, closed: 2, failures: 0 });
 
     const closedAnomalous = await readRun(anomalous.runId);
@@ -267,7 +276,7 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     // Another member's live transcription: not superseded by the recorder's, and not expired.
     const liveTranscribe = await startRun(users.owner, 'meetings.transcribe');
 
-    expect(await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 2, closed: 2, failures: 0 });
+    expect(await runMemberVyRunsSweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 2, closed: 2, failures: 0 });
     for (const stale of [transcribe, notesSummary]) {
       expect(await readRun(stale.runId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
       expect(await readResult(stale.resultId)).toEqual({ status: 'failed', error_code: 'AGENT_RUN_NOT_LIVE', body: null });
@@ -276,12 +285,39 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     expect(await readResult(liveTranscribe.resultId)).toEqual({ status: 'running', error_code: null, body: null });
   });
 
+  it('closes expired runs when the Meetings module is not installed and keeps the legacy Meetings definer and queue for rollback (#5822)', async () => {
+    expect(workerNoMeetings.installed('meetings')).toBe(false);
+
+    const legacyFn = await sqlAdmin<{ fn: string | null }>(
+      `SELECT pg_catalog.to_regprocedure('ludy_meetings.summary_runs_expired_due(integer)')::text AS fn`,
+    );
+    expect(legacyFn.rows[0]?.fn).toBe('ludy_meetings.summary_runs_expired_due(integer)');
+
+    const queues = await sqlAdmin<{ name: string }>(
+      `SELECT name FROM ludy_jobs.queue WHERE name = ANY($1::text[]) ORDER BY name`,
+      [['meetings-summary-sweep', QUEUES.memberVyRunsSweep]],
+    );
+    expect(queues.rows).toEqual([
+      { name: QUEUES.memberVyRunsSweep },
+      { name: 'meetings-summary-sweep' },
+    ]);
+
+    const staleNote = await startRun(users.recorder, 'notes.summary');
+    await expireRun(staleNote.runId);
+    const liveNote = await startRun(users.owner, 'notes.summary');
+
+    expect(await runMemberVyRunsSweep({ runtime: workerNoMeetings, workerDb })).toEqual({ found: 1, closed: 1, failures: 0 });
+    expect(await readRun(staleNote.runId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
+    expect(await readResult(staleNote.resultId)).toEqual({ status: 'failed', error_code: 'AGENT_RUN_NOT_LIVE', body: null });
+    expect(await readRun(liveNote.runId)).toMatchObject({ status: 'running', error: null, finished_at: null });
+  });
+
   it('closes expired meetings.summary runs even when the org turned meetings off mid-run', async () => {
     const stale = await startRun(users.recorder, 'meetings.summary');
     await expireRun(stale.runId);
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['meetings'] WHERE org_id = $1`, [orgId]);
 
-    expect(await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 1, closed: 1, failures: 0 });
+    expect(await runMemberVyRunsSweep({ runtime: workerRuntime, workerDb })).toEqual({ found: 1, closed: 1, failures: 0 });
     expect(await readRun(stale.runId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
     expect(await readResult(stale.resultId)).toEqual({
       status: 'failed',
@@ -302,12 +338,12 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     await setTenantStatus(otherOrgId, 'closed');
 
     // perPass <= 0 clamps to 1, closing only the oldest expired offboarding run while excluding closed orgs.
-    const clampedLow = await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb, perPass: -5 });
+    const clampedLow = await runMemberVyRunsSweep({ runtime: workerRuntime, workerDb, perPass: -5 });
     expect(clampedLow).toEqual({ found: 1, closed: 1, failures: 0 });
     expect(await readRun(closedRun.runId, otherOrgId)).toMatchObject({ status: 'running', error: null });
 
     // perPass > 500 clamps cleanly to 500 and closes the remaining offboarding run.
-    const clampedHigh = await runMeetingsSummarySweep({ runtime: workerRuntime, workerDb, perPass: 999 });
+    const clampedHigh = await runMemberVyRunsSweep({ runtime: workerRuntime, workerDb, perPass: 999 });
     expect(clampedHigh).toEqual({ found: 1, closed: 1, failures: 0 });
     expect(await readRun(firstOffboardingRun.runId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
     expect(await readRun(secondOffboardingRun.runId)).toMatchObject({ status: 'failed', error: 'AGENT_RUN_NOT_LIVE' });
@@ -318,6 +354,7 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     const asApp = new pg.Client({ connectionString: appUrl });
     await asApp.connect();
     try {
+      await expect(asApp.query('SELECT * FROM ludy_kernel.member_vy_runs_expired_due(10)')).rejects.toThrow(/permission denied/);
       await expect(asApp.query('SELECT * FROM ludy_meetings.summary_runs_expired_due(10)')).rejects.toThrow(/permission denied/);
     } finally {
       await asApp.end();
@@ -328,6 +365,9 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
     try {
       await asWorkerInCtx.query('BEGIN');
       await asWorkerInCtx.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      await asWorkerInCtx.query('SAVEPOINT sp_kernel');
+      await expect(asWorkerInCtx.query('SELECT * FROM ludy_kernel.member_vy_runs_expired_due(10)')).rejects.toThrow(/MEMBER_VY_WORKER_ONLY/);
+      await asWorkerInCtx.query('ROLLBACK TO SAVEPOINT sp_kernel');
       await expect(asWorkerInCtx.query('SELECT * FROM ludy_meetings.summary_runs_expired_due(10)')).rejects.toThrow(/MEETINGS_WORKER_ONLY/);
     } finally {
       await asWorkerInCtx.query('ROLLBACK').catch(() => {});
@@ -345,6 +385,9 @@ suite('meetings.summary stale-run worker sweep (#2906)', () => {
         runRow?.agent_id,
         liveRun.runId,
       ]);
+      await asWorkerAgent.query('SAVEPOINT sp_kernel_agent');
+      await expect(asWorkerAgent.query('SELECT * FROM ludy_kernel.member_vy_runs_expired_due(10)')).rejects.toThrow(/AGENT_FORBIDDEN/);
+      await asWorkerAgent.query('ROLLBACK TO SAVEPOINT sp_kernel_agent');
       await expect(asWorkerAgent.query('SELECT * FROM ludy_meetings.summary_runs_expired_due(10)')).rejects.toThrow(/AGENT_FORBIDDEN/);
     } finally {
       await asWorkerAgent.query('ROLLBACK').catch(() => {});
