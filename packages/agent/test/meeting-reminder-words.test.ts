@@ -74,7 +74,7 @@ describe('what is kept of the answer', () => {
       ['FIGURES', 'Chào anh/chị, việc trễ 3 ngày rồi.', 'Cảm ơn anh/chị.', 'a figure in the greeting'],
       ['FIGURES', 'Chào anh/chị.', 'Việc này trễ hai mươi ngày rồi.', 'a number said in words'],
       ['LINK', 'Chào anh/chị.', 'Xem thêm tại www.congty.vn nhé.', 'a link in the closing'],
-      ['LINK', 'Chào anh/chị, nhắn ten@example.com nhé.', 'Cảm ơn anh/chị.', 'an address in the greeting'],
+      ['LINK', 'Chào anh/chị, nhắn lienhe@example.com nhé.', 'Cảm ơn anh/chị.', 'an address in the greeting'],
       ['NAME', 'Chào anh Lan.', 'Cảm ơn anh/chị.', 'a name in the greeting'],
       ['FIGURES', 'Chào anh/chị, việc \u216B ạ.', 'Cảm ơn anh/chị.', 'a Roman numeral, a number before the fold and letters after it'],
       ['FIGURES', 'Chào anh/chị, việc \uFF11\uFF12 ạ.', 'Cảm ơn anh/chị.', 'full-width digits'],

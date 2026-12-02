@@ -23393,6 +23393,7 @@ export const en = {
       },
       reminder: {
         overdue_items: 'See the published action items of a meeting that are past due and still open',
+        words_access: 'Check that Vy may word a reminder for an overdue action item',
       },
       search: 'Search the transcripts of meetings',
       transcript: {

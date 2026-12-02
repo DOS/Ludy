@@ -23394,6 +23394,7 @@ export const vi = {
       },
       reminder: {
         overdue_items: 'Xem các việc đã công bố của cuộc họp mà quá hạn và còn mở',
+        words_access: 'Kiểm tra Vy có được soạn lời nhắc cho việc quá hạn không',
       },
       search: 'Tìm trong bản ghi các cuộc họp',
       transcript: {

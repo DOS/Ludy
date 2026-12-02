@@ -154,8 +154,8 @@ describe('Vy words the greeting and the closing (#6055 step 2)', () => {
   it('says every state in both languages, with the same keys, and the used state says to read it twice', () => {
     for (const key of Object.values(WORDING)) {
       const path = key.split('.') as ['wording', 'used'];
-      const enText = (en.meetings.reminder as Record<string, Record<string, string>>)[path[0]]?.[path[1]];
-      const viText = (viMessages.meetings.reminder as Record<string, Record<string, string>>)[path[0]]?.[path[1]];
+      const enText = (en.meetings.reminder as unknown as Record<string, Record<string, string>>)[path[0]]?.[path[1]];
+      const viText = (viMessages.meetings.reminder as unknown as Record<string, Record<string, string>>)[path[0]]?.[path[1]];
       expect(enText, `en ${key}`).toBeTruthy();
       expect(viText, `vi ${key}`).toBeTruthy();
     }
