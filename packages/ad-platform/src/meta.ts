@@ -116,7 +116,8 @@ export function metaAdsError(error: unknown, now: () => Date = () => new Date())
 export function decimalOf(value: unknown, decimals: number): string | null {
   if (typeof value !== 'string' || !/^\d{1,16}(\.\d+)?$/.test(value)) return null;
   if (!Number.isInteger(decimals) || decimals < 0) return null;
-  const rounded = new D(value).toDecimalPlaces(decimals, D.ROUND_HALF_UP).toFixed();
+  const formatted = new D(value).toFixed(decimals, D.ROUND_HALF_UP);
+  const rounded = decimals === 0 ? formatted : formatted.replace(/\.?0+$/, '');
   return /^\d{1,16}(\.\d+)?$/.test(rounded) ? rounded : null;
 }
 
@@ -140,7 +141,7 @@ function resultsOf(actions: unknown): Record<string, string> {
       total = total.plus(n);
       seen = true;
     }
-    if (seen && total.greaterThan(0)) out[kind] = total.toFixed();
+    if (seen && total.greaterThan(0)) out[kind] = total.toFixed(0, D.ROUND_HALF_UP);
   }
   return out;
 }

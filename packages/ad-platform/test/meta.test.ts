@@ -185,6 +185,8 @@ describe('the Meta ad platform', () => {
     expect(decimalOf('9.9999999', 6)).toBe('10');
     expect(decimalOf('0.0000005', 6)).toBe('0.000001');
     expect(decimalOf('0.0000004', 6)).toBe('0');
+    expect(decimalOf('0.00000005', 8)).toBe('0.00000005');
+    expect(decimalOf('10', 0)).toBe('10');
     expect(decimalOf('12.5', 0)).toBe('13');
     expect(decimalOf('12.49', 0)).toBe('12');
     expect(decimalOf('0.5', 0)).toBe('1');
