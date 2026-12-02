@@ -2578,7 +2578,7 @@ export function createRpcHandler(
         ask: os.meetings.ask.ask.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input.question, input.meetingId, input.target)),
         ),
-        // The plain list of one customer's meetings takes a ticket of the question's budget (plainAskLines); the list of one meeting is a plain query.
+        // The plain list of one meeting or of one customer's meetings takes a ticket of the question's budget (plainAskLines): it makes no model call, so no AI meter stops a loop.
         lines: os.meetings.ask.lines.handler(({ context, input }) => inMeetings(context, (orgId, actor) => plainAskLines({ runtime, budget: asks }, orgId, actor, input))),
       },
       // Vy's brief before a meeting (#3543): the facts are read as the member (no model); the click has the member's own Vy write two or three sentences from them, each citing facts, and a sentence whose figure no
@@ -7368,6 +7368,7 @@ export function createRpcHandler(
       },
       vault: {
         search: os.sign.vault.search.handler(signQuery('sign.vault.search')),
+        portfolio_summary: os.sign.vault.portfolio_summary.handler(signQuery('sign.vault.portfolio_summary')),
         ask: os.sign.vault.ask.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             askSignVault({

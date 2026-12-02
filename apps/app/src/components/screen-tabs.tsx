@@ -33,6 +33,8 @@ export function ScreenTabs({ slug, installed, badges }: { slug: string; installe
               <Link
                 to={`/o/$slug/${tab.path}` as NavItem['to']}
                 params={{ slug }}
+                // Exact: Bài đăng (`social`) is a prefix of its second tab's address, and only the tab that is open is the current page.
+                activeOptions={{ exact: true }}
                 {...(current ? { 'aria-current': 'page' as const } : {})}
                 className={`flex min-h-11 items-center gap-1.5 whitespace-nowrap border-b-2 px-0.5 text-sm md:min-h-9 ${current ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
               >

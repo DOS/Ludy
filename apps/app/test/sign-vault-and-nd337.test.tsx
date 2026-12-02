@@ -7,7 +7,7 @@ import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { HrEmploymentView } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
-import type { SignVaultMatchItem } from '../src/lib/sign-api.ts';
+import type { SignVaultMatchItem, SignVaultPortfolioSummaryResult } from '../src/lib/sign-api.ts';
 
 const routerState = vi.hoisted(() => ({
   slug: 'acme',
@@ -297,5 +297,87 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
     const pageHtml = renderLocale('vi', <SignEnvelopesPage />, qc);
     expect(pageHtml).toContain('data-testid="sign-contract-vault-card"');
     expect(pageHtml).toContain('Hỏi Vy về kho hợp đồng');
+  });
+
+  it('renders deterministic portfolio summary cards, empty state, and multi-doc/playbook vault snippets in vi and en (#6023)', () => {
+    const portfolio: SignVaultPortfolioSummaryResult = {
+      asOfDate: '2026-12-01',
+      totalEnvelopes: 5,
+      statusCounts: { activeCount: 2, completedCount: 2, draftCount: 1, closedCount: 0 },
+      currencyTotals: [
+        {
+          currency: 'VND',
+          totalValue: '80000000.00',
+          activeValue: '30000000.00',
+          completedValue: '50000000.00',
+          totalCount: 4,
+          activeCount: 2,
+          completedCount: 2,
+        },
+      ],
+      expiring: {
+        overdueExpired: { count: 1, valuesByCurrency: [] },
+        within30Days: { count: 1, valuesByCurrency: [{ currency: 'VND', amount: '20000000.00', contractCount: 1 }] },
+        within60Days: { count: 1, valuesByCurrency: [{ currency: 'VND', amount: '20000000.00', contractCount: 1 }] },
+        within90Days: { count: 2, valuesByCurrency: [{ currency: 'VND', amount: '50000000.00', contractCount: 2 }] },
+      },
+      risks: {
+        playbookOpenRiskEnvelopes: 1,
+        playbookFailFindings: 1,
+        playbookWarnFindings: 2,
+        kycPendingCount: 1,
+        kycMismatchCount: 0,
+        kycNeedsReviewCount: 0,
+      },
+    };
+
+    const multiDocItem: SignVaultMatchItem = {
+      ...MATCH_ITEM,
+      snippets: [
+        {
+          kind: 'page_text',
+          pageNumber: 5,
+          docIndex: 2,
+          docPageNumber: 1,
+          excerpt: 'Phụ lục vận chuyển quy định bảo lãnh thực hiện 15%.',
+        },
+        {
+          kind: 'playbook',
+          pageNumber: 4,
+          excerpt: 'Liability Cap Rule: Missing 100% cap clause.',
+        },
+      ],
+    };
+
+    const viPortfolioHtml = renderLocale(
+      'vi',
+      <ContractVaultBar
+        slug="acme"
+        initialPortfolioSummary={portfolio}
+        initialQuestion="bảo lãnh"
+        initialResult={{ mode: 'search', ai: null, items: [multiDocItem], summary: null }}
+      />,
+    );
+    expect(viPortfolioHtml).toContain('data-testid="sign-vault-portfolio-summary"');
+    expect(viPortfolioHtml).toMatch(/80[.,]000[.,]000/);
+    expect(viPortfolioHtml).toContain('Tài liệu 2, Trang 1');
+    expect(viPortfolioHtml).toContain('Playbook / KYC');
+    expect(viPortfolioHtml).toContain('Nội dung trang');
+    expect(viPortfolioHtml).not.toMatch(/[\u2013\u2014]/);
+
+    const enEmptyPortfolioHtml = renderLocale(
+      'en',
+      <ContractVaultBar
+        slug="acme"
+        initialPortfolioSummary={{
+          ...portfolio,
+          totalEnvelopes: 0,
+          currencyTotals: [],
+        }}
+      />,
+    );
+    expect(enEmptyPortfolioHtml).toContain('data-testid="sign-vault-portfolio-empty"');
+    expect(enEmptyPortfolioHtml).toContain('No permitted contracts in your vault yet.');
+    expect(enEmptyPortfolioHtml).not.toMatch(/[\u2013\u2014]/);
   });
 });

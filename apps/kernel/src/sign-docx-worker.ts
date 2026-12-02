@@ -338,6 +338,9 @@ export async function runSignDocxMergeJob(
         pageCount: extracted.pageCount,
         pageDimensions: extracted.pageDimensions,
         detectedTags: extracted.detectedTags ?? [],
+        ...(extracted.pages
+          ? { pages: extracted.pages.map((p) => ({ page: p.page, text: p.text })) }
+          : {}),
       },
       { actor: MERGE_SYSTEM, orgId: job.orgId, idempotencyKey: `sign-docx-merge-ok:${job.envelopeId}${docSuffix}` },
     );
