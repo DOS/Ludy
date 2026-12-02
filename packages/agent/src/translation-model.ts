@@ -31,7 +31,10 @@ export async function generateMeetingTranslationText(
   try {
     const { text, usage } = await metered(
       'meetings.translate',
-      () => generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal: AbortSignal.timeout(timeoutMs), maxRetries: 0, maxOutputTokens: TRANSLATION_MAX_OUTPUT_TOKENS }),
+      (sent) => {
+        sent();
+        return generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal: AbortSignal.timeout(timeoutMs), maxRetries: 0, maxOutputTokens: TRANSLATION_MAX_OUTPUT_TOKENS });
+      },
       undefined,
       prompt.expected,
     );
