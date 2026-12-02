@@ -10,6 +10,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { testBox } from './support/recording-box.ts';
 import {
   createCaptureController,
   type CaptureDraft,
@@ -208,7 +209,7 @@ describe('live sender & disk recovery store', () => {
   it('writes ordered chunks to disk, assembles identically, and removes recovery directory cleanly', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-store-'));
     try {
-      const store = createDiskRecordingStore(root);
+      const store = createDiskRecordingStore(root, testBox());
       await store.prepareDir('rec-1');
       await store.appendChunk('rec-1', 1, new Uint8Array([4, 5]));
       await store.appendChunk('rec-1', 0, new Uint8Array([1, 2, 3]));
@@ -237,7 +238,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
           async stop() {},
           pieces: (async function* () {})(),
         },
-        recordingStore: createDiskRecordingStore(root),
+        recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: async () => {
           fetchCalls += 1;
           return json(200, {});
@@ -279,7 +280,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
       };
       const controller = createCaptureController({
         capture,
-        recordingStore: createDiskRecordingStore(root),
+        recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: async (url) => {
           if (String(url).endsWith('/api/rpc/meetings/create')) {
             createCalls += 1;
@@ -319,7 +320,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
     const root = await mkdtemp(join(tmpdir(), 'ludy-409-'));
     try {
       let stopped = false;
-      const store = createDiskRecordingStore(root);
+      const store = createDiskRecordingStore(root, testBox());
       const sentUrls: string[] = [];
       const controller = createCaptureController({
         capture: {
@@ -421,7 +422,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
             },
           },
         },
-        recordingStore: createDiskRecordingStore(root),
+        recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: fetchImpl,
         listWindows: async () => [{ hwnd: '0x1', pid: 42, client: 'zoom', appName: 'Zoom', title: 'Sync' }],
         getSession: () => makeSession({ uploads: 'presigned' }),
@@ -488,7 +489,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
   it('calls recordingStopped and preserves local chunks when media upload fails', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-failup-'));
     try {
-      const store = createDiskRecordingStore(root);
+      const store = createDiskRecordingStore(root, testBox());
       const urls: string[] = [];
       let piecesStopped = false;
       let wakePieces: (() => void) | null = null;
@@ -542,6 +543,66 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
     }
   });
 
+  it('keeps the local recording and uploads nothing when the sealed copy cannot be read (#5861)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-unreadable-'));
+    try {
+      const inner = createDiskRecordingStore(root, testBox());
+      const store = { ...inner, assemble: async () => Promise.reject(new Error('RECORDING_KEY_UNAVAILABLE')) };
+      const urls: string[] = [];
+      const lines: string[] = [];
+      let piecesStopped = false;
+      let wakePieces: (() => void) | null = null;
+      const controller = createCaptureController({
+        capture: {
+          async start() {},
+          async stop() {
+            piecesStopped = true;
+            wakePieces?.();
+            wakePieces = null;
+          },
+          pieces: {
+            async *[Symbol.asyncIterator]() {
+              yield { sequence: 0, offsetMs: 0, mimeType: 'audio/webm', data: new Uint8Array([77, 88]) };
+              if (!piecesStopped) {
+                await new Promise<void>((resolve) => {
+                  wakePieces = resolve;
+                });
+              }
+            },
+          },
+        },
+        recordingStore: store,
+        fetch: async (url) => {
+          const u = String(url);
+          urls.push(u);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-unreadable' } });
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ uploads: 'direct' }),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+        log: (line: string) => lines.push(line),
+      });
+
+      await controller.startCapture(makeDraft());
+      await controller.stopCapture('user');
+      expect(urls.some((u) => u.includes('/media'))).toBe(false);
+      expect(urls.some((u) => u.endsWith('/api/rpc/meetings/recordingStopped'))).toBe(true);
+      expect(lines).toContain('local recording could not be read, kept');
+      // The folder was not removed as if nothing had been recorded.
+      expect((await readdir(join(root, 'recordings'))).length).toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('surfaces initial micMissing alert on start and omits reason on user recordingStopped (B5, NB5)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-micmiss-'));
     try {
@@ -556,7 +617,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
           async stop() {},
           pieces: (async function* () {})(),
         },
-        recordingStore: createDiskRecordingStore(root),
+        recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: async (url, init) => {
           const u = String(url);
           if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-mic' } });
@@ -653,7 +714,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
 
       const controller = createCaptureController({
         capture,
-        recordingStore: createDiskRecordingStore(root),
+        recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: fetchImpl,
         listWindows: async () => [],
         getSession: () => makeSession({ uploads: 'direct' }),
@@ -740,7 +801,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
 
       const controller = createCaptureController({
         capture,
-        recordingStore: createDiskRecordingStore(root),
+        recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: fetchImpl,
         listWindows: async () => [],
         getSession: () => makeSession({ uploads: 'direct' }),

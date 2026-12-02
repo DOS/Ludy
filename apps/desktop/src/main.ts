@@ -463,7 +463,7 @@ async function main(): Promise<void> {
   const helperExe = resolveHelperExePath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
   const controller = createCaptureController({
     capture: captureModule,
-    recordingStore: createDiskRecordingStore(userData),
+    recordingStore: createDiskRecordingStore(userData, box),
     fetch: globalThis.fetch,
     listWindows: () => listMeetingWindows({ exePath: helperExe }),
     getSession: () => desktop.currentSession(),
