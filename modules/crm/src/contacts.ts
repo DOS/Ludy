@@ -21,7 +21,7 @@ import {
   type FilterAst,
   type SavedViewSort,
 } from '@ludy/kernel-contract';
-import { filterCondition, flagIs, hasText, sortTerms, textContains, valueIs, withinLastDays, type FieldCondition } from '@ludy/kernel';
+import { filterCondition, flagIs, hasText, sortTerms, valueIs, withinLastDays, type FieldCondition } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 
@@ -51,12 +51,29 @@ function validTime(v: string): boolean {
 // phone key starts with its key, so every way of writing a number finds it.
 const PHONE_TYPED = /^\s*\+?[0-9 ().-]{4,30}$/;
 
-const searchContacts: FieldCondition = (op, value, ctx) => {
-  const text = textContains([sql`p.name`, sql`p.email`, sql`p.phone`, sql`p.tax_code`])(op, value, ctx);
+const FOLD_FROM =
+  'àáạảãâầấậẩẫăằắặẳẵÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴèéẹẻẽêềếệểễÈÉẸẺẼÊỀẾỆỂỄìíịỉĩÌÍỊỈĨòóọỏõôồốộổỗơờớợởỡÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠùúụủũưừứựửữÙÚỤỦŨƯỪỨỰỬỮỳýỵỷỹỲÝỴỶỸđĐ';
+const FOLD_TO =
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeeeeeeeiiiiiiiiiioooooooooooooooooooooooooooooooooouuuuuuuuuuuuuuuuuuuuuuyyyyyyyyyydd';
+const FOLD_MAP = new Map<string, string>([...FOLD_FROM].map((ch, i) => [ch, FOLD_TO[i]!]));
+
+// Mirrors ludy_kernel.search_fold so TypeScript knows when search_query() is non-null without a SQL CASE that blocks index use.
+function hasFoldedTokens(raw: string): boolean {
+  let out = '';
+  for (const ch of raw.normalize('NFC')) out += FOLD_MAP.get(ch) ?? ch;
+  return out.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() !== '';
+}
+
+const searchContacts: FieldCondition = (_op, value) => {
   const typed = String(value);
+  if (!hasFoldedTokens(typed)) {
+    const like = `%${typed.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    return sql<boolean>`(p.name ILIKE ${like} OR p.email ILIKE ${like} OR p.phone ILIKE ${like} OR p.tax_code ILIKE ${like})`;
+  }
+  const vector = sql<boolean>`ludy_kernel.search_vector(p.name || ' ' || COALESCE(p.email, '') || ' ' || COALESCE(p.phone, '') || ' ' || COALESCE(p.tax_code, '')) @@ ludy_kernel.search_query(${typed})`;
   const key = PHONE_TYPED.test(typed) ? phoneKey(typed) : null;
-  if (key === null || key.length < 4) return text;
-  return sql<boolean>`(${text} OR ludy_kernel.phone_key(p.phone) LIKE ${`${key.replace(/[\\%_]/g, (c) => `\\${c}`)}%`})`;
+  if (key === null || key.length < 4) return vector;
+  return sql<boolean>`(${vector} OR (p.phone IS NOT NULL AND ludy_kernel.phone_key(p.phone) LIKE ${`${key}%`}))`;
 };
 
 // The company filter (#2438): the people who work at one company, read through a merge (a company merged into another stands for the one kept), or the people with none.
