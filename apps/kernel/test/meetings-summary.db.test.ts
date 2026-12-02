@@ -252,7 +252,7 @@ suite('the recorder\'s Vy summary copied into the draft (#2580, M6 part B1)', ()
       [other, foreignMeeting, users.recorder],
     );
     const started = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.summary', subjectType: 'meeting', subjectId: foreignMeeting }, { actor: asUser('recorder'), orgId: other });
-    await runtime.execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: JSON.stringify(BODY) } }, { actor: asUser('recorder'), orgId: other });
+    await runtime.execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: JSON.stringify({ ...BODY, sourceKey: transcriptSourceKey([]) }) } }, { actor: asUser('recorder'), orgId: other });
     // In this org the run does not exist (the read is scoped to the org of the request), for this meeting and for the other org's meeting alike.
     expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId, runId: started.runId }))).toBe('SUMMARY_RESULT_NOT_FOUND');
     expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId: foreignMeeting, runId: started.runId }))).toBe('MEETING_NOT_FOUND');
