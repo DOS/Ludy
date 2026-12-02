@@ -1130,6 +1130,20 @@ async function syncObservedHideState(
       return 'done';
     };
 
+    const inSettledWindow =
+      observedTs === null &&
+      hiddenChanged &&
+      settledCallStartedNanos !== null &&
+      settledAtNanos !== null &&
+      incomingTs.nanos > settledCallStartedNanos &&
+      incomingTs.nanos <= settledAtNanos;
+    const settledWindowFields = inSettledWindow
+      ? {
+          hide_uncertain: true,
+          hide_uncertain_at: sql<Date>`GREATEST(pg_catalog.clock_timestamp(), ${incomingTs.iso}::timestamptz)`,
+        }
+      : {};
+
     if (row.hide_request !== null) {
       // Record an observed platform state change (or advance hide_observed_at on a timestamped observation) without
       // cancelling the pending hide/unhide request, ignoring snapshots that predate the request or a newer observation.
@@ -1141,7 +1155,15 @@ async function syncObservedHideState(
         const compareTs = observedTs ?? receivedTs;
         const duringCall = callInFlight && callStartedNanos !== null && (compareTs !== null ? compareTs.nanos > callStartedNanos : true);
         const nextContradicted = duringCall ? observedHidden !== wantHidden : undefined;
-        return attemptUpdate(hiddenChanged, nextContradicted !== undefined ? { hide_contradicted: nextContradicted } : {}, row.hide_request, null);
+        return attemptUpdate(
+          hiddenChanged,
+          {
+            ...(nextContradicted !== undefined ? { hide_contradicted: nextContradicted } : {}),
+            ...settledWindowFields,
+          },
+          row.hide_request,
+          null,
+        );
       }
       return 'done';
     }
@@ -1151,21 +1173,10 @@ async function syncObservedHideState(
       // hidden_at already matches, so a delayed older history sync cannot overwrite current state. If a
       // contradicting webhook arrived between the completed call's start and settlement, flag hide_uncertain.
       if (isNewerObservation && (hiddenChanged || hasTimestamp)) {
-        const inCallWindow =
-          observedTs === null &&
-          hiddenChanged &&
-          settledCallStartedNanos !== null &&
-          settledAtNanos !== null &&
-          incomingTs.nanos > settledCallStartedNanos &&
-          incomingTs.nanos <= settledAtNanos;
         return attemptUpdate(
           hiddenChanged,
-          inCallWindow
-            ? {
-                hide_error_code: null,
-                hide_uncertain: true,
-                hide_uncertain_at: sql<Date>`GREATEST(pg_catalog.clock_timestamp(), ${incomingTs.iso}::timestamptz)`,
-              }
+          inSettledWindow
+            ? { hide_error_code: null, ...settledWindowFields }
             : hiddenChanged
               ? { hide_error_code: null }
               : {},
@@ -2869,9 +2880,11 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       // hide_uncertain forward and ensure any live 'started' call key stays tracked in hide_active_calls.
       let carryUncertain = false;
       let oppositeAmbiguous = false;
+      let inheritOverlap = false;
       let nextActiveCalls = message.hide_active_calls;
       if (message.hide_request !== null && message.hide_attempt > 0) {
         const wantReq = input.hidden ? 'hide' : 'unhide';
+        inheritOverlap = message.hide_overlap_attempt === message.hide_attempt && wantReq === message.hide_request;
         const maxPriorSeq = Math.max(message.hide_call_seq, 1);
         const priorKeys = Array.from({ length: maxPriorSeq }, (_, i) => hideCallKey(message.id, message.hide_attempt, i + 1));
         const priorCalls = await ctx.trx
@@ -2904,7 +2917,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           hide_call_seq: 0,
           hide_contradicted: false,
           hide_call_started_at: null,
-          hide_overlap_attempt: oppositeAmbiguous ? nextAttempt : null,
+          hide_overlap_attempt: oppositeAmbiguous || inheritOverlap ? nextAttempt : null,
           hide_active_calls: nextActiveCalls,
           hidden_by: input.hidden ? me : message.hidden_by,
           ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
@@ -4673,7 +4686,13 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
             ? await selectUncertain(null, row.hide_uncertain_cursor, UNC_LIMIT - firstBatch.length)
             : [];
         const batch = [...firstBatch, ...wrapped];
-        const nextCursor = batch.length < UNC_LIMIT ? null : (batch.at(-1)?.rowId ?? null);
+        const ROTATE_STEP = 4;
+        const nextCursor =
+          batch.length >= UNC_LIMIT
+            ? (batch.at(-1)?.rowId ?? null)
+            : batch.length > ROTATE_STEP
+              ? (batch[ROTATE_STEP - 1]?.rowId ?? null)
+              : null;
         if (nextCursor !== row.hide_uncertain_cursor) {
           await ctx.trx
             .updateTable('ludy_kernel.channel_connection')

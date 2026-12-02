@@ -203,8 +203,11 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(byId.get(tOmitted)).toBeUndefined();
   });
 
-  it('checks heldForReview threads and latest reply moderationStatus within poll budget without false gaps (#2331)', async () => {
+  it('checks heldForReview threads, targeted videoId top-level comments, and latest reply moderationStatus within poll budget without false gaps (#2331)', async () => {
     const tHeld = 'UgxHELDDDDDDDDDDDDDDDDDDDDDD';
+    const tHeldParent = 'UgxHPARENTTTTTTTTTTTTTTTTTTT';
+    const tHeldReply = `${tHeldParent}.99999999999`;
+    const tOldTop = 'UgxOLDTOPPPPPPPPPPPPPPPPPPPP';
     const tMissing = 'UgxMISSSSSSSSSSSSSSSSSSSSSSS';
     const tReply = `${THREAD}.9aBcDeFgHiJ`;
     const tUncertainReplyThread = 'UgxUREPLYYYYYYYYYYYYYYYYYYYY';
@@ -223,8 +226,24 @@ describe('YouTubeConversations.history (#3134)', () => {
             ],
           },
         },
-        // Second call to commentThreads uses moderationStatus=heldForReview and returns tHeld.
-        { body: { items: [thread(tHeld, comment(tHeld, { at: '2026-11-13T09:02:00Z' }))] } },
+        // Second call: moderationStatus=heldForReview returns tHeld (with explicit heldForReview) and tHeldParent
+        // (omitted moderationStatus on parent, included only because tHeldReply is heldForReview).
+        {
+          body: {
+            items: [
+              thread(tHeld, comment(tHeld, { moderationStatus: 'heldForReview', at: '2026-11-13T09:02:00Z' })),
+              thread(tHeldParent, comment(tHeldParent, { at: '2026-11-13T09:01:00Z' }), [
+                comment(tHeldReply, { moderationStatus: 'heldForReview', parentId: tHeldParent, at: '2026-11-13T09:01:30Z' }),
+              ]),
+            ],
+          },
+        },
+        // Third call: targeted videoId published lookup resolves older top-level tOldTop.
+        {
+          body: {
+            items: [thread(tOldTop, comment(tOldTop, { moderationStatus: 'published', at: '2026-10-01T09:00:00Z' }))],
+          },
+        },
       ],
       'GET /youtube/v3/comments': [
         // Refresh of THREAD confirms tReply transitioned to heldForReview (newer read wins over initial published).
@@ -240,6 +259,7 @@ describe('YouTubeConversations.history (#3134)', () => {
       maxChats: 25,
       uncertainComments: [
         { messageId: tHeld, threadId: tHeld, postId: VIDEO },
+        { messageId: tOldTop, threadId: tOldTop, postId: VIDEO },
         { messageId: tMissing, threadId: tMissing, postId: VIDEO },
         { messageId: tUncertainReply, threadId: tUncertainReplyThread, postId: VIDEO },
       ],
@@ -247,12 +267,43 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(answer.kind).toBe('ok');
     if (answer.kind !== 'ok') return;
     expect(answer.complete).toBe(true);
-    expect(answer.units).toBe(4);
+    expect(answer.units).toBe(5);
     const heldCall = calls.find((c) => c.route === LIST && c.url.searchParams.get('moderationStatus') === 'heldForReview');
     expect(heldCall).toBeDefined();
+    const vidCall = calls.find((c) => c.route === LIST && c.url.searchParams.get('videoId') === VIDEO);
+    expect(vidCall?.url.searchParams.get('moderationStatus')).toBe('published');
     expect(answer.events.find((e) => e.messageId === tHeld)).toMatchObject({ messageId: tHeld, hidden: true, hiddenOnly: true });
+    expect(answer.events.find((e) => e.messageId === tHeldParent)).toBeUndefined();
+    expect(answer.events.find((e) => e.messageId === tHeldReply)).toMatchObject({ messageId: tHeldReply, hidden: true, hiddenOnly: true });
+    expect(answer.events.find((e) => e.messageId === tOldTop)).toMatchObject({ messageId: tOldTop, hidden: false, hiddenOnly: true });
     expect(answer.events.find((e) => e.messageId === tReply)).toMatchObject({ messageId: tReply, hidden: true });
     expect(answer.events.find((e) => e.messageId === tMissing)).toBeUndefined();
+  });
+
+  it('uses remaining poll units to keep full 5 incomplete reply refreshes on 1-page polls even with uncertain comments (#2331)', async () => {
+    const fiveThreads = Array.from({ length: YOUTUBE_REPLY_REFRESH_MAX }, (_, i) =>
+      thread(`UgxINC${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, comment(`UgxINC${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, { moderationStatus: 'published' }), [], 5),
+    );
+    const { fetchImpl } = google({
+      [LIST]: [
+        { body: { items: fiveThreads } },
+        { body: { items: [] } },
+      ],
+      'GET /youtube/v3/comments': fiveThreads.map((t) => ({
+        body: { items: [comment(`${t.id}.AAAAAAAAAAA`, { parentId: t.id, at: '2026-11-13T10:00:00Z' })] },
+      })),
+    });
+    const answer = await adapter(fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: THREAD, threadId: THREAD, postId: VIDEO }],
+    });
+    expect(answer.kind).toBe('ok');
+    if (answer.kind !== 'ok') return;
+    expect(answer.complete).toBe(true);
+    expect(answer.units).toBe(1 + YOUTUBE_REPLY_REFRESH_MAX + 1);
   });
 
   it('keeps complete: true when heldForReview check errors with non-quota failure (#2331)', async () => {

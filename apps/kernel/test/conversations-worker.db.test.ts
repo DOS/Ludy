@@ -1186,12 +1186,33 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m4, callKey: supUnkBegin.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
     expect((await detail(o, t4)).messages[0]?.hideUncertain).toBe(true);
 
-    // Opposite-direction supersede after an 'unknown' timeout keeps hideUncertain = true on 'done'.
+    // Opposite-direction supersede after an 'unknown' timeout preserves overlap across repeated same-direction replacements.
     await rt.execute('kernel.conversation.hide', { messageId: m4, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     const oppUnkBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m4, hideAttempt: 5 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m4, callKey: oppUnkBegin.callKey as string, result: { kind: 'unknown', code: 'TIMEOUT' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'unknown' });
+    // Queue unhide B (attempt 6, sets hide_overlap_attempt = 6), then replace before B begins with unhide C (attempt 7).
     await rt.execute('kernel.conversation.hide', { messageId: m4, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
-    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m4, connectionId: o.connectionId, action: 'hide', hideAttempt: 6 })).toBe('done');
+    await rt.execute('kernel.conversation.hide', { messageId: m4, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m4, connectionId: o.connectionId, action: 'hide', hideAttempt: 7 })).toBe('done');
     expect((await detail(o, t4)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideUncertain: true });
+
+    // Contradicting webhook notice inside [hide_settled_call_started_at, hide_settled_at] arriving AFTER a subsequent
+    // request was queued flags hideUncertain = true even when the replacement request is rejected.
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-stale-hide-5', 'Spam 5', { messageId: 'm-stale-5' })] }));
+    await intake();
+    const t5 = await threadOf(o, 'c-stale-hide-5');
+    const m5 = (await detail(o, t5)).messages[0]?.id as string;
+    await rt.execute('kernel.conversation.hide', { messageId: m5, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const settle5 = await worker.execute<{ callKey: string }>('kernel.conversation.hide_begin', { messageId: m5, hideAttempt: 1 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    const midWindow5 = (await rows<{ ts: string }>("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS ts"))[0]!.ts;
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m5, callKey: settle5.callKey, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'hidden' });
+    await rt.execute('kernel.conversation.hide', { messageId: m5, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: midWindow5,
+      events: [event('c-stale-hide-5', 'Spam 5', { messageId: 'm-stale-5', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m5, connectionId: o.connectionId, action: 'hide', hideAttempt: 2 })).toBe('rejected');
+    expect((await detail(o, t5)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true, hideRejected: true });
   });
 });

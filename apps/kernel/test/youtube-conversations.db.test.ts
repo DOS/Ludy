@@ -704,5 +704,18 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       ...(pass2.uncertainComments ?? []).map((u) => u.messageId),
     ]);
     expect(seen.size).toBe(total);
+
+    // Also verifies small-batch rotation (6 rows > ROTATE_STEP 4) puts rows 5-6 first on pass 2 so they never starve.
+    await admin((c) =>
+      c.query(
+        "UPDATE ludy_kernel.conversation_message SET hide_uncertain = false WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id >= 'UgxROT06'",
+        [orgId, connectionId],
+      ),
+    );
+    await admin((c) => c.query('UPDATE ludy_kernel.channel_connection SET hide_uncertain_cursor = NULL WHERE org_id = $1 AND id = $2', [orgId, connectionId]));
+    const small1 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    const small2 = await worker.execute<{ action: string; uncertainComments?: Array<{ messageId: string }> }>('kernel.conversation.history_begin', { connectionId }, { actor: SYSTEM, orgId });
+    expect(small1.uncertainComments?.slice(0, 2).map((u) => u.messageId)).toEqual(['UgxROT00AAAAAAAAAAAAAAAAAAAA', 'UgxROT01AAAAAAAAAAAAAAAAAAAA']);
+    expect(small2.uncertainComments?.slice(0, 2).map((u) => u.messageId)).toEqual(['UgxROT04AAAAAAAAAAAAAAAAAAAA', 'UgxROT05AAAAAAAAAAAAAAAAAAAA']);
   });
 });
