@@ -82,7 +82,8 @@ describe('MeetingFollowupReplies', () => {
     expect(html).toContain('Answered on');
     expect(html).toContain('No reply seen yet');
     expect(html).toContain(`href="/o/acme/social/inbox?c=${THREAD}"`);
-    expect(html.match(/followup-replies-open/g)).toHaveLength(1);
+    // The Link stand-in keeps only the href, so the links are counted by where they lead.
+    expect(html.match(/href="\/o\/acme\/social\/inbox/g)).toHaveLength(1);
     // Someone answered: the note about what is counted, not the rule for when nobody did.
     expect(html).toContain('Only mail from the exact address');
     expect(html).not.toContain('Ludy only sees replies sent to');
