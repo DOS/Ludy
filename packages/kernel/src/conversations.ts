@@ -986,6 +986,11 @@ async function syncObservedHideState(
           row.hide_observed_at_iso === null
             ? eb('hide_observed_at', 'is', null)
             : eb('hide_observed_at', '=', sql<Date>`${row.hide_observed_at_iso}::timestamptz`),
+        )
+        .where((eb) =>
+          row.hide_uncertain_at_iso === null
+            ? eb('hide_uncertain_at', 'is', null)
+            : eb('hide_uncertain_at', '=', sql<Date>`${row.hide_uncertain_at_iso}::timestamptz`),
         );
       q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
       if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
@@ -2913,15 +2918,29 @@ export const conversationHideRecord = defineCommand({
         .execute();
     if (result.kind === 'done') {
       const hide = message.hide_request === 'hide';
+      const hideKeyPrefix = `conversation.hide:${message.id}:%`;
+      const staleCutoff = new Date(ctx.now.getTime() - CONVERSATION_CALL_STALE_MS);
+      // Expire superseded 'started' hide calls from dead workers past the stale cutoff so they neither stay
+      // 'started' forever nor permanently force hide_uncertain = true on subsequent successful retries.
+      await ctx.trx
+        .updateTable('ludy_kernel.external_call')
+        .set({ state: 'failed', error_kind: 'unknown', error_code: 'WORKER_LOST', finished_at: ctx.now, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('key', 'like', hideKeyPrefix)
+        .where('key', '<>', input.callKey)
+        .where('state', '=', 'started')
+        .where('updated_at', '<=', staleCutoff)
+        .execute();
       // Do not clear hide_uncertain while an earlier attempt's external_call is still actively in flight ('started'),
       // because that call can still land out of order on the platform after this completion.
       const earlierInFlight = await ctx.trx
         .selectFrom('ludy_kernel.external_call')
         .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where('key', 'like', `conversation.hide:${message.id}:%`)
+        .where('key', 'like', hideKeyPrefix)
         .where('key', '<>', input.callKey)
         .where('state', '=', 'started')
+        .where('updated_at', '>', staleCutoff)
         .limit(1)
         .executeTakeFirst();
       await ctx.trx
@@ -4169,6 +4188,7 @@ export interface HistoryWork {
   action: 'call' | 'none';
   provider?: string;
   since?: string;
+  observedAt?: string;
   scopes?: string[];
 }
 
@@ -4245,7 +4265,8 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       // A YouTube poll reads back a margin before the last one ended (#3134): a comment published while the poll ran, or listed late, is dated before the
       // next `since`, and would otherwise be dropped for good. The ingest is idempotent on the comment id, so the overlap costs no extra request.
       const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
-      return { action: 'call', provider: row.provider, since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString(), scopes: [...row.scopes] };
+      const observedAt = (await dbClockNowTs(ctx.trx)).iso;
+      return { action: 'call', provider: row.provider, since: (start && start.getTime() > floor.getTime() ? start : floor).toISOString(), observedAt, scopes: [...row.scopes] };
     },
   });
 }

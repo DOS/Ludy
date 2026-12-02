@@ -13,18 +13,6 @@ ALTER TABLE ludy_kernel.conversation_message
 GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_requested_at, hide_event_id)
   ON ludy_kernel.conversation_message TO ludy_tenant;
 
--- Pre-existing pending hide/unhide requests whose external_call already ended ambiguously before this migration
--- must start with hide_uncertain = true so UI warnings and retry-rejection preservation work from first read.
-UPDATE ludy_kernel.conversation_message m
-   SET hide_uncertain = true,
-       hide_uncertain_at = COALESCE(ec.finished_at, ec.updated_at, ec.started_at, now())
-  FROM ludy_kernel.external_call ec
- WHERE m.hide_request IS NOT NULL
-   AND m.hide_uncertain = false
-   AND ec.org_id = m.org_id
-   AND ec.key = 'conversation.hide:' || m.id::text || ':' || m.hide_attempt::text
-   AND ec.state = 'ambiguous';
-
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
   p_limit integer,
   p_after_org uuid DEFAULT NULL,
