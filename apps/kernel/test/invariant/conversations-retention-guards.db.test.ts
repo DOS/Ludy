@@ -810,7 +810,7 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
     ]);
     const clamped = await readIdentity(clampId);
     expect(clamped?.erased_at).toBeInstanceOf(Date);
-    expect((clamped?.erased_at as Date).getTime()).toBeLessThan(Date.now() + 30_000);
+    expect(clamped?.erased_at?.getTime()).toBeLessThan(Date.now() + 30_000);
     await runAsSystem('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, clampId]);
 
     // System actor can clear erased_at (30-day retention purge) while leaving external_user_id unchanged, then delete the orphan tombstone;
