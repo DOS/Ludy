@@ -784,7 +784,8 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
       for (const [offset, answered] of cases) {
         await client.query('BEGIN READ ONLY');
         await client.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [orgId, users.other, mail.id]);
-        const query = client.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(($1::date + $2::int))`, [now.day, offset]);
+        // The day is worked out in the same transaction as the call (the transaction's own clock), so a change of the member's local date while the test runs cannot move "today" between the two (#5882).
+        const query = client.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(((pg_catalog.now() AT TIME ZONE $1::text)::date + $2::int))`, [ZONE, offset]);
         if (answered) expect((await query).rows).toHaveLength(1);
         else await expect(query).rejects.toMatchObject({ code: '22023' });
         await client.query('ROLLBACK');
@@ -806,7 +807,7 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
       for (const [offset, answered] of [[-2, true], [-3, false]] as Array<[number, boolean]>) {
         await agedClient.query('BEGIN READ ONLY');
         await agedClient.query('SELECT ludy_kernel.enter_member_briefing_context($1::uuid, $2::uuid, $3::uuid)', [orgId, users.other, agedMailId]);
-        const query = agedClient.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(($1::date + $2::int))`, [now.day, offset]);
+        const query = agedClient.query(`SELECT window_from FROM ludy_meetings.morning_briefing_window(((pg_catalog.now() AT TIME ZONE $1::text)::date + $2::int))`, [ZONE, offset]);
         if (answered) expect((await query).rows).toHaveLength(1);
         else await expect(query).rejects.toMatchObject({ code: '22023' });
         await agedClient.query('ROLLBACK');
