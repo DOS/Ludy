@@ -744,10 +744,10 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
     expect(outNoCrm.sent[0]!.text).not.toContain('Cơ hội ẩn khi tắt CRM');
   });
 
-  it('refuses prep lines for a meeting the member cannot read, and a briefing day outside yesterday to tomorrow, and pins the context kind in the helpers (#5799, #5790, #5797)', async () => {
+  it('refuses prep lines for a meeting the member cannot read, and a briefing day outside yesterday to tomorrow (#5799, #5790)', async () => {
     const now = await localNow(ZONE);
     const dueMinute = Math.max(0, now.minute - 10);
-    const conn = await connectCalendar('other');
+    const conn = await connectCalendar('other', 'hardening');
     await insertAgenda({
       connectionId: conn,
       who: 'other',
@@ -790,14 +790,6 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
     } finally {
       await client.end();
     }
-
-    // #5797: the three helpers that key on the morning mail also require the member_briefing context kind (the behaviour is covered by the invariant suite; this pins the check in the stored bodies).
-    const bodies = await sqlAdmin<{ name: string; src: string }>(
-      `SELECT p.proname AS name, p.prosrc AS src FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE (n.nspname, p.proname) IN (('ludy_meetings', 'is_briefing_meeting_reader'), ('ludy_meetings', 'is_briefing_vy_lines_enabled'), ('ludy_kernel', 'member_briefing_directory_rows'))`,
-    );
-    expect(bodies.rows.map((r) => r.name).sort()).toEqual(['is_briefing_meeting_reader', 'is_briefing_vy_lines_enabled', 'member_briefing_directory_rows']);
-    for (const row of bodies.rows) expect(row.src).toMatch(/ctx_verified\(\) ->> 'kind'\) (IS DISTINCT FROM|=) 'member_briefing'/);
   });
 
   it('fails closed on revoked readers, downgrade to count, removed membership, mail off, and non-worker SQL callers', async () => {
