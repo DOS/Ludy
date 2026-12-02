@@ -16,7 +16,7 @@ const STOP_REASONS: readonly RecordingStopReason[] = ['user', 'tab_closed', 'mic
 // The answers of the media route that will not change on another try, by code (not by status: a gateway or the storage host answers 404 or 413 too, and that says nothing about the
 // meeting): the meeting is not there (erased, never made, not this account's), it already has its recording, the recording joined from live pieces is in use, the retention day passed, the file is too large.
 const GONE_CODES: readonly string[] = ['MEETING_NOT_FOUND', 'MEDIA_ALREADY_RECORDED', 'MEDIA_JOINED_IN_USE', 'MEDIA_RETENTION_PASSED', 'FILE_TOO_LARGE'];
-// A start time this far ahead of the clock is a clock set back or a file edited: the recording is judged by nothing and goes.
+// A start time more than this ahead of the clock means the clock is wrong now: the recording is skipped, not deleted and not sent.
 const FUTURE_SLACK_MS = 10 * 60 * 1000;
 // A copy that can never be opened: a piece that does not authenticate, or a key of another user.
 const UNREADABLE_FOREVER = ['RECORDING_PIECE_INVALID', 'RECORDING_KEY_INVALID'];
@@ -165,8 +165,10 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
           if (entry.metaStatus === 'unavailable') continue;
           const meta = entry.meta;
           const startedAt = meta?.startedAtMs ?? entry.modifiedMs;
-          if (meta === null || now() - startedAt > RECORDING_MAX_AGE_MS || startedAt - now() > FUTURE_SLACK_MS) {
-            // No meeting to send it to (a recording of an older build has none, and its pieces are plain files), too old to be worth keeping, or dated in the future.
+          // A start time far ahead of the clock is a clock that is wrong now (before the network time arrived): the recording is skipped, never judged by it, and looked at again at the next sweep.
+          if (meta !== null && startedAt - now() > FUTURE_SLACK_MS) continue;
+          if (meta === null || now() - startedAt > RECORDING_MAX_AGE_MS) {
+            // No meeting to send it to (a recording of an older build has none, and its pieces are plain files), or too old to be worth keeping.
             if (await drop(entry.recordingId)) result.deleted += 1;
             continue;
           }

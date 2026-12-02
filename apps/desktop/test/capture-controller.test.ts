@@ -605,6 +605,63 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
     }
   });
 
+  for (const failing of [2, 99]) {
+    it(`${failing === 2 ? 'writes the meta again when the disk refuses it twice' : 'says so, in the log and in the warning of the tray and the pill, when the meta cannot be saved at all'} (#5863)`, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'ludy-metaretry-'));
+      try {
+        const inner = createDiskRecordingStore(root, testBox());
+        let calls = 0;
+        const store = {
+          ...inner,
+          writeMeta: async (id: string, meta: Parameters<typeof inner.writeMeta>[1]) => {
+            calls += 1;
+            if (calls <= failing) throw new Error('EBUSY');
+            return inner.writeMeta(id, meta);
+          },
+        };
+        const patches: Array<Partial<CaptureTrayState>> = [];
+        const pills: PillViewState[] = [];
+        const lines: string[] = [];
+        const controller = createCaptureController({
+          capture: { async start() {}, async stop() {}, pieces: (async function* () {})() },
+          recordingStore: store,
+          fetch: async (url) => {
+            const u = String(url);
+            if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-retry' } });
+            return json(200, { json: { open: true } });
+          },
+          listWindows: async () => [],
+          getSession: () => makeSession({ uploads: 'direct', orgId: 'org-1', userId: 'user-1' }),
+          onTrayState: (patch) => patches.push(patch),
+          ui: {
+            updateConsentState: () => undefined,
+            showPill: (state) => pills.push(state),
+            updatePill: () => undefined,
+            hidePill: () => undefined,
+            closeConsent: () => undefined,
+          },
+          log: (line: string) => lines.push(line),
+        });
+        await controller.startCapture(makeDraft());
+        const warning = 'Không lưu được thông tin khôi phục';
+        if (failing === 2) {
+          expect(calls).toBe(3);
+          expect((await inner.list())[0]).toMatchObject({ metaStatus: 'ok', meta: { meetingId: 'mtg-retry', state: 'recording' } });
+          expect(lines).not.toContain('recording meta could not be saved');
+          expect(pills[0]?.warning ?? null).toBeNull();
+        } else {
+          expect(lines).toContain('recording meta could not be saved');
+          expect(pills[0]?.warning).toContain(warning);
+          expect(patches.some((p) => typeof p.warning === 'string' && p.warning.includes(warning))).toBe(true);
+          expect((await inner.list())[0]).toMatchObject({ metaStatus: 'absent' });
+        }
+        await controller.stopCapture('user');
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('writes an empty org or user id as unknown, so the recording is kept for the sweep and never judged invalid (#5863)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-emptyid-'));
     try {

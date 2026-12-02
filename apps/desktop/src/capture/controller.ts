@@ -106,6 +106,10 @@ const SILENT_WARNING_TEXT: Record<'silent-loopback' | 'silent-mic', string> = {
   'silent-mic': 'Micro đang im lặng hoặc chưa bật; bản ghi chỉ có âm thanh cuộc họp.',
 };
 
+const META_WRITE_TRIES = 3;
+const META_WRITE_RETRY_MS = 100;
+const RECOVERY_WARNING_TEXT = 'Không lưu được thông tin khôi phục: nếu ứng dụng bị ngắt, bản ghi này có thể không tải lên lại được.';
+
 const BLOCKER_MESSAGES: Record<'title' | 'consentMethod' | 'consentAgreed', string> = {
   title: 'Vui lòng nhập tên cuộc họp trước khi ghi.',
   consentMethod: 'Vui lòng chọn cách bạn đã báo cho người tham gia.',
@@ -211,12 +215,24 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     };
   }
 
+  // The meta is written again a few times when the disk refuses it, and a failure that remains is said, never swallowed: without it the sweep cannot send the recording again.
+  async function saveMeta(recordingId: string, meta: RecordingMeta): Promise<boolean> {
+    for (let attempt = 0; attempt < META_WRITE_TRIES; attempt += 1) {
+      try {
+        await deps.recordingStore.writeMeta(recordingId, meta);
+        return true;
+      } catch {
+        if (attempt < META_WRITE_TRIES - 1) await new Promise<void>((resolve) => setTimeout(resolve, META_WRITE_RETRY_MS * 2 ** attempt));
+      }
+    }
+    log('recording meta could not be saved');
+    return false;
+  }
+
   // The recording stays on the disk for the sweep to send again or delete: the meta now says it was stopped, how long it ran and why.
   async function keepPending(run: NonNullable<typeof active>, lengthSeconds: number): Promise<void> {
     const stopReason = run.stopReason !== 'user' ? run.stopReason : null;
-    await deps.recordingStore
-      .writeMeta(run.recordingId, recordingMeta({ meetingId: run.meetingId, session: run.session, startedAtMs: run.startedAt, mimeType: run.mimeType, pending: { lengthSeconds, stopReason } }))
-      .catch(() => undefined);
+    await saveMeta(run.recordingId, recordingMeta({ meetingId: run.meetingId, session: run.session, startedAtMs: run.startedAt, mimeType: run.mimeType, pending: { lengthSeconds, stopReason } }));
     // The tray says how many recordings wait on this computer.
     const waiting = await deps.recordingStore.list().catch(() => []);
     deps.onTrayState({ pendingRecordings: waiting.length });
@@ -354,7 +370,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       }, 1000);
 
       // Beside the pieces: what a later sweep needs to send them to the same meeting as the same account, or to delete them (#5860).
-      await deps.recordingStore.writeMeta(recordingId, recordingMeta({ meetingId: created.meetingId, session, startedAtMs: startedAt, mimeType: 'audio/webm' })).catch(() => undefined);
+      const metaSaved = await saveMeta(recordingId, recordingMeta({ meetingId: created.meetingId, session, startedAtMs: startedAt, mimeType: 'audio/webm' }));
+      // Not saved: the recording goes on, and the member is told it could not be recovered if the app is cut short (the warning of the pill and the tray).
+      if (!metaSaved && deps.recordingStore.keepsOnDisk(recordingId)) initialWarning ??= RECOVERY_WARNING_TEXT;
 
       active = {
         recordingId,

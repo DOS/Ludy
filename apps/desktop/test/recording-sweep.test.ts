@@ -351,16 +351,48 @@ describe('recording sweep', () => {
     });
   });
 
-  it('deletes a recording dated in the future, and keeps one a few minutes ahead (a clock a little off)', async () => {
+  it('skips a recording dated in the future (a clock that is wrong now): not deleted, not sent, looked at again later; a few minutes ahead is fine', async () => {
     await withHarness(async (h, make) => {
       await keep(h.store, 'rec-future', metaOf({ meetingId: 'mtg-future', startedAtMs: NOW + 24 * 3600 * 1000 }));
       await keep(h.store, 'rec-near', metaOf({ meetingId: 'mtg-near', startedAtMs: NOW + 60_000 }));
-      await make().run();
+      const result = await make().run();
       expect(h.uploads.map((u) => u.meetingId)).toEqual(['mtg-near']);
-      expect(await folders(h.root)).toEqual([]);
-      await keep(h.store, 'rec-future2', metaOf({ meetingId: 'mtg-future2', startedAtMs: NOW + 24 * 3600 * 1000 }));
-      const result = await make({ session: null }).run();
-      expect(result).toMatchObject({ deleted: 1, pending: 0 });
+      expect(result).toEqual({ skipped: false, uploaded: 1, deleted: 0, pending: 1 });
+      expect(await folders(h.root)).toEqual(['rec-future']);
+      // The clock is right at the next sweep: the recording is judged by its real age.
+      const later = createRecordingSweeper({
+        store: h.store,
+        getSession: () => SESSION,
+        upload: async (_session, input) => void h.uploads.push({ ...input, bytes: Uint8Array.from(input.bytes) }),
+        isBusy: () => false,
+        onPending: () => undefined,
+        now: () => NOW + 24 * 3600 * 1000,
+        sleep: async () => undefined,
+      });
+      expect((await later.run()).uploaded).toBe(1);
+      expect(h.uploads.map((u) => u.meetingId)).toEqual(['mtg-near', 'mtg-future']);
+    });
+  });
+
+  it('a key store that throws (a keyring locked at login, a denied keychain prompt) keeps every recording: nothing is deleted, nothing is sent', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-1', metaOf({ meetingId: 'mtg-1' }));
+      await keep(h.store, 'rec-2', metaOf({ meetingId: 'mtg-2' }));
+      const locked = {
+        isAvailable: () => true,
+        encrypt: (plain: string) => Buffer.from(plain),
+        decrypt: (): string => {
+          throw new Error('keyring is locked');
+        },
+      };
+      // A new process at login: the key is not in memory, and the key store refuses to unwrap it.
+      const result = await make({ box: locked }).run();
+      expect(h.uploads).toEqual([]);
+      expect(result).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 2 });
+      expect(await folders(h.root)).toEqual(['rec-1', 'rec-2']);
+      expect(h.logs.join(' ')).not.toContain('keyring');
+      // The key store answers later: the same recordings are sent.
+      expect((await make().run()).uploaded).toBe(2);
     });
   });
 
