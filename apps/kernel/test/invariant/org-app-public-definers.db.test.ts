@@ -115,6 +115,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#6038 the redaction drops every member\'s private Vy results of the meeting it rewrote', expires: '2026-12-31' },
   ],
   [
+    'ludy_meetings.action_item_redact_lock(uuid,uuid[])',
+    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command; locks and returns accepted draft items only',
+    { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction locks an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_meetings.action_item_redact_write(uuid,uuid[],timestamp with time zone[],jsonb)',
+    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command; takes spans, never text: it re-detects each span, refuses a stale stamp or a span the detector does not report, and writes only the fixed redaction mark over accepted draft items',
+    { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction writes the fixed mark over an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_projects.personal_erase_portal_machinery(text)',
     'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
     {
