@@ -42,7 +42,7 @@ test('a meeting linked to a project shows on the project page for its readers on
     await page.goto(`/o/${slug}/meetings/${meetingId}`);
     const links = page.getByTestId('meeting-links');
     await expect(links).toBeVisible();
-    await links.getByLabel('Dự án nhận việc').selectOption({ label: PROJECT });
+    await links.getByLabel('Dự án', { exact: true }).selectOption({ label: PROJECT });
     await links.getByRole('button', { name: 'Liên kết dự án' }).click();
     const row = links.getByTestId('meeting-link');
     await expect(row).toHaveCount(1);
@@ -50,7 +50,7 @@ test('a meeting linked to a project shows on the project page for its readers on
     await expect(row).toContainText(PROJECT);
     expect(linkCount(meetingId)).toBe(1);
     // One project per meeting: the form to add another is gone.
-    await expect(links.getByLabel('Dự án nhận việc')).toHaveCount(0);
+    await expect(links.getByLabel('Dự án', { exact: true })).toHaveCount(0);
   });
 
   await test.step('the project page shows the card with the meeting, its decision and its open item, and the title opens the meeting', async () => {

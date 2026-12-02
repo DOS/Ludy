@@ -120,21 +120,25 @@ test('the saved procedure is the recorder\'s private note marked as AI, a reader
       await expect(page.getByTestId('note-ai-badge')).toBeVisible();
       const row = page.getByTestId('note-row').filter({ hasText: 'Quy trình báo giá cho khách A' });
       await expect(row).toHaveCount(1);
-      await expect(row).toContainText('Ghi chú riêng');
-      await expect(row).toContainText('AI');
+      await expect(row).toContainText('Riêng tư');
+      await expect(row.getByText('AI', { exact: true })).toBeVisible();
     });
 
     await test.step('a member who reads the meeting has no button to press, sees no such note in Notes and cannot open it by its address', async () => {
       await readerPage.goto(`/o/${slug}/meetings/${meetingId}`);
       await expect(readerPage.getByTestId('meeting-links')).toBeVisible();
       await expect(readerPage.getByTestId('meeting-procedure')).toHaveCount(0);
-      const listed = readerPage.waitForResponse((r) => r.url().includes('/api/rpc/notes/') && r.status() === 200);
+      // The list itself must have answered before "nothing" means anything: wait for `notes.list`, then for the empty state of a member who owns no note.
+      const listed = readerPage.waitForResponse((r) => r.url().includes('/api/rpc/notes/list') && r.status() === 200);
       await readerPage.goto(`/o/${slug}/notes`);
       await listed;
-      await expect(readerPage.getByTestId('notes-import-enex-btn')).toBeVisible();
-      await expect(readerPage.getByTestId('note-row').filter({ hasText: 'Quy trình báo giá cho khách A' })).toHaveCount(0);
+      await expect(readerPage.getByText('Chưa có ghi chú nào', { exact: true })).toBeVisible();
+      await expect(readerPage.getByTestId('note-row')).toHaveCount(0);
+      const listedAgain = readerPage.waitForResponse((r) => r.url().includes('/api/rpc/notes/list') && r.status() === 200);
       await readerPage.goto(`/o/${slug}/notes?note=${noteIdOf()}`);
-      await expect(readerPage.getByTestId('notes-import-enex-btn')).toBeVisible();
+      await listedAgain;
+      await expect(readerPage.getByTestId('note-row')).toHaveCount(0);
+      await expect(readerPage.getByTestId('note-tainted-hint')).toHaveCount(0);
       await expect(readerPage.getByText('Quy trình báo giá cho khách A')).toHaveCount(0);
       await expect(readerPage.getByText('Chốt giá cũ cho khách A')).toHaveCount(0);
     });
@@ -147,9 +151,11 @@ test('the saved procedure is the recorder\'s private note marked as AI, a reader
       await expect(page).toHaveURL(new RegExp(`/o/${slug}/meetings$`));
       expect(sql(`SELECT 1 FROM ludy_meetings.meeting WHERE id = :'id'::uuid`, { id: meetingId })).toEqual([]);
       expect(sql(`SELECT 1 FROM ludy_notes.note WHERE id = :'id'::uuid`, { id: noteId })).toEqual([]);
+      const listedAfter = page.waitForResponse((r) => r.url().includes('/api/rpc/notes/list') && r.status() === 200);
       await page.goto(`/o/${slug}/notes`);
-      await expect(page.getByTestId('notes-import-enex-btn')).toBeVisible();
-      await expect(page.getByTestId('note-row').filter({ hasText: 'Quy trình báo giá cho khách A' })).toHaveCount(0);
+      await listedAfter;
+      await expect(page.getByText('Chưa có ghi chú nào', { exact: true })).toBeVisible();
+      await expect(page.getByTestId('note-row')).toHaveCount(0);
     });
   } finally {
     await readerContext.close();
