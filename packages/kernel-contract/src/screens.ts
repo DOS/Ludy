@@ -68,7 +68,8 @@ const FINANCE_SCREENS = {
     // Opening balances from Excel (#320), reached from the journal.
     { path: 'bank/matched' },
     { path: 'journal/opening-balances' },
-    { path: 'vouchers' },
+    // The third tab of Chứng từ, after "Chờ duyệt" and "Tất cả chứng từ" (lean nav F3, #4793): not a menu item, and found with Ctrl K as "Phiếu thu chi".
+    { path: 'vouchers', app: 'finance', find: 'vouchers' },
     // The drafts of the sales e-invoices a business will issue (#2500).
     { path: 'sales-invoices' },
     // The items of stock, their moves and the goods lines not yet assigned to an item (#2512).
@@ -92,11 +93,10 @@ const FINANCE_SCREENS = {
     // The Vietnamese quick guide (issue #310), linked from the empty Inbox; it walks through finance screens.
     { path: 'guide', app: 'finance' },
   ],
-  // The menu of Tài chính (lean nav F2, #4792): one group, the overview and the documents first, then Bán hàng (its tabs: the sales invoices, the customers, the payment reminders), Mua hàng (the vendors), Ngân hàng and Thuế;
+  // The menu of Tài chính (lean nav F2, #4792): one group, the overview and the documents first (Chứng từ has the vouchers as its third tab), then Bán hàng (its tabs: the sales invoices, the customers, the payment reminders), Mua hàng (the vendors), Ngân hàng and Thuế;
   // the goods and the books (Bút toán, Sổ sách, Tài sản as tabs) are `more`, in "Thêm" (apps/app/src/lib/apps.ts fixes the order). The Inbox is the kernel's, shown in this group as "Chứng từ".
   nav: [
     { app: 'finance', group: 'books', path: 'accounting', label: 'accountingOverview' },
-    { app: 'finance', group: 'books', path: 'vouchers', label: 'vouchers' },
     { app: 'finance', group: 'books', path: 'bank', label: 'bank' },
     { app: 'finance', group: 'books', path: 'sales-invoices', label: 'salesInvoices' },
     { app: 'finance', group: 'books', path: 'stock', label: 'stock', more: true },
