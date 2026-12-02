@@ -29,7 +29,7 @@ function google(routes: Record<string, Answer[]>) {
   return { calls, fetchImpl };
 }
 const refusal = (status: number, reason: string): Answer => ({ status, body: { error: { code: status, message: 'refused', errors: [{ reason }] } } });
-const comment = (id: string, over: { author?: string; name?: string; text?: string; at?: string; parentId?: string } = {}) => ({
+const comment = (id: string, over: { author?: string; name?: string; text?: string; at?: string; parentId?: string; moderationStatus?: string } = {}) => ({
   id,
   snippet: {
     authorDisplayName: over.name ?? '@khach-hang',
@@ -37,6 +37,7 @@ const comment = (id: string, over: { author?: string; name?: string; text?: stri
     textDisplay: over.text ?? 'Video này dùng loại bột nào vậy shop?',
     publishedAt: over.at ?? '2026-11-13T09:00:00Z',
     ...(over.parentId ? { parentId: over.parentId } : {}),
+    ...(over.moderationStatus !== undefined ? { moderationStatus: over.moderationStatus } : {}),
   },
 });
 const thread = (id: string, top: ReturnType<typeof comment>, replies: ReturnType<typeof comment>[] = [], total = replies.length) => ({
@@ -171,6 +172,35 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(await adapter(none.fetchImpl).history({ externalAccountId: CHANNEL, secret: '{}', since: SINCE, maxChats: 25 })).toMatchObject({ kind: 'failed', retry: false, code: 'NO_TOKEN' });
     expect(await adapter(none.fetchImpl).history({ externalAccountId: 'nope', secret: SECRET, since: SINCE, maxChats: 25 })).toMatchObject({ kind: 'failed', retry: false, code: 'BAD_ACCOUNT_ID' });
     expect(none.calls).toHaveLength(0);
+  });
+
+  it('forwards confirmed snippet.moderationStatus as hidden and leaves absent statuses undefined (#2331)', async () => {
+    const tPublished = 'UgxPUBBBBBBBBBBBBBBBBBBBBBBB';
+    const tHeld = 'UgxHELDDDDDDDDDDDDDDDDDDDDDD';
+    const tRejected = 'UgxREJJJJJJJJJJJJJJJJJJJJJJJ';
+    const tOmitted = 'UgxOMITTTTTTTTTTTTTTTTTTTTTT';
+    const { fetchImpl } = google({
+      [LIST]: [
+        {
+          body: {
+            items: [
+              thread(tPublished, comment(tPublished, { moderationStatus: 'published', at: '2026-11-13T09:01:00Z' })),
+              thread(tHeld, comment(tHeld, { moderationStatus: 'heldForReview', at: '2026-11-13T09:02:00Z' })),
+              thread(tRejected, comment(tRejected, { moderationStatus: 'rejected', at: '2026-11-13T09:03:00Z' })),
+              thread(tOmitted, comment(tOmitted, { at: '2026-11-13T09:04:00Z' })),
+            ],
+          },
+        },
+      ],
+    });
+    const answer = await read(adapter(fetchImpl));
+    expect(answer.kind).toBe('ok');
+    if (answer.kind !== 'ok') return;
+    const byId = new Map(answer.events.map((e) => [e.messageId, e.hidden]));
+    expect(byId.get(tPublished)).toBe(false);
+    expect(byId.get(tHeld)).toBe(true);
+    expect(byId.get(tRejected)).toBe(true);
+    expect(byId.get(tOmitted)).toBeUndefined();
   });
 });
 

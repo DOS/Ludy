@@ -1056,10 +1056,15 @@ async function syncObservedHideState(
   const trySyncOnce = async (row: ObservedHideRow, isLocked: boolean): Promise<'done' | 'retry'> => {
     const hiddenChanged = observedHidden ? row.hidden_at === null : row.hidden_at !== null;
     const storedObservedNanos = rowTsNanos(row.hide_observed_at_iso, row.hide_observed_at);
-    // Keep hide_settled_at (local DB commit time of hide_record('done')) separate from hide_observed_at (platform
-    // observation timestamp) so stale history syncs started before settle are still rejected without blocking newer
-    // platform webhook notices whose events arrived before hide_record committed.
-    const settledNanos = observedTs !== null ? rowTsNanos(row.hide_settled_at_iso, row.hide_settled_at) : null;
+    // Keep hide_settled_at (local DB commit time of hide_record('done')) for history syncs (observedTs), and keep
+    // hide_call_started_at as the webhook watermark once settled (hide_request === null), so pre-call webhook
+    // notices processed after hide_record('done') cannot revert a just-completed hide/unhide.
+    const settledNanos =
+      observedTs !== null
+        ? rowTsNanos(row.hide_settled_at_iso, row.hide_settled_at)
+        : row.hide_request === null
+          ? rowTsNanos(row.hide_call_started_at_iso, row.hide_call_started_at)
+          : null;
     const afterObserved =
       storedObservedNanos === null ||
       incomingTs.nanos > storedObservedNanos ||
@@ -1128,8 +1133,8 @@ async function syncObservedHideState(
         const callStartedNanos = rowTsNanos(row.hide_call_started_at_iso, row.hide_call_started_at);
         const compareTs = observedTs ?? receivedTs;
         const duringCall = callInFlight && callStartedNanos !== null && (compareTs !== null ? compareTs.nanos > callStartedNanos : true);
-        const contradicted = duringCall && observedHidden !== wantHidden;
-        return attemptUpdate(hiddenChanged, contradicted ? { hide_contradicted: true } : {}, row.hide_request, null);
+        const nextContradicted = duringCall ? observedHidden !== wantHidden : undefined;
+        return attemptUpdate(hiddenChanged, nextContradicted !== undefined ? { hide_contradicted: nextContradicted } : {}, row.hide_request, null);
       }
       return 'done';
     }
@@ -3121,7 +3126,7 @@ export const conversationHideRecord = defineCommand({
     const callRow = keyAttempt !== null
       ? await ctx.trx
           .selectFrom('ludy_kernel.external_call')
-          .select(['id', 'state', 'external_ref'])
+          .select(['id', 'state', 'external_ref', 'target', 'updated_at'])
           .where('org_id', '=', ctx.orgId)
           .where('key', '=', input.callKey)
           .executeTakeFirst()
@@ -3129,10 +3134,11 @@ export const conversationHideRecord = defineCommand({
     const callIsOpen = callRow !== undefined && (callRow.state === 'started' || callRow.state === 'ambiguous');
     if (!message.hide_request || keyAttempt !== message.hide_attempt || !callIsOpen) {
       // If an earlier, revoked (external_ref = 'worker_lost'), or superseded invocation finishes out of order,
-      // settle any still-open external_call row, meter YouTube quota on first transition to 'succeeded', prune
-      // it from hide_active_calls, and raise hide_uncertain if it may have mutated the platform.
+      // settle any still-open external_call row, record revoked late delivery once per callKey, prune it from
+      // hide_active_calls, and raise hide_uncertain on the first out-of-order completion that may have mutated state.
       const wasActive = callIsOpen;
       const wasRevokedStarted = callRow !== undefined && callRow.state === 'failed' && callRow.external_ref === 'worker_lost';
+      let firstLateOutcome = false;
       if (wasActive && callRow) {
         const updatedCall = await ctx.trx
           .updateTable('ludy_kernel.external_call')
@@ -3154,42 +3160,48 @@ export const conversationHideRecord = defineCommand({
         if (updatedCall && result.kind === 'rejected' && ownChannel?.provider === 'youtube' && code(result.code, result.error.toUpperCase()) === 'YOUTUBE_QUOTA') {
           await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
         }
-      } else if (wasRevokedStarted && result.kind === 'done' && ownChannel?.provider === 'youtube') {
-        // Meter a late 'done' once when its 'started' external_call was already closed as failed/worker_lost.
-        const quotaMarker = await ctx.trx
+      } else if (wasRevokedStarted && callRow) {
+        // Record a late outcome once per revoked (worker_lost) callKey across all channels so repeated deliveries
+        // never re-raise hide_uncertain or double-meter YouTube quota.
+        const lateMarker = await ctx.trx
           .insertInto('ludy_kernel.external_call')
           .values({
             org_id: ctx.orgId,
-            key: `${input.callKey}:quota`,
+            key: `${input.callKey}:late`,
             module: 'kernel',
-            target: ownChannel.provider,
-            step: 'hide_quota',
+            target: callRow.target,
+            step: 'hide_late',
             retry_safety: 'idempotent',
             started_at: ctx.now,
           })
           .onConflict((oc) => oc.columns(['org_id', 'key']).doNothing())
           .returning('id')
           .executeTakeFirst();
-        if (quotaMarker) {
+        if (lateMarker) {
+          firstLateOutcome = true;
           await ctx.trx
             .updateTable('ludy_kernel.external_call')
-            .set({ state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now })
+            .set(
+              result.kind === 'done'
+                ? { state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now }
+                : result.kind === 'rejected'
+                  ? { state: 'failed', error_kind: result.error, error_code: code(result.code, result.error.toUpperCase()), finished_at: ctx.now, updated_at: ctx.now }
+                  : { state: 'failed', error_kind: 'unknown', error_code: code(result.code, 'unknown'), finished_at: ctx.now, updated_at: ctx.now },
+            )
             .where('org_id', '=', ctx.orgId)
-            .where('id', '=', quotaMarker.id)
+            .where('id', '=', lateMarker.id)
             .execute();
-          await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
+          if (result.kind === 'done' && ownChannel?.provider === 'youtube') {
+            await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
+          }
+          if (result.kind === 'rejected' && ownChannel?.provider === 'youtube' && code(result.code, result.error.toUpperCase()) === 'YOUTUBE_QUOTA') {
+            await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
+          }
         }
-      } else if (
-        wasRevokedStarted &&
-        result.kind === 'rejected' &&
-        ownChannel?.provider === 'youtube' &&
-        code(result.code, result.error.toUpperCase()) === 'YOUTUBE_QUOTA'
-      ) {
-        await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
       }
       const nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
       const activeChanged = nextActive.length !== message.hide_active_calls.length;
-      const raiseUncertain = (wasActive || wasRevokedStarted) && result.kind !== 'rejected';
+      const raiseUncertain = (wasActive || (wasRevokedStarted && firstLateOutcome)) && result.kind !== 'rejected';
       const currentAttemptActive =
         message.hide_request !== null &&
         message.hide_active_calls.some((k) => k !== input.callKey && callKeyAttempt(message.id, k) === message.hide_attempt);
@@ -3242,7 +3254,7 @@ export const conversationHideRecord = defineCommand({
           hide_error_code: null,
           hide_rejected: false,
           hide_contradicted: false,
-          hide_call_started_at: null,
+          hide_call_started_at: message.hide_call_started_at ?? callRow?.updated_at ?? dbClockNow(),
           hide_active_calls: remainingActive,
           ...(keepUncertain
             ? {

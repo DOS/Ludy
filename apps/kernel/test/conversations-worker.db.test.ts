@@ -1087,5 +1087,52 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       events: [event('c-stale-hide-3', 'Spam 3', { messageId: 'm-stale-3', hidden: true, hiddenOnly: true })],
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect((await detail(o, t3)).messages[0]).toMatchObject({ hidden: true, hideRequest: null });
+
+    // Pre-call webhook notice arriving AFTER hide_record('done') is ignored via completed hide_call_started_at watermark.
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: preCallWebhookTs,
+      events: [event('c-stale-hide-3', 'Spam 3', { messageId: 'm-stale-3', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t3)).messages[0]).toMatchObject({ hidden: true, hideRequest: null });
+    expect((await detail(o, t3)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // Contradicting then confirming webhook notices during a call leave hide_contradicted = false on latest match.
+    await rt.execute('kernel.conversation.hide', { messageId: m3, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const flipBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m3, hideAttempt: 2 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(flipBegin).toMatchObject({ action: 'call' });
+    const flipBaseTs = Date.now() + 20_000;
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: new Date(flipBaseTs).toISOString(),
+      events: [event('c-stale-hide-3', 'Spam 3', { messageId: 'm-stale-3', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      receivedAt: new Date(flipBaseTs + 1_000).toISOString(),
+      events: [event('c-stale-hide-3', 'Spam 3', { messageId: 'm-stale-3', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m3, callKey: flipBegin.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'visible' });
+    expect((await detail(o, t3)).messages[0]).toMatchObject({ hidden: false, hideRequest: null });
+    expect((await detail(o, t3)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // Duplicate late 'done' on a revoked (worker_lost) call after history sync cleared hideUncertain must NOT re-raise hideUncertain.
+    await rt.execute('kernel.conversation.hide', { messageId: m3, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const dupLateBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m3, hideAttempt: 3 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(dupLateBegin).toMatchObject({ action: 'call' });
+    await admin(async (c) => {
+      await c.query("UPDATE ludy_kernel.external_call SET state = 'failed', error_kind = 'unknown', error_code = 'WORKER_LOST', external_ref = 'worker_lost', finished_at = now() WHERE org_id = $1 AND key = $2", [o.orgId, dupLateBegin.callKey]);
+    });
+    expect(await worker.execute('kernel.conversation.hide_stale', { messageId: m3, force: true, hideAttempt: 3 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ settled: true });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m3, callKey: dupLateBegin.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect((await detail(o, t3)).messages[0]?.hideUncertain).toBe(true);
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(flipBaseTs + 10_000).toISOString(),
+      events: [event('c-stale-hide-3', 'Spam 3', { messageId: 'm-stale-3', hidden: true, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t3)).messages[0]?.hideUncertain).toBeUndefined();
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m3, callKey: dupLateBegin.callKey as string, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect((await detail(o, t3)).messages[0]?.hideUncertain).toBeUndefined();
   });
 });

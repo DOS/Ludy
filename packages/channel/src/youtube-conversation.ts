@@ -84,6 +84,7 @@ interface CommentResource {
     publishedAt?: unknown;
     parentId?: unknown;
     videoId?: unknown;
+    moderationStatus?: unknown;
   };
 }
 interface ThreadResource {
@@ -107,6 +108,8 @@ function eventOf(accountId: string, threadId: string, videoId: string, comment: 
   const name = typeof comment.snippet?.authorDisplayName === 'string' ? clean(comment.snippet.authorDisplayName).trim().slice(0, NAME_MAX) : '';
   const raw = typeof comment.snippet?.textDisplay === 'string' ? comment.snippet.textDisplay : typeof comment.snippet?.textOriginal === 'string' ? comment.snippet.textOriginal : '';
   const text = clean(raw).slice(0, TEXT_MAX);
+  const modStatus = typeof comment.snippet?.moderationStatus === 'string' ? comment.snippet.moderationStatus : '';
+  const hidden = modStatus === 'published' ? false : modStatus === 'heldForReview' || modStatus === 'rejected' ? true : undefined;
   return {
     kind: 'comment_thread',
     threadId,
@@ -116,6 +119,7 @@ function eventOf(accountId: string, threadId: string, videoId: string, comment: 
     contact: { id: own || !CHANNEL_ID.test(authorId) ? `commenter:${threadId}` : authorId, ...(!own && name !== '' && CHANNEL_ID.test(authorId) ? { name } : {}) },
     text: text.trim() !== '' ? text : own ? OWN_NO_TEXT : NO_TEXT,
     at,
+    ...(hidden !== undefined ? { hidden } : {}),
   };
 }
 
