@@ -835,7 +835,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
         for (const slot of manifest.slots) {
           await deleteSlotStorage(slot.slotId);
         }
-        const maxOrphanSlotId = Math.min(manifest.nextSlotId - 1, 200);
+        const maxOrphanSlotId = Math.min(manifest.nextSlotId, 200);
         for (let slotId = 1; slotId <= maxOrphanSlotId; slotId += 1) {
           if (!manifestSlotIds.has(slotId)) {
             await deleteSlotStorage(slotId);

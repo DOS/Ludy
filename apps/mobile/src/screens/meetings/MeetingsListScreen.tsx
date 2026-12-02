@@ -97,11 +97,6 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [recordingOpen, setRecordingOpen] = useState(() =>
     activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }),
   );
-  useEffect(() => {
-    if (activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId })) {
-      setRecordingOpen(true);
-    }
-  }, [serverUrl, orgSlug, userId]);
   const [resolvedOrgId, setResolvedOrgId] = useState<string | null>(liveOrgId);
   const [pendingUploadCount, setPendingUploadCount] = useState(0);
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(() =>
@@ -140,7 +135,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     debouncerRef.current.cancel();
     setRawQuery('');
     setDebouncedQuery('');
-    setRecordingOpen(false);
+    setRecordingOpen(activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }));
     setCachedSnapshot(null);
     setCacheLoaded(false);
     setWebFeedback(null);

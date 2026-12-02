@@ -162,8 +162,10 @@ describe('meeting recording persistent queue store', () => {
     expect(activeScopes.length).toBeLessThanOrEqual(MAX_RECORDING_SCOPES);
     expect(activeScopes.some((s) => s.orgSlug === `org-${MAX_RECORDING_SCOPES + 2}`)).toBe(true);
 
-    // Seed an orphan slot below nextSlotId and confirm clear() removes it.
-    await kv.set('ludy:meeting_rec_slot_meta:2', JSON.stringify({
+    // Seed an orphan slot below nextSlotId AND an unbumped orphan stage at nextSlotId, and confirm clear() removes both.
+    const manifestRaw = kv.data.get('ludy.meetings.recqueue.manifest.v1');
+    const manifest = manifestRaw ? (JSON.parse(manifestRaw) as { nextSlotId: number }) : { nextSlotId: 11 };
+    await kv.set('ludy.meetings.recqueue.slot.meta.v1.2', JSON.stringify({
       v: 1,
       slotId: 2,
       gen: 1,
@@ -174,7 +176,14 @@ describe('meeting recording persistent queue store', () => {
       chunks: 1,
       updatedAt: 1_764_600_000_000,
     }));
-    await kv.set('ludy:meeting_rec_slot:2:1:0', '{"items":[]}');
+    await kv.set('ludy.meetings.recqueue.slot.v1.2.1.0', '{"items":[]}');
+    await kv.set(`ludy.meetings.recqueue.slot.stage.v1.${manifest.nextSlotId}`, JSON.stringify({
+      v: 1,
+      slotId: manifest.nextSlotId,
+      gen: 1,
+      chunks: 1,
+    }));
+    await kv.set(`ludy.meetings.recqueue.slot.v1.${manifest.nextSlotId}.1.0`, '{"items":[]}');
 
     await store.clear();
     expect(kv.data.size).toBe(0);

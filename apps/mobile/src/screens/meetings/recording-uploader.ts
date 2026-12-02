@@ -922,6 +922,16 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       if (!options?.isOffline && !options?.isReadOnly) {
         const prev = pendingRedrain.get(key);
         pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
+        // If our follow-up request arrived while store.load or an offline pass was finishing,
+        // chain a fresh drain pass once the active promise settles.
+        return existing.then((res) => {
+          if (pendingRedrain.has(key) && (res.stoppedReason === 'completed' || res.stoppedReason === 'offline')) {
+            const followUp = pendingRedrain.get(key);
+            pendingRedrain.delete(key);
+            return drain(scope, { ...options, force: Boolean(options?.force || followUp?.force) });
+          }
+          return res;
+        });
       }
       return existing;
     }

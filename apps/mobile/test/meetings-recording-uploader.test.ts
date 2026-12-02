@@ -404,6 +404,10 @@ describe('meeting recording uploader & offline drain controller', () => {
     let scopeActive = true;
     const clientCalls: Array<{ serverUrl: string; orgSlug: string; token: string }> = [];
     let releaseCreate!: () => void;
+    let notifyEnteredCreate!: () => void;
+    const enteredCreate = new Promise<void>((resolve) => {
+      notifyEnteredCreate = resolve;
+    });
     let mediaFetchCalls = 0;
 
     const controller = createMeetingRecordingController({
@@ -415,6 +419,7 @@ describe('meeting recording uploader & offline drain controller', () => {
         return {
           meetings: {
             create: async () => {
+              notifyEnteredCreate();
               await new Promise<void>((resolve) => {
                 releaseCreate = resolve;
               });
@@ -454,8 +459,7 @@ describe('meeting recording uploader & offline drain controller', () => {
     );
 
     const drainPromise = controller.drain(SCOPE);
-    await Promise.resolve();
-    await Promise.resolve();
+    await enteredCreate;
     expect(clientCalls).toEqual([{ serverUrl: SERVER, orgSlug: 'acme-vn', token: 'token-valid' }]);
 
     // User switches org while meetings.create is in flight.
