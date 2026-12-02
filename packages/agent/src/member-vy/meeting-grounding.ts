@@ -4,7 +4,7 @@
 // what a sentence may say beyond the digits (which each feature already compares): a phone number or address that is not a figure, a quoted phrase, a number written in words
 // and a weekday or relative date. Each check compares a sentence with the one text it cites, so a feature cannot invent a quote, a duration or a deadline the text does not hold.
 // Pure and linear: no model, no I/O.
-import { hasObfuscatedContactOrLink, numberWordsIn } from '../injection-guards.ts';
+import { hasObfuscatedContactOrLink, numberWordsIn, stripStealthControls } from '../injection-guards.ts';
 import { quotedPhrases, squashSpaces } from './meeting-ask.ts';
 import { contactsIn } from './meeting-translation.ts';
 
@@ -72,9 +72,13 @@ const DAY_WORD_RE = new RegExp(
 
 const foldAccents = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/giu, 'd').toLowerCase();
 
-/** The weekdays and relative dates a text says, each as its letters without accents. */
+/**
+ * The weekdays and relative dates a text says, each as its letters without accents. The text is read as numberWordsIn reads it (stealth controls out, NFKC), so a day word written in fullwidth or
+ * other compatibility letters, or with an invisible character inside, is the same day word (#5838).
+ */
 export function dayWordsIn(text: string): string[] {
-  return [...text.normalize('NFC').matchAll(DAY_WORD_RE)].map((m) => foldAccents(m[0]).replace(/\s+/gu, ' '));
+  // Form feed, vertical tab and NEL are white space to a reader and to \s, but control characters to stripStealthControls: they become a space first, so they do not glue two words together.
+  return [...stripStealthControls(text.replace(/[\f\v\u0085]/gu, ' ')).normalize('NFKC').matchAll(DAY_WORD_RE)].map((m) => foldAccents(m[0]).replace(/\s+/gu, ' '));
 }
 
 /** Whether every weekday and relative date a sentence says ("thứ năm", "tuần sau", "tomorrow") is also in the cited text. */
