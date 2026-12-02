@@ -91,13 +91,30 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #5894 (Slice 2 client portal feedback submit definer gated via publicPageAllowed in projects-portal.ts)',
     expires: '2026-12-16',
   },
+  {
+    fn: 'ludy_sign.public_direct_start(text,text,text,text,text,jsonb,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-direct-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6092 (Slice 7c-3 2-way self-serve public .docx intake public_direct_start overload)',
+    expires: '2026-12-31',
+  },
+  {
+    fn: 'ludy_sign.public_hub_start(text,uuid,text,text,text,text,jsonb,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-public-hub.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6092 (Slice 7c-3 2-way self-serve public .docx intake public_hub_start overload)',
+    expires: '2026-12-31',
+  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  [
-    'ludy_meetings.erase_drop_private_results(uuid[],uuid[])',
-    'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command',
-    { reason: '#5950 the erasure drops the private Vy results of the meetings it rewrote', expires: '2026-12-31' },
-  ],
   [
     'ludy_meetings.redact_drop_private_results(uuid)',
     'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command',
@@ -496,6 +513,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.chat_post_enqueue(uuid,jsonb)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.chat_target_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.draft_review(uuid,uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.erase_drop_private_results(uuid[],uuid[])', 'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command (#5950)'],
   ['ludy_meetings.glossary_for_recorder(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_clear()', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.hook_enqueue_publish(uuid,uuid,uuid,jsonb)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

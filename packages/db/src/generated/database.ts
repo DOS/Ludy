@@ -4653,6 +4653,7 @@ export interface NotesNoteTable {
   summary_run_ids: Generated<string[]>;
   notebook_id: string | null;
   source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
+  source_kind: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_notes.note_template */

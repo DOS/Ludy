@@ -145,6 +145,27 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
     expect(await lastAudit()).toMatchObject({ private_vy_results_dropped: 2 });
   });
 
+  it('drops the private results of a meeting the erasure changed in its live preview lines alone (#6027)', async () => {
+    const value = 'xoa.5950.live@erase.test';
+    const changed = await seedMeeting('owner', []);
+    const untouched = await seedMeeting('owner', []);
+    // The value is only in a live preview line: the meeting has no transcript line, result, item or title that mentions it.
+    await sqlAdmin(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text, created_at) VALUES ($1, $2, $3, 1, 0, 10, $4, now() - interval '1 hour')`, [orgId, randomUUID(), changed, `Gửi báo giá cho ${value}`]);
+    await sqlAdmin(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text, created_at) VALUES ($1, $2, $3, 1, 0, 10, 'Chốt báo giá tuần này', now() - interval '1 hour')`, [orgId, randomUUID(), untouched]);
+    for (const meetingId of [changed, untouched]) await finishedRun('owner', meetingId, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
+    expect(await stored(changed)).toHaveLength(1);
+    const out = await eraseValue(value);
+    // The erasure counts live lines with the meeting's lines (one `lines` figure), so the proof is in the rows: the live line no longer holds the value and the meeting never had a transcript line.
+    expect(out.erased.some((e) => e.column === 'ludy_meetings.transcript_segment.text' && e.rows >= 1), 'the erasure rewrote a line').toBe(true);
+    const liveText = (await sqlAdmin<{ text: string }>('SELECT text FROM ludy_meetings.live_line WHERE org_id = $1 AND meeting_id = $2', [orgId, changed])).rows.map((r) => r.text);
+    expect(liveText).toHaveLength(1);
+    expect(liveText.join(' '), 'the live preview line was rewritten').not.toContain(value);
+    expect((await sqlAdmin('SELECT 1 FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [orgId, changed])).rows, 'no transcript line was ever there').toEqual([]);
+    expect(await stored(changed), 'the private results of the meeting changed in live_line alone are gone').toEqual([]);
+    expect(await stored(untouched), 'the meeting whose live lines do not mention it keeps its result').toHaveLength(1);
+    expect(await lastAudit()).toMatchObject({ private_vy_results_dropped: 1 });
+  });
+
   it('answers nothing for a run of a rewritten meeting (the result is gone), and cancels a run still running', async () => {
     const value = 'xoa.5950.b@erase.test';
     const meetingId = await seedMeeting('owner', []);

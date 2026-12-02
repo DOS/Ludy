@@ -3,12 +3,13 @@
 // budgets, and "Stop AI". In an org of several legal entities, owners choose each position's entities (#1763). The
 // server enforces every rule; the screen hides what the viewer's role can never do.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { defaultCoworkerName, isKnownModule } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
@@ -24,6 +25,7 @@ import {
   LE_SCOPE_MAX,
   activeCoworkers,
   agentPermissions,
+  aiConnectionsVisible,
   budgetUsage,
   chartTree,
   defaultScope,
@@ -42,6 +44,7 @@ import {
   type LeScope,
 } from '../lib/agents.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 type Chart = Awaited<ReturnType<typeof orpc.chart.get.call>>;
@@ -1170,6 +1173,17 @@ function CoworkerTeam({
   );
 }
 
+// The link from the AI team to the connections of other AI tools (lean nav F8, #4798). Its own component, so the screen needs the router only where the link shows.
+function AiConnectionsLink() {
+  const t = useTranslations('nav');
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  return (
+    <Link to="/o/$slug/ai-connections" params={{ slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })} data-testid="agents-ai-connections-link">
+      {t('aiConnections')}
+    </Link>
+  );
+}
+
 export function AgentsPage() {
   const t = useTranslations('agents');
   const org = useQuery(orpc.org.get.queryOptions());
@@ -1188,10 +1202,23 @@ export function AgentsPage() {
   const entities: Entity[] = perms.manage && (legalEntities.data?.length ?? 0) > 1 ? (legalEntities.data ?? []) : [];
   // Until the list is known, an owner's create and install wait: a failed or pending list is not a single entity.
   const entitiesReady = !perms.manage || legalEntities.data !== undefined;
+  // Kết nối AI is no menu item since lean nav F8 (#4798), and Settings > Kết nối shows only where finance or sign runs: this link keeps it one click away for every org, under the deployment's MCP rule.
+  const showAiConnections = aiConnectionsVisible(getConfig().mcpEnabled);
 
   return (
     <div>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} actions={perms.stop ? <StopAi /> : undefined} />
+      <PageHeader
+        title={t('title')}
+        subtitle={t('subtitle')}
+        actions={
+          showAiConnections || perms.stop ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {showAiConnections && <AiConnectionsLink />}
+              {perms.stop && <StopAi />}
+            </div>
+          ) : undefined
+        }
+      />
       {chart.isPending ? (
         <ListSkeleton />
       ) : chart.error ? (

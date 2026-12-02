@@ -43,6 +43,9 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
       'action_item.when_drafted',
       'meeting_chapter.title',
       'meeting.title',
+      'meeting.place',
+      'meeting_note.body',
+      'meeting_label.label',
     ]);
 
     expect(
