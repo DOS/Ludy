@@ -44,6 +44,12 @@ suite("the recorder's redaction drops the private Vy results of every member of 
   const exec = <O = unknown>(who: string, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
   const query = <O = unknown>(who: string, name: string, input: unknown) => runtime.query<O>(name, input, { actor: asUser(who), orgId });
   const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+  // The words a refusal carries (code and message, whatever the runtime wraps it in): the definer's own refusal is REDACT_FORBIDDEN, SQLSTATE 42501.
+  const refusalText = (promise: Promise<unknown>) =>
+    promise.then(
+      () => '',
+      (error: unknown) => `${(error as { code?: string }).code ?? ''} ${(error as { message?: string }).message ?? ''} ${(error as { cause?: { code?: string; message?: string } }).cause?.code ?? ''} ${(error as { cause?: { message?: string } }).cause?.message ?? ''}`,
+    );
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = new pg.Client({ connectionString: adminUrl });
     await c.connect();
@@ -147,10 +153,12 @@ suite("the recorder's redaction drops the private Vy results of every member of 
     expect(await heldIn(meetingId), 'no member holds a private result of the redacted meeting').toEqual([]);
     expect(await heldIn(untouched), 'the meeting the redaction did not touch keeps the attendee\'s result').toHaveLength(1);
     // The attendee's run that was still open is cancelled, so the model's answer that comes back is stored by nobody; the one with a ready result is closed as succeeded.
-    const runs = await sqlAdmin<{ id: string; status: string; error: string | null }>('SELECT id, status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, [attendeeDone, attendeeOpen]]);
+    const runs = await sqlAdmin<{ id: string; status: string; error: string | null; private_read: boolean }>('SELECT id, status, error, private_read FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, [attendeeDone, attendeeOpen]]);
     const by = new Map(runs.rows.map((r) => [r.id, r]));
     expect(by.get(attendeeOpen)).toMatchObject({ status: 'cancelled', error: 'SUBJECT_REDACTED' });
     expect(by.get(attendeeDone)).toMatchObject({ status: 'succeeded', error: null });
+    // The run closed as succeeded carries the private_read of its ready result, as the finish command, the cancel and the member's own drop do.
+    expect(by.get(attendeeDone)?.private_read, 'the closed run took the private_read of its ready result').toBe(true);
     expect(await refuses(exec('attendee', 'kernel.member_vy.result.store', { runId: attendeeOpen, outcome: { status: 'ready', body: '{}' } }))).not.toBeNull();
     // The audit names the count of the other members' results and nothing else of them.
     const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.redact' AND detail ->> 'meetingId' = $2 ORDER BY id DESC LIMIT 1", [orgId, meetingId]);
@@ -168,6 +176,10 @@ suite("the recorder's redaction drops the private Vy results of every member of 
     }
     expect(await refuses(dropAs('recorder', other)), 'the recorder of another meeting').not.toBeNull();
     expect(await refuses(dropAs('recorder', randomUUID())), 'a meeting that is not there').not.toBeNull();
+    // Every refusal is the definer's own, the same words for a meeting that is another's and for one that is not there.
+    for (const text of [await refusalText(dropAs('owner', meetingId)), await refusalText(dropAs('another', meetingId)), await refusalText(dropAs('recorder', other)), await refusalText(dropAs('recorder', randomUUID()))]) {
+      expect(text).toMatch(/REDACT_FORBIDDEN|42501/);
+    }
     expect(await heldIn(meetingId), 'nothing was dropped by a refused caller').toHaveLength(1);
     expect(await heldIn(other)).toHaveLength(1);
     // Positive control: the recorder of the meeting drops the attendee's result and is told how many; a second call finds nothing.

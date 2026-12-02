@@ -7,8 +7,7 @@
 -- 'meetings.meeting') of every member and ends the runs still running for them (a run whose result is ready is closed as succeeded, any other is cancelled with the code SUBJECT_REDACTED, as the member's own drop
 -- does), so a model answer that comes back after the redaction is stored by nobody. The runs are locked before their results, the order of the member's own drop and of the meeting delete trigger. It answers a
 -- count of the results it removed and no text. The recorder of the meeting alone may call it, and that is checked here, under the meeting row lock, not trusted from the caller: the owner of the org is no
--- exception (an owner's erasure has its own definer, ludy_meetings.erase_drop_private_results, #5950). Callable by the tenant role alone (the app login too, for the context the redaction runs in), as the erase
--- definer is, and the invariant suite names it (member-vy-private, member-vy-background, org-app-public-definers: pre-registered in #6045).
+-- exception (an owner's erasure has its own definer, ludy_meetings.erase_drop_private_results, #5950). Callable by the tenant role and the app login (the pre-registered org-app-public-definers entry names it, #6045), and the invariant suite names it (member-vy-private, member-vy-background, org-app-public-definers: pre-registered in #6045).
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_meetings.redact_drop_private_results(p_meeting uuid)
@@ -43,11 +42,12 @@ BEGIN
   -- The locks in the order of the member's own drop (kernel.member_vy.subject_results.drop): every run of those results by id, then the results by id.
   PERFORM 1 FROM ludy_kernel.ai_run x WHERE x.org_id = v_org AND x.id = ANY (v_runs) ORDER BY x.id FOR UPDATE;
   PERFORM 1 FROM ludy_kernel.member_vy_result v WHERE v.org_id = v_org AND v.id = ANY (v_results) ORDER BY v.id FOR UPDATE;
-  -- A run still running: a ready result closes it as succeeded, any other cancels it.
+  -- A run still running: a ready result closes it as succeeded (and the run takes the result's private_read, as the finish command does), any other cancels it.
   UPDATE ludy_kernel.ai_run a
      SET status = CASE WHEN EXISTS (SELECT 1 FROM ludy_kernel.member_vy_result v WHERE v.org_id = v_org AND v.run_id = a.id AND v.status = 'ready') THEN 'succeeded' ELSE 'cancelled' END,
          finished_at = pg_catalog.now(),
-         error = CASE WHEN EXISTS (SELECT 1 FROM ludy_kernel.member_vy_result v WHERE v.org_id = v_org AND v.run_id = a.id AND v.status = 'ready') THEN NULL ELSE 'SUBJECT_REDACTED' END
+         error = CASE WHEN EXISTS (SELECT 1 FROM ludy_kernel.member_vy_result v WHERE v.org_id = v_org AND v.run_id = a.id AND v.status = 'ready') THEN NULL ELSE 'SUBJECT_REDACTED' END,
+         private_read = a.private_read OR EXISTS (SELECT 1 FROM ludy_kernel.member_vy_result v WHERE v.org_id = v_org AND v.run_id = a.id AND v.status = 'ready' AND v.private_read)
    WHERE a.org_id = v_org AND a.id = ANY (v_runs) AND a.status = 'running';
   DELETE FROM ludy_kernel.member_vy_result v WHERE v.org_id = v_org AND v.id = ANY (v_results);
   GET DIAGNOSTICS v_removed = ROW_COUNT;
