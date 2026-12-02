@@ -83,6 +83,14 @@ const CHECKED: ReadonlyArray<readonly [string, string]> = [
   ['ludy_projects.public_roadmap_unsubscribe(text,text,text)', 'projects'],
 ];
 
+// Step 0 of 2 (#5383, #5706, v0.3.18 promotion): public definers introduced on dev before reaching main.
+// Skipped while absent on main (to_regprocedure(...) IS NULL), and strictly verified once present on dev.
+const PENDING_CHECKED: ReadonlyArray<readonly [string, string]> = [
+  ['ludy_hr.public_careers_resolve_opening(text,uuid)', 'hr'],
+  ['ludy_hr.public_careers_list_openings(text)', 'hr'],
+  ['ludy_hr.public_careers_submit_application(text,uuid,text,text,text,integer,text[],numeric,text,uuid,timestamptz,text,text,text,integer,text,text,text)', 'hr'],
+];
+
 suite('the public definers carry the app check (ADR-0053, C2)', () => {
   const dbName = `ludy_test_public_definers_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
@@ -116,6 +124,13 @@ suite('the public definers carry the app check (ADR-0053, C2)', () => {
         const { rows } = await client.query<{ def: string; secdef: boolean }>('SELECT pg_get_functiondef($1::regprocedure) AS def, prosecdef AS secdef FROM pg_proc WHERE oid = $1::regprocedure', [fn]);
         // The review link lookup is a plain helper of the definers; every other function of the list is itself one.
         if (fn !== 'ludy_social.review_link_by_token(text,boolean)') expect(rows[0]?.secdef, fn).toBe(true);
+        expect(rows[0]?.def, fn).toMatch(new RegExp(`ludy_kernel\\.org_app_on\\([a-z0-9_]+\\.org_id, '${app}'\\)`));
+      }
+      for (const [fn, app] of PENDING_CHECKED) {
+        const reg = await client.query<{ oid: string | null }>('SELECT pg_catalog.to_regprocedure($1::text)::text AS oid', [fn]);
+        if (!reg.rows[0]?.oid) continue;
+        const { rows } = await client.query<{ def: string; secdef: boolean }>('SELECT pg_get_functiondef($1::regprocedure) AS def, prosecdef AS secdef FROM pg_proc WHERE oid = $1::regprocedure', [fn]);
+        expect(rows[0]?.secdef, fn).toBe(true);
         expect(rows[0]?.def, fn).toMatch(new RegExp(`ludy_kernel\\.org_app_on\\([a-z0-9_]+\\.org_id, '${app}'\\)`));
       }
     } finally {

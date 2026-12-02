@@ -43,6 +43,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   // so the owners and admins are told by mail instead of waiting for the app.
   const TAKEDOWN_NOTICE = ['social.notification.dispatch_removal'];
 
+  // Step 0 of 2 (Refs #5257, #3697, v0.3.18 promotion): commands allowed to declare runsWhenOff before main adds it.
+  // Accepted whether runsWhenOff is absent (on main) or present (on dev) so both main and dev pass cleanly.
+  const PENDING_RECORDS = ['finance.einvoice.notice_mail_settle'] as const;
+
   it('are exactly these commands', () => {
     const current = [
       'ads.account.delete_history',
@@ -85,7 +89,9 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
+    const withRunsWhenOff = new Set(named(commands));
+    const pendingRecords = PENDING_RECORDS.filter((name) => withRunsWhenOff.has(name));
+    expect(named(commands)).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE, ...pendingRecords].sort());
   });
 
   it('are exactly these queries', () => {
