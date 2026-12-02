@@ -932,8 +932,9 @@ export function transcriptSourceText(segments: ReadonlyArray<{ startSeconds: num
 
 /** `body` with the live notes' source key and the last live line the run read (#5932). */
 export function withLiveSource(body: string, sourceKey: string, sourceThrough: number): string {
-  const parsed: unknown = JSON.parse(withSourceKey(body, sourceKey));
-  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceThrough });
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('SOURCE_KEY_BODY');
+  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceKey, sourceThrough });
 }
 
 /** `body` (the JSON of a checked result) with its source key set. Throws when the body is not a JSON object, so a result that cannot carry a key is never stored. */

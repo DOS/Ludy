@@ -308,7 +308,8 @@ async function notesInput(ctx: CommandContext | QueryContext, meetingId: string,
     lines: shown,
     // The key of exactly what the model is given: the previous notes and these lines (#5932).
     sourceKey: sha256Hex(JSON.stringify(['live_source', previous, shown.map((l) => [l.startSeconds, l.endSeconds, l.text])])),
-    sourceThrough: lines.reduce((n, l) => Math.max(n, l.seq), -1),
+    // The lines are in seq order, so the last one is the furthest the run reads.
+    sourceThrough: lines.at(-1)?.seq ?? -1,
   });
 }
 

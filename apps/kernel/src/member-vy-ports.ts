@@ -1490,7 +1490,8 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
         timeoutMs,
       );
       // The key of what the model was given and the last live line it read go in the stored result: the copy refuses the notes once those lines or the previous notes have changed (an erase; #5932).
-      body = input.sourceKey !== undefined && input.sourceThrough !== undefined ? withLiveSource(revealPrivateText(result.body), input.sourceKey, input.sourceThrough) : revealPrivateText(result.body);
+      const revealed = revealPrivateText(result.body);
+      body = input.sourceKey !== undefined && input.sourceThrough !== undefined ? withLiveSource(revealed, input.sourceKey, input.sourceThrough) : revealed;
     } catch (error: unknown) {
       return await fail(codeOf(error));
     }
