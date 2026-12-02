@@ -1300,6 +1300,15 @@ export const HR_JOB_OPENING_STATUSES = ['open', 'closed'] as const;
 export const HR_CANDIDATE_STAGES = ['applied', 'screening', 'interview', 'offer', 'hired', 'rejected'] as const;
 export const HR_CANDIDATE_SOURCES = ['direct', 'zalo_oa', 'facebook', 'referral', 'job_board', 'other'] as const;
 export type HrCandidateSource = (typeof HR_CANDIDATE_SOURCES)[number];
+export const HR_CV_MIME_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+] as const;
+export type HrCvMimeType = (typeof HR_CV_MIME_TYPES)[number];
+export const HR_SCORECARD_RECOMMENDATIONS = ['strong_yes', 'yes', 'neutral', 'no'] as const;
+export type HrScorecardRecommendation = (typeof HR_SCORECARD_RECOMMENDATIONS)[number];
+export const HR_JOB_OFFER_STATUSES = ['draft', 'approved', 'sent', 'accepted', 'declined', 'voided'] as const;
+export type HrJobOfferStatus = (typeof HR_JOB_OFFER_STATUSES)[number];
 // Departments per legal entity (#3412): optional team structure with default pay_function.
 export type HrDepartmentTable = Refine<
   G.HrDepartmentTable,
@@ -1326,6 +1335,24 @@ export type HrCandidateTable = Refine<
     legal_entity_id: LegalEntityColumn;
     stage: Generated<(typeof HR_CANDIDATE_STAGES)[number]>;
     source: Generated<HrCandidateSource>;
+    cv_mime_type: HrCvMimeType | null;
+  },
+  'legal_entity_id'
+>;
+export type HrInterviewScorecardTable = Refine<
+  G.HrInterviewScorecardTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    recommendation: HrScorecardRecommendation;
+  },
+  'legal_entity_id'
+>;
+export type HrJobOfferTable = Refine<
+  G.HrJobOfferTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    contract_type: Generated<(typeof HR_CONTRACT_TYPES)[number]>;
+    status: Generated<HrJobOfferStatus>;
   },
   'legal_entity_id'
 >;
@@ -1587,6 +1614,36 @@ export type HrKpiCommissionEntryTable = Refine<
   {
     kind: ColumnType<HrKpiCommissionKind, HrKpiCommissionKind, never>;
     status: Generated<HrKpiCommissionStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_OFFBOARDING_TASK_CATEGORIES = ['asset', 'access', 'handover', 'settlement', 'other'] as const;
+export type HrOffboardingTaskCategory = (typeof HR_OFFBOARDING_TASK_CATEGORIES)[number];
+export const HR_OFFBOARDING_TASK_STATUSES = ['pending', 'completed', 'waived', 'cancelled'] as const;
+export type HrOffboardingTaskStatus = (typeof HR_OFFBOARDING_TASK_STATUSES)[number];
+export type HrOffboardingTaskTable = Refine<
+  G.HrOffboardingTaskTable,
+  {
+    category: HrOffboardingTaskCategory;
+    status: Generated<HrOffboardingTaskStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrOneOnOneNoteTable = Refine<
+  G.HrOneOnOneNoteTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_PULSE_SURVEY_STATUSES = ['draft', 'open', 'closed'] as const;
+export type HrPulseSurveyStatus = (typeof HR_PULSE_SURVEY_STATUSES)[number];
+export type HrPulseSurveyTable = Refine<
+  G.HrPulseSurveyTable,
+  {
+    status: Generated<HrPulseSurveyStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2145,12 +2202,16 @@ type Refined = Tables<{
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
+  'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
+  'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
+  'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
   'ludy_hr.onboarding_submission': HrOnboardingSubmissionTable;
+  'ludy_hr.one_on_one_note': HrOneOnOneNoteTable;
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
@@ -2162,6 +2223,7 @@ type Refined = Tables<{
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
+  'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;

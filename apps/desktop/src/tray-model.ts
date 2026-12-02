@@ -20,6 +20,8 @@ export interface CaptureTrayState {
   elapsedMs: number;
   detectedApp: string | null;
   warning: string | null;
+  // Recordings kept on this computer that were not uploaded (#5860); absent or 0 when none.
+  pendingRecordings?: number;
 }
 
 export interface DesktopTrayState {
@@ -54,6 +56,8 @@ export type TrayItemId =
   | 'record'
   | 'stop-record'
   | 'reconnect-capture'
+  | 'retry-recordings'
+  | 'delete-recordings'
   | 'quick-add'
   | 'settings'
   | 'reconnect-d3'
@@ -128,9 +132,12 @@ export function describeTray(model: ShellModel): TraySpec {
   const status = statusLine(model);
   const warning = recording && capture?.warning ? capture.warning : null;
   const update = updateLine(model.update);
-  const lines = [status, ...(warning ? [warning] : []), ...(shortcutError ? [shortcutError] : []), ...(update ? [update] : []), ...(model.notice ? [model.notice] : [])];
+  const pending = capture?.pendingRecordings ?? 0;
+  const pendingLine = pending > 0 ? `${pending} bản ghi chưa tải lên` : null;
+  const lines = [status, ...(warning ? [warning] : []), ...(pendingLine ? [pendingLine] : []), ...(shortcutError ? [shortcutError] : []), ...(update ? [update] : []), ...(model.notice ? [model.notice] : [])];
   const items: TrayItem[] = [{ kind: 'status', label: status }];
   if (warning) items.push({ kind: 'status', label: warning });
+  if (pendingLine) items.push({ kind: 'status', label: pendingLine });
   if (shortcutError) items.push({ kind: 'status', label: shortcutError });
   if (signedIn && capture?.reconnectNeeded && capture.phase === 'idle') {
     items.push({ kind: 'status', label: 'Máy chủ đã bật ghi âm, cần kết nối lại để cấp quyền' });
@@ -148,6 +155,12 @@ export function describeTray(model: ShellModel): TraySpec {
     items.push({ kind: 'action', id: 'record', label, enabled: capture.phase === 'idle' });
   } else if (signedIn && capture?.reconnectNeeded) {
     items.push({ kind: 'action', id: 'reconnect-capture', label: 'Kết nối lại để bật ghi âm', enabled: true });
+  }
+
+  if (pending > 0) {
+    // Retry needs the account that recorded; the member may delete whenever nothing is being recorded or sent.
+    items.push({ kind: 'action', id: 'retry-recordings', label: 'Tải lại bản ghi chưa tải lên', enabled: signedIn && !busy });
+    items.push({ kind: 'action', id: 'delete-recordings', label: 'Xóa bản ghi chưa tải lên...', enabled: !busy });
   }
 
   if (signedIn && desktop) {

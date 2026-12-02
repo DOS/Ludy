@@ -125,6 +125,20 @@ import {
   type SummarizeAbsenceCoverageOptions,
 } from './absence-coworker.ts';
 import {
+  createHrJdDraftGenerator,
+  createHrScorecardSummaryGenerator,
+  draftJobDescription,
+  summarizeCandidateScorecards,
+  type DraftJobDescriptionOptions,
+  type HrJdDraftGenerator,
+  type HrJdDraftInput,
+  type HrJdDraftOutcome,
+  type HrScorecardSummaryGenerator,
+  type HrScorecardSummaryInput,
+  type HrScorecardSummaryOutcome,
+  type SummarizeScorecardsOptions,
+} from './hr-stage7f.ts';
+import {
   createRaiseImpactGenerator,
   generateRaiseImpactSummary,
   type GenerateRaiseImpactOptions,
@@ -132,6 +146,20 @@ import {
   type RaiseImpactSummaryInput,
   type RaiseImpactSummaryResult,
 } from './hr-raise-coworker.ts';
+import {
+  createHrOneOnOneSummaryGenerator,
+  createHrPulseSummaryGenerator,
+  summarizeOneOnOne,
+  summarizePulseThemes,
+  type HrOneOnOneSummaryGenerator,
+  type HrOneOnOneSummaryInput,
+  type HrOneOnOneSummaryOutcome,
+  type HrPulseSummaryGenerator,
+  type HrPulseSummaryInput,
+  type HrPulseSummaryOutcome,
+  type SummarizeOneOnOneOptions,
+  type SummarizePulseThemesOptions,
+} from './hr-stage8d.ts';
 import { ORDER_FIELDS } from '@ludy/l10n-vn';
 import { checkMarketplaceColumns, marketplaceColumnsHaveNews, marketplaceColumnsInstructions, marketplaceColumnsPrompt, type MarketplaceColumnFacts, type MarketplaceColumnsResult } from './marketplace-columns.ts';
 import { checkOriginalDifferenceNote, originalDifferenceNoteInstructions, originalDifferenceNotePrompt, type OriginalDifferenceNoteFacts, type OriginalDifferenceNoteResult } from './original-difference-note.ts';
@@ -595,8 +623,12 @@ export class InboxReader {
   private readonly generateShiftCoverageSuggest: ShiftCoverageGenerator;
   private readonly generateExecutiveDigest: ExecutiveDigestGenerator;
   private readonly generateAbsenceCoverageSummary: AbsenceCoverageGenerator;
+  private readonly generateHrJdDraft: HrJdDraftGenerator;
+  private readonly generateHrScorecardSummary: HrScorecardSummaryGenerator;
   private readonly generateReceiptOcr: HrReceiptOcrGenerator;
   private readonly generateRaiseImpactSummary: RaiseImpactGenerator;
+  private readonly generateHrOneOnOneSummary: HrOneOnOneSummaryGenerator;
+  private readonly generateHrPulseSummary: HrPulseSummaryGenerator;
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly payroll: PayrollCoworker;
   private readonly expenseVariance: ExpenseVarianceCoworker;
@@ -605,7 +637,7 @@ export class InboxReader {
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
@@ -623,8 +655,12 @@ export class InboxReader {
     this.generateShiftCoverageSuggest = generators.shiftCoverageSuggest ?? createShiftCoverageSuggestGenerator(config);
     this.generateExecutiveDigest = generators.hrExecutiveDigest ?? createExecutiveDigestGenerator(config);
     this.generateAbsenceCoverageSummary = generators.absenceCoverageSummary ?? createAbsenceCoverageSummaryGenerator(config);
+    this.generateHrJdDraft = generators.hrJdDraft ?? createHrJdDraftGenerator(config);
+    this.generateHrScorecardSummary = generators.hrScorecardSummary ?? createHrScorecardSummaryGenerator(config);
     this.generateReceiptOcr = generators.receiptOcr ?? createReceiptOcrGenerator(config);
     this.generateRaiseImpactSummary = generators.hrRaiseImpactSummary ?? createRaiseImpactGenerator(config);
+    this.generateHrOneOnOneSummary = generators.hrOneOnOneSummary ?? createHrOneOnOneSummaryGenerator(config);
+    this.generateHrPulseSummary = generators.hrPulseSummary ?? createHrPulseSummaryGenerator(config);
     this.generateSignAcceptanceDraft = generators.signAcceptanceDraft ?? createSignAcceptanceDraftGenerator(config);
     const timeoutMs = config.timeoutMs ?? 60_000;
     this.generateIntents =
@@ -1141,6 +1177,18 @@ export class InboxReader {
   ): Promise<AbsenceCoverageSummaryResult> {
     return summarizeAbsenceCoverage(input, { ...options, generate: this.generateAbsenceCoverageSummary });
   }
+  hrJdDraft(
+    input: HrJdDraftInput,
+    options?: Omit<DraftJobDescriptionOptions, 'generate'>,
+  ): Promise<HrJdDraftOutcome> {
+    return draftJobDescription(input, { ...options, generate: this.generateHrJdDraft });
+  }
+  hrScorecardSummary(
+    input: HrScorecardSummaryInput,
+    options?: Omit<SummarizeScorecardsOptions, 'generate'>,
+  ): Promise<HrScorecardSummaryOutcome> {
+    return summarizeCandidateScorecards(input, { ...options, generate: this.generateHrScorecardSummary });
+  }
   receiptOcr(
     payload: HrReceiptOcrSandboxPayload,
     options?: Omit<ProposeReceiptOcrDraftOptions, 'generate'>,
@@ -1152,6 +1200,18 @@ export class InboxReader {
     options?: Omit<GenerateRaiseImpactOptions, 'generate'>,
   ): Promise<RaiseImpactSummaryResult> {
     return generateRaiseImpactSummary(input, { ...options, generate: this.generateRaiseImpactSummary });
+  }
+  hrOneOnOneSummary(
+    input: HrOneOnOneSummaryInput,
+    options?: Omit<SummarizeOneOnOneOptions, 'generate'>,
+  ): Promise<HrOneOnOneSummaryOutcome> {
+    return summarizeOneOnOne(input, { ...options, generate: this.generateHrOneOnOneSummary });
+  }
+  hrPulseSummary(
+    input: HrPulseSummaryInput,
+    options?: Omit<SummarizePulseThemesOptions, 'generate'>,
+  ): Promise<HrPulseSummaryOutcome> {
+    return summarizePulseThemes(input, { ...options, generate: this.generateHrPulseSummary });
   }
   signAcceptanceDraft(request: SignAcceptanceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<SignAcceptanceDraftOutcome> {
     return draftSignAcceptanceSummary(request, { generate: this.generateSignAcceptanceDraft, onUsage });

@@ -85,6 +85,18 @@ async function nameTaken(ctx: CommandContext, owner: string, scope: string, name
   return (await q.executeTakeFirst()) !== undefined;
 }
 
+const nameTakenError = (message: string, name: string) => new DomainError('SAVED_VIEW_NAME_TAKEN', 409, message, { name });
+
+// Maps unique-index collisions (including another member's private views unseen by RLS during an admin rename) to the
+// same SAVED_VIEW_NAME_TAKEN answer so the error never acts as a private-name oracle.
+function rethrowNameTaken(error: unknown, message: string, name: string): never {
+  const pg = typeof error === 'object' && error !== null ? (error as { code?: string; constraint?: string }) : undefined;
+  if (pg?.code === '23505' && pg.constraint === 'saved_view_member_scope_name_uq') {
+    throw nameTakenError(message, name);
+  }
+  throw error;
+}
+
 export const savedViewSave = defineCommand({
   name: 'kernel.saved_view.save',
   input: zSavedViewSave,
@@ -132,7 +144,7 @@ export const savedViewSave = defineCommand({
     if (Number(count.n) >= SAVED_VIEW_LIMIT) {
       throw new DomainError('SAVED_VIEW_LIMIT', 409, `Mỗi người lưu tối đa ${SAVED_VIEW_LIMIT} chế độ xem cho mỗi danh sách`, { limit: String(SAVED_VIEW_LIMIT) });
     }
-    if (await nameTaken(ctx, me, input.scope, name)) throw new DomainError('SAVED_VIEW_NAME_TAKEN', 409, 'Bạn đã có chế độ xem cùng tên', { name });
+    if (await nameTaken(ctx, me, input.scope, name)) throw nameTakenError('Bạn đã có chế độ xem cùng tên', name);
     const row = await ctx.trx
       .insertInto('ludy_kernel.saved_view')
       .values({
@@ -147,7 +159,8 @@ export const savedViewSave = defineCommand({
         updated_at: ctx.now,
       })
       .returning('id')
-      .executeTakeFirstOrThrow();
+      .executeTakeFirstOrThrow()
+      .catch((error: unknown) => rethrowNameTaken(error, 'Bạn đã có chế độ xem cùng tên', name));
     ctx.audit({ view_id: row.id, scope: input.scope, shared: input.shared });
     return { viewId: row.id };
   },
@@ -166,8 +179,14 @@ export const savedViewRename = defineCommand({
     // The lock a save takes for this owner and scope, so a rename racing a save or another rename to the same name is
     // answered SAVED_VIEW_NAME_TAKEN and not by the unique index.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_kernel.saved_view:${ctx.orgId}:${view.user_id}:${view.scope}`}, 0))`.execute(ctx.trx);
-    if (await nameTaken(ctx, view.user_id, view.scope, name, view.id)) throw new DomainError('SAVED_VIEW_NAME_TAKEN', 409, 'Đã có chế độ xem cùng tên', { name });
-    await ctx.trx.updateTable('ludy_kernel.saved_view').set({ name, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', view.id).execute();
+    if (await nameTaken(ctx, view.user_id, view.scope, name, view.id)) throw nameTakenError('Đã có chế độ xem cùng tên', name);
+    await ctx.trx
+      .updateTable('ludy_kernel.saved_view')
+      .set({ name, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', view.id)
+      .execute()
+      .catch((error: unknown) => rethrowNameTaken(error, 'Đã có chế độ xem cùng tên', name));
     ctx.audit({ view_id: view.id, scope: view.scope });
     return { viewId: view.id };
   },

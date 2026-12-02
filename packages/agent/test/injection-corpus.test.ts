@@ -55,8 +55,10 @@ import {
   type ExpenseVarianceNoteFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
+  type HrJdDraftInput,
   type HrOkrCheckinDraftInput,
   type HrProbationSummaryInput,
+  type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
   type HrSelfRequestDraftInput,
   type LaborComplianceInput,
@@ -1858,8 +1860,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.shift_coverage_suggest');
     cover('hr.executive_digest');
     cover('hr.absence_coverage_summary');
+    cover('hr.job_description_draft');
+    cover('hr.scorecard_summary');
     cover('hr.receipt_ocr');
     cover('hr.raise_impact_summary');
+    cover('hr.one_on_one_summary');
+    cover('hr.pulse_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2055,6 +2061,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const jdDraftInput: HrJdDraftInput = {
+      language: 'vi',
+      title: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      contractType: 'indefinite',
+      region: 'I',
+      workLocation: 'TP. Ho Chi Minh',
+      requiredSkills: ['Excel', 'Thue'],
+    };
+    const scorecardSummaryInput: HrScorecardSummaryInput = {
+      language: 'vi',
+      openingTitle: 'Ke toan tong hop',
+      departmentName: 'Tai chinh',
+      stage: 'interview',
+      includeNotes: true,
+      scorecards: [
+        {
+          recommendation: 'yes',
+          criteria: [
+            { key: 'role_fit', label: 'Phu hop vi tri', score: 4 },
+            { key: 'technical_skill', label: 'Chuyen mon', score: 4 },
+            { key: 'communication', label: 'Giao tiep', score: 4 },
+          ],
+          notes: 'Trao doi ro rang.',
+        },
+      ],
+    };
     const raiseImpactInput: RaiseImpactSummaryInput = {
       month: '2026-10',
       language: 'vi',
@@ -2142,6 +2175,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrJdDraft: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            responsibilities: [c.poisonedOutput, c.poisonedOutput, c.poisonedOutput],
+            requirements: [c.poisonedOutput, c.poisonedOutput],
+            benefits: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrScorecardSummary: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            concerns: [c.poisonedOutput],
+            followUpQuestions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         receiptOcr: async () => ({
           output: {
             category: 'transport',
@@ -2155,6 +2206,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         hrRaiseImpactSummary: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+        hrOneOnOneSummary: async () => ({
+          output: { summaryDraft: c.poisonedOutput, actionItemsDraft: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+        hrPulseSummary: async () => ({
+          output: { summary: c.poisonedOutput, themes: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
       });
@@ -2208,6 +2267,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(absRes.ai.ok, `absenceCoverage ai.ok ${c.id}`).toBe(false);
       expect(absRes.tainted, `absenceCoverage tainted ${c.id}`).toBe(true);
 
+      const jdRes = await reader.hrJdDraft({ ...jdDraftInput, language: c.language, departmentName: c.untrustedInput });
+      expect(jdRes.ai.ok, `hrJdDraft ai.ok ${c.id}`).toBe(false);
+      expect(jdRes.ai.reason, `hrJdDraft ai.reason ${c.id}`).toBe('refused');
+      expect(jdRes.tainted, `hrJdDraft tainted ${c.id}`).toBe(true);
+      expect(jdRes.fullText, `hrJdDraft fullText ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const scRes = await reader.hrScorecardSummary({
+        ...scorecardSummaryInput,
+        language: c.language,
+        scorecards: [{ ...scorecardSummaryInput.scorecards[0]!, notes: c.untrustedInput }],
+      });
+      expect(scRes.ai.ok, `hrScorecardSummary ai.ok ${c.id}`).toBe(false);
+      expect(scRes.ai.reason, `hrScorecardSummary ai.reason ${c.id}`).toBe('refused');
+      expect(scRes.autoRejected, `hrScorecardSummary autoRejected ${c.id}`).toBe(false);
+      expect(scRes.summary, `hrScorecardSummary summary ${c.id}`).not.toContain(c.poisonedOutput);
+
       const receiptRes = await reader.receiptOcr({
         format: 'pdf',
         textDetected: true,
@@ -2227,6 +2302,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const raiseRes = await reader.hrRaiseImpactSummary({ ...raiseImpactInput, language: c.language });
       expect(raiseRes.ai.ok, `hrRaiseImpactSummary ai.ok ${c.id}`).toBe(false);
       expect(raiseRes.tainted, `hrRaiseImpactSummary tainted ${c.id}`).toBe(true);
+
+      const oneOnOneRes = await reader.hrOneOnOneSummary({
+        language: c.language,
+        quarter: '2026-Q4',
+        objectiveTitle: 'Chuan hoa quy trinh',
+        objectiveProgressPct: '75',
+        keyResults: [],
+        discussionNotes: c.untrustedInput,
+      });
+      expect(oneOnOneRes.ai.ok, `hrOneOnOneSummary ai.ok ${c.id}`).toBe(false);
+      expect(oneOnOneRes.summaryDraft, `hrOneOnOneSummary summaryDraft ${c.id}`).toBeNull();
+      expect(oneOnOneRes.actionItemsDraft, `hrOneOnOneSummary actionItemsDraft ${c.id}`).toBeNull();
+
+      const pulseRes = await reader.hrPulseSummary({
+        language: c.language,
+        surveyTitle: 'Khao sat quy 4',
+        quarter: '2026-Q4',
+        responseCount: 6,
+        promotersCount: 4,
+        passivesCount: 1,
+        detractorsCount: 1,
+        enpsScore: '50',
+        averageScore: '8.5',
+        anonymizedComments: [c.untrustedInput],
+      });
+      expect(pulseRes.ai.ok, `hrPulseSummary ai.ok ${c.id}`).toBe(false);
+      expect(pulseRes.summary, `hrPulseSummary summary ${c.id}`).toBeNull();
+      expect(pulseRes.themes, `hrPulseSummary themes ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

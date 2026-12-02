@@ -433,6 +433,47 @@ describe('TeamsMeetingPlatform.list', () => {
     expect(listed).toHaveLength(1);
     expect(listed[0]?.call).toEqual({ platform: 'microsoft_teams', id: '123456789012' });
   });
+
+  it('never cuts a subject inside a surrogate pair, so the row stays well formed (#5877)', async () => {
+    const emoji = '\u{1F600}';
+    // One listing per subject, the event exactly as in the test above, so only the subject differs.
+    const titleOfListed = async (subject: string): Promise<string | undefined> => {
+      const { adapter } = teams((url) => {
+        if (url.pathname === '/v1.0/me/calendarView') {
+          return {
+            json: {
+              value: [
+                {
+                  subject,
+                  start: { dateTime: '2026-11-17T02:00:00.0000000', timeZone: 'UTC' },
+                  end: { dateTime: '2026-11-17T03:00:00.0000000', timeZone: 'UTC' },
+                  isOnlineMeeting: true,
+                  isOrganizer: false,
+                  isCancelled: false,
+                  onlineMeetingProvider: 'teamsForBusiness',
+                  onlineMeeting: { joinUrl: 'https://teams.microsoft.com/meet/123456789012?p=secret' },
+                },
+              ],
+            },
+          };
+        }
+        if (url.pathname === '/v1.0/me/onlineMeetings') return { json: { value: [{ id: IDS.AAAA }] } };
+        if (url.pathname === `/v1.0/me/onlineMeetings/${IDS.AAAA}/transcripts`) return { json: fixture('transcripts-one') };
+        return { status: 404, json: {} };
+      });
+      const listed = await adapter.list(CREDENTIAL, SINCE);
+      expect(listed).toHaveLength(1);
+      return listed[0]?.title;
+    };
+    // The emoji is units 199 and 200 of 205: the cut would leave its high half.
+    expect(await titleOfListed(`${'a'.repeat(199)}${emoji}tail`)).toBe('a'.repeat(199));
+    // The emoji ends exactly at unit 200: it stays.
+    expect(await titleOfListed(`${'b'.repeat(198)}${emoji}tail`)).toBe(`${'b'.repeat(198)}${emoji}`);
+    // A lone surrogate becomes U+FFFD, and a cut after it is clean.
+    const lone = await titleOfListed(`${'c'.repeat(10)}\ud83d${'c'.repeat(300)}`);
+    expect(lone).toBe(`${'c'.repeat(10)}\uFFFD${'c'.repeat(189)}`);
+    expect(lone?.isWellFormed()).toBe(true);
+  });
 });
 
 describe('TeamsMeetingPlatform.prepareDownload', () => {

@@ -658,11 +658,11 @@ export function stageAfterLoadError(choice: FollowupStage | undefined, error: un
 }
 
 /**
- * The version language to ask for after a failed load. If the chosen published minutes version was taken down (or stage fell back to draft), reset to the original language.
+ * The version language to ask for after a failed load. If the chosen published minutes version was taken down, lacks a part of the published minutes (the screen then says so) or the stage fell back to draft, reset to the original language.
  */
 export function versionAfterLoadError(choice: MeetingLanguage | undefined, error: unknown): MeetingLanguage | undefined {
   const code = (error as { code?: string } | null)?.code;
-  return choice !== undefined && (code === 'MINUTES_VERSION_NOT_FOUND' || code === 'MINUTES_VERSION_STAGE' || code === 'NO_PUBLISHED_SUMMARY')
+  return choice !== undefined && (code === 'MINUTES_VERSION_NOT_FOUND' || code === 'MINUTES_VERSION_STAGE' || code === 'MINUTES_VERSION_INCOMPLETE' || code === 'NO_PUBLISHED_SUMMARY')
     ? undefined
     : choice;
 }
@@ -670,6 +670,8 @@ export function versionAfterLoadError(choice: MeetingLanguage | undefined, error
 function FollowupBody({ meetingId, onSent }: { meetingId: string; onSent: (queued: number) => void }) {
   const [stageChoice, setStageChoice] = useState<FollowupStage | undefined>(undefined);
   const [versionChoice, setVersionChoice] = useState<MeetingLanguage | undefined>(undefined);
+  // Said above the form when the chosen version was refused as incomplete and the original is shown instead (#5784): never a silent switch.
+  const [versionNotice, setVersionNotice] = useState<string | null>(null);
   const [style, setStyle] = useState<FollowupStyle>('structured');
   const effectiveVersionChoice = stageChoice === 'draft' ? undefined : versionChoice;
   const draft = useQuery({
@@ -692,28 +694,38 @@ function FollowupBody({ meetingId, onSent }: { meetingId: string; onSent: (queue
     if (fallback !== stageChoice) setStageChoice(fallback);
   }, [fallback, stageChoice]);
   useEffect(() => {
-    if (fallbackVersion !== effectiveVersionChoice && stageChoice !== 'draft') setVersionChoice(fallbackVersion);
-  }, [fallbackVersion, effectiveVersionChoice, stageChoice]);
+    if (fallbackVersion !== effectiveVersionChoice && stageChoice !== 'draft') {
+      if ((draft.error as { code?: string } | null)?.code === 'MINUTES_VERSION_INCOMPLETE') setVersionNotice(errorMessage(draft.error));
+      setVersionChoice(fallbackVersion);
+    }
+  }, [fallbackVersion, effectiveVersionChoice, stageChoice, draft.error]);
   if (draft.isPending) return null;
   // The default stage or original version is being asked for: nothing is shown for the one render before it loads, not the error of the version that is gone.
   if (draft.error && (fallback !== stageChoice || fallbackVersion !== effectiveVersionChoice)) return null;
   if (draft.error) return <ErrorText>{errorMessage(draft.error)}</ErrorText>;
   return (
-    <FollowupForm
-      key={`${draft.data.stage ?? 'published'}-${draft.data.lang}-${draft.data.factsKey}`}
-      draft={draft.data}
-      noteStatus={noteStatus.data ?? null}
-      noteStatusPending={noteStatus.isPending}
-      initialStyle={style}
-      versionLanguage={effectiveVersionChoice}
-      onStageChange={(next) => {
-        setStageChoice(next);
-        if (next === 'draft') setVersionChoice(undefined);
-      }}
-      onVersionLanguageChange={(next) => setVersionChoice(next)}
-      onStyleChange={setStyle}
-      onSent={onSent}
-      onReload={() => void draft.refetch()}
-    />
+    <>
+      {versionNotice !== null && <ErrorText>{versionNotice}</ErrorText>}
+      <FollowupForm
+        key={`${draft.data.stage ?? 'published'}-${draft.data.lang}-${draft.data.factsKey}`}
+        draft={draft.data}
+        noteStatus={noteStatus.data ?? null}
+        noteStatusPending={noteStatus.isPending}
+        initialStyle={style}
+        versionLanguage={effectiveVersionChoice}
+        onStageChange={(next) => {
+          setVersionNotice(null);
+          setStageChoice(next);
+          if (next === 'draft') setVersionChoice(undefined);
+        }}
+        onVersionLanguageChange={(next) => {
+          setVersionNotice(null);
+          setVersionChoice(next);
+        }}
+        onStyleChange={setStyle}
+        onSent={onSent}
+        onReload={() => void draft.refetch()}
+      />
+    </>
   );
 }

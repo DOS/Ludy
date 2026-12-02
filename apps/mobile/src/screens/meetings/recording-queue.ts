@@ -1,0 +1,889 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Persistent, tenant-scoped, atomic offline upload queue for mobile meeting recordings (issue #4889, Slice 3b).
+// Keyed strictly by (serverUrl, orgId, userId), persisted in Keychain-safe UTF-8 chunks with epoch/generation isolation,
+// and wiped completely on sign-out. Raw audio bytes stay in memory or local device URI only (never written to Keychain).
+
+import type { KeyValue } from '../../auth/vault.ts';
+import { isSafeLocalReceiptUri } from '../../platform/media.ts';
+import { type MeetingVisibility } from './model.ts';
+import {
+  ACCEPTED_MEETING_AUDIO_MIME_TYPES,
+  CONSENT_NOTICE_VERSION,
+  isLiveConsentMethod,
+  MAX_MEETING_AUDIO_BYTES,
+  MEETING_TITLE_MAX,
+  type AcceptedMeetingAudioMimeType,
+  type LiveConsentMethod,
+  type MeetingLanguage,
+} from './recording-model.ts';
+
+const MANIFEST_KEY = 'ludy.meetings.recqueue.manifest.v1';
+const VERIFIED_ORGS_KEY = 'ludy.meetings.recqueue.orgs.v1';
+const CLEANUP_KEY = 'ludy.meetings.recqueue.cleanup.v1';
+const SLOT_META_PREFIX = 'ludy.meetings.recqueue.slot.meta.v1.';
+const SLOT_STAGE_PREFIX = 'ludy.meetings.recqueue.slot.stage.v1.';
+const SLOT_CHUNK_PREFIX = 'ludy.meetings.recqueue.slot.v1.';
+
+const QUEUE_VERSION = 1;
+const MAX_CHUNKS_PER_SLOT = 32;
+const MAX_CHUNK_BYTES = 1600;
+export const MAX_RECORDING_QUEUE_ITEMS = 15;
+export const MAX_RECORDING_SCOPES = 8;
+
+export const MAX_RECORDING_RETRY_ATTEMPTS = 5;
+
+export interface MeetingRecordingScope {
+  serverUrl: string;
+  orgId: string;
+  orgSlug: string;
+  userId: string;
+}
+
+export type RecordingQueueItemStatus = 'queued' | 'uploading' | 'uploaded' | 'failed';
+
+export interface QueuedMeetingRecording {
+  id: string;
+  idempotencyKey: string;
+  title: string;
+  language: MeetingLanguage;
+  visibility: MeetingVisibility;
+  consentMethod: LiveConsentMethod;
+  consentNoticeVersion: string;
+  consentConfirmed: true;
+  filename: string;
+  mimeType: AcceptedMeetingAudioMimeType;
+  sizeBytes: number;
+  lengthSeconds: number | null;
+  uri: string | null;
+  status: RecordingQueueItemStatus;
+  attempts: number;
+  nextRetryAt: number | null;
+  retryable: boolean;
+  lastErrorCode: string | null;
+  serverMeetingId: string | null;
+  serverFileId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RecordingQueueWriteOptions {
+  expectedEpoch?: number;
+  isSessionStillActive?: () => boolean;
+}
+
+export interface RecordingQueueUpdateResult<R = void> {
+  saved: boolean;
+  items: QueuedMeetingRecording[];
+  result: R;
+}
+
+export interface MeetingRecordingQueueStore {
+  epoch(): number;
+  rememberVerifiedOrgId(scope: MeetingRecordingScope, options?: RecordingQueueWriteOptions): Promise<void>;
+  resolveVerifiedOrgId(serverUrl: string, orgSlug: string, userId: string | null): Promise<string | null>;
+  load(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]>;
+  save(scope: MeetingRecordingScope, items: readonly QueuedMeetingRecording[], options?: RecordingQueueWriteOptions): Promise<boolean>;
+  update<R = void>(
+    scope: MeetingRecordingScope,
+    updater: (current: QueuedMeetingRecording[]) => { items: QueuedMeetingRecording[]; write: boolean; result: R },
+    options?: RecordingQueueWriteOptions,
+  ): Promise<RecordingQueueUpdateResult<R>>;
+  putMemoryBytes(scope: MeetingRecordingScope, itemId: string, bytes: Uint8Array): void;
+  getMemoryBytes(scope: MeetingRecordingScope, itemId: string): Uint8Array | null;
+  deleteMemoryBytes(scope: MeetingRecordingScope, itemId: string): void;
+  listScopes(): Promise<MeetingRecordingScope[]>;
+  markScopeForRecovery(scope: MeetingRecordingScope): void;
+  clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
+  clear(): Promise<void>;
+}
+
+const encoder = new TextEncoder();
+const ACCEPTED_AUDIO_SET = new Set<string>(ACCEPTED_MEETING_AUDIO_MIME_TYPES);
+const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function utf8ByteLength(text: string): number {
+  return encoder.encode(text).length;
+}
+
+function splitUtf8Chunks(text: string, maxBytes: number): string[] {
+  if (!text) return [''];
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(text.length, start + maxBytes);
+    while (end > start && encoder.encode(text.slice(start, end)).length > maxBytes) {
+      end = start + Math.max(1, Math.floor((end - start) * 0.75));
+    }
+    if (end < text.length) {
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    }
+    if (end <= start) end = start + 1;
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}
+
+function scopeTupleKey(serverUrl: string, orgId: string, userId: string): string {
+  return `${serverUrl}|${orgId}|${userId}`;
+}
+
+function memoryKey(scope: { serverUrl: string; orgId: string; userId: string }, itemId: string): string {
+  return `${scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId)}|${itemId}`;
+}
+
+function slotMetaKey(slotId: number): string {
+  return `${SLOT_META_PREFIX}${slotId}`;
+}
+
+function slotStageKey(slotId: number): string {
+  return `${SLOT_STAGE_PREFIX}${slotId}`;
+}
+
+function slotChunkKey(slotId: number, gen: number, index: number): string {
+  return `${SLOT_CHUNK_PREFIX}${slotId}.${gen}.${index}`;
+}
+
+interface ManifestSlotEntry {
+  slotId: number;
+  serverUrl: string;
+  orgId: string;
+  orgSlug: string;
+  userId: string;
+  updatedAt: number;
+}
+
+interface VerifiedOrgMapping {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string;
+  orgId: string;
+}
+
+interface QueueManifest {
+  v: number;
+  nextSlotId: number;
+  slots: ManifestSlotEntry[];
+}
+
+interface VerifiedOrgsStore {
+  v: number;
+  items: VerifiedOrgMapping[];
+}
+
+interface SlotMeta {
+  v: number;
+  slotId: number;
+  gen: number;
+  serverUrl: string;
+  orgId: string;
+  orgSlug: string;
+  userId: string;
+  chunks: number;
+  updatedAt: number;
+}
+
+interface SlotStage {
+  v: number;
+  slotId: number;
+  gen: number;
+  chunks: number;
+}
+
+interface CleanupEntry {
+  slotId: number;
+  gen: number;
+  chunks: number;
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+function isManifest(raw: unknown): raw is QueueManifest {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  if (obj.v !== QUEUE_VERSION || !isPositiveInt(obj.nextSlotId) || !Array.isArray(obj.slots)) {
+    return false;
+  }
+  return obj.slots.every((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const slot = entry as Record<string, unknown>;
+    return (
+      isPositiveInt(slot.slotId) &&
+      typeof slot.serverUrl === 'string' &&
+      slot.serverUrl.length > 0 &&
+      typeof slot.orgId === 'string' &&
+      slot.orgId.length > 0 &&
+      typeof slot.orgSlug === 'string' &&
+      typeof slot.userId === 'string' &&
+      slot.userId.length > 0 &&
+      typeof slot.updatedAt === 'number' &&
+      Number.isFinite(slot.updatedAt)
+    );
+  });
+}
+
+function isVerifiedOrgsStore(raw: unknown): raw is VerifiedOrgsStore {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  if (obj.v !== QUEUE_VERSION || !Array.isArray(obj.items)) return false;
+  return obj.items.every((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const item = entry as Record<string, unknown>;
+    return (
+      typeof item.serverUrl === 'string' &&
+      item.serverUrl.length > 0 &&
+      typeof item.orgSlug === 'string' &&
+      item.orgSlug.length > 0 &&
+      typeof item.userId === 'string' &&
+      item.userId.length > 0 &&
+      typeof item.orgId === 'string' &&
+      item.orgId.length > 0
+    );
+  });
+}
+
+function isSlotMeta(raw: unknown): raw is SlotMeta {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    obj.v === QUEUE_VERSION &&
+    isPositiveInt(obj.slotId) &&
+    isPositiveInt(obj.gen) &&
+    typeof obj.serverUrl === 'string' &&
+    typeof obj.orgId === 'string' &&
+    typeof obj.orgSlug === 'string' &&
+    typeof obj.userId === 'string' &&
+    isPositiveInt(obj.chunks) &&
+    obj.chunks <= MAX_CHUNKS_PER_SLOT &&
+    typeof obj.updatedAt === 'number' &&
+    Number.isFinite(obj.updatedAt)
+  );
+}
+
+function isSlotStage(raw: unknown): raw is SlotStage {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    obj.v === QUEUE_VERSION &&
+    isPositiveInt(obj.slotId) &&
+    isPositiveInt(obj.gen) &&
+    isPositiveInt(obj.chunks) &&
+    obj.chunks <= MAX_CHUNKS_PER_SLOT
+  );
+}
+
+function isCleanupList(raw: unknown): raw is CleanupEntry[] {
+  if (!Array.isArray(raw)) return false;
+  return raw.every((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const obj = entry as Record<string, unknown>;
+    return isPositiveInt(obj.slotId) && isPositiveInt(obj.gen) && isPositiveInt(obj.chunks) && obj.chunks <= MAX_CHUNKS_PER_SLOT;
+  });
+}
+
+function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+  if (typeof obj.idempotencyKey !== 'string' || !obj.idempotencyKey.trim()) return null;
+  if (typeof obj.title !== 'string' || !obj.title.trim()) return null;
+  if (obj.consentConfirmed !== true) return null;
+  if (!isLiveConsentMethod(obj.consentMethod)) return null;
+  if (typeof obj.mimeType !== 'string' || !ACCEPTED_AUDIO_SET.has(obj.mimeType)) return null;
+  if (typeof obj.sizeBytes !== 'number' || !Number.isFinite(obj.sizeBytes) || obj.sizeBytes <= 0 || obj.sizeBytes > MAX_MEETING_AUDIO_BYTES) {
+    return null;
+  }
+
+  const uri = typeof obj.uri === 'string' && isSafeLocalReceiptUri(obj.uri) ? obj.uri.trim() : null;
+  const status =
+    obj.status === 'queued' || obj.status === 'uploading' || obj.status === 'uploaded' || obj.status === 'failed'
+      ? obj.status
+      : 'queued';
+
+  const lengthSeconds =
+    typeof obj.lengthSeconds === 'number' && Number.isInteger(obj.lengthSeconds) && obj.lengthSeconds > 0
+      ? obj.lengthSeconds
+      : null;
+
+  const serverMeetingId =
+    typeof obj.serverMeetingId === 'string' && UUID_SHAPE_RE.test(obj.serverMeetingId)
+      ? obj.serverMeetingId.toLowerCase()
+      : null;
+  const serverFileId =
+    typeof obj.serverFileId === 'string' && UUID_SHAPE_RE.test(obj.serverFileId)
+      ? obj.serverFileId.toLowerCase()
+      : null;
+
+  return {
+    id: obj.id.trim().slice(0, 80),
+    idempotencyKey: obj.idempotencyKey.trim().slice(0, 80),
+    title: obj.title.trim().slice(0, MEETING_TITLE_MAX),
+    language: obj.language === 'en' ? 'en' : 'vi',
+    visibility: obj.visibility === 'org' ? 'org' : 'attendees',
+    consentMethod: obj.consentMethod,
+    consentNoticeVersion:
+      typeof obj.consentNoticeVersion === 'string' && obj.consentNoticeVersion.trim()
+        ? obj.consentNoticeVersion.trim().slice(0, 20)
+        : CONSENT_NOTICE_VERSION,
+    consentConfirmed: true,
+    filename: typeof obj.filename === 'string' && obj.filename.trim() ? obj.filename.trim().slice(0, 200) : 'ghi-am-cuoc-hop.m4a',
+    mimeType: obj.mimeType as AcceptedMeetingAudioMimeType,
+    sizeBytes: Math.trunc(obj.sizeBytes),
+    lengthSeconds,
+    uri,
+    status,
+    attempts: typeof obj.attempts === 'number' && Number.isInteger(obj.attempts) && obj.attempts >= 0 ? obj.attempts : 0,
+    nextRetryAt: typeof obj.nextRetryAt === 'number' && Number.isFinite(obj.nextRetryAt) ? obj.nextRetryAt : null,
+    retryable: typeof obj.retryable === 'boolean' ? obj.retryable : true,
+    lastErrorCode: typeof obj.lastErrorCode === 'string' && obj.lastErrorCode.trim() ? obj.lastErrorCode.trim().slice(0, 64) : null,
+    serverMeetingId,
+    serverFileId,
+    createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0,
+    updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
+  };
+}
+
+function sanitizeItems(items: readonly QueuedMeetingRecording[]): QueuedMeetingRecording[] {
+  const deduped: QueuedMeetingRecording[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    const clean = sanitizeStoredItem(raw);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    deduped.push(clean);
+  }
+  return trimToLimit(deduped);
+}
+
+// Over the limit (only a store written by something else gets here: enqueue keeps the count at the limit): an entry already uploaded goes first, oldest first,
+// and an entry still waiting for its upload goes only when nothing else is left.
+function trimToLimit(items: QueuedMeetingRecording[]): QueuedMeetingRecording[] {
+  const kept = [...items];
+  while (kept.length > MAX_RECORDING_QUEUE_ITEMS) {
+    const uploaded = kept.findIndex((item) => item.status === 'uploaded');
+    kept.splice(uploaded >= 0 ? uploaded : 0, 1);
+  }
+  return kept;
+}
+
+// The entries that still hold a recording nobody has uploaded yet. Only these count against the limit: an uploaded entry is history, and it makes room by itself.
+export function waitingRecordingCount(items: readonly Pick<QueuedMeetingRecording, 'status'>[]): number {
+  return items.filter((item) => item.status !== 'uploaded').length;
+}
+
+// True when one more recording fits: the member is told before recording, not after.
+export function queueHasRoomForRecording(items: readonly Pick<QueuedMeetingRecording, 'status'>[]): boolean {
+  return waitingRecordingCount(items) < MAX_RECORDING_QUEUE_ITEMS;
+}
+
+function fitSlotChunks(items: readonly QueuedMeetingRecording[]): {
+  chunks: string[];
+  fitted: QueuedMeetingRecording[];
+} {
+  let candidate = sanitizeItems(items);
+  while (true) {
+    const json = JSON.stringify({ v: QUEUE_VERSION, items: candidate });
+    const chunks = splitUtf8Chunks(json, MAX_CHUNK_BYTES);
+    if (chunks.length <= MAX_CHUNKS_PER_SLOT) {
+      return { chunks, fitted: candidate };
+    }
+    if (candidate.length === 0) {
+      return {
+        chunks: splitUtf8Chunks(JSON.stringify({ v: QUEUE_VERSION, items: [] }), MAX_CHUNK_BYTES),
+        fitted: [],
+      };
+    }
+    const uploadedIdx = candidate.findIndex((i) => i.status === 'uploaded');
+    if (uploadedIdx >= 0) {
+      candidate = [...candidate.slice(0, uploadedIdx), ...candidate.slice(uploadedIdx + 1)];
+    } else {
+      candidate = candidate.slice(1);
+    }
+  }
+}
+
+function isValidScope(scope: MeetingRecordingScope): boolean {
+  return Boolean(scope.serverUrl && scope.orgId && scope.orgSlug && scope.userId);
+}
+
+export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecordingQueueStore {
+  let clearEpoch = 0;
+  let lock = Promise.resolve();
+  const memoryBytes = new Map<string, Uint8Array>();
+  const recoveredScopesOnStart = new Set<string>();
+
+  const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = lock.then(fn, fn);
+    lock = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  function isWriteStale(options?: RecordingQueueWriteOptions): boolean {
+    if (options?.expectedEpoch !== undefined && options.expectedEpoch !== clearEpoch) return true;
+    if (options?.isSessionStillActive && !options.isSessionStillActive()) return true;
+    return false;
+  }
+
+  async function readManifest(): Promise<QueueManifest> {
+    const raw = await store.get(MANIFEST_KEY);
+    if (!raw) return { v: QUEUE_VERSION, nextSlotId: 1, slots: [] };
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isManifest(parsed) ? parsed : { v: QUEUE_VERSION, nextSlotId: 1, slots: [] };
+    } catch {
+      return { v: QUEUE_VERSION, nextSlotId: 1, slots: [] };
+    }
+  }
+
+  async function writeManifest(manifest: QueueManifest): Promise<void> {
+    let slots = manifest.slots.slice(-MAX_RECORDING_SCOPES);
+    const json = JSON.stringify({
+      v: QUEUE_VERSION,
+      nextSlotId: manifest.nextSlotId,
+      slots,
+    });
+    if (utf8ByteLength(json) > MAX_CHUNK_BYTES && slots.length > 1) {
+      slots = slots.slice(-Math.max(1, Math.floor(slots.length / 2)));
+    }
+    const keptIds = new Set(slots.map((s) => s.slotId));
+    const dropped = manifest.slots.filter((s) => !keptIds.has(s.slotId));
+    const bounded: QueueManifest = {
+      v: QUEUE_VERSION,
+      nextSlotId: manifest.nextSlotId,
+      slots,
+    };
+    await store.set(MANIFEST_KEY, JSON.stringify(bounded));
+    for (const s of dropped) {
+      deleteScopeMemory(s.serverUrl, s.orgId, s.userId);
+      recoveredScopesOnStart.delete(scopeTupleKey(s.serverUrl, s.orgId, s.userId));
+      await deleteSlotStorage(s.slotId);
+    }
+  }
+
+  async function readVerifiedOrgs(): Promise<VerifiedOrgsStore> {
+    const raw = await store.get(VERIFIED_ORGS_KEY);
+    if (!raw) return { v: QUEUE_VERSION, items: [] };
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isVerifiedOrgsStore(parsed) ? parsed : { v: QUEUE_VERSION, items: [] };
+    } catch {
+      return { v: QUEUE_VERSION, items: [] };
+    }
+  }
+
+  async function readSlotMeta(slotId: number): Promise<SlotMeta | null> {
+    const raw = await store.get(slotMetaKey(slotId));
+    if (!raw) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isSlotMeta(parsed) && parsed.slotId === slotId ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function readSlotStage(slotId: number): Promise<SlotStage | null> {
+    const raw = await store.get(slotStageKey(slotId));
+    if (!raw) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isSlotStage(parsed) && parsed.slotId === slotId ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function readCleanup(): Promise<CleanupEntry[]> {
+    const raw = await store.get(CLEANUP_KEY);
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isCleanupList(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function removeChunks(slotId: number, gen: number, count: number): Promise<void> {
+    if (count <= 0) return;
+    await Promise.all(
+      Array.from({ length: count }, (_, i) => store.remove(slotChunkKey(slotId, gen, i))),
+    );
+  }
+
+  async function flushCleanup(entries: CleanupEntry[], skip?: { slotId: number; gen: number }): Promise<void> {
+    if (entries.length === 0) return;
+    const remaining: CleanupEntry[] = [];
+    for (const e of entries) {
+      if (skip && e.slotId === skip.slotId && e.gen === skip.gen) {
+        remaining.push(e);
+        continue;
+      }
+      await removeChunks(e.slotId, e.gen, e.chunks);
+    }
+    if (remaining.length === 0) {
+      await store.remove(CLEANUP_KEY);
+    } else {
+      await store.set(CLEANUP_KEY, JSON.stringify(remaining));
+    }
+  }
+
+  async function deleteSlotStorage(slotId: number): Promise<void> {
+    const meta = await readSlotMeta(slotId);
+    const stage = await readSlotStage(slotId);
+    const pending = await readCleanup();
+    const toClean = [...pending];
+    if (meta && !toClean.some((e) => e.slotId === slotId && e.gen === meta.gen)) {
+      toClean.push({ slotId, gen: meta.gen, chunks: meta.chunks });
+    }
+    if (stage && !toClean.some((e) => e.slotId === slotId && e.gen === stage.gen)) {
+      toClean.push({ slotId, gen: stage.gen, chunks: stage.chunks });
+    }
+    if (toClean.length > 0) {
+      await store.set(CLEANUP_KEY, JSON.stringify(toClean));
+    }
+    await store.remove(slotMetaKey(slotId));
+    await store.remove(slotStageKey(slotId));
+    await flushCleanup(toClean);
+  }
+
+  function deleteScopeMemory(serverUrl: string, orgId: string, userId: string): void {
+    const prefix = `${scopeTupleKey(serverUrl, orgId, userId)}|`;
+    for (const key of memoryBytes.keys()) {
+      if (key.startsWith(prefix)) memoryBytes.delete(key);
+    }
+  }
+
+  async function saveSlotUnlocked(
+    scope: MeetingRecordingScope,
+    items: readonly QueuedMeetingRecording[],
+    options?: RecordingQueueWriteOptions,
+  ): Promise<{ saved: boolean; fitted: QueuedMeetingRecording[] }> {
+    if (!isValidScope(scope) || isWriteStale(options)) {
+      return { saved: false, fitted: [] };
+    }
+
+    const manifest = await readManifest();
+    let entry = manifest.slots.find(
+      (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
+    );
+
+    const evictedSlots: number[] = [];
+    if (!entry) {
+      const slotId = manifest.nextSlotId;
+      manifest.nextSlotId = (manifest.nextSlotId % 1_000_000) + 1;
+      entry = {
+        slotId,
+        serverUrl: scope.serverUrl,
+        orgId: scope.orgId,
+        orgSlug: scope.orgSlug,
+        userId: scope.userId,
+        updatedAt: Date.now(),
+      };
+      manifest.slots.push(entry);
+      const newSlotId = entry.slotId;
+      while (manifest.slots.length > MAX_RECORDING_SCOPES) {
+        const candidates = manifest.slots.filter((s) => s.slotId !== newSlotId);
+        const first = candidates[0];
+        if (!first) break;
+        let oldest = first;
+        for (const s of candidates) {
+          if (s.updatedAt < oldest.updatedAt) oldest = s;
+        }
+        manifest.slots = manifest.slots.filter((s) => s.slotId !== oldest.slotId);
+        evictedSlots.push(oldest.slotId);
+        deleteScopeMemory(oldest.serverUrl, oldest.orgId, oldest.userId);
+        recoveredScopesOnStart.delete(scopeTupleKey(oldest.serverUrl, oldest.orgId, oldest.userId));
+      }
+    } else {
+      entry.orgSlug = scope.orgSlug;
+      entry.updatedAt = Date.now();
+    }
+
+    const slotId = entry.slotId;
+    const previous = await readSlotMeta(slotId);
+    const staged = await readSlotStage(slotId);
+    const pendingCleanup = await readCleanup();
+    const maxCleanupGen = pendingCleanup
+      .filter((e) => e.slotId === slotId)
+      .reduce((acc, e) => Math.max(acc, e.gen), 0);
+    const nextGen = (Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
+
+    const { chunks, fitted } = fitSlotChunks(items);
+
+    if (staged && staged.gen !== previous?.gen) {
+      await removeChunks(slotId, staged.gen, staged.chunks);
+    }
+
+    if (isWriteStale(options)) {
+      await store.remove(slotStageKey(slotId));
+      return { saved: false, fitted: [] };
+    }
+
+    const stage: SlotStage = { v: QUEUE_VERSION, slotId, gen: nextGen, chunks: chunks.length };
+    await store.set(slotStageKey(slotId), JSON.stringify(stage));
+
+    await Promise.all(
+      chunks.map((chunk, i) => store.set(slotChunkKey(slotId, nextGen, i), chunk)),
+    );
+
+    if (isWriteStale(options)) {
+      await removeChunks(slotId, nextGen, chunks.length);
+      await store.remove(slotStageKey(slotId));
+      return { saved: false, fitted: [] };
+    }
+
+    const toClean = [...pendingCleanup];
+    if (previous && previous.gen !== nextGen && !toClean.some((e) => e.slotId === slotId && e.gen === previous.gen)) {
+      toClean.push({ slotId, gen: previous.gen, chunks: previous.chunks });
+    }
+    if (toClean.length > 0) {
+      await store.set(CLEANUP_KEY, JSON.stringify(toClean));
+    }
+
+    const meta: SlotMeta = {
+      v: QUEUE_VERSION,
+      slotId,
+      gen: nextGen,
+      serverUrl: scope.serverUrl,
+      orgId: scope.orgId,
+      orgSlug: scope.orgSlug,
+      userId: scope.userId,
+      chunks: chunks.length,
+      updatedAt: entry.updatedAt,
+    };
+    await store.set(slotMetaKey(slotId), JSON.stringify(meta));
+    await writeManifest(manifest);
+    await store.remove(slotStageKey(slotId));
+    await flushCleanup(toClean, { slotId, gen: nextGen });
+
+    for (const oldSlotId of evictedSlots) {
+      await deleteSlotStorage(oldSlotId);
+    }
+
+    recoveredScopesOnStart.add(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
+    return { saved: true, fitted };
+  }
+
+  async function loadSlotUnlocked(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]> {
+    if (!isValidScope(scope)) return [];
+    const tuple = scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId);
+    const manifest = await readManifest();
+    const entry = manifest.slots.find(
+      (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
+    );
+    if (!entry) {
+      recoveredScopesOnStart.add(tuple);
+      return [];
+    }
+
+    const meta = await readSlotMeta(entry.slotId);
+    if (!meta || meta.serverUrl !== scope.serverUrl || meta.orgId !== scope.orgId || meta.userId !== scope.userId) {
+      recoveredScopesOnStart.add(tuple);
+      return [];
+    }
+
+    const parts: string[] = [];
+    for (let i = 0; i < meta.chunks; i += 1) {
+      const part = await store.get(slotChunkKey(meta.slotId, meta.gen, i));
+      if (part === null) {
+        recoveredScopesOnStart.add(tuple);
+        return [];
+      }
+      parts.push(part);
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(parts.join(''));
+    } catch {
+      recoveredScopesOnStart.add(tuple);
+      return [];
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      recoveredScopesOnStart.add(tuple);
+      return [];
+    }
+    const rawItems = (parsed as Record<string, unknown>).items;
+    if (!Array.isArray(rawItems)) {
+      recoveredScopesOnStart.add(tuple);
+      return [];
+    }
+
+    const clean = sanitizeItems(rawItems as QueuedMeetingRecording[]);
+    const shouldRecover = !recoveredScopesOnStart.has(tuple);
+    recoveredScopesOnStart.add(tuple);
+
+    if (!shouldRecover) return clean;
+
+    let changed = false;
+    const recovered = clean.map((item) => {
+      if (item.status === 'uploading') {
+        changed = true;
+        return { ...item, status: 'queued' as const };
+      }
+      return item;
+    });
+
+    if (changed) {
+      await saveSlotUnlocked(scope, recovered);
+    }
+    return recovered;
+  }
+
+  return {
+    epoch() {
+      return clearEpoch;
+    },
+
+    rememberVerifiedOrgId(scope, options) {
+      if (!isValidScope(scope) || isWriteStale(options)) return Promise.resolve();
+      return serialize(async () => {
+        if (isWriteStale(options)) return;
+        const current = await readVerifiedOrgs();
+        const filtered = current.items.filter(
+          (i) => !(i.serverUrl === scope.serverUrl && i.orgSlug === scope.orgSlug && i.userId === scope.userId),
+        );
+        filtered.push({
+          serverUrl: scope.serverUrl,
+          orgSlug: scope.orgSlug,
+          userId: scope.userId,
+          orgId: scope.orgId,
+        });
+        await store.set(VERIFIED_ORGS_KEY, JSON.stringify({ v: QUEUE_VERSION, items: filtered.slice(-MAX_RECORDING_SCOPES) }));
+      });
+    },
+
+    resolveVerifiedOrgId(serverUrl, orgSlug, userId) {
+      if (!serverUrl || !orgSlug || !userId) return Promise.resolve(null);
+      return serialize(async () => {
+        const current = await readVerifiedOrgs();
+        const found = current.items.find(
+          (i) => i.serverUrl === serverUrl && i.orgSlug === orgSlug && i.userId === userId,
+        );
+        return found ? found.orgId : null;
+      });
+    },
+
+    load(scope) {
+      if (!isValidScope(scope)) return Promise.resolve([]);
+      return serialize(() => loadSlotUnlocked(scope));
+    },
+
+    save(scope, items, options) {
+      if (!isValidScope(scope) || isWriteStale(options)) return Promise.resolve(false);
+      return serialize(async () => {
+        const { saved } = await saveSlotUnlocked(scope, items, options);
+        return saved;
+      });
+    },
+
+    update(scope, updater, options) {
+      if (!isValidScope(scope) || isWriteStale(options)) {
+        return Promise.resolve({ saved: false, items: [], result: updater([]).result });
+      }
+      return serialize(async () => {
+        if (isWriteStale(options)) {
+          return { saved: false, items: [], result: updater([]).result };
+        }
+        const current = await loadSlotUnlocked(scope);
+        const next = updater(current);
+        if (!next.write) {
+          return { saved: false, items: current, result: next.result };
+        }
+        const { saved, fitted } = await saveSlotUnlocked(scope, next.items, options);
+        return { saved, items: saved ? fitted : current, result: next.result };
+      });
+    },
+
+    putMemoryBytes(scope, itemId, bytes) {
+      if (!isValidScope(scope) || !itemId || bytes.byteLength === 0) return;
+      memoryBytes.set(memoryKey(scope, itemId), Uint8Array.from(bytes));
+    },
+
+    getMemoryBytes(scope, itemId) {
+      if (!isValidScope(scope) || !itemId) return null;
+      return memoryBytes.get(memoryKey(scope, itemId)) ?? null;
+    },
+
+    deleteMemoryBytes(scope, itemId) {
+      if (!isValidScope(scope) || !itemId) return;
+      memoryBytes.delete(memoryKey(scope, itemId));
+    },
+
+    listScopes() {
+      return serialize(async () => {
+        const manifest = await readManifest();
+        return manifest.slots.map((s) => ({
+          serverUrl: s.serverUrl,
+          orgId: s.orgId,
+          orgSlug: s.orgSlug,
+          userId: s.userId,
+        }));
+      });
+    },
+
+    markScopeForRecovery(scope) {
+      if (!isValidScope(scope)) return;
+      recoveredScopesOnStart.delete(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
+    },
+
+    clearScope(scope) {
+      clearEpoch += 1;
+      deleteScopeMemory(scope.serverUrl, scope.orgId, scope.userId);
+      recoveredScopesOnStart.delete(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
+      return serialize(async () => {
+        const manifest = await readManifest();
+        const matching = manifest.slots.filter(
+          (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
+        );
+        manifest.slots = manifest.slots.filter(
+          (s) => !(s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId),
+        );
+        await writeManifest(manifest);
+        for (const slot of matching) {
+          await deleteSlotStorage(slot.slotId);
+        }
+        if (scope.orgSlug) {
+          const verified = await readVerifiedOrgs();
+          const nextVerified = verified.items.filter(
+            (i) => !(i.serverUrl === scope.serverUrl && i.orgSlug === scope.orgSlug && i.userId === scope.userId),
+          );
+          if (nextVerified.length !== verified.items.length) {
+            await store.set(VERIFIED_ORGS_KEY, JSON.stringify({ v: QUEUE_VERSION, items: nextVerified }));
+          }
+        }
+      });
+    },
+
+    clear() {
+      clearEpoch += 1;
+      memoryBytes.clear();
+      recoveredScopesOnStart.clear();
+      return serialize(async () => {
+        const manifest = await readManifest();
+        const pending = await readCleanup();
+        const manifestSlotIds = new Set(manifest.slots.map((s) => s.slotId));
+        for (const slot of manifest.slots) {
+          await deleteSlotStorage(slot.slotId);
+        }
+        const maxOrphanSlotId = Math.min(manifest.nextSlotId, 200);
+        for (let slotId = 1; slotId <= maxOrphanSlotId; slotId += 1) {
+          if (!manifestSlotIds.has(slotId)) {
+            await deleteSlotStorage(slotId);
+          }
+        }
+        await flushCleanup(pending);
+        await store.remove(MANIFEST_KEY);
+        await store.remove(VERIFIED_ORGS_KEY);
+        await store.remove(CLEANUP_KEY);
+      });
+    },
+  };
+}

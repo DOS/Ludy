@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Desktop live-notes piece sender & local disk chunk store (ADR-0052 L4a & crash-safe recovery).
+// Desktop live-notes piece sender & the local recording store's interface (ADR-0052 L4a & crash-safe recovery).
 // Matches packages/meeting-recorder/src/live.ts semantics: sequential 15 s pieces, keeps header seq 0 on overflow,
 // retries transient errors (5xx/429/network), stops on permanent 4xx (400/403/404/409/413), and stores full-recording chunks cleanly on disk.
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import type { SecretBox } from '../token-store.ts';
+import { createSealedRecordingStore, type SealedStoreOptions } from './recording-store.ts';
 
 export const LIVE_MAX_SEQ = 999;
 const MAX_LENGTH_SECONDS = 120;
@@ -151,34 +151,46 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
   };
 }
 
+// What the sweep of the kept recordings needs to know about one (#5860). Written beside the pieces once the server meeting exists, and again when the upload failed.
+export interface RecordingMeta {
+  v: 1;
+  meetingId: string;
+  ludyUrl: string;
+  orgId: string | null;
+  userId: string | null;
+  startedAtMs: number;
+  mimeType: string;
+  uploads: 'presigned' | 'direct';
+  // 'recording': made, never stopped cleanly (a crash or a kill); 'pending': stopped, and the upload failed.
+  state: 'recording' | 'pending';
+  lengthSeconds: number | null;
+  stopReason: string | null;
+}
+
+export interface StoredRecording {
+  recordingId: string;
+  // The meta, when it opened: 'ok'. 'absent': there is none (the file is not there: the recording never reached the server, or an older build made it). 'invalid': it does not open with the
+  // recording's key, or is not a meta (not vouched for). 'unavailable': it cannot be read or opened now (a lock, no permission, the OS key store): keep the folder and ask again later.
+  metaStatus: 'ok' | 'absent' | 'invalid' | 'unavailable';
+  meta: RecordingMeta | null;
+  modifiedMs: number;
+  lastPieceMs: number | null;
+}
+
 export interface LocalRecordingStore {
   prepareDir(recordingId: string): Promise<void>;
   appendChunk(recordingId: string, seq: number, bytes: Uint8Array): Promise<void>;
   assemble(recordingId: string): Promise<Uint8Array>;
   remove(recordingId: string): Promise<void>;
+  // Whether the recording is on the disk (sealed) and not held in memory only (no OS key store): only the first can be sent again later.
+  keepsOnDisk(recordingId: string): boolean;
+  // Best effort: a recording held in memory only has no folder to write it to.
+  writeMeta(recordingId: string, meta: RecordingMeta): Promise<void>;
+  // The recordings left on the disk, by an earlier run or by a failed upload.
+  list(): Promise<StoredRecording[]>;
 }
 
-export function createDiskRecordingStore(baseDir: string): LocalRecordingStore {
-  const dirFor = (id: string) => join(baseDir, 'recordings', id.replace(/[^A-Za-z0-9_-]/g, '_'));
-  return {
-    async prepareDir(recordingId) {
-      await mkdir(dirFor(recordingId), { recursive: true, mode: 0o700 });
-    },
-    async appendChunk(recordingId, seq, bytes) {
-      const dir = dirFor(recordingId);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      const name = `${String(seq).padStart(6, '0')}.bin`;
-      await writeFile(join(dir, name), bytes, { mode: 0o600 });
-    },
-    async assemble(recordingId) {
-      const dir = dirFor(recordingId);
-      const files = (await readdir(dir).catch(() => [])).filter((f) => f.endsWith('.bin')).sort();
-      if (files.length === 0) return new Uint8Array(0);
-      const parts = await Promise.all(files.map((f) => readFile(join(dir, f))));
-      return Buffer.concat(parts);
-    },
-    async remove(recordingId) {
-      await rm(dirFor(recordingId), { recursive: true, force: true });
-    },
-  };
+// The local copy of a recording: the pieces are sealed with a per-recording key that only the OS key store opens, or kept in memory when there is none (recording-store.ts, #5861).
+export function createDiskRecordingStore(baseDir: string, box: SecretBox, options?: SealedStoreOptions): LocalRecordingStore {
+  return createSealedRecordingStore(baseDir, box, options);
 }

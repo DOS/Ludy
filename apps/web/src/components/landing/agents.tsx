@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Eye, Lock, ShieldCheck, Sparkles, type LucideIcon } from 'lucide-react';
 import type { Dictionary } from '../../content/vi';
-import { OrgChart } from './org-chart';
 import { Section, SectionHead } from './ui';
 
 const LANE_ICONS: Record<string, LucideIcon> = { self: Sparkles, review: Eye, locked: ShieldCheck };
@@ -12,16 +11,13 @@ const LANE_LOOK: Record<string, string> = {
   locked: 'border-warn/50 bg-warn-soft',
 };
 
-// AI team governance: interactive org chart island, 4 coworker roster cards, and a crisp 3-lane human approval rail.
+// AI team governance: 4 coworker roster cards and a crisp 3-lane human approval rail.
 export function Agents({ dict }: { dict: Dictionary }) {
   const a = dict.agents;
   const m = a.matrix;
   return (
     <Section id="agents" labelledBy="agents-title" tinted>
       <SectionHead id="agents-title" title={a.team.title} lead={a.team.lead} />
-      <div className="mb-8">
-        <OrgChart dict={dict} />
-      </div>
       <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {a.team.members.map((member) => (
           <li key={member.name} className="rounded-xl border border-line bg-surface p-4">

@@ -179,7 +179,7 @@ suite('the issue of a sales e-invoice is a legal act only an approval starts (#2
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [org.owner, org.orgId]);
+        await enterUser(c, org.owner, org.orgId);
         await c.query(`SET LOCAL ROLE ${ROLE}`);
         await refused(c, submit, [org.orgId, d.id], 'EINVOICE_FIELD_LOCKED');
       } finally {

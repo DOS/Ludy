@@ -477,23 +477,6 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     });
     expect(liveRes.status).toBe(200);
 
-    // Live-chunk still enforces consent record on the server: missing notice version gets 409 CONSENT_MISSING.
-    const noConsent = await rpc(
-      'meetings/create',
-      asToken(scoped.token),
-      { title: 'Missing Consent', consentMethod: 'told_at_start', visibility: 'attendees', keepVideo: false, liveNotes: true },
-      captureApp,
-    );
-    const noConsentId = String(noConsent.body.meetingId);
-    await admin((c) => c.query(`UPDATE ludy_meetings.meeting SET consent_notice_version = '' WHERE id = $1`, [noConsentId]));
-    const missingConsentChunk = await captureApp.request(`/api/meetings/${noConsentId}/live-chunk?seq=0&lengthSeconds=15`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${scoped.token}`, 'content-type': 'audio/webm', 'content-length': String(chunkBytes.byteLength) },
-      body: chunkBytes,
-    });
-    expect(missingConsentChunk.status).toBe(409);
-    expect(((await missingConsentChunk.json()) as { code?: string }).code).toBe('CONSENT_MISSING');
-
     // Staged upload grant + /api/meetings/:id/media works for meeting_audio and refuses document purpose.
     const docGrant = await captureApp.request('/api/files/uploads', { method: 'POST', headers: asToken(scoped.token), body: JSON.stringify({ purpose: 'document' }) });
     expect(docGrant.status).toBe(403);
@@ -511,6 +494,24 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
       (await c.query<{ kind: string; ended_reason: string | null }>('SELECT kind, ended_reason FROM ludy_meetings.capture_session WHERE meeting_id = $1', [meetingId])).rows,
     );
     expect(ended).toEqual([{ kind: 'desktop', ended_reason: 'media' }]);
+
+    // A second keyless desktop capture of the same recorder is made only after the first one ended (its media arrived): while the first was live, capture_open would refuse it as the same call (#5825).
+    // Live-chunk still enforces consent record on the server: missing notice version gets 409 CONSENT_MISSING.
+    const noConsent = await rpc(
+      'meetings/create',
+      asToken(scoped.token),
+      { title: 'Missing Consent', consentMethod: 'told_at_start', visibility: 'attendees', keepVideo: false, liveNotes: true },
+      captureApp,
+    );
+    const noConsentId = String(noConsent.body.meetingId);
+    await admin((c) => c.query(`UPDATE ludy_meetings.meeting SET consent_notice_version = '' WHERE id = $1`, [noConsentId]));
+    const missingConsentChunk = await captureApp.request(`/api/meetings/${noConsentId}/live-chunk?seq=0&lengthSeconds=15`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${scoped.token}`, 'content-type': 'audio/webm', 'content-length': String(chunkBytes.byteLength) },
+      body: chunkBytes,
+    });
+    expect(missingConsentChunk.status).toBe(409);
+    expect(((await missingConsentChunk.json()) as { code?: string }).code).toBe('CONSENT_MISSING');
 
     // recordingStopped works on a desktop meeting with no media, ending the capture cleanly.
     expect(await rpc('meetings/recordingStopped', asToken(scoped.token), { meetingId: noConsentId, reason: 'unknown', lengthSeconds: 0 }, captureApp)).toMatchObject({ status: 200 });

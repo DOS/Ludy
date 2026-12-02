@@ -417,6 +417,18 @@ export const KERNEL_ERROR_CODES = [
   'HR_ALLOWANCE_DUPLICATE_ACTIVE',
   'HR_ALLOWANCE_DATES_INVALID',
   'HR_RAISE_BELOW_MINIMUM_WAGE',
+  // Stage 8D SME offboarding, 1:1 OKR check-in notes, and anonymous pulse eNPS surveys (#5425).
+  'HR_OFFBOARDING_INVALID_AMOUNT',
+  'HR_OFFBOARDING_TASK_NOT_FOUND',
+  'HR_OFFBOARDING_INCOMPLETE',
+  'HR_ONE_ON_ONE_NOT_FOUND',
+  'HR_PULSE_SURVEY_NOT_FOUND',
+  'HR_PULSE_INVALID_DATES',
+  'HR_PULSE_ALREADY_SUBMITTED',
+  'HR_PULSE_SURVEY_NOT_STARTED',
+  'HR_PULSE_SURVEY_EXPIRED',
+  'HR_PULSE_SURVEY_REOPEN_FORBIDDEN',
+  'HR_PULSE_SURVEY_CLOSED_OR_OUT_OF_SCOPE',
   // The pay run (#2531).
   'HR_RUN_NOT_FOUND',
   'HR_LINE_NOT_FOUND',
@@ -448,6 +460,29 @@ export const KERNEL_ERROR_CODES = [
   'HR_CV_JOB_NOT_FOUND',
   'HR_CV_INTEGRITY',
   'UNSUPPORTED_FILE_TYPE',
+  // Stage 7F public careers portal, referrals, scorecards, and Offer Letter PDF (#5383).
+  'CAREERS_QUERY_TOKEN_FORBIDDEN',
+  'HR_CANDIDATE_CV_NOT_FOUND',
+  'HR_CV_EMPTY',
+  'HR_CV_TOO_LARGE',
+  'HR_CV_UNSUPPORTED_TYPE',
+  'HR_EXPECTED_WAGE_INVALID',
+  'HR_OFFER_ACTIVE_EXISTS',
+  'HR_OFFER_ALREADY_VOIDED',
+  'HR_OFFER_APPROVAL_REQUIRED',
+  'HR_OFFER_CANDIDATE_REJECTED',
+  'HR_OFFER_IMMUTABLE',
+  'HR_OFFER_INVALID_TRANSITION',
+  'HR_OFFER_INVALID_WAGE',
+  'HR_OFFER_NOT_DRAFT',
+  'HR_OFFER_NOT_FOUND',
+  'HR_PDPL_CONSENT_REQUIRED',
+  'HR_REFERRER_NOT_FOUND',
+  'HR_REFERRER_WRONG_ENTITY',
+  'HR_SCORECARD_NOT_FOUND',
+  'PAYLOAD_TOO_LARGE',
+  'STORAGE_UNAVAILABLE',
+  'UNSUPPORTED_MEDIA_TYPE',
   // The posting of an approved run (#2532).
   'HR_RUN_NOT_APPROVED',
   'HR_POSTING_OPEN',
@@ -644,6 +679,7 @@ export const KERNEL_ERROR_CODES = [
   // The second-language version of the published minutes (#4777, #5225); MINUTES_NOT_PUBLISHED is the same code as the Word file's (#4774), below.
   'MINUTES_VERSION_STALE',
   'MINUTES_VERSION_SEGMENTS_INVALID',
+  'MINUTES_VERSION_INCOMPLETE',
   'MINUTES_VERSION_TEXT_REJECTED',
   'MINUTES_VERSION_TOO_LARGE',
   'MINUTES_VERSION_NOT_FOUND',
@@ -663,6 +699,7 @@ export const KERNEL_ERROR_CODES = [
   // The recorder's rough notes (Meetings A5, #3163).
   'NOTES_EMPTY',
   'NOTES_TOO_LONG',
+  'NOTES_STALE',
   // The member's Vy translating the summary they read (meetings integrations E1, #3184).
   'TRANSLATE_OFF',
   // The same for the transcript (E2, #3185).
@@ -1986,6 +2023,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'REDACTION_STALE',
   'REDACTION_TOO_LONG',
   'VY_RUN_BUSY',
+  'CAREERS_QUERY_TOKEN_FORBIDDEN',
 ]);
 
 export function isKernelErrorCode(code: string): code is KernelErrorCode {

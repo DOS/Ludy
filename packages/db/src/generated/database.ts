@@ -131,12 +131,16 @@ export interface LudyHrSchema {
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
+  'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
+  'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
+  'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
   'ludy_hr.onboarding_submission': HrOnboardingSubmissionTable;
+  'ludy_hr.one_on_one_note': HrOneOnOneNoteTable;
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
@@ -149,6 +153,7 @@ export interface LudyHrSchema {
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
+  'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -2255,6 +2260,16 @@ export interface HrCandidateTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   source: Generated<string>;
   hired_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  referred_by_employee_id: string | null;
+  applied_via_careers: ColumnType<boolean, boolean | undefined, NotGranted>;
+  pdpl_consented_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  pdpl_consent_version: ColumnType<string | null, string | null, NotGranted>;
+  cv_filename: string | null;
+  cv_mime_type: string | null;
+  cv_size_bytes: number | null;
+  cv_sha256: string | null;
+  cv_storage_key: string | null;
+  cv_storage_generation: string | null;
 }
 
 /** ludy_hr.contract_addendum */
@@ -2314,6 +2329,50 @@ export interface HrEmployeeAssetHandoverTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.interview_scorecard */
+export interface HrInterviewScorecardTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  candidate_id: ColumnType<string, string, NotGranted>;
+  interviewer_user_id: ColumnType<string | null, string | null, NotGranted>;
+  criteria: ColumnType<unknown, string | undefined, string>;
+  recommendation: string;
+  notes: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.job_offer */
+export interface HrJobOfferTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  candidate_id: ColumnType<string, string, NotGranted>;
+  opening_id: string | null;
+  offer_number: Generated<string>;
+  job_title: string;
+  department_name: string | null;
+  contract_type: Generated<string>;
+  offered_base_wage: string;
+  probation_wage: string | null;
+  allowances_wage: Generated<string>;
+  probation_months: number | null;
+  start_on: string;
+  expires_on: string | null;
+  notes: string | null;
+  status: Generated<string>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  sign_envelope_id: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.job_opening */
 export interface HrJobOpeningTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2333,6 +2392,9 @@ export interface HrJobOpeningTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  public_enabled: Generated<boolean>;
+  public_description: string | null;
+  work_location: string | null;
 }
 
 /** ludy_hr.kpi_commission_entry */
@@ -2376,6 +2438,26 @@ export interface HrLeaveRequestTable {
   reason: string | null;
   decision_note: string | null;
   payroll_leave_entry_id: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.offboarding_task */
+export interface HrOffboardingTaskTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  title: string;
+  category: string;
+  status: Generated<string>;
+  linked_asset_id: string | null;
+  settlement_amount: string | null;
+  due_on: string | null;
+  note: string | null;
+  completed_by: string | null;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -2442,6 +2524,24 @@ export interface HrOnboardingSubmissionTable {
   decision_note: string | null;
   reviewed_by: string | null;
   reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.one_on_one_note */
+export interface HrOneOnOneNoteTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  manager_member_id: ColumnType<string, string, NotGranted>;
+  okr_objective_id: string | null;
+  quarter: string | null;
+  note_date: string;
+  summary: string;
+  action_items: string | null;
+  employee_reflection: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -2691,6 +2791,24 @@ export interface HrProbationReviewTable {
   review_note: string | null;
   ai_draft_note: string | null;
   decided_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.pulse_survey */
+export interface HrPulseSurveyTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  title: string;
+  quarter: string | null;
+  question_prompt: string | null;
+  department_id: string | null;
+  status: Generated<string>;
+  opens_on: string | null;
+  closes_on: string;
+  closed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
