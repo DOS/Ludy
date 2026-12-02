@@ -380,6 +380,7 @@ export class YouTubeConversations implements ConversationAdapter {
     }
     const exhaustedRefreshThreads = new Set<string>();
     let refreshBreakIdx: number | null = null;
+    let refreshRotateBreak = false;
     const refreshCount = Math.min(refreshQueue.length, refreshCap);
     for (let idx = 0; idx < refreshCount; idx++) {
       const { threadId, videoId, replySinceMs } = refreshQueue[idx]!;
@@ -425,17 +426,24 @@ export class YouTubeConversations implements ConversationAdapter {
           const until = quotaUntilOf(c);
           return events.length > 0 ? buildOk(false, until) : { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: until };
         }
-        // Per-thread permanent refusal (e.g. 404 commentNotFound / 403 commentsDisabled): drop this thread instead of wedging the deferred queue.
-        if (c.result.kind === 'rejected' && c.result.error === 'bad_request') {
+        // Per-thread permanent refusal (404 gone, 403 commentsDisabled, 403 per-thread forbidden): drop this thread instead of blocking later threads.
+        if (c.result.kind === 'rejected' && (c.result.error === 'bad_request' || c.result.code === 'YOUTUBE_FORBIDDEN')) {
           nextDeferred.delete(threadId);
           continue;
+        }
+        // Connection-wide auth/scope error stops immediately; transient/rate-limit moves the failing thread behind queued peers.
+        if (c.result.code !== 'YOUTUBE_TOKEN' && c.result.code !== 'YOUTUBE_RECONNECT') {
+          nextDeferred.delete(threadId);
+          refreshRotateBreak = true;
         }
         refreshBreakIdx = idx;
         break;
       }
     }
     const remainingToDefer = refreshBreakIdx !== null
-      ? [...refreshQueue.slice(refreshBreakIdx, refreshCount), ...refreshQueue.slice(refreshCap)]
+      ? (refreshRotateBreak
+          ? [...refreshQueue.slice(refreshBreakIdx + 1, refreshCount), ...refreshQueue.slice(refreshCap), refreshQueue[refreshBreakIdx]!]
+          : [...refreshQueue.slice(refreshBreakIdx, refreshCount), ...refreshQueue.slice(refreshCap)])
       : refreshQueue.slice(refreshCap);
     for (const item of remainingToDefer) {
       if (!nextDeferred.has(item.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {

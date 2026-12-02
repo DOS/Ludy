@@ -843,9 +843,11 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     expect(afterMidQuota.rows[0]?.quota_blocked_until).not.toBeNull();
 
     // Erasing a customer strips their thread:<external_thread_id> target from hide_uncertain_pages (while keeping live uncertain targets),
-    // and resolving uncertainty reclaims resolved target slots on history_begin / history_record.
+    // and resolving top-level uncertainty reclaims video:<postId> even if a reply on the same video stays uncertain.
     const tEraseThread = 'UgxERASETHREADDDDDDDDDDDDDDD';
+    const tEraseReply = `${tEraseThread}.R1111111111`;
     const tLiveVideoThread = 'UgxLIVEVIDEOTHREADDDDDDDDDDD';
+    const tLiveVideoReply = `${tLiveVideoThread}.R2222222222`;
     await worker.execute(
       'kernel.conversation.ingest',
       {
@@ -863,6 +865,16 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
           },
           {
             kind: 'comment_thread',
+            threadId: tEraseThread,
+            postId: VIDEO,
+            messageId: tEraseReply,
+            direction: 'in',
+            contact: { id: 'UCerasereply12345678901' },
+            text: 'Phản hồi trong luồng sắp xóa',
+            at: new Date().toISOString(),
+          },
+          {
+            kind: 'comment_thread',
             threadId: tLiveVideoThread,
             postId: VIDEO,
             messageId: tLiveVideoThread,
@@ -871,14 +883,24 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
             text: 'Còn chưa rõ',
             at: new Date().toISOString(),
           },
+          {
+            kind: 'comment_thread',
+            threadId: tLiveVideoThread,
+            postId: VIDEO,
+            messageId: tLiveVideoReply,
+            direction: 'in',
+            contact: { id: 'UClivereply123456789012' },
+            text: 'Phản hồi chưa rõ trên cùng video',
+            at: new Date().toISOString(),
+          },
         ],
       },
       { actor: SYSTEM, orgId },
     );
     await admin((c) =>
       c.query(
-        "UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = now() - interval '1 hour' WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id IN ($3, $4)",
-        [orgId, connectionId, tEraseThread, tLiveVideoThread],
+        "UPDATE ludy_kernel.conversation_message SET hide_uncertain = true, hide_uncertain_at = now() - interval '1 hour' WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id IN ($3, $4, $5)",
+        [orgId, connectionId, tEraseReply, tLiveVideoThread, tLiveVideoReply],
       ),
     );
     await admin((c) =>
@@ -903,7 +925,7 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
     expect(afterErase.rows[0]?.hide_uncertain_pages?.targets?.[`video:${VIDEO}`]).toBe('V_TOK');
 
     // Stale history_record carrying an already-erased thread:<id> cannot re-introduce it into hide_uncertain_pages,
-    // and once tLiveVideoThread is no longer hide_uncertain, history_begin reclaims video:${VIDEO}.
+    // and once top-level tLiveVideoThread is no longer hide_uncertain, history_begin reclaims video:${VIDEO} even while tLiveVideoReply remains hide_uncertain.
     await worker.execute(
       'kernel.conversation.history_record',
       {

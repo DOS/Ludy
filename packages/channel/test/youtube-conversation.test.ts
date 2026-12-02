@@ -700,10 +700,11 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(goneRes.uncertainPages?.targets?.[`video:${VIDEO}`]).toBeUndefined();
   });
 
-  it('drops permanently deleted deferredThreads (404) without blocking subsequent threads, and frees slots before adding newly deferred threads (#2331)', async () => {
+  it('drops permanently deleted/forbidden deferredThreads (404/403) without blocking subsequent threads, and frees slots before adding newly deferred threads (#2331)', async () => {
     const goneId = 'UgxDEFGONE404AAAAAAAAAAAAAAA';
+    const forbiddenId = 'UgxDEFFORB403AAAAAAAAAAAAAAA';
     const goodDeferred = 'UgxDEFGOOD200AAAAAAAAAAAAAAA';
-    const fullDeferred = Array.from({ length: 18 }, (_, i) => ({
+    const fullDeferred = Array.from({ length: 17 }, (_, i) => ({
       id: `UgxDEFFULL${String(i).padStart(2, '0')}AAAAAAAAAAAAAA`,
       videoId: VIDEO,
       since: SINCE.toISOString(),
@@ -712,14 +713,14 @@ describe('YouTubeConversations.history (#3134)', () => {
       thread(`UgxNEWINC${String(i).padStart(2, '0')}AAAAAAAAAAAAAAA`, comment(`UgxNEWINC${String(i).padStart(2, '0')}AAAAAAAAAAAAAAA`, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }), [], 5),
     );
     // 1 main page (1 unit) -> refreshCap = 5.
-    // Refresh slots run: goneId (404 -> dropped!), goodDeferred (200 -> drained!), plus fullDeferred[0..2] (200 -> drained!).
+    // Refresh slots run: goneId (404 -> dropped), forbiddenId (403 forbidden -> dropped), goodDeferred (200 -> drained), plus fullDeferred[0..1] (200 -> drained).
     // Remaining capacity in nextDeferred: 20 - 15 = 5 slots, enough to enqueue sixNew[0..4] cleanly!
     const { fetchImpl } = google({
       [LIST]: [{ body: { items: sixNew } }],
       'GET /youtube/v3/comments': [
         refusal(404, 'commentNotFound'),
+        refusal(403, 'forbidden'),
         { body: { items: [comment(`${goodDeferred}.AAAAAAAAAAA`, { parentId: goodDeferred, at: '2026-11-13T10:00:00Z' })] } },
-        { body: { items: [] } },
         { body: { items: [] } },
         { body: { items: [] } },
       ],
@@ -732,6 +733,7 @@ describe('YouTubeConversations.history (#3134)', () => {
       uncertainPages: {
         deferredThreads: [
           { id: goneId, videoId: VIDEO, since: SINCE.toISOString() },
+          { id: forbiddenId, videoId: VIDEO, since: SINCE.toISOString() },
           { id: goodDeferred, videoId: VIDEO, since: SINCE.toISOString() },
           ...fullDeferred,
         ],
@@ -742,6 +744,7 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(res.events.map((e) => e.messageId)).toContain(`${goodDeferred}.AAAAAAAAAAA`);
     const ids = (res.uncertainPages?.deferredThreads ?? []).map((d) => d.id);
     expect(ids).not.toContain(goneId);
+    expect(ids).not.toContain(forbiddenId);
     expect(ids).not.toContain(goodDeferred);
     expect(ids).toHaveLength(20);
     expect(ids).toEqual(expect.arrayContaining(sixNew.slice(0, 5).map((t) => t.id)));

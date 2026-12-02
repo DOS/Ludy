@@ -4044,6 +4044,21 @@ export const conversationRetentionSet = defineCommand({
 
 // Deletes threads and what hangs on them (messages, notes and read marks go with a thread by the foreign keys). Returns counts.
 async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>): Promise<{ threads: number; messages: number }> {
+  // Lock only the affected YouTube connections FIRST with FOR NO KEY UPDATE (before touching mail_message / conversation /
+  // conversation_message) so our lock order matches conversationHideRecord and ingestEvents (channel_connection -> conversation_message)
+  // while remaining compatible with ingestEvents' FOR KEY SHARE and serializing hide_uncertain_pages scrubbing.
+  await sql`
+    SELECT cc.id
+    FROM ludy_kernel.channel_connection cc
+    WHERE cc.org_id = ${ctx.orgId}::uuid
+      AND cc.provider = 'youtube'
+      AND cc.id IN (
+        SELECT DISTINCT c.channel_connection_id
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter}
+      )
+    ORDER BY cc.id
+    FOR NO KEY UPDATE`.execute(ctx.trx);
   // The mails the org sent in answer on an email thread (#2439) carry the customer's address, their subject and the answer's text: all three are dropped
   // with the thread (the keyed hash stays, so a bounce still suppresses the address). A mail still queued then fails at send time with no address.
   await sql`
@@ -4058,13 +4073,6 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
   const threads = Number(rows[0]?.threads ?? 0);
   const messages = Number(rows[0]?.messages ?? 0);
   if (threads > 0) {
-    // Lock YouTube connections with FOR NO KEY UPDATE (compatible with ingestEvents' FOR KEY SHARE on channel_connection,
-    // while serializing against history_begin/history_record writes to hide_uncertain_pages).
-    await sql`
-      SELECT id FROM ludy_kernel.channel_connection
-      WHERE org_id = ${ctx.orgId}::uuid AND provider = 'youtube'
-      ORDER BY id
-      FOR NO KEY UPDATE`.execute(ctx.trx);
     await sql`
       UPDATE ludy_kernel.channel_connection cc
       SET hide_uncertain_pages = pg_catalog.jsonb_strip_nulls(
@@ -4699,8 +4707,10 @@ async function pruneUncertainPages(
   if (pages.targets && Object.keys(pages.targets).length > 0) {
     const threadIds = Object.keys(pages.targets).filter((k) => k.startsWith('thread:')).map((k) => k.slice('thread:'.length));
     const videoIds = Object.keys(pages.targets).filter((k) => k.startsWith('video:')).map((k) => k.slice('video:'.length));
-    const { rows } = await sql<{ external_thread_id: string; external_post_id: string | null }>`
-      SELECT DISTINCT c.external_thread_id, c.external_post_id
+    const { rows } = await sql<{ reply_thread_id: string | null; top_video_id: string | null }>`
+      SELECT DISTINCT
+        CASE WHEN m.external_message_id <> c.external_thread_id THEN c.external_thread_id ELSE NULL END AS reply_thread_id,
+        CASE WHEN m.external_message_id = c.external_thread_id THEN c.external_post_id ELSE NULL END AS top_video_id
       FROM ludy_kernel.conversation_message m
       JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
       WHERE m.org_id = ${ctx.orgId}::uuid
@@ -4710,11 +4720,11 @@ async function pruneUncertainPages(
         AND m.direction = 'in'
         AND m.external_message_id IS NOT NULL
         AND (
-          (${threadIds.length > 0}::boolean AND c.external_thread_id = ANY (${threadIds}::text[]))
-          OR (${videoIds.length > 0}::boolean AND c.external_post_id = ANY (${videoIds}::text[]))
+          (${threadIds.length > 0}::boolean AND m.external_message_id <> c.external_thread_id AND c.external_thread_id = ANY (${threadIds}::text[]))
+          OR (${videoIds.length > 0}::boolean AND m.external_message_id = c.external_thread_id AND c.external_post_id = ANY (${videoIds}::text[]))
         )`.execute(ctx.trx);
-    const activeThreads = new Set(rows.map((r) => r.external_thread_id));
-    const activeVideos = new Set(rows.map((r) => r.external_post_id).filter((v): v is string => v !== null));
+    const activeThreads = new Set(rows.map((r) => r.reply_thread_id).filter((v): v is string => v !== null));
+    const activeVideos = new Set(rows.map((r) => r.top_video_id).filter((v): v is string => v !== null));
     for (const k of Object.keys(pages.targets)) {
       const keep = k.startsWith('thread:') ? activeThreads.has(k.slice('thread:'.length)) : activeVideos.has(k.slice('video:'.length));
       if (!keep) {
