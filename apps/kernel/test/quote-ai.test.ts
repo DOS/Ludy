@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError, type QuoteSuggestRequest, type QuoteSuggestResult } from '@ludy/agent';
 import type { QuoteSuggestSource } from '@ludy/mod-crm';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { quoteAi, suggestQuoteLines, type QuoteAi } from '../src/quote-ai.ts';
+import { minutesOfDeal, quoteAi, suggestQuoteLines, type QuoteAi } from '../src/quote-ai.ts';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 
 const ORG = 'org-1';
 const USER = 'user-1';
@@ -55,6 +56,20 @@ describe('suggestQuoteLines', () => {
     expect(asked).toEqual([]);
   });
 
+  it('adds the minutes of the deal\'s meetings to the request, and asks with them alone when there are no messages', async () => {
+    const { ai, asked } = setup();
+    await suggestQuoteLines(ai, ORG, USER, SOURCE, ['Chốt 20 bộ quà Tết']);
+    expect(asked[0]?.minutes).toEqual(['Chốt 20 bộ quà Tết']);
+    expect(await suggestQuoteLines(ai, ORG, USER, { ...SOURCE, messages: [] }, ['Chốt 20 bộ quà Tết'])).toMatchObject({ ai: 'used' });
+    expect(asked).toHaveLength(2);
+  });
+
+  it('sends no minutes while the org\'s switch is off, even when some are passed', async () => {
+    const { ai, asked } = setup();
+    expect(await suggestQuoteLines(ai, ORG, USER, { ...SOURCE, wordsAllowed: false, messages: [] }, ['Chốt 20 bộ quà Tết'])).toEqual({ ai: 'words_off', lines: [] });
+    expect(asked).toEqual([]);
+  });
+
   it('works as it does with AI off when the deployment has no model', async () => {
     const { ai } = setup({ ask: null });
     expect(await suggestQuoteLines(ai, ORG, USER, SOURCE)).toEqual({ ai: 'off', lines: [] });
@@ -90,5 +105,34 @@ describe('suggestQuoteLines', () => {
     await suggestQuoteLines(setup({ ask: async () => Promise.reject(new Error('0912345678 Bánh A')) }).ai, ORG, USER, SOURCE);
     expect(logged.join('\n')).not.toMatch(/0912345678|Bánh A|Hoa Mai/);
     expect(logged.length).toBe(2);
+  });
+});
+
+describe('minutesOfDeal', () => {
+  const ACTOR = { userId: USER } as unknown as UserActor;
+  const runtimeOf = (installed: boolean, query: () => Promise<unknown>): Runtime => ({ installed: () => installed, query }) as unknown as Runtime;
+
+  it('reads the lines of the Meetings query as the member and gives their text', async () => {
+    const query = vi.fn(async () => ({ lines: [{ kind: 'summary', text: 'Tóm tắt' }, { kind: 'decision', text: 'Chốt 20 bộ' }] }));
+    const runtime = runtimeOf(true, query);
+    expect(await minutesOfDeal(runtime, ORG, ACTOR, 'deal-1')).toEqual(['Tóm tắt', 'Chốt 20 bộ']);
+    expect(query).toHaveBeenCalledWith('meetings.deal.minutes_excerpt', { dealId: 'deal-1' }, { actor: ACTOR, orgId: ORG });
+  });
+
+  it('reads nothing when Meetings is not installed', async () => {
+    const query = vi.fn();
+    expect(await minutesOfDeal(runtimeOf(false, query), ORG, ACTOR, 'deal-1')).toEqual([]);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('goes on without minutes when the member is refused, and names the code, never the text', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const runtime = runtimeOf(true, async () => Promise.reject(new DomainError('FORBIDDEN', 403, 'no')));
+    expect(await minutesOfDeal(runtime, ORG, ACTOR, 'deal-1')).toEqual([]);
+    expect(log).toHaveBeenCalledWith('[quote-ai] minutes not read: FORBIDDEN');
+  });
+
+  it('does not hide a bug: an error that is not a domain error is thrown', async () => {
+    await expect(minutesOfDeal(runtimeOf(true, async () => Promise.reject(new Error('boom'))), ORG, ACTOR, 'deal-1')).rejects.toThrow('boom');
   });
 });

@@ -175,7 +175,7 @@ import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSigna
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
-import { quoteAi, suggestQuoteLines } from './quote-ai.ts';
+import { minutesOfDeal, quoteAi, suggestQuoteLines } from './quote-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -2824,7 +2824,9 @@ export function createRpcHandler(
         suggest: os.crm.quotes.suggest.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
             const source = await runtime.query<QuoteSuggestSource>('crm.quote.suggest_source', input, { actor, orgId });
-            return suggestQuoteLines(quoteCoworker, orgId, actor.userId, source);
+            // The published minutes of the deal's meetings the member reads join the source (#5889), only with the model on and the org's switch for AI on customers' words on: with either off nothing is read.
+            const minutes = source.wordsAllowed && quoteCoworker.reader?.quoteLines ? await minutesOfDeal(runtime, orgId, actor, input.dealId) : [];
+            return suggestQuoteLines(quoteCoworker, orgId, actor.userId, source, minutes);
           }),
         ),
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),

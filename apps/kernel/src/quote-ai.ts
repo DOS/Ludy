@@ -10,7 +10,8 @@
 // call fails or its answer is refused, the answer names the state (`ai`) and gives nothing to apply, so the editor works as it does with AI off. A failure is named, never quoted: neither the customer's
 // words nor the model's answer is logged.
 import { AiBudgetExhaustedError, type InboxReader, type QuoteSuggestRequest } from '@ludy/agent';
-import type { QuoteSuggested } from '@ludy/kernel-contract';
+import type { DealMinutes, QuoteSuggested } from '@ludy/kernel-contract';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { QuoteSuggestSource } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -23,17 +24,43 @@ export function quoteAi(reader: QuoteAi['reader'], budget: DraftBudget): QuoteAi
   return { reader, budget };
 }
 
-export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: string, source: QuoteSuggestSource): Promise<QuoteSuggested> {
+/**
+ * The published minutes of the deal's meetings the member reads, as lines of text for the model (#5889): the Meetings module's own query, asked as the member, so the reader rule of ADR-0047 decides and
+ * the read is audited as every read of minutes is. Nothing is read while the model is off or the org's switch for AI on customers' words is off (the caller does not ask), and a deployment or org without
+ * Meetings, or a read the member is refused, gives no lines and the suggestion goes on without them: the minutes are an extra, never a condition. Never stored and never logged.
+ */
+export async function minutesOfDeal(runtime: Runtime, orgId: string, actor: UserActor, dealId: string): Promise<string[]> {
+  if (!runtime.installed('meetings')) return [];
+  try {
+    const minutes = await runtime.query<DealMinutes>('meetings.deal.minutes_excerpt', { dealId }, { actor, orgId });
+    return minutes.lines.map((l) => l.text);
+  } catch (error: unknown) {
+    if (error instanceof DomainError) {
+      console.error(`[quote-ai] minutes not read: ${error.code}`);
+      return [];
+    }
+    throw error;
+  }
+}
+
+export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: string, source: QuoteSuggestSource, minutes: readonly string[] = []): Promise<QuoteSuggested> {
   const answer = (state: QuoteSuggested['ai'], lines: QuoteSuggested['lines'] = []): QuoteSuggested => ({ ai: state, lines });
   const ask = ai.reader?.quoteLines;
   if (!ask) return answer('off');
   // The org's switch comes first: with it off no word of a customer is read, so none reaches the model.
   if (!source.wordsAllowed) return answer('words_off');
-  if (source.messages.length === 0) return answer('no_text');
+  if (source.messages.length === 0 && minutes.length === 0) return answer('no_text');
   const ticket = ai.budget.take(orgId, userId);
   if (!ticket.allowed) return answer('busy');
   try {
-    const request: QuoteSuggestRequest = { dealTitle: source.dealTitle, dealAmount: source.dealAmount, partyName: source.partyName, messages: source.messages, earlier: source.earlier };
+    const request: QuoteSuggestRequest = {
+      dealTitle: source.dealTitle,
+      dealAmount: source.dealAmount,
+      partyName: source.partyName,
+      messages: source.messages,
+      earlier: source.earlier,
+      ...(minutes.length > 0 ? { minutes } : {}),
+    };
     const result = await ask(request);
     if (result.kind === 'none') {
       console.error(`[quote-ai] suggestion refused: ${result.code}`);
