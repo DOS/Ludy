@@ -145,8 +145,12 @@ export async function resolveScopedEntity(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   requested: string | undefined,
 ): Promise<{ id: string; name: string }> {
-  const { rows: scopeRows } = await sql<{ scope: string[] | null }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(ctx.trx);
-  const scope = (scopeRows[0]?.scope ?? []).map((entry) => entry.toLowerCase());
+  const { rows: scopeRows } = await sql<{
+    scope: Array<string | null | undefined> | null;
+  }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(ctx.trx);
+  const scope = (scopeRows[0]?.scope ?? [])
+    .filter((entry): entry is string => entry != null)
+    .map((entry) => entry.toLowerCase());
   if (scope.length === 0) {
     throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân này');
   }
@@ -157,11 +161,14 @@ export async function resolveScopedEntity(
     if (!isWildcard && !scope.includes(normalizedRequested)) {
       throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền truy cập pháp nhân này');
     }
+    if (!UUID_RE.test(normalizedRequested)) {
+      throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
+    }
     const row = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
       .select(['id', 'name'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', requested)
+      .where('id', '=', normalizedRequested)
       .executeTakeFirst();
     if (!row) {
       throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');

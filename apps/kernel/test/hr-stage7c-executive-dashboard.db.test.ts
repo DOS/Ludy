@@ -587,6 +587,29 @@ suite('HR Stage 7C Executive Dashboard, exports, RBAC/le_scope & Ly digest (#538
         code: 'FORBIDDEN',
         status: 403,
       });
+      await expect(resolveScopedEntity({ trx, orgId: o3.orgId }, 'not-a-uuid')).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        status: 403,
+      });
+    });
+
+    // Wildcard caller passing non-UUID requested entity ID gets clean 404 (not Postgres 22P02 syntax error)
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o3.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o3.owner}::uuid,
+        'role', 'owner',
+        'le_scope', jsonb_build_array('*'),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      await expect(resolveScopedEntity({ trx, orgId: o3.orgId }, 'not-a-uuid')).rejects.toMatchObject({
+        code: 'HR_LEGAL_ENTITY_NOT_FOUND',
+        status: 404,
+      });
     });
 
     // 3. Admin with NULL le_scope fails closed with 403 FORBIDDEN (never returning entityName + zeros):
