@@ -321,7 +321,7 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     const scan = await runtime.query<{ candidates: Array<{ surface: string; targetId: string; decisionIndex: number | null; kind: string; startPos: number; version: string }> }>('meetings.transcript.redact_candidates', { meetingId }, { actor: asUser('recorder'), orgId });
     expect(scan.candidates.length).toBeGreaterThan(0);
     await exec('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: scan.candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: c.decisionIndex, kind: c.kind, startPos: c.startPos, version: c.version })) });
-    expect(await refuses(save('recorder', meetingId, runId))).toMatch(/^PROCEDURE_(RESULT_GONE|STALE)$/);
+    expect(await refuses(save('recorder', meetingId, runId))).toBe('PROCEDURE_RESULT_GONE');
     expect(await notesOf(meetingId)).toEqual([]);
   });
 
@@ -330,7 +330,7 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     const meetingId = await seedMeeting('owner', [[0, 10, SECRET_LINE, 'Hà'], [10, 20, STEP_LINE_1, 'Nam'], [20, 30, STEP_LINE_2, 'Hà'], [40, 50, 'Số liên hệ của khách là 0912345678', 'Hà']]);
     const runId = await propose('owner', meetingId);
     await runtime.execute('kernel.personal_data.erase', { value: '0912345678' }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
-    expect(await refuses(save('owner', meetingId, runId))).toMatch(/^PROCEDURE_(STALE|RESULT_GONE)$/);
+    expect(await refuses(save('owner', meetingId, runId))).toBe('PROCEDURE_STALE');
     expect(await notesOf(meetingId)).toEqual([]);
   });
 });

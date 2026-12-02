@@ -6,13 +6,15 @@
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { NoteWritten } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, defineCommand, type CommandDef } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -23,6 +25,21 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const ISSUER = 'meetings-procedure-note-inv';
 const suite = ADMIN ? describe : describe.skip;
 
+// A probe that calls the recorder-only erase function the way the redaction command does, from a context the test picks (the login roles may not enter a context in raw SQL).
+const eraseProbe = defineCommand({
+  sideEffect: 'none',
+  name: 't5888.procedure_notes_erase',
+  input: z.object({ meetingId: z.string().uuid() }),
+  risk: 'R0',
+  access: ['owner', 'admin', 'member'],
+  agent: { roles: 'any' },
+  writes: [],
+  handler: async (ctx, input) => {
+    await sql`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid)`.execute(ctx.trx);
+    return { ok: true };
+  },
+}) as CommandDef<unknown, unknown>;
+
 suite('A note made from a meeting transcript goes with the meeting (#5888)', () => {
   const dbName = `ludy_test_procedure_note_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
@@ -31,9 +48,9 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
   let orgId = '';
   let runtime: Runtime;
   let worker: Runtime;
-  const USER_KEYS = ['owner', 'recorder', 'attendee'] as const;
+  const USER_KEYS = ['owner', 'recorder', 'attendee', 'outsider'] as const;
   type UserKey = (typeof USER_KEYS)[number];
-  const users: Record<UserKey, string> = { owner: '', recorder: '', attendee: '' };
+  const users: Record<UserKey, string> = { owner: '', recorder: '', attendee: '', outsider: '' };
 
   const asUser = (who: UserKey) => ({ type: 'user' as const, userId: users[who], aal: 'aal1' as const });
   const exec = <O = unknown>(who: UserKey, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
@@ -107,7 +124,7 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     pools.push(workerPool);
 
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands],
+      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands, eraseProbe],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...notesQueries],
     });
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
@@ -201,6 +218,28 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     expect(await noteRows(noteId)).toEqual([]);
     // A meeting that is not due keeps its text, and its note.
     expect(await noteRows(kept.noteId)).toHaveLength(1);
+  });
+
+  it('lets only the meeting\'s recorder call procedure_notes_erase: another member, the org owner and a user of another org get 42501 and the note stays', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const { noteId } = await saveProcedure(meetingId);
+    const failure = async (run: Promise<unknown>): Promise<string> => {
+      try {
+        await run;
+        return 'ok';
+      } catch (error: unknown) {
+        const e = error as { code?: string; cause?: { code?: string } };
+        return e.code ?? e.cause?.code ?? String(error);
+      }
+    };
+    expect(await failure(exec('attendee', 't5888.procedure_notes_erase', { meetingId }))).toBe('42501');
+    expect(await failure(exec('owner', 't5888.procedure_notes_erase', { meetingId }))).toBe('42501');
+    const otherOrg = (await createOrg(runtime, asUser('outsider'), 'Procedure Note Other Org')).orgId;
+    expect(await failure(runtime.execute('t5888.procedure_notes_erase', { meetingId }, { actor: asUser('outsider'), orgId: otherOrg }))).toBe('42501');
+    expect(await noteRows(noteId)).toHaveLength(1);
+    // The recorder's own call erases it (the path the redaction takes).
+    await exec('recorder', 't5888.procedure_notes_erase', { meetingId });
+    expect(await noteRows(noteId)).toEqual([]);
   });
 
   it('removes the note when the unpublished draft lines it was written from expire (meetings.retention.shred, kind draft) while the meeting stays', async () => {
