@@ -406,7 +406,7 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     const sealedP = vault.seal(JSON.stringify({ accessToken: `sbx_${randomBytes(24).toString('base64url')}` }), { orgId: p.orgId, provider: 'sandbox', externalAccountId: otherPAccount });
     const { connectionId: otherPConnectionId } = await rt.execute<{ connectionId: string }>(
       'kernel.channel.connect',
-      { provider: 'sandbox', externalAccountId: otherPAccount, displayName: 'Kênh khác P', scopes: [], expiresAt: null, credential: { keyId: sealedP.keyId, envelope: sealedP.envelope.toString('base64url') } },
+      { provider: 'sandbox', externalAccountId: otherPAccount, displayName: 'Kênh khác P', scopes: [], expiresAt: null, credential: { keyId: sealedP.keyId, envelope: sealedP.envelope.toString('base64') } },
       { actor: asUser(p.owner), orgId: p.orgId },
     );
     await park(sandboxNoticeBody({ accountId: p.accountId, events: [event('c-hide-conn', 'Spam', { messageId: 'm-hide-conn' })] }));
@@ -441,9 +441,9 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     );
   });
 
-  it('settles external_call to succeeded when mark_sent runs on a failed reply (#2331 item 5)', async () => {
+  it('refuses mark_sent when external_call is failed, while clearing ambiguous external_call on unknown mark_sent (#2331 item 5)', async () => {
     const o = await org();
-    const { id, messageId } = await queuedReply(o);
+    const { messageId } = await queuedReply(o);
     const refusing: ConversationAdapter = {
       provider: 'sandbox',
       reply: async () => ({ kind: 'rejected', error: 'bad_request', code: 'PLATFORM_REFUSED' }),
@@ -452,9 +452,23 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await rows('SELECT state, error_kind, error_code, finished_at IS NOT NULL AS finished FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.reply:${messageId}:1`])).toEqual([
       { state: 'failed', error_kind: 'bad_request', error_code: 'PLATFORM_REFUSED', finished: true },
     ]);
+    await expect(rt.execute('kernel.conversation.reply_settle', { messageId, action: 'mark_sent' }, { actor: asUser(o.lan), orgId: o.orgId })).rejects.toMatchObject({
+      code: 'MESSAGE_NOT_SETTLEABLE',
+      status: 409,
+    });
+    expect(await rows('SELECT state FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.reply:${messageId}:1`])).toEqual([
+      { state: 'failed' },
+    ]);
+
+    // An unknown outcome (external_call = ambiguous) transitions cleanly to succeeded on mark_sent.
+    await rt.execute('kernel.conversation.reply_settle', { messageId, action: 'retry' }, { actor: asUser(o.lan), orgId: o.orgId });
+    const losing: ConversationAdapter = {
+      provider: 'sandbox',
+      reply: async () => ({ kind: 'unknown', code: 'TIMEOUT' }),
+    };
+    expect(await runConversationJob(jobDeps(losing), { orgId: o.orgId, messageId, connectionId: o.connectionId, action: 'reply' })).toBe('unknown');
     await expect(rt.execute('kernel.conversation.reply_settle', { messageId, action: 'mark_sent' }, { actor: asUser(o.lan), orgId: o.orgId })).resolves.toMatchObject({ state: 'sent' });
-    expect((await detail(o, id)).messages[1]).toMatchObject({ sendState: 'sent', sendErrorCode: null });
-    expect(await rows('SELECT state, error_kind, error_code, finished_at IS NOT NULL AS finished FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.reply:${messageId}:1`])).toEqual([
+    expect(await rows('SELECT state, error_kind, error_code, finished_at IS NOT NULL AS finished FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, `conversation.reply:${messageId}:2`])).toEqual([
       { state: 'succeeded', error_kind: null, error_code: null, finished: true },
     ]);
   });
@@ -508,7 +522,7 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBeGreaterThanOrEqual(2);
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'TIMEOUT' });
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideErrorCode: 'WORKER_LOST' });
-    expect(await rows('SELECT hidden_by FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = ANY($2::uuid[])', [o.orgId, [m1, m2]])).toEqual([
+    expect(await rows('SELECT hidden_by FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id', [o.orgId, [m1, m2]])).toEqual([
       { hidden_by: null },
       { hidden_by: null },
     ]);

@@ -2364,6 +2364,17 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này không cần xử lý thêm');
     }
     if (input.action === 'mark_sent') {
+      if (message.send_state === 'failed' && message.kind !== 'email') {
+        const call = await ctx.trx
+          .selectFrom('ludy_kernel.external_call')
+          .select('state')
+          .where('org_id', '=', ctx.orgId)
+          .where('key', '=', replyCallKey(message.id, message.send_attempt))
+          .executeTakeFirst();
+        if (call?.state !== 'succeeded') {
+          throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này chưa được gửi đi, hãy thử gửi lại');
+        }
+      }
       // A person looked on the platform and settled it: the platform's id of an attempt it reported failed is no longer this message's, so a repeated status of
       // that attempt (Meta delivers at least once) cannot flip the answer back. Not for an email, whose id is its Message-ID.
       await ctx.trx
@@ -2377,7 +2388,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
         .set({ state: 'succeeded', error_kind: null, error_code: null, finished_at: ctx.now, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('key', '=', replyCallKey(message.id, message.send_attempt))
-        .where('state', 'in', ['ambiguous', 'failed'])
+        .where('state', '=', 'ambiguous')
         .execute();
       ctx.audit({ message_id: message.id, action: 'mark_sent' });
       return { messageId: message.id, state: 'sent' };

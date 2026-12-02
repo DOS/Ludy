@@ -42,7 +42,7 @@ const stubBroker = {
 const rpcContext = (orgId: string): RpcContext => ({
   user: {
     userId: '44444444-4444-4444-8444-444444444444',
-    email: 'owner@test.local',
+    email: 'owner@example.com',
     name: null,
     aal: 'aal1',
     sessionId: '',

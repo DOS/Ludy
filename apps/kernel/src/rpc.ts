@@ -642,10 +642,7 @@ export function takeSandboxStamp(stamps: Map<string, number[]>, orgId: string, n
   if (!existing && stamps.size >= maxOrgs) return false;
   if (recent.length >= SANDBOX_COMMENT_PER_MINUTE) {
     if (recent.length === 0) stamps.delete(orgId);
-    else {
-      stamps.delete(orgId);
-      stamps.set(orgId, recent);
-    }
+    else stamps.set(orgId, recent);
     return false;
   }
   stamps.delete(orgId);
