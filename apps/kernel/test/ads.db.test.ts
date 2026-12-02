@@ -1179,6 +1179,57 @@ suite('ads on PostgreSQL (#2217)', () => {
         expect((await reject(adminAccount, unblock)).status).toBe(200);
       });
 
+      it('refuses a cap raise when the cap was lowered and brought back to the same amount, by cap id (#2352)', async () => {
+        await open();
+        const account = await connect('Hạn mức quay lại');
+        await sync(account.connectionId);
+        const base = { change: 'cap_set', scope: 'account', adAccountId: account.adAccountId, period: 'daily', currency: 'VND' };
+        expect((await approve(adminAccount, proposalId(await ask(owner, { ...base, amount: '100' })))).status).toBe(200);
+        const staleRaise = proposalId(await ask(owner, { ...base, amount: '500' }));
+        // Lowered during an incident, then raised back to 100 directly by the owner: a new cap row with the same amount supersedes the old cap id.
+        expect((await callAs(owner, 'ads/lowerCap', { idempotencyKey: key(), scope: 'account', adAccountId: account.adAccountId, period: 'daily', amount: '50' })).status).toBe(200);
+        await inContext(
+          owner,
+          (c) =>
+            c.query(`INSERT INTO ludy_ads.ad_spend_cap (org_id, scope, ad_account_id, period, amount, currency, set_by) VALUES ($1, 'account', $2, 'daily', '100', 'VND', $3)`, [
+              orgId,
+              account.adAccountId,
+              owner.userId,
+            ]),
+          true,
+        );
+        expect(await approve(adminAccount, staleRaise)).toMatchObject({ status: 409, body: { code: 'ADS_CAP_CHANGED' } });
+        const current = (await state()).caps.find((c) => c.adAccountId === account.adAccountId && c.period === 'daily');
+        expect(current).toMatchObject({ amount: '100' });
+        expect((await reject(adminAccount, staleRaise)).status).toBe(200);
+        // A fresh request made against the newer cap id passes.
+        expect((await approve(adminAccount, proposalId(await ask(owner, { ...base, amount: '500' })))).status).toBe(200);
+        expect((await state()).caps.find((c) => c.adAccountId === account.adAccountId && c.period === 'daily')).toMatchObject({ amount: '500' });
+        // Remove the temporary account so the shared test org stays well below the 200-account list cap.
+        expect((await rpc('channels/disconnect', await tokenFor(owner), { connectionId: account.connectionId, idempotencyKey: key() })).status).toBe(200);
+        expect(await ok('ads/deleteHistory', owner, { adAccountId: account.adAccountId, idempotencyKey: key() })).toMatchObject({ removed: true });
+      });
+
+      it('refuses an account enable request made before an org-level stop, even after reopening and unblocking (#2352)', async () => {
+        await open();
+        const account = await connect('Mở lại sau tắt');
+        const staleEnable = proposalId(await ask(owner, { change: 'account_enable', adAccountId: account.adAccountId }));
+        expect((await callAs(owner, 'ads/writeDisable', { idempotencyKey: key() })).status).toBe(200);
+        // Reopen org writing and unblock launches: the pre-disable account enable request must still be refused.
+        expect((await approve(adminAccount, proposalId(await ask(owner, { change: 'write_enable' })))).status).toBe(200);
+        expect((await approve(adminAccount, proposalId(await ask(owner, { change: 'launches_unblock' })))).status).toBe(200);
+        expect(await state()).toMatchObject({ writeEnabled: true, launchesBlocked: false });
+        expect(await approve(adminAccount, staleEnable)).toMatchObject({ status: 409, body: { code: 'ADS_SWITCH_CHANGED' } });
+        expect(await view(owner, account.adAccountId)).toMatchObject({ writeEnabled: false });
+        expect((await reject(adminAccount, staleEnable)).status).toBe(200);
+        // A fresh request made after reopening and unblocking passes.
+        const freshEnable = proposalId(await ask(owner, { change: 'account_enable', adAccountId: account.adAccountId }));
+        expect((await approve(adminAccount, freshEnable)).status).toBe(200);
+        expect(await view(owner, account.adAccountId)).toMatchObject({ writeEnabled: true });
+        expect((await rpc('channels/disconnect', await tokenFor(owner), { connectionId: account.connectionId, idempotencyKey: key() })).status).toBe(200);
+        expect(await ok('ads/deleteHistory', owner, { adAccountId: account.adAccountId, idempotencyKey: key() })).toMatchObject({ removed: true });
+      });
+
       it('lowers a cap even when the database clock is behind the newest cap id, and the lowered cap is the latest', async () => {
         await open();
         const account = await connect('Đồng hồ lùi');

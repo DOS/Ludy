@@ -177,7 +177,14 @@ export const ADS_ACCOUNT_ENABLE_KIND = 'ads.account_enable';
 export const ADS_CAP_SET_KIND = 'ads.cap_set';
 export const ADS_LAUNCHES_UNBLOCK_KIND = 'ads.launches_unblock';
 export const zAdsWriteEnablePayload = z.strictObject({});
-export const zAdsAccountEnablePayload = z.strictObject({ adAccountId: zId, adAccountName: z.string().max(200) });
+export const zAdsAccountEnablePayload = z.strictObject({
+  adAccountId: zId,
+  adAccountName: z.string().max(200),
+  // The moment of the last change of the org switches when the request was made (as text, with its microseconds): the approval
+  // refuses when the switches changed since, so an org-level stop made after the request is not undone even if reopened later.
+  // Optional so proposals created before this field was added still parse.
+  settingUpdatedAt: z.string().min(1).max(64).optional(),
+});
 export const zAdsCapSetPayload = z
   .strictObject({
     scope: z.enum(ADS_CAP_SCOPES),
@@ -188,6 +195,9 @@ export const zAdsCapSetPayload = z
     currency: zCapCurrency,
     // The cap in force when it was asked for, for the approver to compare with; null when there was none.
     previous: z.string().nullable(),
+    // The id of that cap row (null when none was in force; optional so older proposals still parse): compared at approval so
+    // lowering and raising back to the same amount still detects a newer cap.
+    previousId: zId.nullable().optional(),
     previousCurrency: z.string().nullable(),
   })
   .refine(capNamesAccount, capNamesAccountIssue);
@@ -280,7 +290,8 @@ export type AdsChange = z.infer<typeof zAdsChange>;
 // It holds no secret and no provider id.
 export const zAdsProposalView = z.object({ change: zAdsChange.nullable(), canLaunch: z.boolean().nullable() });
 
-// Asking for one of those changes (the API call: owners and admins; it makes a proposal in the Inbox, never the change).
+// Asking for one of those changes (the API call: owners for switches and caps, owners and admins for launches and running-ad
+// changes; it makes a proposal in the Inbox, never the change).
 export const zAdsChangeRequest = z.discriminatedUnion('change', [
   z.strictObject({ change: z.literal('write_enable'), idempotencyKey: zId }),
   z.strictObject({ change: z.literal('account_enable'), adAccountId: zId, idempotencyKey: zId }),
