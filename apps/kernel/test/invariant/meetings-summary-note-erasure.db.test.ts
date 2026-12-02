@@ -157,6 +157,10 @@ suite('A note saved from a meeting summary goes with the meeting (#6036)', () =>
       const grant = await sqlAdmin<{ ok: boolean }>(`SELECT has_column_privilege($1, 'ludy_notes.note', $2, 'UPDATE') AS ok`, [tenantRole, column]);
       expect(grant.rows[0]?.ok).toBe(false);
     }
+    // A summary note without its meeting cannot exist (the CHECK), even for the table owner.
+    await expect(
+      sqlAdmin(`INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, source_kind) VALUES ($1, $2, 'org', 'Không nguồn', 'x', true, 'summary')`, [orgId, users.attendee]),
+    ).rejects.toThrow(/note_source_kind_needs_meeting/);
     // The procedure note keeps its kind.
     const procedure = await saveProcedure(meetingId);
     expect((await noteRows(procedure.noteId))[0]?.source_kind).toBe('procedure');

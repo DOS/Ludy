@@ -4,7 +4,8 @@
 -- (procedure_notes_drop) already delete the notes of a meeting whatever their kind. Two changes here:
 --   ludy_meetings.source_notes_drop(org, meeting, kind)   the same delete limited to one kind, for the one path where the kinds differ:
 --   ludy_meetings.meeting_draft_purge                      restated from 20270410220200 (its newest body) with ONE change: when draft transcript lines expire, only the notes made from the transcript
---                                                          (kind 'procedure') go. A summary note was made from a published summary (or the recorder's reviewed draft), which a leftover draft line of a redo does not touch.
+--                                                          (kind 'procedure') go. A summary note was made from a published summary or the recorder's reviewed draft summary; it outlives the draft it was saved from by design (the draft summary row
+--                                                          expires, the shared note is the reader's own save), and a leftover draft line of a redo does not touch it.
 -- A note saved from a summary before this change has no source and is not guessed at: a hand-linked note looks the same. Signatures, owners, search paths and grants are as they were. Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
