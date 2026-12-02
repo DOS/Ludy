@@ -205,8 +205,8 @@ describe('HR Stage 5C attendance coworker Ly (#4447)', () => {
     expect(fallback.ai).toEqual({ ok: false, reason: 'off' });
     expect(fallback.summary).toContain('2');
     expect(fallback.summary).toContain('1');
-    expect(fallback.highlights.join('\n')).toContain('Nguyễn Thị Lan');
-    expect(fallback.highlights.join('\n')).toContain('Trần Văn Minh');
+    expect(fallback.highlights.join('\n')).toContain('Nhóm đơn sạch (1)');
+    expect(fallback.highlights.join('\n')).toContain('Nhóm cần đối chiếu thêm (1)');
 
     let capturedPrompt = '';
     const aiOut = await reviewAttendanceAnomalies(

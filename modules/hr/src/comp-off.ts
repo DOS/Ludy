@@ -254,7 +254,7 @@ export const selfCompOffBalance = defineQuery({
         entries: [],
       };
     }
-    const today = vietnamToday(ctx.now);
+    const today = vietnamToday(new Date());
     const [totals, reservedHours, scheduled, rows] = await Promise.all([
       loadCompOffTotals(ctx.trx, ctx.orgId, emp.id),
       loadPendingCompOffReservedHours(ctx.trx, ctx.orgId, emp.id),
@@ -321,7 +321,7 @@ export const compOffList = defineQuery({
   handler: async (ctx, input: HrCompOffList): Promise<HrCompOffListResult> => {
     const parsed = zHrCompOffList.parse(input);
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
-    const today = vietnamToday(ctx.now);
+    const today = vietnamToday(new Date());
 
     let q = ctx.trx
       .selectFrom('ludy_hr.comp_off_entry as c')
