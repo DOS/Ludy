@@ -569,12 +569,32 @@ export function instagramMetaApp(config: Pick<Config, 'CHANNEL_META_APP_ID' | 'C
 }
 
 // The secrets Meta may sign a Page or Instagram webhook notice or a data deletion request with: the Pages app's and, when it is another
-// app, the Instagram app's. The first is the primary one; none means neither app is configured.
-export function metaConversationSecrets(config: Pick<Config, 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET'> & Partial<Pick<Config, 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET'>>): { primary: string; instagram?: string } | undefined {
+// app, the Instagram app's (plus each app's previous secret during/after a rotation, #2776). The first is the primary one; none means neither app is configured.
+export function metaConversationSecrets(
+  config: Pick<Config, 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET'> &
+    Partial<Pick<Config, 'CHANNEL_META_APP_SECRET_PREVIOUS' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS'>>,
+): { primary: string; primaryPrevious?: string; instagram?: string; instagramPrevious?: string } | undefined {
   const pages = config.CHANNEL_META_APP_ID && config.CHANNEL_META_APP_SECRET ? config.CHANNEL_META_APP_SECRET : undefined;
+  const pagesPrevious = pages ? config.CHANNEL_META_APP_SECRET_PREVIOUS : undefined;
   const instagram = config.CHANNEL_INSTAGRAM_APP_ID && config.CHANNEL_INSTAGRAM_APP_SECRET ? config.CHANNEL_INSTAGRAM_APP_SECRET : undefined;
-  if (pages) return instagram && instagram !== pages ? { primary: pages, instagram } : { primary: pages };
-  return instagram ? { primary: instagram } : undefined;
+  const instagramPrevious = instagram ? config.CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS : undefined;
+  if (pages) {
+    if (instagram && instagram !== pages) {
+      return {
+        primary: pages,
+        ...(pagesPrevious ? { primaryPrevious: pagesPrevious } : {}),
+        instagram,
+        ...(instagramPrevious ? { instagramPrevious } : {}),
+      };
+    }
+    const primaryPrevious = pagesPrevious ?? instagramPrevious;
+    return { primary: pages, ...(primaryPrevious ? { primaryPrevious } : {}) };
+  }
+  if (instagram) {
+    const primaryPrevious = instagramPrevious ?? config.CHANNEL_META_APP_SECRET_PREVIOUS;
+    return { primary: instagram, ...(primaryPrevious ? { primaryPrevious } : {}) };
+  }
+  return undefined;
 }
 
 // The e-invoice providers this deployment offers, by adapter id (ADR-0044 point 7): the offline sandbox when EINVOICE_SANDBOX is on, and each real adapter EINVOICE_PROVIDERS names.
@@ -1103,6 +1123,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         if (config.TAX_PORTAL_SYNC === 'true' && config.TAX_PORTAL_URL) console.warn(`[api] TAX_PORTAL_URL points the tax portal sync at ${new URL(config.TAX_PORTAL_URL).origin}, not the real portal`);
         const conversationSecrets = metaConversationSecrets(config);
         const threadsWebhookSecret = config.CHANNEL_THREADS_APP_ID && config.CHANNEL_THREADS_APP_SECRET ? config.CHANNEL_THREADS_APP_SECRET : undefined;
+        const threadsWebhookSecretPrevious = threadsWebhookSecret ? config.CHANNEL_THREADS_APP_SECRET_PREVIOUS : undefined;
         // The MCP endpoint's authorization server (ADR-0051 decision 2, #2975), only when the deployment turned it on (OAUTH_SERVER=on, keys and cookie secrets checked at load).
         const oauth = config.OAUTH_SERVER === 'on' ? await createOauthServer(config, (fn) => runtime.orgless(fn)) : null;
         const app = createHttpApp({
@@ -1129,9 +1150,24 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           ...(config.TAX_PORTAL_SYNC === 'true' ? { portalSync: createPortalSync({ runtime, store, broker: resolved.broker, stepMs: config.TAX_PORTAL_STEP_SECONDS * 1000, client: createTaxPortalClient(config.TAX_PORTAL_URL ? { baseUrl: config.TAX_PORTAL_URL } : {}) }) } : {}),
           mailer: resolved.mail,
           // Meta's data deletion callback for the Ads connection (plan section 9): with the Meta ads app configured.
-          ...(config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_SECRET ? { adsDeletion: { appSecret: config.CHANNEL_META_ADS_APP_SECRET } } : {}),
-          ...(config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_SECRET ? { adsWriteDeletion: { appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET } } : {}),
-          ...(conversationSecrets || threadsWebhookSecret ? { conversationsDeletion: { ...(conversationSecrets ? { appSecret: conversationSecrets.primary } : {}), ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}), ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}) } } : {}),
+          ...(config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_SECRET
+            ? { adsDeletion: { appSecret: config.CHANNEL_META_ADS_APP_SECRET, ...(config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS } : {}) } }
+            : {}),
+          ...(config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_SECRET
+            ? { adsWriteDeletion: { appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, ...(config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS } : {}) } }
+            : {}),
+          ...(conversationSecrets || threadsWebhookSecret
+            ? {
+                conversationsDeletion: {
+                  ...(conversationSecrets ? { appSecret: conversationSecrets.primary } : {}),
+                  ...(conversationSecrets?.primaryPrevious ? { appSecretPrevious: conversationSecrets.primaryPrevious } : {}),
+                  ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}),
+                  ...(conversationSecrets?.instagramPrevious ? { instagramAppSecretPrevious: conversationSecrets.instagramPrevious } : {}),
+                  ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}),
+                  ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
+                },
+              }
+            : {}),
           // Zoom's webhook of finished cloud recordings (Meetings C3, #3175): with the Zoom app's secret token.
           ...(config.ZOOM_WEBHOOK_SECRET_TOKEN ? { zoomWebhook: { secretToken: config.ZOOM_WEBHOOK_SECRET_TOKEN, secretTokenPrevious: config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS } } : {}),
           // Zalo OA's webhook for customers' messages (conversation core, #2304): with the Zalo app and its OA secret key configured.
@@ -1141,7 +1177,19 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           ...(config.CHANNEL_TELEGRAM === 'true' && resolved.broker.deriveKeys ? { telegramWebhook: { keys: () => (resolved.broker.deriveKeys?.(TELEGRAM_HOOK_KEY_INFO) ?? []).map((k) => k.key) } } : {}),
           // The same route takes the Threads app's reply notices (#3133), signed with the Threads app's secret: a deployment with only the Threads app has an empty
           // Pages secret, which verifies nothing.
-          ...((conversationSecrets || threadsWebhookSecret) && config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN ? { facebookWebhook: { appSecret: conversationSecrets?.primary ?? '', ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}), ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}), appSecretPrevious: config.CHANNEL_META_APP_SECRET_PREVIOUS, verifyToken: config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN } } : {}),
+          ...((conversationSecrets || threadsWebhookSecret) && config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN
+            ? {
+                facebookWebhook: {
+                  appSecret: conversationSecrets?.primary ?? '',
+                  ...(conversationSecrets?.instagram ? { instagramAppSecret: conversationSecrets.instagram } : {}),
+                  ...(conversationSecrets?.instagramPrevious ? { instagramAppSecretPrevious: conversationSecrets.instagramPrevious } : {}),
+                  ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}),
+                  ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
+                  appSecretPrevious: conversationSecrets?.primaryPrevious ?? config.CHANNEL_META_APP_SECRET_PREVIOUS,
+                  verifyToken: config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN,
+                },
+              }
+            : {}),
           // WhatsApp Business webhook for customers' messages (conversation core, #3131): with the WhatsApp app secret and its verify token configured.
           ...(config.CHANNEL_WHATSAPP_APP_SECRET && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsappWebhook: { appSecret: config.CHANNEL_WHATSAPP_APP_SECRET, appSecretPrevious: config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS, verifyToken: config.CHANNEL_WHATSAPP_VERIFY_TOKEN } } : {}),
           // MISA AMIS's callback (#3903): the route exists only where the ClientID, the HMAC key of its signature, is set.

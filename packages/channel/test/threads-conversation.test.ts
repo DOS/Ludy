@@ -46,6 +46,8 @@ describe('threadsSignatureOk (#3133)', () => {
     const raw = JSON.stringify({ object: 'threads', entry: [] });
     const body = new TextEncoder().encode(raw);
     expect(threadsSignatureOk({ body, header: sign(raw), appSecret: APP.appSecret })).toBe(true);
+    expect(threadsSignatureOk({ body, header: sign(raw, 'old-threads-secret-01234'), appSecret: APP.appSecret, appSecretPrevious: 'old-threads-secret-01234' })).toBe(true);
+    expect(threadsSignatureOk({ body, header: sign(raw, 'other-secret-0123456789'), appSecret: APP.appSecret, appSecretPrevious: 'old-threads-secret-01234' })).toBe(false);
     expect(threadsSignatureOk({ body, header: sign(raw, 'other-secret-0123456789'), appSecret: APP.appSecret })).toBe(false);
     expect(threadsSignatureOk({ body: new TextEncoder().encode(`${raw} `), header: sign(raw), appSecret: APP.appSecret })).toBe(false);
     expect(threadsSignatureOk({ body, header: undefined, appSecret: APP.appSecret })).toBe(false);
