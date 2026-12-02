@@ -2,7 +2,7 @@
 // Contract Vault deterministic search & metered Vy Q&A bar for /o/$slug/sign/envelopes (#4439, Slice 5a).
 // Works 100% deterministically with AI off (signApi.searchVault) and optionally requests a cited Vy answer
 // (signApi.askVault, tainted proposedByAi: true) with clickable links directly to each permitted envelope.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -19,6 +19,7 @@ import {
   signApi,
   type SignVaultAskResult,
   type SignVaultMatchItem,
+  type SignVaultPortfolioSummaryResult,
 } from '../../lib/sign-api.ts';
 
 const STATUS_BADGE_VARIANT = {
@@ -43,6 +44,7 @@ export interface ContractVaultBarProps {
   canAskVy?: boolean;
   initialQuestion?: string;
   initialResult?: ContractVaultBarResultState | null;
+  initialPortfolioSummary?: SignVaultPortfolioSummaryResult | null | undefined;
   pendingEnvelopeIds?: ReadonlySet<string> | undefined;
   onOpenPendingEnvelope?: ((envelopeId: string) => void) | undefined;
 }
@@ -52,11 +54,20 @@ export function ContractVaultBar({
   canAskVy = true,
   initialQuestion = '',
   initialResult = null,
+  initialPortfolioSummary,
   pendingEnvelopeIds,
   onOpenPendingEnvelope,
 }: ContractVaultBarProps) {
   const t = useTranslations('sign');
   const f = useFormat();
+
+  const portfolioQuery = useQuery({
+    queryKey: ['sign', 'envelopes', 'vault-portfolio', slug],
+    queryFn: () => signApi.getVaultPortfolioSummary(),
+    enabled: initialPortfolioSummary === undefined,
+  });
+  const portfolioSummary =
+    initialPortfolioSummary !== undefined ? initialPortfolioSummary : (portfolioQuery.data ?? null);
 
   const renderEnvelopeAction = ({
     envelopeId,
@@ -161,6 +172,13 @@ export function ContractVaultBar({
               ? 'vault.aiFailedNotice'
               : null;
 
+  const hasRiskAlerts =
+    portfolioSummary !== null &&
+    (portfolioSummary.risks.playbookOpenRiskEnvelopes > 0 ||
+      portfolioSummary.risks.kycPendingCount > 0 ||
+      portfolioSummary.risks.kycMismatchCount > 0 ||
+      portfolioSummary.risks.kycNeedsReviewCount > 0);
+
   return (
     <Card data-testid="sign-contract-vault-card">
       <CardContent className="space-y-4 p-4">
@@ -168,6 +186,130 @@ export function ContractVaultBar({
           <h2 className="text-sm font-semibold text-foreground">{t('vault.heading')}</h2>
           <p className="text-xs text-muted-foreground">{t('vault.hint')}</p>
         </div>
+
+        {portfolioSummary !== null ? (
+          portfolioSummary.totalEnvelopes === 0 ? (
+            <p className="text-xs text-muted-foreground" data-testid="sign-vault-portfolio-empty">
+              {t('vault.portfolio.empty')}
+            </p>
+          ) : (
+            <div className="space-y-2" data-testid="sign-vault-portfolio-summary">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t('vault.portfolio.title', { date: f.date(portfolioSummary.asOfDate) })}
+              </p>
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t('vault.portfolio.totalLabel', {
+                      total: String(portfolioSummary.totalEnvelopes),
+                    })}
+                  </p>
+                  <p className="text-xs text-foreground">
+                    {t('vault.portfolio.statusBreakdown', {
+                      active: String(portfolioSummary.statusCounts.activeCount),
+                      completed: String(portfolioSummary.statusCounts.completedCount),
+                      draft: String(portfolioSummary.statusCounts.draftCount),
+                      closed: String(portfolioSummary.statusCounts.closedCount),
+                    })}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1">
+                  {portfolioSummary.currencyTotals.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{t('vault.portfolio.noValues')}</p>
+                  ) : (
+                    portfolioSummary.currencyTotals.map((cur) => (
+                      <div key={cur.currency} className="space-y-0.5">
+                        <p className="text-xs font-medium text-muted-foreground">
+                          {t('vault.portfolio.valueLabel', { currency: cur.currency })}
+                        </p>
+                        <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                          {f.money(cur.totalValue, cur.currency)}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {t('vault.portfolio.valueBreakdown', {
+                            active: f.money(cur.activeValue, cur.currency),
+                            completed: f.money(cur.completedValue, cur.currency),
+                          })}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t('vault.portfolio.expiringLabel')}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge variant={portfolioSummary.expiring.within30Days.count > 0 ? 'warning' : 'outline'}>
+                      {t('vault.portfolio.expiring30', {
+                        count: String(portfolioSummary.expiring.within30Days.count),
+                      })}
+                    </Badge>
+                    <Badge variant="outline">
+                      {t('vault.portfolio.expiring60', {
+                        count: String(portfolioSummary.expiring.within60Days.count),
+                      })}
+                    </Badge>
+                    <Badge variant="outline">
+                      {t('vault.portfolio.expiring90', {
+                        count: String(portfolioSummary.expiring.within90Days.count),
+                      })}
+                    </Badge>
+                    {portfolioSummary.expiring.overdueExpired.count > 0 ? (
+                      <Badge variant="destructive">
+                        {t('vault.portfolio.overdueLabel', {
+                          count: String(portfolioSummary.expiring.overdueExpired.count),
+                        })}
+                      </Badge>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t('vault.portfolio.riskLabel')}
+                  </p>
+                  {!hasRiskAlerts ? (
+                    <p className="text-xs text-muted-foreground">{t('vault.portfolio.allClear')}</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {portfolioSummary.risks.playbookOpenRiskEnvelopes > 0 ? (
+                        <Badge
+                          variant={
+                            portfolioSummary.risks.playbookFailFindings > 0 ? 'destructive' : 'warning'
+                          }
+                        >
+                          {t('vault.portfolio.playbookRisk', {
+                            count: String(portfolioSummary.risks.playbookOpenRiskEnvelopes),
+                            fail: String(portfolioSummary.risks.playbookFailFindings),
+                            warn: String(portfolioSummary.risks.playbookWarnFindings),
+                          })}
+                        </Badge>
+                      ) : null}
+                      {portfolioSummary.risks.kycPendingCount > 0 ||
+                      portfolioSummary.risks.kycMismatchCount > 0 ||
+                      portfolioSummary.risks.kycNeedsReviewCount > 0 ? (
+                        <Badge
+                          variant={
+                            portfolioSummary.risks.kycMismatchCount > 0 ? 'destructive' : 'warning'
+                          }
+                        >
+                          {t('vault.portfolio.kycRisk', {
+                            pending: String(portfolioSummary.risks.kycPendingCount),
+                            mismatch: String(portfolioSummary.risks.kycMismatchCount),
+                            review: String(portfolioSummary.risks.kycNeedsReviewCount),
+                          })}
+                        </Badge>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )
+        ) : null}
 
         <form onSubmit={handleSubmitSearch} className="flex flex-col gap-2 sm:flex-row sm:items-end">
           <div className="flex-1 space-y-1.5">
@@ -341,7 +483,18 @@ export function ContractVaultBar({
                               <Badge variant="outline" className="text-[11px]">
                                 {t(`vault.snippetKind.${snip.kind}`)}
                               </Badge>
-                              {snip.pageNumber !== null ? (
+                              {snip.docIndex !== null &&
+                              snip.docIndex !== undefined &&
+                              snip.docIndex > 1 &&
+                              snip.docPageNumber !== null &&
+                              snip.docPageNumber !== undefined ? (
+                                <span className="font-medium text-foreground">
+                                  {t('vault.docPageBadge', {
+                                    doc: String(snip.docIndex),
+                                    page: String(snip.docPageNumber),
+                                  })}
+                                </span>
+                              ) : snip.pageNumber !== null ? (
                                 <span className="font-medium text-foreground">
                                   {t('vault.pageBadge', { page: String(snip.pageNumber) })}
                                 </span>

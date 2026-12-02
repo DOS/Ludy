@@ -55,6 +55,9 @@ export function pickLines(found: ReadonlyArray<MeetingSearchHit>, words: readonl
   return picked;
 }
 
+// The audit target type of a customer ask by what it names: the kernel's party and conversation and the CRM's deal.
+const ASK_TARGET_ENTITY = { party: 'kernel.party', deal: 'crm.deal', thread: 'kernel.conversation' } as const;
+
 // The most lines of one meeting read to pick the question's lines from (a transcript of an hour is a few hundred; the limit keeps one read bounded).
 const MEETING_LINES_READ_MAX = 4000;
 
@@ -108,6 +111,26 @@ export async function linesOfMeeting(trx: QueryContext['trx'], orgId: string, me
 }
 
 /**
+ * The customer a target stands for: a party or a deal as it is, and for an Inbox thread (#5980 step 2) the party the thread is linked to, found HERE from the conversation and never sent by the client.
+ * A thread resolves only when (1) the caller reads it (the read runs under the conversation's own row security, so a member limited to other channels, or without the right to read direct and email
+ * threads, finds no row), (2) a person linked a contact to it, and (3) its sender is verified: an email thread whose sender the receiving server did not vouch for (`sender_unverified`, #2439) resolves
+ * to nothing, even when a person linked a contact to it, so a mail from a sender nobody vouched for can never lead the member's Vy to a customer's meetings. Every other kind of thread's contact is
+ * the platform's own account, confirmed by the platform. No row, no party or an unverified sender is `null`: "no lines", no run and no model call.
+ */
+async function customerOf(trx: QueryContext['trx'], orgId: string, target: AskTarget): Promise<{ kind: 'party' | 'deal'; id: string } | null> {
+  if (target.kind !== 'thread') return { kind: target.kind, id: target.targetId };
+  const thread = await trx
+    .selectFrom('ludy_kernel.conversation as c')
+    .select(['c.party_id', 'c.kind', 'c.sender_unverified'])
+    .where('c.org_id', '=', orgId)
+    .where('c.id', '=', target.targetId)
+    .executeTakeFirst();
+  if (!thread || thread.party_id === null) return null;
+  if (thread.kind === 'email' && thread.sender_unverified !== false) return null;
+  return { kind: 'party', id: thread.party_id };
+}
+
+/**
  * The lines for a question about ONE CUSTOMER (#5980): the meetings linked to the party or the deal that the caller reads, newest first and at most ASK_MEETINGS_MAX of them, and in each the lines
  * `linesOfMeeting` gives (the same reader rule: the recorder's working draft while one exists, else the published lines; a meeting the caller cannot read, an attendees-only one of someone else
  * or one past its text date, is not a row of the join, so it is neither a line nor a title). The link rows and the meetings are read under the policies of both tables, as the contact page's list of
@@ -116,13 +139,15 @@ export async function linesOfMeeting(trx: QueryContext['trx'], orgId: string, me
  * deal with no readable meeting, or one that does not exist, is "no lines".
  */
 export async function linesOfTarget(trx: QueryContext['trx'], orgId: string, target: AskTarget, words: readonly string[]): Promise<MeetingSearchHit[]> {
-  const column = target.kind === 'party' ? 'l.party_id' : 'l.deal_id';
+  const customer = await customerOf(trx, orgId, target);
+  if (customer === null) return [];
+  const column = customer.kind === 'party' ? 'l.party_id' : 'l.deal_id';
   const linked = await trx
     .selectFrom('ludy_meetings.meeting_link as l')
     .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
     .select('m.id as meeting_id')
     .where('l.org_id', '=', orgId)
-    .where(column, '=', target.targetId)
+    .where(column, '=', customer.id)
     .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]))
     .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
     .orderBy('m.id', 'desc')
@@ -149,7 +174,9 @@ export const askLines = defineQuery({
   input: zAskInput,
   access: ROLES,
   sensitive: true,
-  target: (input) => (input.meetingId ? { type: 'meetings.meeting', id: input.meetingId } : null),
+  // The record the read is about, ids only (never the question): the meeting, or the customer asked about (#5980): a party, a deal, or for an Inbox thread the conversation (the party of a thread is found
+  // later, on the server, and is not an input). The types are the entities their own modules declare.
+  target: (input) => (input.meetingId ? { type: 'meetings.meeting', id: input.meetingId } : input.target ? { type: ASK_TARGET_ENTITY[input.target.kind], id: input.target.targetId } : null),
   handler: async (ctx, input): Promise<AskLines> => {
     userOf(ctx.actor);
     const words = askKeywords(input.question);
