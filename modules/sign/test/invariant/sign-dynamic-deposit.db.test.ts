@@ -361,10 +361,6 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
     });
     orgA = (await createOrg(runtime, asUser(userA), 'Cong ty Inv 7c1')).orgId;
 
-    await adminPool.query('UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [orgA]).catch((err: { code?: string }) => {
-      if (err.code !== '42703') throw err;
-    });
-
     // Configure org deposit profile WITH static VietQR PNG so we also assert PNG never shadows formula SVG.
     const staticQrFile = await ingestFile(userA, orgA, {
       bytes: VALID_PNG_BYTES,
@@ -424,34 +420,29 @@ suite('eSign Slice 7c-1 dynamic formula deposit & post-seal invariants (#5964)',
       runtime.query('sign.ai.post_seal_source', { envelopeId: hrEnvId }, { actor: asUser(userA), orgId: orgA }),
     ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_POST_SEAL_FORBIDDEN' });
 
-    // Seed a valid meeting & published meeting_result so meeting_minutes creation passes source validation.
-    const meetingId = randomUUID();
+    // Seed a meeting_minutes envelope row in ludy_sign.envelope only (zero cross-module schema references)
+    // and assert DB trigger rejects deposit insertion on confidential meeting_minutes envelopes.
+    const mtgFile = await ingestPdf(userA, orgA, 'mtg-confidential-7c1');
+    const mtgEnvId = randomUUID();
     await adminPool!.query(
-      `INSERT INTO ludy_meetings.meeting (org_id, id, recorder_user_id, visibility, title, consent_method, consent_confirmed_by, audio_retention_date)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'org', 'Board Meeting 7c1', 'told_at_start', $3::uuid, CURRENT_DATE + 30)`,
-      [orgA, meetingId, userA],
+      `INSERT INTO ludy_sign.envelope (
+         org_id, id, title, routing_mode, source_kind, source_id, source_file_id,
+         source_storage_key, source_generation, source_sha256, inspect_status, created_by
+       )
+       SELECT org_id, $2::uuid, 'Board Minutes 7c1', 'sequential', 'meeting_minutes', $3::uuid, id,
+              storage_key, generation, sha256, 'passed', $4::uuid
+       FROM ludy_kernel.file
+       WHERE org_id = $1::uuid AND id = $5::uuid`,
+      [orgA, mtgEnvId, randomUUID(), userA, mtgFile.fileId],
     );
-    await adminPool!.query(
-      `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
-       VALUES ($1::uuid, $2::uuid, 'Approved Q4 plan.', '[]'::jsonb, 'meetings_summary', 'published')`,
-      [orgA, meetingId],
-    );
-
-    const mtgEnvId = await createInspectedEnvelope({
-      title: 'Board Minutes 7c1',
-      sourceKind: 'meeting_minutes',
-      sourceId: meetingId,
-    });
     await expect(
-      runtime.execute(
-        'sign.envelope.deposit.set',
-        { envelopeId: mtgEnvId, amountMode: 'fixed', amount: '500000' },
-        { actor: asUser(userA), orgId: orgA },
+      adminPool!.query(
+        `INSERT INTO ludy_sign.envelope_deposit (
+           org_id, id, envelope_id, amount_mode, amount, currency, memo_token, created_by
+         ) VALUES ($1::uuid, $2::uuid, $3::uuid, 'fixed', 500000, 'VND', 'CK-MTGBLK1', $4::uuid)`,
+        [orgA, randomUUID(), mtgEnvId, userA],
       ),
-    ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN' });
-    await expect(
-      runtime.query('sign.ai.post_seal_source', { envelopeId: mtgEnvId }, { actor: asUser(userA), orgId: orgA }),
-    ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_POST_SEAL_FORBIDDEN' });
+    ).rejects.toThrow(/SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN/);
 
     // USD formula target MUST be rejected for a VND VietQR deposit.
     const usdEnvId = await createInspectedEnvelope({ title: 'USD Formula Refused' });

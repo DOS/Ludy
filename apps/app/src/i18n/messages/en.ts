@@ -20916,9 +20916,12 @@ export const en = {
       SIGN_PAGE_LIMIT_EXCEEDED: 'Combined pages across template bundle documents cannot exceed 200 pages.',
       SIGN_PRIMARY_DOC_CHANGED: 'The primary document in this packet changed; refresh and run the analysis again.',
       SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN: 'Post-sign deposit requests are not permitted on HR contracts or meeting minutes envelopes.',
+      SIGN_CONFIDENTIAL_POST_SEAL_FORBIDDEN: 'Post-seal contract summary drafting is not permitted on HR contracts or meeting minutes envelopes.',
+      SIGN_DEPOSIT_CURRENCY_MISMATCH: 'Formula VietQR deposits only support VND or unitless formula fields.',
       SIGN_DEPOSIT_EMVCO_INVALID: 'The VietQR EMVCo payload could not be generated with valid fields.',
       SIGN_DEPOSIT_FROZEN: 'The envelope deposit snapshot is already frozen after sending and cannot be changed.',
       SIGN_DEPOSIT_INVALID_AMOUNT: 'Deposit amount must be a positive VND decimal string.',
+      SIGN_DEPOSIT_INVALID_FORMULA_FIELD: 'Formula deposit requires an existing number or formula fieldKey and a percentage between 1 and 100.',
       SIGN_DEPOSIT_MEMO_CONFLICT: 'This CK-* transfer memo token is already in use by another envelope in the organization.',
       SIGN_DEPOSIT_PROFILE_CHANGED: 'The deposit bank profile was updated by another administrator; refresh and review before clearing.',
       SIGN_DEPOSIT_PROFILE_INCOMPLETE: 'The organization deposit bank profile is incomplete and cannot be snapshotted on send.',
@@ -23522,6 +23525,7 @@ export const en = {
       },
       ai: {
         logic_source: 'Read draft signing field definitions for Vy conditional logic and formula suggestions',
+        post_seal_source: 'Read sealed contract total, counterparty, and deposit summary for Vy post-seal invoice drafting',
       },
       ai_analysis: {
         get: 'Read the latest AI field and clause analysis of an envelope',

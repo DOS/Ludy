@@ -20916,9 +20916,12 @@ export const vi = {
       SIGN_PAGE_LIMIT_EXCEEDED: 'Tổng số trang của tất cả tài liệu trong bộ mẫu không được vượt quá 200 trang',
       SIGN_PRIMARY_DOC_CHANGED: 'Tài liệu đầu tiên trong bộ hồ sơ vừa thay đổi; hãy tải lại rồi chạy lại phân tích',
       SIGN_CONFIDENTIAL_DEPOSIT_FORBIDDEN: 'Không thể bật yêu cầu đặt cọc trên hồ sơ hợp đồng nhân sự hoặc biên bản cuộc họp',
+      SIGN_CONFIDENTIAL_POST_SEAL_FORBIDDEN: 'Không thể tạo gợi ý hóa đơn AI sau niêm phong trên hợp đồng nhân sự hoặc biên bản cuộc họp',
+      SIGN_DEPOSIT_CURRENCY_MISMATCH: 'Đặt cọc VietQR theo công thức chỉ hỗ trợ ô công thức VND hoặc không gắn đơn vị USD',
       SIGN_DEPOSIT_EMVCO_INVALID: 'Chuỗi dữ liệu mã VietQR EMVCo không hợp lệ',
       SIGN_DEPOSIT_FROZEN: 'Thông tin yêu cầu đặt cọc của hồ sơ đã được chốt cố định sau khi gửi và không thể thay đổi',
       SIGN_DEPOSIT_INVALID_AMOUNT: 'Số tiền đặt cọc VND phải là số thập phân dương hợp lệ',
+      SIGN_DEPOSIT_INVALID_FORMULA_FIELD: 'Đặt cọc theo công thức cần chọn ô số hoặc công thức hợp lệ cùng tỷ lệ từ 1 đến 100%',
       SIGN_DEPOSIT_MEMO_CONFLICT: 'Mã nội dung chuyển khoản (CK-*) đã được dùng cho một hồ sơ khác trong tổ chức',
       SIGN_DEPOSIT_PROFILE_CHANGED: 'Cấu hình tài khoản nhận đặt cọc vừa được quản trị viên khác thay đổi; hãy tải lại và kiểm tra trước khi xóa',
       SIGN_DEPOSIT_PROFILE_INCOMPLETE: 'Tài khoản ngân hàng nhận đặt cọc của tổ chức chưa đầy đủ để chốt bản chụp khi gửi',
@@ -23522,6 +23525,7 @@ export const vi = {
       },
       ai: {
         logic_source: 'Đọc cấu trúc các ô ký trên bản nháp để Vy gợi ý điều kiện hiển thị và công thức',
+        post_seal_source: 'Đọc tổng giá trị hợp đồng đã niêm phong, đối tác và tiền cọc để Vy gợi ý nội dung hóa đơn',
       },
       ai_analysis: {
         get: 'Đọc bản phân tích ô ký và điều khoản AI mới nhất của hồ sơ ký',

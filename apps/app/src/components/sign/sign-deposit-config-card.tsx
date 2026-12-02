@@ -291,7 +291,7 @@ export function SignDepositConfigCard({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="px-1.5 text-[11px] md:h-6"
+                  className="min-h-11 px-2 text-xs"
                   aria-label={t('copyMemoAria')}
                   onClick={() => void handleCopy(deposit.memoToken)}
                 >
@@ -408,15 +408,20 @@ export function SignDepositConfigCard({
 
             <form onSubmit={handleSave} className="space-y-2.5" data-testid="sign-envelope-deposit-form">
               <div className="space-y-1">
-                <Label htmlFor={`${idPrefix}-mode-fixed`} className="text-xs">
+                <span id={`${idPrefix}-mode-label`} className="block text-xs font-medium leading-none">
                   {t('modeLabel')}
-                </Label>
-                <div className="grid grid-cols-2 gap-1.5">
+                </span>
+                <div
+                  className="grid grid-cols-2 gap-1.5"
+                  role="group"
+                  aria-labelledby={`${idPrefix}-mode-label`}
+                >
                   <Button
                     id={`${idPrefix}-mode-fixed`}
                     type="button"
                     size="sm"
                     variant={amountMode === 'fixed' ? 'default' : 'outline'}
+                    aria-pressed={amountMode === 'fixed'}
                     className="min-h-11"
                     disabled={saveMutation.isPending}
                     onClick={() => {
@@ -433,6 +438,7 @@ export function SignDepositConfigCard({
                     type="button"
                     size="sm"
                     variant={amountMode === 'formula' ? 'default' : 'outline'}
+                    aria-pressed={amountMode === 'formula'}
                     className="min-h-11"
                     disabled={saveMutation.isPending}
                     onClick={() => {

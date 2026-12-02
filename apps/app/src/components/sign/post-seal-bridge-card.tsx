@@ -189,6 +189,15 @@ function keyForPayload(prev: { payload: string; key: string } | null, payload: s
   return prev !== null && prev.payload === payload ? prev : { payload, key: crypto.randomUUID() };
 }
 
+function safeInstalledModules(): string[] {
+  try {
+    const mods = installedModules();
+    return Array.isArray(mods) ? mods : [];
+  } catch {
+    return [];
+  }
+}
+
 export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSealBridgeCardProps) {
   const t = useTranslations('sign.postSealBridge');
   const f = useFormat();
@@ -198,7 +207,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
   useModulesVersion();
 
   const eligible = canShowPostSealBridge(envelope);
-  const modules = installedModules();
+  const modules = eligible ? safeInstalledModules() : [];
   const hasFinance = modules.includes('finance');
   const hasCrm = modules.includes('crm');
   const isCrmLinked = envelope.sourceKind === 'crm_quote' || envelope.sourceKind === 'crm_order';

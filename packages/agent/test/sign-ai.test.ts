@@ -1412,14 +1412,14 @@ describe('sign.post_seal_draft (#5964)', () => {
 
     const calls: AiCall[] = [];
     const meter: AiMeter = {
-      budget: async () => ({ limit: 100000, spent: 0 }),
-      record: async (c: AiCall) => {
+      admit: async (c: AiCall) => {
         calls.push(c);
       },
+      record: async () => undefined,
     };
     const reader = new SignAiReader(CONFIG);
     const okOut = await withAiScope(
-      { orgId: 'org-1', userId: 'u-1', meter },
+      { orgId: 'org-1', meter },
       () => reader.draftPostSealSummary(POST_SEAL_REQUEST),
     );
     expect(okOut.kind).toBe('draft');
@@ -1455,14 +1455,14 @@ describe('sign.post_seal_draft (#5964)', () => {
 
   it('surfaces AiBudgetExhaustedError from SignAiReader when budget is spent', async () => {
     const meter: AiMeter = {
-      budget: async () => {
-        throw new AiBudgetExhaustedError(100, 100);
+      admit: async () => {
+        throw new AiBudgetExhaustedError('org', null);
       },
       record: async () => undefined,
     };
     const reader = new SignAiReader(CONFIG);
     await expect(
-      withAiScope({ orgId: 'org-1', userId: 'u-1', meter }, () => reader.draftPostSealSummary(POST_SEAL_REQUEST)),
+      withAiScope({ orgId: 'org-1', meter }, () => reader.draftPostSealSummary(POST_SEAL_REQUEST)),
     ).rejects.toThrow(AiBudgetExhaustedError);
   });
 });

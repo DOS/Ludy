@@ -21,6 +21,7 @@ import { buildSalesOrderFilename, buildSalesOrderPdfBytes } from '../src/lib/sal
 const testState = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
   modules: ['sign', 'finance', 'crm'] as string[],
+  throwOnModules: false,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -31,7 +32,12 @@ vi.mock('../src/lib/org-modules.ts', async () => {
   const actual = await vi.importActual<typeof import('../src/lib/org-modules.ts')>('../src/lib/org-modules.ts');
   return {
     ...actual,
-    installedModules: () => testState.modules,
+    installedModules: () => {
+      if (testState.throwOnModules) {
+        throw new Error('config not loaded');
+      }
+      return testState.modules;
+    },
   };
 });
 
@@ -106,6 +112,7 @@ function renderWithIntl(node: React.ReactElement, locale: 'vi' | 'en' = 'vi') {
 
 beforeEach(() => {
   testState.modules = ['sign', 'finance', 'crm'];
+  testState.throwOnModules = false;
 });
 
 afterEach(() => {
@@ -367,6 +374,25 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
       />,
     );
     expect(signOnlyHtml).toBe('');
+
+    testState.throwOnModules = true;
+    const unconfiguredHtml = renderWithIntl(
+      <PostSealBridgeCard
+        slug="acme"
+        envelope={{
+          id: '01900000-0000-7000-8000-000000000305',
+          title: 'HD standalone unconfigured',
+          status: 'completed',
+          sealStatus: 'sealed',
+          sourceKind: 'standalone',
+          sourceId: null,
+          createdAt: '2026-12-01T08:00:00Z',
+        }}
+        deposit={null}
+        canEdit
+      />,
+    );
+    expect(unconfiguredHtml).toBe('');
   });
 
   it('compares decimals exactly, guards VAT double-charging, ignores mismatched KYC, and gates OrderSignHandoff', () => {
@@ -469,8 +495,8 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
               inspectError: null,
               expectedSignerName: null,
               expectedEntityName: 'Cong ty Sai',
-              expectedTaxCode: '0300000000',
-              extractedTaxCodes: ['0300000000'],
+              expectedTaxCode: '0300000009',
+              extractedTaxCodes: ['0300000009'],
               extractedNationalIds: [],
               extractedTextPreview: null,
               deterministicChecks: [],

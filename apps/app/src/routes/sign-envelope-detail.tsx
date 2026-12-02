@@ -2263,12 +2263,17 @@ export function SignEnvelopeDetailPage() {
             onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
           />
 
-          <PostSealBridgeCard
-            slug={slug}
-            envelope={envelope}
-            deposit={detailQuery.data?.deposit ?? null}
-            canEdit={Boolean(roleHere && roleHere !== 'viewer')}
-          />
+          {envelope.status === 'completed' &&
+          envelope.sealStatus === 'sealed' &&
+          envelope.sourceKind !== 'hr_contract' &&
+          envelope.sourceKind !== 'meeting_minutes' ? (
+            <PostSealBridgeCard
+              slug={slug}
+              envelope={envelope}
+              deposit={detailQuery.data?.deposit ?? null}
+              canEdit={Boolean(roleHere && roleHere !== 'viewer')}
+            />
+          ) : null}
 
           {envelope.status === 'completed' ? (
             <EnvelopeObligationsCard
