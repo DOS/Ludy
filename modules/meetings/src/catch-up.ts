@@ -57,8 +57,12 @@ function matchesReaderName(whoDrafted: string, askerName: string): boolean {
   const askerWords = nameWords(askerName, false);
   if (askerWords.length === 0) return false;
   const same = (words: readonly string[]) => words.length === askerWords.length && words.every((word, idx) => askerWords[idx] === word);
-  // With the honorific aside ("chị Nguyễn Thị An"), or as written, for a reader whose own name starts with such a word ("Anh Thư").
-  return same(nameWords(whoDrafted, true)) || same(nameWords(whoDrafted, false));
+  // As written first (a reader whose own name starts with an honorific word, "Anh Thư"), then with the leading honorifics aside ("chị Nguyễn Thị An"); the name is folded once.
+  const whoWords = nameWords(whoDrafted, false);
+  if (same(whoWords)) return true;
+  let start = 0;
+  while (start < whoWords.length && FOLDED_HONORIFICS.has(whoWords[start] as string)) start += 1;
+  return start > 0 && same(whoWords.slice(start));
 }
 
 function matchCatchUpItem(row: CatchUpActionRow, userId: string, askerName: string): 'user_id' | 'name' | null {
