@@ -6742,7 +6742,7 @@ export const en = {
       uploaded: 'The recording is uploaded and encrypted.',
       stoppedEarly: 'Recording stopped at {time}. {reason} What was recorded is being uploaded.',
       captureRunning: '{kind} has been recording this meeting since {time}. Use that recording, or stop it before recording again.',
-      captureRunningOwn: 'You are already recording another meeting ({kind}, since {time}). Stop that recording before recording this one.',
+      captureRunningOwn: 'You are already recording a meeting ({kind}, since {time}). Stop that recording before starting a new one.',
       captureKindExtension: 'The Ludy extension',
       captureKindApp: 'The Ludy app',
       captureKindDesktop: 'Ludy Desktop',

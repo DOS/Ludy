@@ -126,3 +126,6 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_meetings.capture_beat(uuid) TO ludy_tenant, ludy_app;
+
+-- The recorder rule now reads the member's open captures on every start and beat, not on the desktop's only: a small partial index (open rows only) keeps that lookup off a scan of the org's whole history.
+CREATE INDEX IF NOT EXISTS capture_session_open_recorder_idx ON ludy_meetings.capture_session (org_id, recorder_user_id) WHERE ended_at IS NULL;

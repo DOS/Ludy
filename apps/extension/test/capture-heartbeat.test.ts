@@ -97,8 +97,8 @@ describe('the refusal in words', () => {
     expect(VIETNAMESE.blockers.captureRunning.replace('{kind}', VIETNAMESE.captureKinds.app).replace('{time}', '14:02')).toBe('Ứng dụng Ludy đang ghi cuộc họp này từ 14:02. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.');
     expect(VIETNAMESE.blockers.captureRunning.replace('{kind}', VIETNAMESE.captureKinds.desktop).replace('{time}', '14:02')).toBe('Ứng dụng Ludy Desktop đang ghi cuộc họp này từ 14:02. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.');
     expect(ENGLISH.blockers.captureRunning.replace('{kind}', ENGLISH.captureKinds.desktop).replace('{time}', '14:02')).toBe('Ludy Desktop has been recording this meeting since 14:02. Use that recording, or stop it before recording again.');
-    expect(ENGLISH.blockers.captureRunningOwn.replace('{kind}', ENGLISH.captureKinds.app).replace('{time}', '14:02')).toBe('You are already recording another meeting (The Ludy app, since 14:02). Stop that recording before recording this one.');
-    expect(VIETNAMESE.blockers.captureRunningOwn.replace('{kind}', VIETNAMESE.captureKinds.extension).replace('{time}', '14:02')).toBe('Bạn đang ghi một cuộc họp khác bằng Tiện ích Ludy từ 14:02. Hãy dừng bản ghi đó trước khi ghi cuộc họp này.');
+    expect(ENGLISH.blockers.captureRunningOwn.replace('{kind}', ENGLISH.captureKinds.app).replace('{time}', '14:02')).toBe('You are already recording a meeting (The Ludy app, since 14:02). Stop that recording before starting a new one.');
+    expect(VIETNAMESE.blockers.captureRunningOwn.replace('{kind}', VIETNAMESE.captureKinds.extension).replace('{time}', '14:02')).toBe('Bạn đang ghi một cuộc họp bằng Tiện ích Ludy từ 14:02. Hãy dừng bản ghi đó trước khi bắt đầu bản ghi mới.');
   });
 });
 
