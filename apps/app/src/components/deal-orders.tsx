@@ -628,20 +628,16 @@ export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boole
     enabled: confirmedIds.length > 0 && financeInstalled(),
     retry: false,
   });
+  const signOrderChunks = signEnabled && confirmedIds.length > 0 ? [confirmedIds] : [];
   const signEnvelopeQueries = useQueries({
-    queries:
-      signEnabled && confirmedIds.length > 0
-        ? [
-            {
-              ...orpc.sign.envelope.by_source.queryOptions({
-                input: { sourceKind: 'crm_order', sourceIds: confirmedIds },
-              }),
-              retry: false,
-              refetchInterval: (query: { state: { data: { items: SignEnvelopeBySourceItem[] } | undefined } }) =>
-                signEnabled ? signEnvelopePollMs(query.state.data?.items) : false,
-            },
-          ]
-        : [],
+    queries: signOrderChunks.map((sourceIds) => ({
+      ...orpc.sign.envelope.by_source.queryOptions({
+        input: { sourceKind: 'crm_order', sourceIds },
+      }),
+      retry: false,
+      refetchInterval: (query: { state: { data: { items: SignEnvelopeBySourceItem[] } | undefined } }) =>
+        signEnabled ? signEnvelopePollMs(query.state.data?.items) : false,
+    })),
   });
   const signEnvelopes = signEnvelopeQueries[0];
   const signByOrderId = new Map((signEnvelopes?.data?.items ?? []).map((item) => [item.sourceId, item] as const));
