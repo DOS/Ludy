@@ -1095,6 +1095,34 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(redelivRes).toEqual({ stored: 0, duplicates: 0, ignored: 1 });
     expect((await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, redelivMsgId]))[0]?.body).toBe('Nội dung gốc');
 
+    // A late edit whose delivery timestamp (event.at) is after erased_at is still blocked when the stored message's sent_at preceded erased_at,
+    // while a platform removal notice for that same message still scrubs its body.
+    const lateEditAt = new Date(Date.now() + 120_000).toISOString();
+    const lateEditRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 'redeliver-k1-conv', postId: 'post-1', messageId: redelivMsgId, direction: 'in', contact: { id: 'commenter:redeliver-k1-conv', name: 'Khách' }, text: 'Sửa giao trễ', edited: true, at: lateEditAt },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(lateEditRes).toEqual({ stored: 0, duplicates: 0, ignored: 1 });
+    expect((await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, redelivMsgId]))[0]?.body).toBe('Nội dung gốc');
+    const lateRemRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 'redeliver-k1-conv', postId: 'post-1', messageId: redelivMsgId, direction: 'in', contact: { id: 'commenter:redeliver-k1-conv', name: 'Khách' }, text: '', removed: true, at: lateEditAt },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(lateRemRes).toEqual({ stored: 0, duplicates: 1, ignored: 0 });
+    expect((await rows<{ body: string; platform_removed_at: Date | null }>('SELECT body, platform_removed_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, redelivMsgId]))[0]).toMatchObject({ body: '', platform_removed_at: expect.any(Date) });
+
     // Completing a partial erased_at row whose erased_at is slightly ahead of now() preserves that later replay-block boundary.
     const futurePartialRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: convExisting, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(futurePartialRes).toEqual({ threads: 1, messages: 1 });

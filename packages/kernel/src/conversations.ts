@@ -905,12 +905,13 @@ async function ingestEvent(
       'm.conversation_id',
       'm.body',
       'm.direction',
+      'm.sent_at',
       'm.hidden_at',
       'm.platform_removed_at',
       'm.author_identity_id',
       'm.sender_verified',
       'i.external_user_id as author_external_user_id',
-      sql<boolean>`i.erased_at IS NOT NULL AND ${event.at}::timestamptz <= i.erased_at`.as('author_erased_blocked'),
+      sql<boolean>`i.erased_at IS NOT NULL AND (${event.at}::timestamptz <= i.erased_at OR m.sent_at <= i.erased_at)`.as('author_erased_blocked'),
     ])
     .where('m.org_id', '=', ctx.orgId)
     .where('m.channel_connection_id', '=', connectionId)
@@ -949,8 +950,8 @@ async function ingestEvent(
         FROM pg_catalog.unnest(${hashTargets}::text[]) AS u`.execute(ctx.trx);
       for (const r of hashes.rows) checkKeys.push(r.h);
       if (authorExtId) checkKeys.push(authorExtId);
-      // Check both the incoming contact id and the stored author's external_user_id / k1 tombstone (covers platform edits that omit from.id)
-      // via conversation_identity_external_uq at full timestamptz precision.
+      // Check both the incoming contact id and the stored author's external_user_id / k1 tombstone (covers platform edits that omit from.id
+      // and late edits whose webhook delivery time is after erased_at even though m.sent_at preceded erasure) at full timestamptz precision.
       const blocked = await ctx.trx
         .selectFrom('ludy_kernel.conversation_identity')
         .select('id')
@@ -958,7 +959,7 @@ async function ingestEvent(
         .where('provider', '=', provider)
         .where('external_user_id', 'in', [...new Set(checkKeys)])
         .where('erased_at', 'is not', null)
-        .where(sql<boolean>`${event.at}::timestamptz <= erased_at`)
+        .where(sql<boolean>`(${event.at}::timestamptz <= erased_at OR ${existing.sent_at}::timestamptz <= erased_at)`)
         .limit(1)
         .executeTakeFirst();
       if (blocked) return 'ignored';
@@ -3379,22 +3380,11 @@ export const conversationEraseContact = defineCommand({
           .executeTakeFirst()
       : undefined;
     let tombstoneKey: string | undefined;
-    let prePlain: { id: string; external_user_id: string } | undefined;
     if (subjectRow) {
       const lockKeys: string[] = [];
       if (TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)) {
         tombstoneKey = subjectRow.external_user_id;
         lockKeys.push(tombstoneKey);
-        prePlain = await ctx.trx
-          .selectFrom('ludy_kernel.conversation_identity')
-          .select(['id', 'external_user_id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('provider', '=', subjectRow.provider)
-          .where('id', '<>', subjectRow.id)
-          .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-          .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
-          .executeTakeFirst();
-        if (prePlain) lockKeys.push(prePlain.external_user_id);
       } else {
         const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${subjectRow.provider}, ${subjectRow.external_user_id}) AS h`.execute(ctx.trx);
         tombstoneKey = `erased:${h.rows[0]?.h ?? ''}`;
@@ -3418,8 +3408,9 @@ export const conversationEraseContact = defineCommand({
     if (subject !== initialSubject) {
       throw new DomainError('CONVERSATION_ERASE_CONFLICT', 409, 'Cuộc hội thoại vừa thay đổi, vui lòng thử lại');
     }
-    // Re-read and lock both the k1 tombstone row and any plain-key identity row with FOR UPDATE so concurrent purge jobs cannot drop the
-    // prior tombstone mid-erasure and starting from either row cleans up both sides symmetrically without self-aliasing.
+    // Re-read and lock both the k1 tombstone row and any plain-key identity row with FOR UPDATE (running the k1 reverse lookup at most
+    // once under the tombstoneKey lock) so concurrent purge jobs cannot drop a prior tombstone mid-erasure and starting from either row
+    // cleans up both sides symmetrically without self-aliasing.
     const k1Row =
       subjectRow && tombstoneKey
         ? await ctx.trx
@@ -3434,25 +3425,17 @@ export const conversationEraseContact = defineCommand({
     const plainRow =
       subjectRow && tombstoneKey
         ? TOMBSTONE_KEY_RE.test(subjectRow.external_user_id)
-          ? prePlain
-            ? await ctx.trx
-                .selectFrom('ludy_kernel.conversation_identity')
-                .select(['id'])
-                .where('org_id', '=', ctx.orgId)
-                .where('id', '=', prePlain.id)
-                .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-                .forUpdate()
-                .executeTakeFirst()
-            : await ctx.trx
-                .selectFrom('ludy_kernel.conversation_identity')
-                .select(['id'])
-                .where('org_id', '=', ctx.orgId)
-                .where('provider', '=', subjectRow.provider)
-                .where('id', '<>', subjectRow.id)
-                .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-                .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
-                .forUpdate()
-                .executeTakeFirst()
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.conversation_identity')
+              .select(['id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('provider', '=', subjectRow.provider)
+              .where('id', '<>', subjectRow.id)
+              .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
+              .where(sql<boolean>`('erased:' || ludy_kernel.conversation_identity_hash(provider, external_user_id)) = ${tombstoneKey}`)
+              .limit(1)
+              .forUpdate()
+              .executeTakeFirst()
           : await ctx.trx
               .selectFrom('ludy_kernel.conversation_identity')
               .select(['id'])
