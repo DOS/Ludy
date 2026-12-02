@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The owner's erasure of a value (kernel.personal_data.erase) rewrote the rows of a meeting, and the private Vy results of that meeting went with them (#5950): whatever the feature,
+// and whichever member's; a meeting the erasure did not change keeps its results; a run still running is cancelled. The results are sealed to their member, so only a definer reaches them all.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { Runtime } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('the erasure of a value drops the private Vy results of the meetings it rewrote (#5950)', () => {
+  const dbName = `ludy_test_erase_vy_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let orgId = '';
+  let runtime: Runtime;
+  const users: Record<string, string> = {};
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const exec = <O = unknown>(who: string, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
+  const query = <O = unknown>(who: string, name: string, input: unknown) => runtime.query<O>(name, input, { actor: asUser(who), orgId });
+  const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+
+  // A meeting held on 2026-11-10 (a Tuesday), recorded by `recorder` and shared with `readers`.
+  async function seedMeeting(recorder: string, readers: string[]): Promise<string> {
+    const meetingId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, 'Họp tuần', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
+      [orgId, meetingId, users[recorder]],
+    );
+    for (const reader of readers) await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), meetingId, users[reader]]);
+    return meetingId;
+  }
+  // A finished run of `who`'s Vy for the meeting, its result stored as the interactive route will store it.
+  async function finishedRun(who: string, meetingId: string, body: unknown, feature = 'meetings.summary'): Promise<string> {
+    const started = await exec<{ runId: string }>(who, 'kernel.member_vy.run.start', { feature, subjectType: 'meeting', subjectId: meetingId });
+    await exec(who, 'kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'ready', body: typeof body === 'string' ? body : JSON.stringify(body) } });
+    return started.runId;
+  }
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw' });
+    const url = new URL(adminUrl);
+    url.username = 'ludy_app';
+    url.password = 'test-app-pw';
+    const pool = createPool({ connectionString: url.toString(), max: 4 });
+    pools.push(pool);
+    runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+    });
+    setSummaryEnabled(true);
+    const names: Record<string, string> = { owner: 'Chủ', recorder: 'Hà', attendee: 'Nguyễn Thị Lan', another: 'Trần Văn Nam', twin: 'Phạm Văn Nam', stranger: 'Người ngoài' };
+    for (const key of Object.keys(names)) users[key] = await upsertIdentity(createDb(pool), { issuer: 'summary', subject: key, email: `${key}@summary.test`, name: names[key] as string });
+    orgId = (await createOrg(runtime, asUser('owner'), 'Tóm tắt')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member')`, [orgId, users.recorder, users.attendee, users.another, users.twin, users.stranger]);
+  }, 300_000);
+
+  afterAll(async () => {
+    setSummaryEnabled(false);
+    for (const pool of pools) await pool.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  const asMfa = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+  const eraseValue = (value: string) => runtime.execute<{ erased: Array<{ column: string; rows: number }>; kept: Array<{ column: string; rows: number }> }>('kernel.personal_data.erase', { value }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
+  const lastAudit = () =>
+    sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase' ORDER BY id DESC LIMIT 1", [orgId]).then((r) => r.rows[0]?.detail);
+  const stored = (meetingId: string) =>
+    sqlAdmin<{ feature: string; status: string }>("SELECT feature, status FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_type = 'meeting' AND subject_id = $2 ORDER BY feature", [orgId, meetingId]).then((r) => r.rows);
+  async function lineWith(meetingId: string, text: string): Promise<void> {
+    await sqlAdmin(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 5, 9, 'Nam', $4, 'draft')`, [orgId, randomUUID(), meetingId, text]);
+  }
+
+  it('drops the private results of every feature for a meeting whose lines the erasure rewrote, and leaves those of a meeting it did not touch', async () => {
+    const value = 'xoa.5950.a@erase.test';
+    const changed = await seedMeeting('owner', []);
+    const untouched = await seedMeeting('owner', []);
+    await lineWith(changed, `Liên hệ ${value} để gửi báo giá`);
+    await lineWith(untouched, 'Chốt báo giá tuần này');
+    for (const meetingId of [changed, untouched]) {
+      await finishedRun('owner', meetingId, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
+      await finishedRun('owner', meetingId, { chapters: [{ title: 'Báo giá', startSeconds: 5 }], dropped: 0 }, 'meetings.chapters');
+    }
+    expect(await stored(changed)).toHaveLength(2);
+    const out = await eraseValue(value);
+    expect(out.erased.some((e) => e.column === 'ludy_meetings.transcript_segment.text')).toBe(true);
+    // Gone for the changed meeting, whatever the feature; kept for the other.
+    expect(await stored(changed)).toEqual([]);
+    expect(await stored(untouched)).toHaveLength(2);
+    expect(await lastAudit()).toMatchObject({ private_vy_results_dropped: 2 });
+  });
+
+  it('answers nothing for a run of a rewritten meeting (the result is gone), and cancels a run still running', async () => {
+    const value = 'xoa.5950.b@erase.test';
+    const meetingId = await seedMeeting('owner', []);
+    await lineWith(meetingId, `Gọi ${value} nhé`);
+    const done = await finishedRun('owner', meetingId, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
+    const running = (await exec<{ runId: string }>('owner', 'kernel.member_vy.run.start', { feature: 'meetings.chapters', subjectType: 'meeting', subjectId: meetingId })).runId;
+    await eraseValue(value);
+    expect(await refuses(query('owner', 'kernel.member_vy.result.get', { runId: done }))).toBe('RESULT_NOT_FOUND');
+    const run = await sqlAdmin<{ status: string; error: string | null }>('SELECT status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2', [orgId, running]);
+    expect(run.rows[0]).toMatchObject({ status: 'cancelled', error: 'SUBJECT_ERASED' });
+    // The model's answer that comes back after the erasure is stored by nobody.
+    expect(await refuses(exec('owner', 'kernel.member_vy.result.store', { runId: running, outcome: { status: 'ready', body: '{}' } }))).not.toBeNull();
+  });
+
+  it('drops the private results of the meetings a member recorded when the erasure rewrote that member\'s rough notes', async () => {
+    const value = 'xoa.5950.c@erase.test';
+    const meetingId = await seedMeeting('owner', []);
+    const other = await seedMeeting('recorder', []);
+    await exec('owner', 'meetings.notes.save', { meetingId, body: `Hẹn ${value}` });
+    await finishedRun('owner', meetingId, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
+    await finishedRun('recorder', other, { summary: 'Họp.', decisions: [], items: [], dropped: 0 });
+    await eraseValue(value);
+    expect(await stored(meetingId)).toEqual([]);
+    // Another recorder's meeting, whose notes the erasure did not touch, keeps its result.
+    expect(await stored(other)).toHaveLength(1);
+  });
+});
