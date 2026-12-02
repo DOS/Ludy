@@ -4,7 +4,7 @@
 // store (the same `SecretBox` that holds the session token: Electron safeStorage, DPAPI on Windows, the login keychain on macOS). When the OS cannot
 // encrypt (no key store, or Linux's plain-text fallback) nothing is written: the pieces stay in memory and end with the process, as the token does.
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SecretBox } from '../token-store.ts';
 import type { LocalRecordingStore } from './live-sender.ts';
@@ -91,9 +91,16 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
     return key;
   }
 
+  // The bytes are on the disk (fsync) before the name is: a power loss leaves the old file or the whole new one, never a torn piece under the final name.
   async function writeFileAtomic(path: string, data: Uint8Array): Promise<void> {
     const temp = `${path}.tmp`;
-    await writeFile(temp, data, { mode: 0o600 });
+    const handle = await open(temp, 'w', 0o600);
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await rename(temp, path);
   }
 
