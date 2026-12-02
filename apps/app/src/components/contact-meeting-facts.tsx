@@ -5,7 +5,7 @@
 // Supports private per-member draft saving ("Keep as draft") and explicit second-click handoff to meeting notes.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MeetingBriefDraft, MeetingBriefTargetKind, MeetingFactsContact, MeetingResearchOutput, MeetingResearchWebsiteOutcome } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
@@ -156,6 +156,9 @@ function ContactFactItem({
   const hintId = useId();
   const researchHeadingId = useId();
   const [editedText, setEditedText] = useState<string | null>(null);
+  // The stamp of the draft the typed text is based on (#5926): taken when the typing starts and after each save, so a draft that another tab saved and the list then reloaded is still caught. Undefined while
+  // nothing is typed: a save then names the draft as it is shown.
+  const editBaseRef = useRef<string | null | undefined>(undefined);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [truncatedNotice, setTruncatedNotice] = useState(false);
   const [readWebsite, setReadWebsite] = useState(false);
@@ -204,11 +207,12 @@ function ContactFactItem({
         targetId: draft?.targetId ?? targetId,
         partyId: contact.partyId,
         body,
-        // The draft this form was given (null when there was none): a draft changed or removed since is refused, DRAFT_STALE (#5926).
-        basedOn: draft?.updatedAt ?? null,
+        // The draft this text was written over (null when there was none): a draft changed or removed since is refused, DRAFT_STALE (#5926).
+        basedOn: editBaseRef.current === undefined ? (draft?.updatedAt ?? null) : editBaseRef.current,
       }),
     onMutate: () => clearFeedback('save'),
     onSuccess: (res) => {
+      editBaseRef.current = res.draft.updatedAt;
       setEditedText(res.draft.body);
       setTruncatedNotice(false);
       setStatusMessage(t('draftSaved'));
@@ -225,6 +229,7 @@ function ContactFactItem({
       }),
     onMutate: () => clearFeedback('remove'),
     onSuccess: () => {
+      editBaseRef.current = undefined;
       setEditedText(null);
       setTruncatedNotice(false);
       setStatusMessage(t('draftRemoved'));
@@ -244,7 +249,7 @@ function ContactFactItem({
           targetId: sourceId,
           partyId: contact.partyId,
           body: trimmedEdit,
-          basedOn: draft.updatedAt,
+          basedOn: editBaseRef.current === undefined ? draft.updatedAt : editBaseRef.current,
         });
       }
       return orpc.meetings.briefDraft.putToNotes.call({
@@ -560,6 +565,7 @@ function ContactFactItem({
                 maxLength={DRAFT_MAX_CHARS}
                 onChange={(e) => {
                   clearFeedback();
+                  if (editedText === null) editBaseRef.current = draft?.updatedAt ?? null;
                   setEditedText(e.target.value);
                 }}
                 aria-describedby={hintId}

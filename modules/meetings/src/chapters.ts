@@ -19,7 +19,14 @@ const TITLE_MESSAGES = {
 } as const;
 
 // Names the draft set as it is now: how many chapters it has and when the last of them changed (empty when there is no draft). A form sends it back as `basedOn` (#5926); a redaction, an erase, a new draft or another
-// save changes it. The stamp is read the way notes.get reads its own, to the millisecond (#5786).
+// save changes it. The stamp is read the way notes.get reads its own, to the millisecond (#5786). A read makes it from the stamps of the very rows it returns, so the version belongs to the rows; a save reads it in the
+// database, under the meeting's lock.
+function versionOf(stamps: readonly string[]): string {
+  if (stamps.length === 0) return '';
+  const last = Math.max(...stamps.map((s) => new Date(s).getTime()));
+  return `${stamps.length}:${new Date(last).toISOString()}`;
+}
+
 async function draftVersion(trx: QueryContext['trx'], orgId: string, meetingId: string): Promise<string> {
   const row = await trx
     .selectFrom('ludy_meetings.meeting_chapter')
@@ -113,14 +120,14 @@ export const chaptersGet = defineQuery({
     await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_chapter')
-      .select(['id', 'stage', 'position', 'title', 'start_seconds', 'tainted'])
+      .select(['id', 'stage', 'position', 'title', 'start_seconds', 'tainted', sql<string>`updated_at::text`.as('updated_at')])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .orderBy('position')
       .execute();
     const view = (stage: 'draft' | 'published'): Chapter[] =>
       rows.filter((r) => r.stage === stage).slice(0, CHAPTERS_MAX).map((r) => ({ id: r.id, position: r.position, title: r.title, startSeconds: r.start_seconds, tainted: r.tainted }));
-    return zChapters.parse({ meetingId: input.meetingId, draft: view('draft'), published: view('published'), draftVersion: await draftVersion(ctx.trx, ctx.orgId, input.meetingId) });
+    return zChapters.parse({ meetingId: input.meetingId, draft: view('draft'), published: view('published'), draftVersion: versionOf(rows.filter((r) => r.stage === 'draft').map((r) => r.updated_at)) });
   },
 });
 
