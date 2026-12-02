@@ -125,7 +125,7 @@ suite('the chapters of a meeting (#3844)', () => {
 
   it('saves the draft in the order of the seconds, replaces it whole and clears it, for the recorder alone', async () => {
     const meetingId = await seedMeeting('recorder');
-    expect(await get('recorder', meetingId)).toEqual({ meetingId, draft: [], published: [] });
+    expect(await get('recorder', meetingId)).toEqual({ meetingId, draft: [], published: [], draftVersion: '' });
     expect(await save('recorder', meetingId, [{ title: '  Kế hoạch giao hàng ', startSeconds: 300 }, { title: 'Mở đầu', startSeconds: 0 }, { title: 'Báo giá', startSeconds: 10 }])).toEqual({ meetingId, chapters: 3 });
     const first = await get('recorder', meetingId);
     expect(titles(first.draft)).toEqual(['Mở đầu', 'Báo giá', 'Kế hoạch giao hàng']);
@@ -141,6 +141,39 @@ suite('the chapters of a meeting (#3844)', () => {
     // Nobody else saves: a reader of the meeting is refused, an owner or a member who is no reader does not even find the meeting.
     expect(await refuses(save('reader', meetingId, [{ title: 'Mở đầu', startSeconds: 0 }]))).toBe('FORBIDDEN');
     for (const who of ['owner', 'stranger']) expect(await refuses(save(who, meetingId, [{ title: 'Mở đầu', startSeconds: 0 }])), who).toBe('MEETING_NOT_FOUND');
+  });
+
+  it('refuses a chapter save over a draft set that changed or went since the form loaded it, and saves as before when the form names none (#5926)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 8));
+    const versionOf = async () => (await get('recorder', meetingId)).draftVersion;
+    const saveBased = (chapters: Array<{ title: string; startSeconds: number }>, basedOn?: string) =>
+      exec('recorder', 'meetings.chapters.save', { meetingId, chapters, ...(basedOn === undefined ? {} : { basedOn }) });
+    const opening = [{ title: 'Mở đầu', startSeconds: 0 }];
+    // No draft: the version is empty, and a save that names it goes through. A second tab that was given the same empty version saves over a draft that has appeared since: refused.
+    expect(await versionOf()).toBe('');
+    await saveBased(opening, '');
+    const loaded = await versionOf();
+    expect(loaded).toMatch(/^1:/);
+    expect(await refuses(saveBased([{ title: 'Tab thứ hai', startSeconds: 10 }], ''))).toBe('DRAFT_STALE');
+    // A redaction takes a name out of the title (the same update meetings.transcript.redact makes: the text and the stamp); the form still holds the text from before it.
+    await tick();
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_chapter SET title = 'Mở đầu [đã che]', updated_at = pg_catalog.now() WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'`, [orgId, meetingId]);
+    expect(await versionOf()).not.toBe(loaded);
+    expect(await refuses(saveBased(opening, loaded))).toBe('DRAFT_STALE');
+    expect(titles((await get('recorder', meetingId)).draft)).toEqual(['Mở đầu [đã che]']);
+    // Read again, the form saves; a form that names nothing is not checked, as it never was.
+    await saveBased([{ title: 'Báo giá', startSeconds: 10 }], await versionOf());
+    await saveBased(opening);
+    expect(titles((await get('recorder', meetingId)).draft)).toEqual(['Mở đầu']);
+    // An erase takes the draft away: the form that still holds it is refused, the one that is given none saves.
+    const held = await versionOf();
+    await sqlAdmin(`DELETE FROM ludy_meetings.meeting_chapter WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'`, [orgId, meetingId]);
+    expect(await refuses(saveBased(opening, held))).toBe('DRAFT_STALE');
+    await saveBased(opening, '');
+    expect(titles((await get('recorder', meetingId)).draft)).toEqual(['Mở đầu']);
+    // A reader has no draft and so no version.
+    expect((await get('reader', meetingId)).draftVersion).toBe('');
   });
 
   it('refuses a second that no line starts at, a repeated second, a bad title and more than 20 chapters, and changes nothing', async () => {
@@ -167,7 +200,7 @@ suite('the chapters of a meeting (#3844)', () => {
     const meetingId = await seedMeeting('recorder');
     await save('recorder', meetingId, [{ title: 'Mở đầu', startSeconds: 0 }, { title: 'Báo giá', startSeconds: 10 }]);
     // The queries: a reader sees nothing before the publish, a stranger (no reader of the meeting) is refused as for any meeting.
-    expect(await get('reader', meetingId)).toEqual({ meetingId, draft: [], published: [] });
+    expect(await get('reader', meetingId)).toEqual({ meetingId, draft: [], published: [], draftVersion: '' });
     expect(await refuses(get('stranger', meetingId))).not.toBeNull();
     // The row policy itself, below the queries: raw SQL as each member counts the rows it can read, and cannot write.
     const count = (c: pg.Client) => c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_meetings.meeting_chapter WHERE meeting_id = $1`, [meetingId]).then((r) => Number(r.rows[0]?.n));
@@ -211,7 +244,7 @@ suite('the chapters of a meeting (#3844)', () => {
     // Nothing of the publish is kept: the chapters are still the recorder's draft and the readers still read none.
     expect((await rowsOf(meetingId, 'published')).length).toBe(0);
     expect((await rowsOf(meetingId, 'draft')).map((r) => r.start_seconds)).toEqual([0, 300]);
-    expect(await get('reader', meetingId)).toEqual({ meetingId, draft: [], published: [] });
+    expect(await get('reader', meetingId)).toEqual({ meetingId, draft: [], published: [], draftVersion: '' });
     // Saved again at a second a line starts at, the same publish goes through.
     await save('recorder', meetingId, [{ title: 'Mở đầu', startSeconds: 0 }, { title: 'Kế hoạch', startSeconds: 40 }]);
     expect(await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true })).toEqual({ meetingId, results: 0, items: 0, chapters: 2, lines: 2 });
