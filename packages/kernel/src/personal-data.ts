@@ -705,6 +705,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.candidate.email': { kind: 'email', handling: 'erase', reason: 'A job applicant email; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.phone': { kind: 'phone', handling: 'erase', reason: 'A job applicant phone number; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.notes': { kind: 'free_text', handling: 'erase', reason: 'Recruiting notes for a candidate, which may mention personal details: cleared on direct erasure and mentions redacted on text match' },
+  'ludy_hr.candidate.cv_filename': { kind: 'free_text', handling: 'erase', reason: 'Uploaded CV filename for a candidate, which may name the applicant: cleared on direct erasure and mentions redacted on text match' },
+  'ludy_hr.interview_scorecard.notes': { kind: 'free_text', handling: 'erase', reason: 'Interviewer notes on a candidate scorecard, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
+  'ludy_hr.job_offer.notes': { kind: 'free_text', handling: 'erase', reason: 'Optional terms or remarks on a candidate job offer, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.template_tasks': {
@@ -1679,6 +1682,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.github_task_link.external_title',
   'ludy_projects.github_task_link.author_login',
   'ludy_hr.candidate.notes',
+  'ludy_hr.candidate.cv_filename',
+  'ludy_hr.interview_scorecard.notes',
+  'ludy_hr.job_offer.notes',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
 const SHORT_NUMBER_MEETING_COLUMNS = new Set([
@@ -1986,21 +1992,38 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.booking.note', Number(b.note));
     }
 
-    // Recruiting candidates matched by their email or phone: their name, email, phone and notes are cleared (their stage and links stay).
+    // Recruiting candidates matched by their email or phone: their name, email, phone, CV metadata, and notes (plus scorecard/offer notes) are cleared.
     const candidateMatch = sql<boolean>`(${match('email', 'c.email') ?? never} OR ${match('phone', 'c.phone') ?? never})`;
-    const { rows: candidates } = await sql<{ display_name: boolean; email: boolean; phone: boolean; notes: boolean }>`
+    const { rows: candidates } = await sql<{ id: string; display_name: boolean; email: boolean; phone: boolean; notes: boolean; cv_filename: boolean }>`
       UPDATE ludy_hr.candidate c
          SET display_name = ${ERASED_PARTY_NAME}, email = NULL, phone = NULL, notes = NULL,
+             cv_filename = NULL, cv_mime_type = NULL, cv_size_bytes = NULL, cv_sha256 = NULL, cv_storage_key = NULL, cv_storage_generation = NULL,
              erased_at = COALESCE(c.erased_at, ${ctx.now}), updated_at = ${ctx.now}
         FROM ludy_hr.candidate o
        WHERE o.org_id = c.org_id AND o.id = c.id AND c.org_id = ${ctx.orgId}::uuid AND ${candidateMatch}
-       RETURNING o.display_name <> ${ERASED_PARTY_NAME} AS display_name, o.email IS NOT NULL AS email,
-                 o.phone IS NOT NULL AS phone, o.notes IS NOT NULL AS notes`.execute(ctx.trx);
+       RETURNING c.id, o.display_name <> ${ERASED_PARTY_NAME} AS display_name, o.email IS NOT NULL AS email,
+                 o.phone IS NOT NULL AS phone, o.notes IS NOT NULL AS notes, o.cv_filename IS NOT NULL AS cv_filename`.execute(ctx.trx);
     for (const c of candidates) {
       add('ludy_hr.candidate.display_name', Number(c.display_name));
       add('ludy_hr.candidate.email', Number(c.email));
       add('ludy_hr.candidate.phone', Number(c.phone));
       add('ludy_hr.candidate.notes', Number(c.notes));
+      add('ludy_hr.candidate.cv_filename', Number(c.cv_filename));
+    }
+    if (candidates.length > 0) {
+      const matchedCandidateIds = candidates.map((c) => c.id);
+      const { rows: clearedScorecardNotes } = await sql<{ id: string }>`
+        UPDATE ludy_hr.interview_scorecard sc
+           SET notes = NULL, updated_at = ${ctx.now}
+         WHERE sc.org_id = ${ctx.orgId}::uuid AND sc.candidate_id = ANY(${matchedCandidateIds}::uuid[]) AND sc.notes IS NOT NULL
+         RETURNING sc.id`.execute(ctx.trx);
+      add('ludy_hr.interview_scorecard.notes', clearedScorecardNotes.length);
+      const { rows: clearedOfferNotes } = await sql<{ id: string }>`
+        UPDATE ludy_hr.job_offer jo
+           SET notes = NULL, updated_at = ${ctx.now}
+         WHERE jo.org_id = ${ctx.orgId}::uuid AND jo.candidate_id = ANY(${matchedCandidateIds}::uuid[]) AND jo.notes IS NOT NULL
+         RETURNING jo.id`.execute(ctx.trx);
+      add('ludy_hr.job_offer.notes', clearedOfferNotes.length);
     }
 
     // Rows of a contact import not yet committed (#2229), matched by email, phone or tax code: deleted whole, for the row
@@ -2890,17 +2913,46 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.github_task_link.external_title', githubLinkRows.filter((r) => r.external_title).length);
       add('ludy_projects.github_task_link.author_login', githubLinkRows.filter((r) => r.author_login).length);
 
-      // Recruiting candidate notes that quote the person (#3425): replace mentions, bounded to 2000 chars.
+      // Recruiting candidate notes, CV filenames, scorecard notes, and offer notes that quote the person (#3425, #5383): replace mentions.
       const candidateNotes = freeTextMatch(probe, sql.ref('c.notes'));
-      const { rows: candidateNoteRows } = await sql<{ notes: boolean }>`
+      const candidateCvName = freeTextMatch(probe, sql.ref('c.cv_filename'));
+      const { rows: candidateNoteRows } = await sql<{ notes: boolean; cv_filename: boolean }>`
         UPDATE ludy_hr.candidate c
-           SET notes = CASE WHEN ${candidateNotes} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('c.notes'), REDACTED_MARK)}, 2000)
+           SET notes = CASE WHEN coalesce(${candidateNotes}, false) THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('c.notes'), REDACTED_MARK)}, 2000)
                             ELSE c.notes END,
+               cv_filename = CASE WHEN coalesce(${candidateCvName}, false)
+                                  THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('c.cv_filename'), REDACTED_MARK)}, 255)), ''), ${REDACTED_MARK})
+                                  ELSE c.cv_filename END,
                updated_at = ${ctx.now}
           FROM ludy_hr.candidate o
-         WHERE o.org_id = c.org_id AND o.id = c.id AND c.org_id = ${ctx.orgId}::uuid AND coalesce(${candidateNotes}, false)
-         RETURNING coalesce(${freeTextMatch(probe, sql.ref('o.notes'))}, false) AS notes`.execute(ctx.trx);
+         WHERE o.org_id = c.org_id AND o.id = c.id AND c.org_id = ${ctx.orgId}::uuid
+           AND (coalesce(${candidateNotes}, false) OR coalesce(${candidateCvName}, false))
+         RETURNING coalesce(${freeTextMatch(probe, sql.ref('o.notes'))}, false) AS notes,
+                   coalesce(${freeTextMatch(probe, sql.ref('o.cv_filename'))}, false) AS cv_filename`.execute(ctx.trx);
       add('ludy_hr.candidate.notes', candidateNoteRows.filter((r) => r.notes).length);
+      add('ludy_hr.candidate.cv_filename', candidateNoteRows.filter((r) => r.cv_filename).length);
+
+      const scorecardNotes = freeTextMatch(probe, sql.ref('sc.notes'));
+      const { rows: scorecardNoteRows } = await sql<{ notes: boolean }>`
+        UPDATE ludy_hr.interview_scorecard sc
+           SET notes = CASE WHEN ${scorecardNotes} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('sc.notes'), REDACTED_MARK)}, 2000)
+                            ELSE sc.notes END,
+               updated_at = ${ctx.now}
+          FROM ludy_hr.interview_scorecard o
+         WHERE o.org_id = sc.org_id AND o.id = sc.id AND sc.org_id = ${ctx.orgId}::uuid AND coalesce(${scorecardNotes}, false)
+         RETURNING coalesce(${freeTextMatch(probe, sql.ref('o.notes'))}, false) AS notes`.execute(ctx.trx);
+      add('ludy_hr.interview_scorecard.notes', scorecardNoteRows.filter((r) => r.notes).length);
+
+      const offerNotes = freeTextMatch(probe, sql.ref('jo.notes'));
+      const { rows: offerNoteRows } = await sql<{ notes: boolean }>`
+        UPDATE ludy_hr.job_offer jo
+           SET notes = CASE WHEN ${offerNotes} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('jo.notes'), REDACTED_MARK)}, 2000)
+                            ELSE jo.notes END,
+               updated_at = ${ctx.now}
+          FROM ludy_hr.job_offer o
+         WHERE o.org_id = jo.org_id AND o.id = jo.id AND jo.org_id = ${ctx.orgId}::uuid AND coalesce(${offerNotes}, false)
+         RETURNING coalesce(${freeTextMatch(probe, sql.ref('o.notes'))}, false) AS notes`.execute(ctx.trx);
+      add('ludy_hr.job_offer.notes', offerNoteRows.filter((r) => r.notes).length);
     }
 
     // What stays, with its reason: the finder's answer after the erasure (the cleared values no longer match);
