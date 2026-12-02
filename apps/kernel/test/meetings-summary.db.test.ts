@@ -12,7 +12,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled, transcriptSourceKey } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -125,6 +125,43 @@ suite('the recorder\'s Vy summary copied into the draft (#2580, M6 part B1)', ()
     expect(await results('attendee', meetingId)).toMatchObject({ draft: null, published: null, items: [] });
     // Nobody is clean here yet (no seats): the screen asks a person for each.
     expect(view.items.every((i) => (i as { clean?: boolean }).clean === false)).toBe(true);
+  });
+
+  // One draft line of the meeting, and the key of it as the route stores it with a run's result.
+  const SAID = 'Anh Nam hẹn gửi báo giá cho khách A';
+  async function lineWith(meetingId: string, text: string): Promise<void> {
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 5, 9, 'Nam', $4, 'draft')`,
+      [orgId, randomUUID(), meetingId, text],
+    );
+  }
+  const keyOf = (text: string) => transcriptSourceKey([{ startSeconds: 5, endSeconds: 9, speakerLabel: 'Nam', text }]);
+
+  it('refuses to copy a run made from text that has changed since (an erase, a correction), and copies one made from the text as it is (#5922)', async () => {
+    const meetingId = await seedMeeting('recorder', []);
+    await lineWith(meetingId, SAID);
+    const runId = await finishedRun('recorder', meetingId, { ...BODY, sourceKey: keyOf(SAID) });
+    // The erase of the person named rewrites the line (here as the erase writes it, directly): the run was made from words that are gone.
+    const erased = 'Anh [đã xoá] hẹn gửi báo giá cho khách A';
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET text = $1 WHERE org_id = $2 AND meeting_id = $3`, [erased, orgId, meetingId]);
+    expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId, runId }))).toBe('SUMMARY_SOURCE_CHANGED');
+    expect((await results('recorder', meetingId)).draft).toBeNull();
+    // A run made from the text as it is now is copied.
+    const fresh = await finishedRun('recorder', meetingId, { ...BODY, sourceKey: keyOf(erased) });
+    expect(await exec('recorder', 'meetings.summary.copy_result', { meetingId, runId: fresh })).toMatchObject({ decisions: 1, items: 3 });
+    expect((await results('recorder', meetingId)).draft).toMatchObject({ tainted: true });
+  });
+
+  it('refuses to copy chapters made from text that has changed since, and copies those made from the text as it is (#5922)', async () => {
+    const meetingId = await seedMeeting('recorder', []);
+    await lineWith(meetingId, SAID);
+    const chapters = (key: string) => ({ chapters: [{ title: 'Báo giá cho khách A', startSeconds: 5 }], dropped: 0, sourceKey: key });
+    const runId = await finishedRun('recorder', meetingId, chapters(keyOf(SAID)), 'meetings.chapters');
+    const erased = 'Anh [đã xoá] hẹn gửi báo giá cho khách A';
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET text = $1 WHERE org_id = $2 AND meeting_id = $3`, [erased, orgId, meetingId]);
+    expect(await refuses(exec('recorder', 'meetings.chapters.copy_result', { meetingId, runId }))).toBe('CHAPTERS_STALE');
+    const fresh = await finishedRun('recorder', meetingId, chapters(keyOf(erased)), 'meetings.chapters');
+    expect(await exec('recorder', 'meetings.chapters.copy_result', { meetingId, runId: fresh })).toMatchObject({ chapters: 1 });
   });
 
   it('leaves a name that two attendees answer to for a person to pick', async () => {
