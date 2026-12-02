@@ -1048,6 +1048,29 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(finalReerase?.external_user_id).toBe(priorReeraseHash);
     expect(finalReerase?.erased_at.getTime()).toBeGreaterThan(Date.now() + 60_000);
 
+    // Starting erase_contact from an older k1 conversation when a returned plain-key identity also exists erases both conversations/identities,
+    // and when both rows have erased_at (with the prior k1 watermark later), preserves the maximum erased_at across both.
+    const bothHash = await orgHash('sandbox', 'u-both-erased');
+    const oldK1ConvId = await thread(o, 'old-k1-conv', 'Tin k1 cũ', 'u-both-placeholder');
+    const oldK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, oldK1ConvId]))[0]?.identity_id as string;
+    const newPlainConvId = await thread(o, 'new-plain-conv', 'Tin mới quay lại', 'u-both-erased');
+    const newPlainIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, newPlainConvId]))[0]?.identity_id as string;
+    await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '2 minutes' WHERE org_id = $2 AND id = $3", [
+      bothHash,
+      o.orgId,
+      oldK1IdentId,
+    ]);
+    await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '1 minute' WHERE org_id = $1 AND id = $2", [
+      o.orgId,
+      newPlainIdentId,
+    ]);
+    const fromOldErased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: oldK1ConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(fromOldErased).toEqual({ threads: 2, messages: 2 });
+    expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, newPlainIdentId])).length).toBe(0);
+    const keptBoth = (await rows<{ external_user_id: string; erased_at: Date }>('SELECT external_user_id, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, oldK1IdentId]))[0];
+    expect(keptBoth?.external_user_id).toBe(bothHash);
+    expect(keptBoth?.erased_at.getTime()).toBeGreaterThan(Date.now() + 90_000);
+
     // Completing a partial erased_at row whose erased_at is slightly ahead of now() preserves that later replay-block boundary.
     const futurePartialRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: convExisting, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(futurePartialRes).toEqual({ threads: 1, messages: 1 });

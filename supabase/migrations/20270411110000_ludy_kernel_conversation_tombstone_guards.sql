@@ -232,12 +232,17 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  IF OLD.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
-     OR NOT EXISTS (
+  IF NOT EXISTS (
        SELECT 1 FROM ludy_kernel.conversation_identity i
        WHERE i.org_id = OLD.org_id
          AND i.provider = OLD.provider
-         AND i.external_user_id = OLD.external_user_id
+         AND (
+           (OLD.external_user_id ~ '^erased:k1:[0-9a-f]{64}$' AND i.external_user_id = OLD.external_user_id)
+           OR (
+             OLD.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+             AND i.external_user_id = ('erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id))
+           )
+         )
          AND i.erased_at IS NOT NULL
          AND i.erased_at >= OLD.erased_at
      ) THEN
