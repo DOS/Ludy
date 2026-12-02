@@ -3537,7 +3537,15 @@ export async function runMeetingCatchUp(deps: MeetingBriefDeps, orgId: string, a
       return failed(errorCode);
     };
 
-    const facts = await deps.runtime.query<CatchUpFacts>('meetings.catch_up.facts', { meetingId }, as);
+    // The run is open from the start above: a refusal here (the minutes redacted or the reader's access gone since the status check) closes it as failed before it is thrown, so no run stays `running` (#5795).
+    let facts: CatchUpFacts;
+    try {
+      facts = await deps.runtime.query<CatchUpFacts>('meetings.catch_up.facts', { meetingId }, as);
+    } catch (error: unknown) {
+      // A refusal of the query is a DomainError with its own fixed code (CATCH_UP_REDACTED, MEETING_NOT_FOUND); the run keeps that code, not the generic one.
+      await fail(error instanceof DomainError ? error.code : catchUpCodeOf(error));
+      throw error;
+    }
     if (facts.summary.trim() === '' && facts.decisions.length === 0 && facts.items.length === 0) {
       await deps.runtime.execute(
         'kernel.member_vy.result.store',

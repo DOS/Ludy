@@ -460,4 +460,29 @@ suite('the meetings import sweep and job on PostgreSQL (meetings integrations C1
     expect(await rowOf('bad-date', connectionId)).toBeUndefined();
     expect(await rowOf('bad-year-zero', connectionId)).toBeUndefined();
   });
+  it('a page whose rows are all invalid is a failed listing: the suggestions stay and the connection notes platform_unavailable (#5827)', async () => {
+    const o = await org();
+    const connectionId = await connectSealed(o, o.lan);
+    expect((await runMeetingsImportSweep(sweepDeps(o).deps)).listed).toBeGreaterThanOrEqual(1);
+    const before = (await mine(o, o.lan)).map((v) => v.title).sort();
+    expect(before.length).toBeGreaterThanOrEqual(1);
+
+    // The member asks to refresh (the connection is due again), and the platform now answers with rows the schema refuses.
+    await o.exec(o.lan, 'kernel.meeting_platform.refresh', {});
+    const drifted: MeetingPlatformAdapter = {
+      provider: 'sandbox',
+      hosts: [],
+      prepareDownload: async () => Promise.reject(new Error('unused')),
+      list: async () => [listed('drift-1', { startedAt: 'not-an-iso-instant' }), listed('drift-2', { startedAt: 'also not an instant' })],
+    };
+    const done = await runMeetingsImportSweep(sweepDeps(o, { adapters: { sandbox: drifted } }).deps);
+    expect(done.failures).toBeGreaterThanOrEqual(1);
+    expect(done.skippedRows).toBe(2);
+
+    const conn = await sqlAdmin<{ status: string; status_reason: string | null }>('SELECT status, status_reason FROM ludy_kernel.meeting_platform_connection WHERE id = $1', [connectionId]);
+    expect(conn.rows[0]).toEqual({ status: 'active', status_reason: 'platform_unavailable' });
+    // Nothing was wiped: the suggestions of the first listing are all still there, and none of the drifted rows was stored.
+    expect((await mine(o, o.lan)).map((v) => v.title).sort()).toEqual(before);
+    expect(await rowOf('drift-1', connectionId)).toBeUndefined();
+  });
 });

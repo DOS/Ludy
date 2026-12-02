@@ -429,7 +429,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_meetings.meeting_result', 'false'],
   // Meeting videos (ADR-0047 point 2): worker system context reads and writes nothing.
   ['ludy_meetings.meeting_video', 'false'],
-  // The recorder's links to the published minutes for people outside the org (#4822): written by the recorder and read by the org's members, users only; worker system context reads and writes nothing (the page's count is made by a definer).
+  // The recorder's links to the published minutes for people outside the org (#4822): written by the recorder and read by that meeting's recorder, owners and admins alone (#5782), users only; worker system context reads and writes nothing (the page's count is made by a definer).
   ['ludy_meetings.minutes_link', 'false'],
   // The recorder's published second-language version of a meeting's minutes (#4777): read by the meeting's readers, users only; worker system context reads and writes nothing.
   ['ludy_meetings.minutes_version', 'false'],
