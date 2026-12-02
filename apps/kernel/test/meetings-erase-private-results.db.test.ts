@@ -97,8 +97,8 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
     sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase' ORDER BY id DESC LIMIT 1", [orgId]).then((r) => r.rows[0]?.detail);
   const stored = (meetingId: string) =>
     sqlAdmin<{ feature: string; status: string }>("SELECT feature, status FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_type = 'meeting' AND subject_id = $2 ORDER BY feature", [orgId, meetingId]).then((r) => r.rows);
-  async function lineWith(meetingId: string, text: string): Promise<void> {
-    await sqlAdmin(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 5, 9, 'Nam', $4, 'draft')`, [orgId, randomUUID(), meetingId, text]);
+  async function lineWith(meetingId: string, text: string, org: string = orgId): Promise<void> {
+    await sqlAdmin(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 5, 9, 'Nam', $4, 'draft')`, [org, randomUUID(), meetingId, text]);
   }
 
   // A private result seeded as the superuser with the binding set aside: the subject type a feature uses for a meeting ('meeting', or 'meetings.meeting' for the tasks a note of Projects takes from one), whoever the member and org.
@@ -215,7 +215,7 @@ suite('the erasure of a value drops the private Vy results of the meetings it re
     // A second org the recorder owns, with a meeting of theirs there and a result on it, and a meeting in the first org with the same person's rough notes carrying the value.
     const other = (await createOrg(runtime, asUser('recorder'), 'Tổ chức khác')).orgId;
     const foreign = await seedMeeting('recorder', [], other);
-    await lineWith(foreign, `Báo ${value} sau`);
+    await lineWith(foreign, `Báo ${value} sau`, other);
     await seedResult(other, users.recorder as string, 'meeting', foreign);
     await seedResult(other, users.recorder as string, 'meetings.meeting', foreign, 'projects.tasks_from_note');
     const mine = await seedMeeting('recorder', []);
