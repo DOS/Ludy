@@ -4,11 +4,12 @@
 --   1. Enforces sealed-context org and actor authorization (system or active non-disabled owner/admin of the
 --      row's org) across all INSERT, UPDATE, and DELETE writes on ludy_kernel.conversation_identity, even when
 --      RLS is bypassed or a disabled admin retains a tenant_member row.
---      Non-tombstone INSERTs (erased_at IS NULL AND external_user_id NOT LIKE 'erased:%') run in an AFTER INSERT
---      trigger so RLS WITH CHECK runs first on tenant roles while RLS-bypassed and disabled-admin inserts still
---      fail cleanly; erased/tombstone INSERTs and all UPDATE/DELETE writes run in BEFORE triggers.
+--      Non-tombstone INSERTs (erased_at IS NULL AND external_user_id !~ '^erased:k1:[0-9a-f]{64}$') run in an
+--      AFTER INSERT trigger so RLS WITH CHECK runs first on tenant roles while RLS-bypassed and disabled-admin
+--      inserts still fail cleanly; erased/tombstone INSERTs and all UPDATE/DELETE writes run in BEFORE triggers.
 --   2. Locks down tombstone keys and state transitions:
---      - INSERT in a sealed, legacy-GUC, or context-locked session cannot set erased_at or external_user_id LIKE 'erased:%'.
+--      - INSERT in a sealed, legacy-GUC, or context-locked session cannot set erased_at or a tombstone key
+--        (external_user_id ~ '^erased:k1:[0-9a-f]{64}$').
 --      - UPDATE cannot mutate id, provider, or created_at.
 --      - UPDATE cannot change external_user_id unless transitioning an unreferenced row without a real tombstone
 --        key (OLD.external_user_id !~ '^erased:k1:[0-9a-f]{64}$', no referencing conversation or conversation_message)
@@ -28,8 +29,8 @@
 --      constraint trigger prevents non-system contexts from dropping an active tombstone (OLD.erased_at IS NOT NULL)
 --      unless replaced in the same transaction by a newer tombstone for the same (org_id, provider, external_user_id).
 --   4. Restates ludy_kernel.conversation_sync_due(text[], text[], integer, integer) from
---      20261230030000_crove_kernel_youtube_comments.sql (with ludy_* names) to also exclude erased:% keys
---      after the 30-day purge clears erased_at.
+--      20261230030000_crove_kernel_youtube_comments.sql (with ludy_* names) to also exclude tombstone keys
+--      (external_user_id !~ '^erased:k1:[0-9a-f]{64}$') after the 30-day purge clears erased_at.
 -- Genuine unsealed maintenance sessions (no sealed context, no legacy org/user GUC, no active context advisory
 -- lock 1280656473) remain unrestricted.
 -- Idempotent; applied files stay untouched.
@@ -96,7 +97,7 @@ BEGIN
   END IF;
 
   IF TG_OP = 'INSERT' THEN
-    IF NEW.erased_at IS NOT NULL OR NEW.external_user_id LIKE 'erased:%' THEN
+    IF NEW.erased_at IS NOT NULL OR NEW.external_user_id ~ '^erased:k1:[0-9a-f]{64}$' THEN
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     RETURN NEW;
@@ -256,7 +257,7 @@ BEGIN
      JOIN ludy_kernel.channel_connection cc ON cc.org_id = c2.org_id AND cc.id = c2.channel_connection_id AND cc.status = 'active'
      WHERE c2.org_id = i.org_id AND c2.identity_id = i.id ORDER BY c2.updated_at DESC LIMIT 1) k ON true
    WHERE i.provider = ANY (p_profile_providers) AND i.display_name IS NULL AND i.profile_checked_at IS NULL AND i.erased_at IS NULL
-     AND i.external_user_id NOT LIKE 'erased:%'
+     AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
      AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
    ORDER BY i.created_at, i.id
    LIMIT LEAST(GREATEST(p_limit, 1), 200));
@@ -290,14 +291,14 @@ ALTER TABLE ludy_kernel.conversation_identity ENABLE ALWAYS TRIGGER conversation
 DROP TRIGGER IF EXISTS conversation_identity_erased_insert_guard ON ludy_kernel.conversation_identity;
 CREATE TRIGGER conversation_identity_erased_insert_guard
   BEFORE INSERT ON ludy_kernel.conversation_identity
-  FOR EACH ROW WHEN (NEW.erased_at IS NOT NULL OR NEW.external_user_id LIKE 'erased:%')
+  FOR EACH ROW WHEN (NEW.erased_at IS NOT NULL OR NEW.external_user_id ~ '^erased:k1:[0-9a-f]{64}$')
   EXECUTE FUNCTION ludy_kernel.conversation_identity_erased_guard();
 ALTER TABLE ludy_kernel.conversation_identity ENABLE ALWAYS TRIGGER conversation_identity_erased_insert_guard;
 
 DROP TRIGGER IF EXISTS conversation_identity_insert_guard ON ludy_kernel.conversation_identity;
 CREATE TRIGGER conversation_identity_insert_guard
   AFTER INSERT ON ludy_kernel.conversation_identity
-  FOR EACH ROW WHEN (NEW.erased_at IS NULL AND NEW.external_user_id NOT LIKE 'erased:%')
+  FOR EACH ROW WHEN (NEW.erased_at IS NULL AND NEW.external_user_id !~ '^erased:k1:[0-9a-f]{64}$')
   EXECUTE FUNCTION ludy_kernel.conversation_identity_erased_guard();
 ALTER TABLE ludy_kernel.conversation_identity ENABLE ALWAYS TRIGGER conversation_identity_insert_guard;
 

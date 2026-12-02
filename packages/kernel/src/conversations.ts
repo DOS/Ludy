@@ -870,6 +870,9 @@ async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, ev
   return 'stored';
 }
 
+const TOMBSTONE_KEY_RE = /^erased:k1:[0-9a-f]{64}$/;
+const TOMBSTONE_KEY_SQL_RE = '^erased:k1:[0-9a-f]{64}$';
+
 async function ingestEvent(
   ctx: CommandContext,
   connectionId: string,
@@ -956,8 +959,8 @@ async function ingestEvent(
     return 'duplicates';
   }
   if (event.hiddenOnly) return 'ignored';
-  // Keys starting with 'erased:' are reserved for local customer-erasure tombstones.
-  if (event.contact.id.startsWith('erased:')) return 'ignored';
+  // Keys matching the k1 tombstone format are reserved for local customer-erasure tombstones.
+  if (TOMBSTONE_KEY_RE.test(event.contact.id)) return 'ignored';
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
   if (event.edited && provider === 'telegram') return 'ignored';
@@ -969,14 +972,18 @@ async function ingestEvent(
   if (original.kind === 'email') event = { ...original, threadId: await emailThreadId(ctx, connectionId, original) };
   else event = { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   // A customer erased at the org's request: nothing of theirs dated at or before the erasure comes back (a replayed body, a redelivery,
-  // a removal notice). The tombstone is the identity row an erasure leaves, found by the keyed hash of the platform's user id.
+  // a removal notice). The tombstone is the identity row an erasure leaves, found by the keyed hash of the platform's user id
+  // (or an existing plain-key row that already carries erased_at).
   const hashed = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${event.contact.id}) AS h`.execute(ctx.trx);
   const tomb = await ctx.trx
     .selectFrom('ludy_kernel.conversation_identity')
     .select('erased_at')
     .where('org_id', '=', ctx.orgId)
     .where('provider', '=', provider)
-    .where('external_user_id', '=', `erased:${hashed.rows[0]?.h ?? ''}`)
+    .where('external_user_id', 'in', [`erased:${hashed.rows[0]?.h ?? ''}`, event.contact.id])
+    .where('erased_at', 'is not', null)
+    .orderBy('erased_at', 'desc')
+    .limit(1)
     .executeTakeFirst();
   if (tomb?.erased_at && new Date(event.at).getTime() <= tomb.erased_at.getTime()) return 'ignored';
 
@@ -1054,7 +1061,11 @@ async function ingestEvent(
     .onConflict((oc) =>
       oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({
         // A name an unverified sender wrote does not replace the one the customer's verified mail gave: the name belongs to the address, which the sender may be forging.
-        display_name: event.kind === 'email' && event.verified !== true ? sql<string | null>`ludy_kernel.conversation_identity.display_name` : sql<string | null>`COALESCE(excluded.display_name, ludy_kernel.conversation_identity.display_name)`,
+        // An existing row that still carries erased_at must also keep display_name intact for the tombstone guard.
+        display_name:
+          event.kind === 'email' && event.verified !== true
+            ? sql<string | null>`ludy_kernel.conversation_identity.display_name`
+            : sql<string | null>`CASE WHEN ludy_kernel.conversation_identity.erased_at IS NOT NULL THEN ludy_kernel.conversation_identity.display_name ELSE COALESCE(excluded.display_name, ludy_kernel.conversation_identity.display_name) END`,
         updated_at: ctx.now,
       }),
     )
@@ -3735,7 +3746,7 @@ export const conversationSyncRequest = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.identityId)
         .where('erased_at', 'is', null)
-        .where('external_user_id', 'not like', 'erased:%')
+        .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
         .executeTakeFirst();
       if (Number(res.numUpdatedRows) === 0) return { queued: false };
       await ctx.emit(SYNC_QUEUED, { action: 'profile', connectionId: input.connectionId, identityId: input.identityId });
@@ -3929,7 +3940,7 @@ export const conversationProfileBegin = defineCommand({
       .executeTakeFirst();
     const connection = await connectionOf(ctx, input.connectionId);
     // A customer erased, already named or with no live connection is not asked about.
-    if (!identity || identity.erased_at || identity.external_user_id.startsWith('erased:') || identity.display_name || !connection || connection.status !== 'active' || connection.provider !== identity.provider) return { action: 'none' };
+    if (!identity || identity.erased_at || TOMBSTONE_KEY_RE.test(identity.external_user_id) || identity.display_name || !connection || connection.status !== 'active' || connection.provider !== identity.provider) return { action: 'none' };
     return { action: 'call', provider: identity.provider, contactId: identity.external_user_id };
   },
 });
@@ -3956,7 +3967,7 @@ export const conversationProfileApply = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .where('erased_at', 'is', null)
-      .where('external_user_id', 'not like', 'erased:%')
+      .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
       .where('display_name', 'is', null)
       .executeTakeFirst();
     const named = !input.retry && input.displayName !== null && Number(res.numUpdatedRows) > 0;
