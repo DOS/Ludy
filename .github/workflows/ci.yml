@@ -773,62 +773,9 @@ jobs:
       - name: Build the crove-bot image
         run: docker build -f apps/bot/Dockerfile -t "$IMAGE" .
 
-      - name: A grant that is not valid stops it with 64 and prints nothing of the input
-        run: |
-          run_bot() { docker run -i --rm --read-only --tmpfs /tmp:size=8m,noexec,nosuid --cap-drop ALL --security-opt no-new-privileges:true --network none --memory 128m --pids-limit 64 "$IMAGE"; }
-          set +e
-          out="$(printf '%s' '{"version":1,"canary":"CANARY-MALFORMED-GRANT-1234567890"}' | run_bot 2>&1)"; code=$?
-          set -e
-          echo "$out"
-          test "$code" = 64
-          grep -q 'GRANT_MALFORMED' <<<"$out"
-          ! grep -q 'CANARY-MALFORMED' <<<"$out"
-          # An empty input and an input that is not JSON are the same refusal.
-          set +e
-          printf '' | run_bot >/dev/null 2>&1; test "$?" = 64
-          printf 'not json' | run_bot >/dev/null 2>&1; test "$?" = 64
-          set -e
-
-      - name: A valid grant with no chunk endpoint stops it with 78 before any connection, and nothing of it is printed
-        run: |
-          run_bot() { docker run -i --rm --read-only --tmpfs /tmp:size=8m,noexec,nosuid --cap-drop ALL --security-opt no-new-privileges:true --network none --memory 128m --pids-limit 64 "$IMAGE"; }
-          expires=$(( ($(date +%s) + 3600) * 1000 ))
-          grant="{\"version\":1,\"stream\":{\"serverUrl\":\"wss://rtms.zoom.us/stream\",\"meetingUuid\":\"CANARY-MEETING-UUID-123\",\"streamId\":\"CANARY-STREAM-ID-456\",\"signature\":\"CANARY-SIGNATURE-0123456789abcdef\"},\"sinkToken\":\"CANARY-SINK-TOKEN-0123456789abcdef\",\"expiresAtMs\":$expires,\"maxSeconds\":600}"
-          set +e
-          out="$(printf '%s' "$grant" | run_bot 2>&1)"; code=$?
-          set -e
-          echo "$out"
-          test "$code" = 78
-          grep -q 'SINK_NOT_WIRED' <<<"$out"
-          ! grep -q 'CANARY' <<<"$out"
-          ! grep -q 'rtms.zoom.us' <<<"$out"
-          # An address outside the allowlist is refused as malformed input (64) before anything else.
-          bad="${grant//rtms.zoom.us/evil.example}"
-          set +e
-          printf '%s' "$bad" | run_bot >/dev/null 2>&1; test "$?" = 64
-          # An allowlist entry that would allow a whole registry stops it at start (64).
-          printf '%s' "$grant" | docker run -i --rm -e BOT_ALLOWED_HOSTS=.com --read-only --cap-drop ALL --network none "$IMAGE" >/dev/null 2>&1; test "$?" = 64
-          set -e
-
-      - name: No database client, no kernel code, no credentials and no listening port in the image
-        run: |
-          # The image holds the bot's own code and a package.json, and nothing that could talk to the database or hold a secret.
-          docker run --rm --read-only --cap-drop ALL --entrypoint sh "$IMAGE" -c '
-            set -eu
-            for path in /app/apps/kernel /app/apps/app /app/packages /app/modules /app/supabase /app/node_modules/pg /app/node_modules/kysely /app/apps/bot/test; do
-              if [ -e "$path" ]; then echo "unexpected in the image: $path"; exit 1; fi
-            done
-            for tool in psql pg_dump pg_isready; do
-              if command -v "$tool" >/dev/null 2>&1; then echo "database client in the image: $tool"; exit 1; fi
-            done
-            env | grep -E "^(DATABASE_URL|PG|POSTGRES|AUTH_|AI_|CREDENTIAL_|ZOOM_|S3_|AWS_)" && { echo "a credential variable is set in the image"; exit 1; } || true
-          '
-          # It declares no port.
-          ports="$(docker inspect --format '{{json .Config.ExposedPorts}}' "$IMAGE")"
-          echo "exposed ports: $ports"
-          test "$ports" = "null"
-          # It does not run as root.
-          test "$(docker inspect --format '{{.Config.User}}' "$IMAGE")" = "node"
+      # One script holds every check (tools/ci/bot-image-check.sh): each is an explicit `if ...; then fail`, because under `bash -e` a failing `! cmd` or a `test` after `set +e` does not stop a step.
+      - name: Run the image as the worker would and check what is in it
+        run: bash tools/ci/bot-image-check.sh "$IMAGE"
 
   # External-tenant gate T7 (#108): `api` and `worker` as separate containers of the same image, STORAGE=s3 against
   # MinIO and no shared files volume (docker-compose.split.yml). tools/e2e/split-stack.mjs drives the real HTTP API:
