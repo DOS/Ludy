@@ -34,6 +34,7 @@ import { hrEmployeeBulkCommands, hrEmployeeBulkQueries } from './employee-bulk-i
 import { hrExecutiveCommands, hrExecutiveQueries } from './executive-dashboard.ts';
 import { hrStage8cCommands, hrStage8cQueries } from './stage8c-compensation.ts';
 import { hrStage8dCommands, hrStage8dQueries } from './stage8d.ts';
+import { hrDependentRequestCommands, hrDependentRequestQueries } from './dependents.ts';
 
 export * from './departments.ts';
 export * from './employees.ts';
@@ -67,13 +68,14 @@ export * from './executive-dashboard.ts';
 export * from './team-directory.ts';
 export type { HrRaiseImpactSource } from './stage8c-compensation.ts';
 export { declarationMonths, type HrLaborCheckFact, type HrLaborCheckSnapshot } from './declaration-export.ts';
+export * from './dependents.ts';
 export { buildDeclarationWorkbook, amountCell } from './declaration-xlsx.ts';
 export { buildBankFileWorkbook } from './bank-file-xlsx.ts';
 
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across 145+ HR commands.
-export const hrCommands: CommandDef<any, any>[] = [...hrDepartmentCommands, ...hrEmployeeCommands, ...hrEmployeeBulkCommands, ...hrPayrollCommands, ...hrPostingCommands, ...hrPaymentCommands, ...hrBankFileCommands, ...hrDeclarationCommands, ...hrBankTemplateCommands, ...hrLeaveCommands, ...hrLeaveRequestCommands, ...hrAttendanceCommands, ...hrOnboardingCommands, ...hrOvertimeCommands, ...hrProbationCommands, ...hrSalaryAdvanceCommands, ...hrPayrollAdjustmentCommands, ...hrBusinessTripCommands, ...hrBusinessTripExpenseCommands, ...hrAddendumAssetsCommands, ...hrOkrCommands, ...hrShiftCommands, ...hrTeamCommands, ...hrRecruitingCommands, ...hrRecruitingOffersCommands, ...hrRecruitingIntakeCommands, ...hrPayslipPolicyCommands, ...hrExecutiveCommands, ...hrStage8cCommands, ...hrStage8dCommands];
+export const hrCommands: CommandDef<any, any>[] = [...hrDepartmentCommands, ...hrEmployeeCommands, ...hrEmployeeBulkCommands, ...hrPayrollCommands, ...hrPostingCommands, ...hrPaymentCommands, ...hrBankFileCommands, ...hrDeclarationCommands, ...hrBankTemplateCommands, ...hrLeaveCommands, ...hrLeaveRequestCommands, ...hrAttendanceCommands, ...hrOnboardingCommands, ...hrOvertimeCommands, ...hrProbationCommands, ...hrSalaryAdvanceCommands, ...hrPayrollAdjustmentCommands, ...hrBusinessTripCommands, ...hrBusinessTripExpenseCommands, ...hrAddendumAssetsCommands, ...hrOkrCommands, ...hrShiftCommands, ...hrTeamCommands, ...hrRecruitingCommands, ...hrRecruitingOffersCommands, ...hrRecruitingIntakeCommands, ...hrPayslipPolicyCommands, ...hrExecutiveCommands, ...hrStage8cCommands, ...hrStage8dCommands, ...hrDependentRequestCommands];
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across 130+ HR queries.
-export const hrQueries: QueryDef<any, any>[] = [...hrDepartmentQueries, ...hrEmployeeQueries, ...hrEmployeeBulkQueries, ...hrPayrollQueries, ...hrPayrollPreviewQueries, ...hrPaymentQueries, ...hrBankFileQueries, ...hrDeclarationQueries, ...hrBankTemplateQueries, ...hrLeaveQueries, ...hrLeaveRequestQueries, ...hrAttendanceQueries, ...hrOnboardingQueries, ...hrOvertimeQueries, ...hrProbationQueries, ...hrSalaryAdvanceQueries, ...hrPayrollAdjustmentQueries, ...hrBusinessTripQueries, ...hrBusinessTripExpenseQueries, ...hrAddendumAssetsQueries, ...hrOkrQueries, ...hrShiftQueries, ...hrTeamQueries, ...hrRecruitingQueries, ...hrRecruitingOffersQueries, ...hrTodayQueries, ...hrRecruitingAnalyticsQueries, ...hrRecruitingIntakeQueries, ...hrSelfCoworkerQueries, ...hrPayslipPolicyQueries, ...hrExecutiveQueries, ...hrStage8cQueries, ...hrStage8dQueries];
+export const hrQueries: QueryDef<any, any>[] = [...hrDepartmentQueries, ...hrEmployeeQueries, ...hrEmployeeBulkQueries, ...hrPayrollQueries, ...hrPayrollPreviewQueries, ...hrPaymentQueries, ...hrBankFileQueries, ...hrDeclarationQueries, ...hrBankTemplateQueries, ...hrLeaveQueries, ...hrLeaveRequestQueries, ...hrAttendanceQueries, ...hrOnboardingQueries, ...hrOvertimeQueries, ...hrProbationQueries, ...hrSalaryAdvanceQueries, ...hrPayrollAdjustmentQueries, ...hrBusinessTripQueries, ...hrBusinessTripExpenseQueries, ...hrAddendumAssetsQueries, ...hrOkrQueries, ...hrShiftQueries, ...hrTeamQueries, ...hrRecruitingQueries, ...hrRecruitingOffersQueries, ...hrTodayQueries, ...hrRecruitingAnalyticsQueries, ...hrRecruitingIntakeQueries, ...hrSelfCoworkerQueries, ...hrPayslipPolicyQueries, ...hrExecutiveQueries, ...hrStage8cQueries, ...hrStage8dQueries, ...hrDependentRequestQueries];
 export type { HrProbationBriefSource } from './probation.ts';
 export type { HrSelfAiStatusContext, HrSelfPolicyNoteCandidate, HrSelfPolicySearchContext } from './self-coworker.ts';
 export type { HrAddendumCheckSource } from './addendum-assets.ts';

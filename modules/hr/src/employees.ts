@@ -63,7 +63,7 @@ import { isoDate as iso, monthEnd, previousMonth, termsInForceForMonth } from '.
 export const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 export const OWNERS: readonly MemberRole[] = ['owner'];
 export const EMPLOYEE = hrManifest.tables.ludy_hr.payroll_employee;
-const DEPENDENT = hrManifest.tables.ludy_hr.payroll_dependent;
+export const DEPENDENT = hrManifest.tables.ludy_hr.payroll_dependent;
 export const EMPLOYMENT = hrManifest.tables.ludy_hr.payroll_employment;
 
 // Where the sealed values are stored: a value opens only at the place it was sealed for (ctx.open), so a sealed text copied to another column never reads.
@@ -123,7 +123,20 @@ export const EMPLOYMENT_COLUMNS = [
   'created_by',
   'created_at',
 ] as const;
-const DEPENDENT_COLUMNS = ['org_id', 'id', 'legal_entity_id', 'employee_id', 'display_name', 'relation', 'registered_on', 'created_by', 'created_at'] as const;
+export const DEPENDENT_COLUMNS = [
+  'org_id',
+  'id',
+  'legal_entity_id',
+  'employee_id',
+  'display_name',
+  'relation',
+  'birth_date',
+  'registered_on',
+  'national_id_sealed',
+  'tax_code_sealed',
+  'created_by',
+  'created_at',
+] as const;
 
 interface PreparedEmploymentRow {
   effective_from: string;
@@ -714,6 +727,7 @@ export const employeeEnd = defineCommand({
 export const dependentAdd = defineCommand({
   name: 'hr.payroll.dependent.add',
   input: zHrDependentAdd,
+  sealedInput: ['identityNumber', 'taxCode'],
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
@@ -723,6 +737,9 @@ export const dependentAdd = defineCommand({
   handler: async (ctx, input): Promise<HrWritten> => {
     const employee = await loadEmployee(ctx, input.employeeId);
     requireActive(employee);
+    const subject = subjectOf(input.employeeId);
+    const nationalIdSealed = input.identityNumber !== undefined ? await ctx.seal(subject, IDENTITY_PLACE, input.identityNumber) : null;
+    const taxCodeSealed = input.taxCode !== undefined ? await ctx.seal(subject, TAX_CODE_PLACE, input.taxCode) : null;
     const row = await ctx.trx
       .insertInto('ludy_hr.payroll_dependent')
       .values({
@@ -731,7 +748,10 @@ export const dependentAdd = defineCommand({
         employee_id: input.employeeId,
         display_name: input.displayName,
         relation: input.relation,
+        birth_date: input.birthDate ?? null,
         registered_on: input.registeredOn,
+        national_id_sealed: nationalIdSealed,
+        tax_code_sealed: taxCodeSealed,
         created_by: userOf(ctx.actor),
         created_at: ctx.now,
       })
@@ -743,6 +763,9 @@ export const dependentAdd = defineCommand({
       name: auditValue(DEPENDENT, 'display_name', input.displayName),
       relation: input.relation,
       registeredOn: input.registeredOn,
+      ...(input.birthDate !== undefined ? { hasBirthDate: true } : {}),
+      ...(nationalIdSealed !== null ? { hasIdentityNumber: true } : {}),
+      ...(taxCodeSealed !== null ? { hasTaxCode: true } : {}),
     });
     return { employeeId: input.employeeId, dependentId: row.id };
   },
@@ -804,8 +827,9 @@ export const employeeErase = defineCommand({
   target: targetOf,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'birth_date', 'bank_code', 'work_permit_expires_on', 'department_id', 'job_title', 'user_id', 'erased_at', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', ['display_name']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'leave_request', ['status', 'reason', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', ['display_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'dependent_request', ['status', 'full_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed', 'note', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'leave_request', ['status', 'reason', 'decision_note', 'hospital_discharge_on', 'bhxh_certificate_no', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_log', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'onboarding_submission', ['status', 'address', 'birth_date', 'national_id_sealed', 'bank_code', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'overtime_request', ['status', 'reason', 'decision_note', 'updated_at']),
@@ -853,9 +877,17 @@ export const employeeErase = defineCommand({
     }
     const dependents = await ctx.trx
       .updateTable('ludy_hr.payroll_dependent')
-      .set({ display_name: HR_ERASED_NAME })
+      .set({ display_name: HR_ERASED_NAME, birth_date: null, national_id_sealed: null, tax_code_sealed: null })
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
+      .returning('id')
+      .execute();
+    const cancelledDependentRequests = await ctx.trx
+      .updateTable('ludy_hr.dependent_request')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', '=', 'pending')
       .returning('id')
       .execute();
     // Cancel non-terminal requests first (ahead of erased_at so transition triggers allow cancellation cleanly),
@@ -955,10 +987,42 @@ export const employeeErase = defineCommand({
       .execute();
     await ctx.trx
       .updateTable('ludy_hr.leave_request')
-      .set({ reason: null, decision_note: null, updated_at: ctx.now })
+      .set({ reason: null, decision_note: null, hospital_discharge_on: null, bhxh_certificate_no: null, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
-      .where((eb) => eb.or([eb('reason', 'is not', null), eb('decision_note', 'is not', null)]))
+      .where((eb) =>
+        eb.or([
+          eb('reason', 'is not', null),
+          eb('decision_note', 'is not', null),
+          eb('hospital_discharge_on', 'is not', null),
+          eb('bhxh_certificate_no', 'is not', null),
+        ]),
+      )
+      .execute();
+    const erasedDependentRequests = await ctx.trx
+      .updateTable('ludy_hr.dependent_request')
+      .set({
+        full_name: HR_ERASED_NAME,
+        birth_date: null,
+        national_id_sealed: null,
+        tax_code_sealed: null,
+        note: null,
+        decision_note: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('full_name', '!=', HR_ERASED_NAME),
+          eb('birth_date', 'is not', null),
+          eb('national_id_sealed', 'is not', null),
+          eb('tax_code_sealed', 'is not', null),
+          eb('note', 'is not', null),
+          eb('decision_note', 'is not', null),
+        ]),
+      )
+      .returning('id')
       .execute();
     await ctx.trx
       .updateTable('ludy_hr.attendance_log')
@@ -1207,6 +1271,8 @@ export const employeeErase = defineCommand({
       employeeId: input.employeeId,
       shreddedKeys,
       dependentsCleared: dependents.length,
+      cancelledDependentRequests: cancelledDependentRequests.length,
+      erasedDependentRequests: erasedDependentRequests.length,
       cancelledLeaveRequests: cancelledRequests.length,
       cancelledOnboardingSubmissions: cancelledOnboarding.length,
       cancelledOvertimeRequests: cancelledOvertime.length,
@@ -1245,6 +1311,7 @@ export const employeeErase = defineCommand({
         'department',
         'job title',
         'dependents names',
+        'dependent requests',
         'leave request notes',
         'attendance log notes',
         'onboarding submissions',
@@ -1619,10 +1686,11 @@ export const employeeGet = defineQuery({
         .orderBy('effective_from', 'desc')
         .execute()
     ).map((t) => termsView(t as TermsRow));
+    let erased = e.erased_at !== null;
     const dependents: HrDependentView[] = (
       await ctx.trx
         .selectFrom('ludy_hr.payroll_dependent')
-        .select(['id', 'display_name', 'relation', 'registered_on', 'ended_on'])
+        .select(['id', 'display_name', 'relation', 'birth_date', 'registered_on', 'ended_on', 'national_id_sealed', 'tax_code_sealed'])
         .where('org_id', '=', ctx.orgId)
         .where('employee_id', '=', input.employeeId)
         .orderBy('registered_on')
@@ -1632,15 +1700,17 @@ export const employeeGet = defineQuery({
       id: d.id,
       displayName: d.display_name,
       relation: d.relation as HrDependentView['relation'],
+      birthDate: !erased && d.birth_date !== null ? iso(d.birth_date) : null,
       registeredOn: iso(d.registered_on),
       endedOn: d.ended_on === null ? null : iso(d.ended_on),
+      hasIdentityNumber: !erased && d.national_id_sealed !== null,
+      hasTaxCode: !erased && d.tax_code_sealed !== null,
     }));
     let identityNumber: string | null = null;
     let accountNumber: string | null = null;
     let taxCode: string | null = null;
     let insuranceNumber: string | null = null;
     let workPermitNumber: string | null = null;
-    let erased = e.erased_at !== null;
     if (!erased) {
       // The sealed values opened, here and only here, for this one employee: the audit row of this read is already committed.
       const subject = subjectOf(e.id);

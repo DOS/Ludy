@@ -17,6 +17,7 @@ import {
   zHrSelfProfileAsk,
   type HrLeaveEntryView,
   type HrLeaveRequestActionResult,
+  type HrLeaveRequestKind,
   type HrLeaveRequestView,
   type HrPayslip,
   type HrSelfLeaveBalanceResult,
@@ -30,7 +31,7 @@ import { MANAGERS, memberLabel, userOf } from './employees.ts';
 import { erasedError, evaluateLeaveBalanceSummary, loadEmployeeForLeave, validateMonthlyLeaveBounds } from './leave.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
-import { employerName, figuresOfLine, LINE_COLUMNS, type StoredLine } from './payroll-run.ts';
+import { employerName, figuresOfLine, LINE_COLUMNS, LINE_UPDATE_COLUMNS, lockOvertimeRun, syncEmployeeDraftPayrollLeave, type StoredLine } from './payroll-run.ts';
 import { computeTeammateOverlaps } from './team-directory.ts';
 
 export const STAFF_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -87,7 +88,7 @@ interface LeaveRequestRawRow {
   month: string;
   start_on: Date | string;
   end_on: Date | string;
-  kind: 'annual_leave' | 'personal_paid' | 'unpaid_leave';
+  kind: HrLeaveRequestKind;
   days: string;
   status: 'pending_l1' | 'pending_final' | 'approved' | 'rejected' | 'cancelled';
   reason: string | null;
@@ -97,6 +98,8 @@ interface LeaveRequestRawRow {
   final_acted_by: string | null;
   final_acted_at: Date | string | null;
   payroll_leave_entry_id: string | null;
+  hospital_discharge_on: Date | string | null;
+  bhxh_certificate_no: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -151,6 +154,8 @@ async function hydrateLeaveRequestViews(
       finalActedByName: r.final_acted_by ? memberLabel(profiles.get(r.final_acted_by)) : null,
       finalActedAt: r.final_acted_at === null ? null : new Date(r.final_acted_at).toISOString(),
       payrollLeaveEntryId: r.payroll_leave_entry_id,
+      hospitalDischargeOn: r.employee_name === null || r.hospital_discharge_on === null ? null : iso(r.hospital_discharge_on),
+      bhxhCertificateNo: r.employee_name === null ? null : r.bhxh_certificate_no,
       createdAt: new Date(r.created_at).toISOString(),
       updatedAt: new Date(r.updated_at).toISOString(),
       ...(overlaps && overlaps.length > 0 ? { teammateOverlaps: overlaps } : {}),
@@ -357,6 +362,8 @@ export const selfLeaveRequests = defineQuery({
         'r.final_acted_by',
         'r.final_acted_at',
         'r.payroll_leave_entry_id',
+        'r.hospital_discharge_on',
+        'r.bhxh_certificate_no',
         'r.created_at',
         'r.updated_at',
       ])
@@ -410,6 +417,8 @@ export const selfLeaveRequestSubmit = defineCommand({
       'days',
       'status',
       'reason',
+      'hospital_discharge_on',
+      'bhxh_certificate_no',
       'created_by',
       'created_at',
       'updated_at',
@@ -505,6 +514,8 @@ export const selfLeaveRequestSubmit = defineCommand({
         days: storedDays,
         status: initialStatus,
         reason: input.reason ?? null,
+        hospital_discharge_on: input.hospitalDischargeOn ?? null,
+        bhxh_certificate_no: input.bhxhCertificateNo ?? null,
         created_by: callerUserId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -519,6 +530,8 @@ export const selfLeaveRequestSubmit = defineCommand({
       kind: input.kind,
       status: initialStatus,
       overlapCount,
+      ...(input.hospitalDischargeOn !== undefined ? { hasHospitalDischargeOn: true } : {}),
+      ...(input.bhxhCertificateNo !== undefined ? { hasBhxhCertificateNo: true } : {}),
       ...(input.reason !== undefined ? { reason: auditValue(LEAVE_REQUEST, 'reason', input.reason) } : {}),
     });
 
@@ -695,6 +708,8 @@ export const leaveRequestList = defineQuery({
         'r.final_acted_by',
         'r.final_acted_at',
         'r.payroll_leave_entry_id',
+        sql<Date | string | null>`CASE WHEN e.erased_at IS NULL THEN r.hospital_discharge_on ELSE NULL END`.as('hospital_discharge_on'),
+        sql<string | null>`CASE WHEN e.erased_at IS NULL THEN r.bhxh_certificate_no ELSE NULL END`.as('bhxh_certificate_no'),
         'r.created_at',
         'r.updated_at',
       ])
@@ -940,6 +955,8 @@ export const leaveRequestApproveFinal = defineCommand({
       'payroll_leave_entry_id',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
   ],
   handler: async (ctx, input): Promise<HrLeaveRequestActionResult> => {
     const callerUserId = userOf(ctx.actor);
@@ -951,15 +968,16 @@ export const leaveRequestApproveFinal = defineCommand({
       .executeTakeFirstOrThrow();
     const role = member.role as MemberRole;
 
-    // Read employee_id unlocked first, then lock payroll_employee before leave_request and payroll_leave_entry
-    // so lock acquisition order always matches leaveSet/leaveDelete (zero 40P01 deadlock risk).
+    // Read employee_id and month unlocked first, acquire run advisory lock, then lock payroll_employee before
+    // leave_request and payroll_leave_entry so lock acquisition order always matches runSyncLeave / leaveSet.
     const preRead = await ctx.trx
       .selectFrom('ludy_hr.leave_request')
-      .select(['id', 'employee_id', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'month', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .executeTakeFirst();
     if (!preRead) throw requestNotFound();
+    await lockOvertimeRun(ctx.trx, ctx.orgId, preRead.legal_entity_id, preRead.month);
     const selfApproved = await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, role, preRead.employee_id, true);
     const employee = await loadEmployeeForLeave(ctx.trx, ctx.orgId, preRead.employee_id, true);
     if (preRead.status !== 'pending_l1' && preRead.status !== 'pending_final') {
@@ -1046,6 +1064,11 @@ export const leaveRequestApproveFinal = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
+    const payrollRunUpdated =
+      existing.kind === 'sickness_bhxh' || existing.kind === 'maternity_bhxh' || existing.kind === 'unpaid_leave'
+        ? await syncEmployeeDraftPayrollLeave(ctx, employee.legal_entity_id, existing.month, employee.id)
+        : false;
+
     const noted = input.note !== undefined;
     ctx.audit({
       requestId: existing.id,
@@ -1055,6 +1078,7 @@ export const leaveRequestApproveFinal = defineCommand({
       payrollLeaveEntryId: savedEntry.id,
       month: existing.month,
       kind: existing.kind,
+      payrollRunUpdated,
       noted,
       ...(selfApproved ? { selfApproved: true } : {}),
     });

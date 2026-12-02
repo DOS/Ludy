@@ -15,9 +15,31 @@ import type { MemberRole } from '@ludy/db';
 import { HR_DECLARATION_MAX_PEOPLE, zHrDeclarationExport, zHrDeclarationQuery, zHrLaborCheckAsk, zHrLaborCheckAudit, type HrDeclarationDocument, type HrDeclarationExport, type HrDeclarationQuery, type HrLaborCheckAsk, type HrLaborCheckAudit, type HrLaborCheckKind } from '@ludy/kernel-contract';
 import { deriveFixedTermEndDate, formatIsoCalendarDate, money, parseIsoCalendarDate, type LaborContractKind, type ProbationRoleTier } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa, type QueryContext } from '@ludy/kernel-runtime';
-import { buildAnnual, buildAnnualListing, buildCertificates, buildCertificatesListing, buildD02Lt, buildD02LtListing, buildQuarterly, buildQuarterlyListing, fallbackTaxCode, quarterMonths, type DeclarationBreakdown, type DeclarationContractTerm, type DeclarationContractType, type DeclarationLine, type DeclarationPerson } from './declarations.ts';
+import {
+  build01Bhsb,
+  build20Dkthtct,
+  buildAnnual,
+  buildAnnualListing,
+  buildCertificates,
+  buildCertificatesListing,
+  buildD02Lt,
+  buildD02LtListing,
+  buildQuarterly,
+  buildQuarterlyListing,
+  fallbackTaxCode,
+  quarterMonths,
+  type Bhxh01BhsbClaim,
+  type Bhxh01BhsbClaimKind,
+  type DeclarationBreakdown,
+  type DeclarationContractTerm,
+  type DeclarationContractType,
+  type DeclarationLine,
+  type DeclarationPerson,
+  type Dependent20DkRow,
+} from './declarations.ts';
 import { build01PliReport, buildLaborRegister, parse01PliPeriod, type LaborRegisterPerson } from './labor-register.ts';
 import { IDENTITY_PLACE, INSURANCE_PLACE, TAX_CODE_PLACE, subjectOf } from './employees.ts';
+import { monthEnd, monthStart } from './payroll-dates.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const APPROVED = ['approved', 'paid', 'closed'] as const;
@@ -42,6 +64,9 @@ export interface HrLaborCheckFact {
     wage: string | null;
   } | null;
   insured: boolean;
+  missingHospitalDischargeDate?: boolean;
+  dependentsMissingTaxCode?: number;
+  dependentsMissingBirthDate?: number;
 }
 
 export interface HrLaborCheckSnapshot {
@@ -51,6 +76,7 @@ export interface HrLaborCheckSnapshot {
   employees: HrLaborCheckFact[];
   names: Array<{ employeeId: string; displayName: string }>;
   forbidden: string[];
+  pendingDependentRequests?: number;
 }
 
 const iso = (value: Date | string): string => (typeof value === 'string' ? value : value.toISOString().slice(0, 10));
@@ -66,7 +92,7 @@ const previousMonth = (month: string): string => {
 
 // The months a declaration reads: the month and the one before for the D02-LT (a change of wage is read against it), the quarter's three, or the year's twelve.
 export function declarationMonths(kind: HrDeclarationQuery['kind'], period: string): string[] {
-  if (kind === 'labor_register' || kind === '01pli') return [];
+  if (kind === 'labor_register' || kind === '01pli' || kind === '01bhsb' || kind === '20dkthtct') return [];
   if (kind === 'd02lt') return [period, previousMonth(period)];
   if (kind === 'kk') return quarterMonths(period);
   return Array.from({ length: 12 }, (_, i) => `${period}-${String(i + 1).padStart(2, '0')}`);
@@ -161,6 +187,181 @@ async function openSealedFor(
     if (typeof value === 'string') clear.set(slot.id, { ...clear.get(slot.id), [slot.field]: value });
   });
   return clear;
+}
+
+type SealedDependentRow = {
+  id: string;
+  employee_id: string;
+  erased: boolean;
+  national_id_sealed: string | null;
+  tax_code_sealed: string | null;
+};
+
+async function openDependentSealedFor(
+  ctx: Pick<QueryContext, 'openMany'>,
+  dependents: readonly SealedDependentRow[],
+): Promise<Map<string, Pick<Clear, 'identityNumber' | 'taxCode'>>> {
+  const items: { sealed: string; place: string; ref: string }[] = [];
+  const slots: { id: string; field: 'identityNumber' | 'taxCode' }[] = [];
+  for (const dep of dependents) {
+    if (dep.erased) continue;
+    const ref = subjectOf(dep.employee_id);
+    if (dep.national_id_sealed !== null) {
+      items.push({ sealed: dep.national_id_sealed, place: IDENTITY_PLACE, ref });
+      slots.push({ id: dep.id, field: 'identityNumber' });
+    }
+    if (dep.tax_code_sealed !== null) {
+      items.push({ sealed: dep.tax_code_sealed, place: TAX_CODE_PLACE, ref });
+      slots.push({ id: dep.id, field: 'taxCode' });
+    }
+  }
+  const opened = items.length === 0 ? [] : await ctx.openMany(items);
+  const clear = new Map<string, Pick<Clear, 'identityNumber' | 'taxCode'>>();
+  slots.forEach((slot, i) => {
+    const value = opened[i];
+    if (typeof value === 'string') clear.set(slot.id, { ...clear.get(slot.id), [slot.field]: value });
+  });
+  return clear;
+}
+
+function period20DkWindow(period: string): { windowStart: string; windowEnd: string } {
+  if (/^\d{4}$/.test(period)) {
+    return { windowStart: `${period}-01-01`, windowEnd: `${period}-12-31` };
+  }
+  return { windowStart: monthStart(period), windowEnd: monthEnd(period) };
+}
+
+function daysInMonthRange(startOn: string, endOn: string, mStart: string, mEnd: string, totalDays: string): string {
+  if (startOn >= mStart && endOn <= mEnd) return totalDays;
+  const effStart = startOn > mStart ? startOn : mStart;
+  const effEnd = endOn < mEnd ? endOn : mEnd;
+  if (effEnd < effStart) return '0';
+  const sMs = Date.parse(`${effStart}T00:00:00Z`);
+  const eMs = Date.parse(`${effEnd}T00:00:00Z`);
+  const overlap = Math.floor((eMs - sMs) / 86_400_000) + 1;
+  return String(Math.max(0, overlap));
+}
+
+async function load01BhsbCandidates(ctx: QueryContext, entityId: string, month: string) {
+  const mStart = monthStart(month);
+  const mEnd = monthEnd(month);
+  const leaveRequests = await ctx.trx
+    .selectFrom('ludy_hr.leave_request')
+    .select([
+      'id',
+      'employee_id',
+      'kind',
+      'start_on',
+      'end_on',
+      'days',
+      'hospital_discharge_on',
+      'bhxh_certificate_no',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('status', '=', 'approved')
+    .where('kind', 'in', ['sickness_bhxh', 'maternity_bhxh'])
+    .where('start_on', '<=', mEnd)
+    .where('end_on', '>=', mStart)
+    .orderBy('start_on', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  const leaveEntries = await ctx.trx
+    .selectFrom('ludy_hr.payroll_leave_entry')
+    .select(['employee_id', 'sickness_bhxh_days', 'maternity_bhxh_days'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('month', '=', month)
+    .where('status', '=', 'approved')
+    .where((eb) =>
+      eb.or([eb('sickness_bhxh_days', '>', '0'), eb('maternity_bhxh_days', '>', '0')]),
+    )
+    .execute();
+
+  const coveredKinds = new Set<string>();
+  for (const r of leaveRequests) coveredKinds.add(`${r.employee_id}:${r.kind}`);
+
+  const ledgerFallbacks: Array<{ employeeId: string; claimKind: Bhxh01BhsbClaimKind; days: string }> = [];
+  for (const entry of leaveEntries) {
+    if (money(String(entry.sickness_bhxh_days)).gt(0) && !coveredKinds.has(`${entry.employee_id}:sickness_bhxh`)) {
+      ledgerFallbacks.push({
+        employeeId: entry.employee_id,
+        claimKind: 'sickness_bhxh',
+        days: String(entry.sickness_bhxh_days),
+      });
+    }
+    if (money(String(entry.maternity_bhxh_days)).gt(0) && !coveredKinds.has(`${entry.employee_id}:maternity_bhxh`)) {
+      ledgerFallbacks.push({
+        employeeId: entry.employee_id,
+        claimKind: 'maternity_bhxh',
+        days: String(entry.maternity_bhxh_days),
+      });
+    }
+  }
+
+  const employeeIds = [
+    ...new Set([
+      ...leaveRequests.map((r) => r.employee_id),
+      ...ledgerFallbacks.map((r) => r.employeeId),
+    ]),
+  ];
+  return { mStart, mEnd, leaveRequests, ledgerFallbacks, employeeIds };
+}
+
+async function load20DkthtctCandidates(ctx: QueryContext, entityId: string, period: string) {
+  const { windowStart, windowEnd } = period20DkWindow(period);
+  const rows = await ctx.trx
+    .selectFrom('ludy_hr.payroll_dependent as dep')
+    .innerJoin('ludy_hr.payroll_employee as emp', (join) =>
+      join.onRef('emp.org_id', '=', 'dep.org_id').onRef('emp.id', '=', 'dep.employee_id'),
+    )
+    .leftJoin('ludy_hr.department as d', (join) =>
+      join.onRef('d.org_id', '=', 'emp.org_id').onRef('d.id', '=', 'emp.department_id'),
+    )
+    .select([
+      'dep.id as dependent_id',
+      'dep.employee_id',
+      'dep.display_name as dependent_name',
+      'dep.relation',
+      'dep.birth_date as dependent_birth_date',
+      'dep.registered_on',
+      'dep.ended_on as dependent_ended_on',
+      'dep.national_id_sealed as dep_national_id_sealed',
+      'dep.tax_code_sealed as dep_tax_code_sealed',
+      'emp.display_name as employee_name',
+      'emp.address as employee_address',
+      'emp.birth_date as employee_birth_date',
+      'emp.job_title',
+      'd.name as department_name',
+      'emp.ended_on as employee_ended_on',
+      'emp.erased_at',
+      'emp.national_id_sealed as emp_national_id_sealed',
+      'emp.tax_code_sealed as emp_tax_code_sealed',
+      'emp.insurance_number_sealed as emp_insurance_number_sealed',
+    ])
+    .where('dep.org_id', '=', ctx.orgId)
+    .where('dep.legal_entity_id', '=', entityId)
+    .where('dep.registered_on', '<=', windowEnd)
+    .where((eb) => eb.or([eb('dep.ended_on', 'is', null), eb('dep.ended_on', '>=', windowStart)]))
+    .orderBy('dep.registered_on', 'asc')
+    .orderBy('dep.id', 'asc')
+    .execute();
+
+  const pendingRow = await ctx.trx
+    .selectFrom('ludy_hr.dependent_request')
+    .select(sql<number>`count(*)::int`.as('cnt'))
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('status', '=', 'pending')
+    .executeTakeFirst();
+
+  return {
+    windowStart,
+    windowEnd,
+    rows,
+    pendingRequestCount: Number(pendingRow?.cnt ?? 0),
+  };
 }
 
 function laborCutoffAndWindow(kind: HrLaborCheckKind, period: string): { cutoff: string; windowStart: string | null } {
@@ -565,8 +766,9 @@ async function prepareLaborPeriod<Row extends { id: string; ended_on: Date | str
   return { cutoff, included, payMetaByEmployee, employments };
 }
 
-// QueryDef.auditDetail values must satisfy TARGET_TYPE (`^[a-z][a-z0-9_.]{0,63}$`), so `'01pli'` maps to `'pli_01'`.
-const auditKindOf = (kind: string): string => (kind === '01pli' ? 'pli_01' : kind);
+// QueryDef.auditDetail values must satisfy TARGET_TYPE (`^[a-z][a-z0-9_.]{0,63}$`), so digit-prefixed kinds map to letter-prefixed audit names.
+const auditKindOf = (kind: string): string =>
+  kind === '01pli' ? 'pli_01' : kind === '01bhsb' ? 'hsb_01b' : kind === '20dkthtct' ? 'dk_20_thtct' : kind;
 
 export const declarationGet = defineQuery({
   name: 'hr.payroll.declaration.get',
@@ -654,6 +856,192 @@ export const declarationGet = defineQuery({
       const document = input.kind === 'labor_register'
         ? buildLaborRegister({ employer, persons, asOf: input.period })
         : build01PliReport({ period: input.period, employer, persons });
+      return { ...document, used: { months: [] } };
+    }
+
+    if (input.kind === '01bhsb') {
+      const { mStart, mEnd, leaveRequests, ledgerFallbacks, employeeIds } = await load01BhsbCandidates(ctx, entity.id, input.period);
+      if (employeeIds.length > HR_DECLARATION_MAX_PEOPLE) {
+        throw new DomainError('EXPORT_TOO_LARGE', 422, `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người trong bảng kê này; không xuất được một lần`);
+      }
+      const empRows =
+        employeeIds.length === 0
+          ? []
+          : await ctx.trx
+              .selectFrom('ludy_hr.payroll_employee')
+              .select(['id', 'display_name', 'birth_date', 'erased_at', 'national_id_sealed', 'tax_code_sealed', 'insurance_number_sealed'])
+              .where('org_id', '=', ctx.orgId)
+              .where('legal_entity_id', '=', entity.id)
+              .where('id', 'in', employeeIds)
+              .execute();
+      const empById = new Map(empRows.map((e) => [e.id, e]));
+      const clear = await openSealedFor(ctx, empRows, null, ['identityNumber', 'insuranceNumber']);
+
+      const latestRun =
+        (await ctx.trx
+          .selectFrom('ludy_hr.payroll_run')
+          .select(['id', 'month'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', entity.id)
+          .where('status', 'in', [...APPROVED])
+          .where('month', '<', input.period)
+          .orderBy('month', 'desc')
+          .executeTakeFirst()) ??
+        (await ctx.trx
+          .selectFrom('ludy_hr.payroll_run')
+          .select(['id', 'month'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', entity.id)
+          .where('status', 'in', [...APPROVED])
+          .where('month', '=', input.period)
+          .executeTakeFirst());
+      const fundWageByEmp = new Map<string, string>();
+      if (latestRun && employeeIds.length > 0) {
+        const payLines = await ctx.trx
+          .selectFrom('ludy_hr.payroll_line')
+          .select(['employee_id', 'breakdown'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', entity.id)
+          .where('run_id', '=', latestRun.id)
+          .where('employee_id', 'in', employeeIds)
+          .where('kind', '=', 'pay')
+          .where('status', '=', 'calculated')
+          .execute();
+        for (const pl of payLines) {
+          const b = breakdownOf(pl.breakdown, 'pay');
+          const fund = b?.insurance.funds.find((f) => f.fund === 'sickness_maternity') ?? b?.insurance.funds[0];
+          if (fund) fundWageByEmp.set(pl.employee_id, fund.wage);
+        }
+      }
+      if (employeeIds.length > 0) {
+        const empTerms = await ctx.trx
+          .selectFrom('ludy_hr.payroll_employment')
+          .select(['employee_id', 'base_wage'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', entity.id)
+          .where('employee_id', 'in', employeeIds)
+          .where('effective_from', '<=', mEnd)
+          .orderBy('effective_from', 'desc')
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute();
+        for (const t of empTerms) {
+          if (!fundWageByEmp.has(t.employee_id)) fundWageByEmp.set(t.employee_id, String(t.base_wage));
+        }
+      }
+
+      const claims: Bhxh01BhsbClaim[] = [];
+      for (const r of leaveRequests) {
+        const emp = empById.get(r.employee_id);
+        if (!emp) continue;
+        const erased = emp.erased_at !== null;
+        const c = clear.get(emp.id) ?? {};
+        const startIso = iso(r.start_on);
+        const endIso = iso(r.end_on);
+        claims.push({
+          employeeId: emp.id,
+          name: emp.display_name,
+          erased,
+          birthDate: !erased && emp.birth_date !== null ? iso(emp.birth_date) : null,
+          identityNumber: c.identityNumber ?? null,
+          insuranceNumber: c.insuranceNumber ?? null,
+          claimKind: r.kind as Bhxh01BhsbClaimKind,
+          startOn: startIso,
+          endOn: endIso,
+          days: daysInMonthRange(startIso, endIso, mStart, mEnd, String(r.days)),
+          hospitalDischargeOn: !erased && r.hospital_discharge_on !== null ? iso(r.hospital_discharge_on) : null,
+          bhxhCertificateNo: !erased ? r.bhxh_certificate_no : null,
+          insuredWage: fundWageByEmp.get(emp.id) ?? null,
+          source: 'request',
+        });
+      }
+      for (const fb of ledgerFallbacks) {
+        const emp = empById.get(fb.employeeId);
+        if (!emp) continue;
+        const erased = emp.erased_at !== null;
+        const c = clear.get(emp.id) ?? {};
+        claims.push({
+          employeeId: emp.id,
+          name: emp.display_name,
+          erased,
+          birthDate: !erased && emp.birth_date !== null ? iso(emp.birth_date) : null,
+          identityNumber: c.identityNumber ?? null,
+          insuranceNumber: c.insuranceNumber ?? null,
+          claimKind: fb.claimKind,
+          startOn: null,
+          endOn: null,
+          days: fb.days,
+          hospitalDischargeOn: null,
+          bhxhCertificateNo: null,
+          insuredWage: fundWageByEmp.get(emp.id) ?? null,
+          source: 'ledger',
+        });
+      }
+      const document = build01Bhsb({
+        month: input.period,
+        employer,
+        claims,
+        priorApprovedMonth: latestRun?.month ?? null,
+      });
+      return { ...document, used: { months: latestRun ? [latestRun.month] : [] } };
+    }
+
+    if (input.kind === '20dkthtct') {
+      const { rows, pendingRequestCount } = await load20DkthtctCandidates(ctx, entity.id, input.period);
+      const uniqueEmployeeIds = [...new Set(rows.map((r) => r.employee_id))];
+      if (uniqueEmployeeIds.length > HR_DECLARATION_MAX_PEOPLE) {
+        throw new DomainError('EXPORT_TOO_LARGE', 422, `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người trong bảng kê này; không xuất được một lần`);
+      }
+      const sealedEmps: SealedEmployeeRow[] = [];
+      const seenEmp = new Set<string>();
+      for (const r of rows) {
+        if (seenEmp.has(r.employee_id)) continue;
+        seenEmp.add(r.employee_id);
+        sealedEmps.push({
+          id: r.employee_id,
+          erased_at: r.erased_at,
+          national_id_sealed: r.emp_national_id_sealed,
+          tax_code_sealed: r.emp_tax_code_sealed,
+          insurance_number_sealed: r.emp_insurance_number_sealed,
+        });
+      }
+      const empClear = await openSealedFor(ctx, sealedEmps, null, ['taxCode', 'identityNumber']);
+      const depClear = await openDependentSealedFor(
+        ctx,
+        rows.map((r) => ({
+          id: r.dependent_id,
+          employee_id: r.employee_id,
+          erased: r.erased_at !== null,
+          national_id_sealed: r.dep_national_id_sealed,
+          tax_code_sealed: r.dep_tax_code_sealed,
+        })),
+      );
+      const dependents: Dependent20DkRow[] = rows.map((r) => {
+        const erased = r.erased_at !== null;
+        const ec = empClear.get(r.employee_id) ?? {};
+        const dc = depClear.get(r.dependent_id) ?? {};
+        return {
+          employeeId: r.employee_id,
+          employeeName: r.employee_name,
+          employeeTaxCode: ec.taxCode ?? null,
+          employeeIdentityNumber: ec.identityNumber ?? null,
+          dependentId: r.dependent_id,
+          dependentName: r.dependent_name,
+          relationship: r.relation as Dependent20DkRow['relationship'],
+          birthDate: !erased && r.dependent_birth_date !== null ? iso(r.dependent_birth_date) : null,
+          identityNumber: dc.identityNumber ?? null,
+          taxCode: dc.taxCode ?? null,
+          registeredOn: iso(r.registered_on),
+          endedOn: r.dependent_ended_on === null ? null : iso(r.dependent_ended_on),
+          erased,
+        };
+      });
+      const document = build20Dkthtct({
+        period: input.period,
+        employer,
+        dependents,
+        pendingRequestCount,
+      });
       return { ...document, used: { months: [] } };
     }
 
@@ -826,6 +1214,150 @@ export const laborCheckRead = defineQuery({
   auditDetail: (input) => ({ kind: auditKindOf(input.kind) }),
   handler: async (ctx, input: HrLaborCheckAsk): Promise<HrLaborCheckSnapshot> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const forbidden = new Set<string>();
+    const names: Array<{ employeeId: string; displayName: string }> = [];
+    if (entity.name.trim() !== '') forbidden.add(entity.name);
+
+    if (input.kind === '01bhsb') {
+      const { leaveRequests, ledgerFallbacks, employeeIds, mEnd } = await load01BhsbCandidates(ctx, entity.id, input.period);
+      if (employeeIds.length > HR_DECLARATION_MAX_PEOPLE) {
+        throw new DomainError('EXPORT_TOO_LARGE', 422, `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người trong bảng kê này; không kiểm tra được một lần`);
+      }
+      const empRows =
+        employeeIds.length === 0
+          ? []
+          : await ctx.trx
+              .selectFrom('ludy_hr.payroll_employee as e')
+              .leftJoin('ludy_hr.department as d', (join) => join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'))
+              .select([
+                'e.id',
+                'e.display_name',
+                'e.address',
+                'e.birth_date',
+                'e.job_title',
+                'd.name as department_name',
+                'e.ended_on',
+                'e.erased_at',
+                sql<boolean>`e.national_id_sealed IS NOT NULL`.as('has_national_id'),
+                sql<boolean>`e.insurance_number_sealed IS NOT NULL`.as('has_insurance_number'),
+              ])
+              .where('e.org_id', '=', ctx.orgId)
+              .where('e.legal_entity_id', '=', entity.id)
+              .where('e.id', 'in', employeeIds)
+              .execute();
+      const missingDischargeByEmp = new Set<string>();
+      for (const r of leaveRequests) {
+        if (r.hospital_discharge_on === null) missingDischargeByEmp.add(r.employee_id);
+      }
+      for (const fb of ledgerFallbacks) {
+        missingDischargeByEmp.add(fb.employeeId);
+      }
+      const employees: HrLaborCheckFact[] = empRows.map((row) => {
+        const erased = row.erased_at !== null;
+        if (!erased) {
+          if (row.display_name.trim() !== '') {
+            forbidden.add(row.display_name);
+            names.push({ employeeId: row.id, displayName: row.display_name });
+          }
+          if (row.address && row.address.trim() !== '') forbidden.add(row.address);
+          if (row.job_title && row.job_title.trim() !== '') forbidden.add(row.job_title);
+          if (row.department_name && row.department_name.trim() !== '') forbidden.add(row.department_name);
+        }
+        return {
+          employeeId: row.id,
+          erased,
+          endedOn: row.ended_on === null ? null : iso(row.ended_on),
+          hasIdentityNumber: !erased && row.has_national_id === true,
+          hasInsuranceNumber: !erased && row.has_insurance_number === true,
+          hasBirthDate: !erased && row.birth_date !== null,
+          hasAddress: !erased && typeof row.address === 'string' && row.address.trim() !== '',
+          contractKind: 'indefinite',
+          contractStartDate: null,
+          contractEndDate: null,
+          contractTermMonths: null,
+          fixedTermSequence: null,
+          probation: null,
+          insured: true,
+          missingHospitalDischargeDate: !erased && missingDischargeByEmp.has(row.id),
+        };
+      });
+      return {
+        kind: input.kind,
+        period: input.period,
+        asOf: mEnd,
+        employees,
+        names,
+        forbidden: [...forbidden],
+      };
+    }
+
+    if (input.kind === '20dkthtct') {
+      const { windowEnd, rows, pendingRequestCount } = await load20DkthtctCandidates(ctx, entity.id, input.period);
+      const byEmployee = new Map<
+        string,
+        {
+          row: (typeof rows)[number];
+          missingTaxCount: number;
+          missingBirthCount: number;
+        }
+      >();
+      for (const r of rows) {
+        const erased = r.erased_at !== null;
+        if (!erased && r.dependent_name.trim() !== '') forbidden.add(r.dependent_name);
+        let group = byEmployee.get(r.employee_id);
+        if (!group) {
+          group = { row: r, missingTaxCount: 0, missingBirthCount: 0 };
+          byEmployee.set(r.employee_id, group);
+        }
+        if (!erased) {
+          if (r.dep_tax_code_sealed === null) group.missingTaxCount += 1;
+          if (r.dependent_birth_date === null) group.missingBirthCount += 1;
+        }
+      }
+      if (byEmployee.size > HR_DECLARATION_MAX_PEOPLE) {
+        throw new DomainError('EXPORT_TOO_LARGE', 422, `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người trong bảng kê này; không kiểm tra được một lần`);
+      }
+      const employees: HrLaborCheckFact[] = [...byEmployee.values()].map(({ row, missingTaxCount, missingBirthCount }) => {
+        const erased = row.erased_at !== null;
+        if (!erased) {
+          if (row.employee_name.trim() !== '') {
+            forbidden.add(row.employee_name);
+            names.push({ employeeId: row.employee_id, displayName: row.employee_name });
+          }
+          if (row.employee_address && row.employee_address.trim() !== '') forbidden.add(row.employee_address);
+          if (row.job_title && row.job_title.trim() !== '') forbidden.add(row.job_title);
+          if (row.department_name && row.department_name.trim() !== '') forbidden.add(row.department_name);
+        }
+        return {
+          employeeId: row.employee_id,
+          erased,
+          endedOn: row.employee_ended_on === null ? null : iso(row.employee_ended_on),
+          hasIdentityNumber: !erased && row.emp_national_id_sealed !== null,
+          hasInsuranceNumber: !erased && row.emp_insurance_number_sealed !== null,
+          hasBirthDate: !erased && row.employee_birth_date !== null,
+          hasAddress: !erased && typeof row.employee_address === 'string' && row.employee_address.trim() !== '',
+          contractKind: 'indefinite',
+          contractStartDate: null,
+          contractEndDate: null,
+          contractTermMonths: null,
+          fixedTermSequence: null,
+          probation: null,
+          insured: false,
+          dependentsMissingTaxCode: missingTaxCount,
+          dependentsMissingBirthDate: missingBirthCount,
+        };
+      });
+      return {
+        kind: input.kind,
+        period: input.period,
+        asOf: windowEnd,
+        employees,
+        names,
+        forbidden: [...forbidden],
+        pendingDependentRequests: pendingRequestCount,
+      };
+    }
+
     const rows = await ctx.trx
       .selectFrom('ludy_hr.payroll_employee as e')
       .leftJoin('ludy_hr.department as d', (join) => join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'))
@@ -852,9 +1384,6 @@ export const laborCheckRead = defineQuery({
       rows,
       `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người trong bảng kê này; không kiểm tra được một lần`,
     );
-    const forbidden = new Set<string>();
-    const names: Array<{ employeeId: string; displayName: string }> = [];
-    if (entity.name.trim() !== '') forbidden.add(entity.name);
     const employees: HrLaborCheckFact[] = included.map(({ row, endedOn }) => {
       const terms = employments.get(row.id)!;
       const erased = row.erased_at !== null;

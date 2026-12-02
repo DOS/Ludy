@@ -32,6 +32,7 @@ export const HR_CONTRACT_NOTICE_DAYS = 30;
 export const HR_WORK_PERMIT_NOTICE_DAYS = 60;
 export const HR_01PLI_WINDOW_DAYS = 30;
 export const HR_CELEBRATION_NOTICE_DAYS = 7;
+export const HR_DEPENDENT_AGE18_NOTICE_DAYS = 30;
 
 const HR_DUE_TIME = 'T23:59:59+07:00';
 const ALL = ['owner', 'admin', 'member', 'viewer'] as const;
@@ -76,6 +77,15 @@ export function labor01PliWindowFor(todayVn: string): Labor01PliWindow | null {
 
 function minDate(current: string | null, next: string): string {
   return current === null || next < current ? next : current;
+}
+
+export function dependentEighteenthBirthday(birthDateIso: string): string | null {
+  const cal = parseIsoCalendarDate(birthDateIso);
+  if (cal === null) return null;
+  const targetYear = cal.year + 18;
+  const isLeap = (targetYear % 4 === 0 && targetYear % 100 !== 0) || targetYear % 400 === 0;
+  const targetDay = cal.month === 2 && cal.day === 29 && !isLeap ? 28 : cal.day;
+  return `${String(targetYear).padStart(4, '0')}-${String(cal.month).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
 }
 
 // Assemble `hr.<subKey>` via a helper so long i18n keys beside `key:` never look like API tokens to gitleaks.
@@ -399,6 +409,86 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
       count: pendingAdjustmentsCount,
       href: '/hr/payroll',
     });
+  }
+
+  const depPendingRow = await ctx.trx
+    .selectFrom('ludy_hr.dependent_request as r')
+    .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+      join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.employee_id'),
+    )
+    .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+    .where('r.org_id', '=', ctx.orgId)
+    .where('r.status', '=', 'pending')
+    .where('e.erased_at', 'is', null)
+    .executeTakeFirst();
+  const pendingDependentCount = Number(depPendingRow?.total ?? 0);
+  if (pendingDependentCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'proposal',
+      id: 'dependent-approvals',
+      title: hrTitle('dependentApprovalsPending', { count: pendingDependentCount }),
+      count: pendingDependentCount,
+      href: '/hr/employees',
+    });
+  }
+
+  const todayCal = parseIsoCalendarDate(todayVn);
+  if (todayCal !== null) {
+    const childDeps = await ctx.trx
+      .selectFrom('ludy_hr.payroll_dependent as d')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'd.org_id').onRef('e.id', '=', 'd.employee_id'),
+      )
+      .select(['d.birth_date'])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.relation', '=', 'child')
+      .where('d.ended_on', 'is', null)
+      .where('d.birth_date', 'is not', null)
+      .where('e.erased_at', 'is', null)
+      .where('e.status', '=', 'active')
+      .execute();
+
+    let turning18Count = 0;
+    let turning18Earliest: string | null = null;
+    let turned18Count = 0;
+    for (const row of childDeps) {
+      if (row.birth_date === null) continue;
+      const bday18 = dependentEighteenthBirthday(isoDate(row.birth_date));
+      if (bday18 === null) continue;
+      const bday18Cal = parseIsoCalendarDate(bday18);
+      if (bday18Cal === null) continue;
+      const daysRemaining = diffCalendarDays(todayCal, bday18Cal);
+      if (daysRemaining < 0) {
+        turned18Count += 1;
+      } else if (daysRemaining <= HR_DEPENDENT_AGE18_NOTICE_DAYS) {
+        turning18Count += 1;
+        turning18Earliest = minDate(turning18Earliest, bday18);
+      }
+    }
+    if (turning18Count > 0 && turning18Earliest !== null) {
+      items.push({
+        app: 'hr',
+        kind: 'deadline',
+        id: 'dependents-turning-18',
+        title: hrTitle('dependentsTurning18', { count: turning18Count }),
+        count: turning18Count,
+        dueAt: `${turning18Earliest}${HR_DUE_TIME}`,
+        severity: 'warn',
+        href: '/hr/employees',
+      });
+    }
+    if (turned18Count > 0) {
+      items.push({
+        app: 'hr',
+        kind: 'flag',
+        id: 'dependents-turned-18',
+        title: hrTitle('dependentsTurned18', { count: turned18Count }),
+        count: turned18Count,
+        severity: 'block',
+        href: '/hr/employees',
+      });
+    }
   }
 
   items.push(...(await hrTodayCelebrationItems(ctx, todayVn, '/hr/employees')));

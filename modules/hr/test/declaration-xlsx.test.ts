@@ -2,7 +2,7 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { HR_DECLARATION_KINDS, zHrDeclarationDocument, zHrDeclarationExport, zHrDeclarationQuery, zHrLaborCheckAsk, hrDeclarationPeriodOk, type HrDeclarationDocument } from '@ludy/kernel-contract';
-import { DECLARATION_KINDS, DECLARATION_LAYOUTS, buildQuarterly } from '../src/declarations.ts';
+import { DECLARATION_KINDS, DECLARATION_LAYOUTS, build01Bhsb, build20Dkthtct, buildQuarterly, estimateBhxhBenefitReference } from '../src/declarations.ts';
 import { LABOR_REGISTER_KINDS } from '../src/labor-register.ts';
 import { amountCell, buildDeclarationWorkbook } from '../src/declaration-xlsx.ts';
 
@@ -106,5 +106,87 @@ describe('the declaration contract matches the module', () => {
     expect(zHrDeclarationExport.safeParse({ kind: '01pli', period: '2026-H1', rows: 2, months: [], via: 'xlsx' }).success).toBe(true);
     expect(zHrLaborCheckAsk.safeParse({ kind: 'labor_register', period: '2026-06-30', lang: 'vi' }).success).toBe(true);
     expect(zHrLaborCheckAsk.safeParse({ kind: 'labor_register', period: '2026-02-30' }).success).toBe(false);
+    expect(hrDeclarationPeriodOk('01bhsb', '2027-04')).toBe(true);
+    expect(hrDeclarationPeriodOk('01bhsb', '2027')).toBe(false);
+    expect(hrDeclarationPeriodOk('20dkthtct', '2027')).toBe(true);
+    expect(hrDeclarationPeriodOk('20dkthtct', '2027-04')).toBe(true);
+    expect(hrDeclarationPeriodOk('20dkthtct', '2027-13')).toBe(false);
+    expect(zHrLaborCheckAsk.safeParse({ kind: '01bhsb', period: '2027-04', lang: 'vi' }).success).toBe(true);
+    expect(zHrLaborCheckAsk.safeParse({ kind: '20dkthtct', period: '2027', lang: 'vi' }).success).toBe(true);
+  });
+
+  it('builds draft 01B-HSB and 20-DK-TH-TCT workbooks with decimal.js benefit calculation and formula injection protection', async () => {
+    // Sickness: 75% * (12,000,000 / 24) * 4 = 1,500,000; Maternity: 100% * (15,000,000 / 30) * 6 = 3,000,000
+    expect(estimateBhxhBenefitReference('sickness_bhxh', '12000000', '4')).toBe('1500000');
+    expect(estimateBhxhBenefitReference('maternity_bhxh', '15000000', '6')).toBe('3000000');
+    expect(estimateBhxhBenefitReference('sickness_bhxh', null, '4')).toBe('0');
+
+    const doc01b = build01Bhsb({
+      month: '2027-04',
+      employer: { name: INJECTIONS[0] as string, taxCode: '0100000000', address: null },
+      priorApprovedMonth: '2027-03',
+      claims: [
+        {
+          employeeId: 'e1',
+          name: INJECTIONS[1] as string,
+          erased: false,
+          birthDate: '1992-05-10',
+          identityNumber: '001092000001',
+          insuranceNumber: null,
+          claimKind: 'sickness_bhxh',
+          startOn: '2027-04-02',
+          endOn: '2027-04-05',
+          days: '4',
+          hospitalDischargeOn: null,
+          bhxhCertificateNo: '=CMD|calc',
+          insuredWage: '12000000',
+          source: 'request',
+        },
+      ],
+    });
+    const parsed01b = zHrDeclarationDocument.parse({ ...doc01b, used: { months: ['2027-03'] } });
+    expect(parsed01b.draft).toContain('BẢN NHÁP');
+    expect(parsed01b.sheets[0]?.rows[0]?.estimatedBenefit).toBe('1500000');
+    const bytes01b = await buildDeclarationWorkbook(parsed01b, 'Ludy');
+    const wb01b = new ExcelJS.Workbook();
+    await wb01b.xlsx.load(bytes01b.buffer.slice(bytes01b.byteOffset, bytes01b.byteOffset + bytes01b.byteLength) as ArrayBuffer);
+    wb01b.worksheets.forEach((s) =>
+      s.eachRow((r) =>
+        r.eachCell((c) => {
+          expect(c.formula).toBeUndefined();
+          expect(c.type).not.toBe(ExcelJS.ValueType.Formula);
+        }),
+      ),
+    );
+
+    const doc20 = build20Dkthtct({
+      period: '2027',
+      employer: { name: 'Cong ty ABC', taxCode: '0100000000', address: null },
+      pendingRequestCount: 2,
+      dependents: [
+        {
+          employeeId: 'e1',
+          employeeName: 'Nguyen Van An',
+          employeeTaxCode: '8000000001',
+          employeeIdentityNumber: '001090000001',
+          dependentId: 'd1',
+          dependentName: '=SUM(1,2)',
+          relationship: 'child',
+          birthDate: '2012-06-01',
+          identityNumber: null,
+          taxCode: null,
+          registeredOn: '2027-01-01',
+          endedOn: null,
+          erased: false,
+        },
+      ],
+    });
+    const parsed20 = zHrDeclarationDocument.parse({ ...doc20, used: { months: [] } });
+    expect(parsed20.draft).toContain('BẢN NHÁP');
+    expect(parsed20.notes.some((n) => n.includes('2 yêu cầu đăng ký người phụ thuộc'))).toBe(true);
+    const bytes20 = await buildDeclarationWorkbook(parsed20, 'Ludy');
+    const wb20 = new ExcelJS.Workbook();
+    await wb20.xlsx.load(bytes20.buffer.slice(bytes20.byteOffset, bytes20.byteOffset + bytes20.byteLength) as ArrayBuffer);
+    expect(wb20.worksheets[0]?.name).toBe('20-DK-TH-TCT');
   });
 });

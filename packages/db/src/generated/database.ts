@@ -130,6 +130,7 @@ export interface LudyHrSchema {
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
+  'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -2438,7 +2439,32 @@ export interface HrLeaveRequestTable {
   reason: string | null;
   decision_note: string | null;
   payroll_leave_entry_id: string | null;
+  hospital_discharge_on: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  bhxh_certificate_no: ColumnType<string | null, string | null | undefined, string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.dependent_request */
+export interface HrDependentRequestTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  full_name: string;
+  relationship: ColumnType<string, string, NotGranted>;
+  birth_date: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  registered_on: ColumnType<Date, Date | string | undefined, NotGranted>;
+  national_id_sealed: string | null;
+  tax_code_sealed: string | null;
+  status: Generated<string>;
+  note: string | null;
+  decision_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  payroll_dependent_id: string | null;
+  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -2611,8 +2637,11 @@ export interface HrPayrollDependentTable {
   employee_id: ColumnType<string, string, NotGranted>;
   display_name: string;
   relation: ColumnType<string, string, NotGranted>;
+  birth_date: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
   registered_on: ColumnType<string, string, NotGranted>;
   ended_on: string | null;
+  national_id_sealed: string | null;
+  tax_code_sealed: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }

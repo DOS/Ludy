@@ -1955,6 +1955,88 @@ export async function syncEmployeeDraftPayrollOvertime(
   return true;
 }
 
+export async function syncEmployeeDraftPayrollLeave(
+  ctx: Ctx,
+  legalEntityId: string,
+  month: string,
+  employeeId: string,
+): Promise<boolean> {
+  const payRun = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'month', 'working_days'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('month', '=', month)
+    .where('status', '=', 'draft')
+    .forUpdate()
+    .executeTakeFirst();
+  if (!payRun) return false;
+  const line = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line')
+    .select(['id', 'employee_id', 'employment_id', 'kind', 'inputs'])
+    .where('org_id', '=', ctx.orgId)
+    .where('run_id', '=', payRun.id)
+    .where('employee_id', '=', employeeId)
+    .where('kind', '=', 'pay')
+    .forUpdate()
+    .executeTakeFirst();
+  if (!line) return false;
+
+  const people = await peopleOf(ctx, legalEntityId, month);
+  const person = people.find((p) => p.employeeId === employeeId);
+  if (!person) return false;
+
+  const entries = await ctx.trx
+    .selectFrom('ludy_hr.payroll_leave_entry')
+    .select(['kind', 'days', 'approved'])
+    .where('org_id', '=', ctx.orgId)
+    .where('employee_id', '=', employeeId)
+    .where('month', '=', month)
+    .where('kind', 'in', ['unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'])
+    .execute();
+
+  let ledgerUnpaid: string | undefined;
+  let ledgerSickness: string | undefined;
+  let ledgerMaternity: string | undefined;
+  for (const e of entries) {
+    if (e.kind === 'unpaid_leave') ledgerUnpaid = formatSyncUnpaidDays(e.days);
+    else if (e.approved && e.kind === 'sickness_bhxh') ledgerSickness = formatSyncBhxhDays(e.days);
+    else if (e.approved && e.kind === 'maternity_bhxh') ledgerMaternity = formatSyncBhxhDays(e.days);
+  }
+
+  const existing = parseInputs(line.inputs);
+  const nextUnpaidDays = existing.unpaidLeaveFromLedger === false ? existing.unpaidLeaveDays : (ledgerUnpaid ?? existing.unpaidLeaveDays);
+  const nextUnpaidFromLedger = existing.unpaidLeaveFromLedger === false ? false : (ledgerUnpaid !== undefined ? true : existing.unpaidLeaveFromLedger);
+  const nextSicknessDays = existing.sicknessBhxhFromLedger === false ? existing.sicknessBhxhDays : (ledgerSickness ?? existing.sicknessBhxhDays);
+  const nextSicknessFromLedger = existing.sicknessBhxhFromLedger === false ? false : (ledgerSickness !== undefined ? true : existing.sicknessBhxhFromLedger);
+  const nextMaternityDays = existing.maternityBhxhFromLedger === false ? existing.maternityBhxhDays : (ledgerMaternity ?? existing.maternityBhxhDays);
+  const nextMaternityFromLedger = existing.maternityBhxhFromLedger === false ? false : (ledgerMaternity !== undefined ? true : existing.maternityBhxhFromLedger);
+
+  if (
+    nextUnpaidDays === existing.unpaidLeaveDays &&
+    nextUnpaidFromLedger === existing.unpaidLeaveFromLedger &&
+    nextSicknessDays === existing.sicknessBhxhDays &&
+    nextSicknessFromLedger === existing.sicknessBhxhFromLedger &&
+    nextMaternityDays === existing.maternityBhxhDays &&
+    nextMaternityFromLedger === existing.maternityBhxhFromLedger
+  ) {
+    return false;
+  }
+
+  const merged = zHrPayrollInputs.parse({
+    ...existing,
+    unpaidLeaveDays: nextUnpaidDays,
+    unpaidLeaveFromLedger: nextUnpaidFromLedger,
+    sicknessBhxhDays: nextSicknessDays,
+    sicknessBhxhFromLedger: nextSicknessFromLedger,
+    maternityBhxhDays: nextMaternityDays,
+    maternityBhxhFromLedger: nextMaternityFromLedger,
+  });
+  const f = figuresOf(person, merged, payRun.month, payRun.working_days);
+  await applyBatchLineUpdates(ctx, payRun.id, [{ lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: f }]);
+  return true;
+}
+
 export const runSyncStage6b = defineCommand({
   name: 'hr.payroll.run.sync_stage6b',
   input: zHrRunSyncStage6b,

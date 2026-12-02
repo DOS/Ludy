@@ -515,6 +515,18 @@ import {
 } from './hr-team.ts';
 import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
 import {
+  zHrDependentRequestActionResult,
+  zHrDependentRequestApproveResult,
+  zHrDependentRequestDecide,
+  zHrDependentRequestList,
+  zHrDependentRequestRef,
+  zHrDependentRequestView,
+  zHrSelfDependentsGetAsk,
+  zHrSelfDependentsState,
+  zHrSelfDependentRequestSubmit,
+  zHrSelfDependentSubmitResult,
+} from './hr-dependents.ts';
+import {
   zHrCandidateAdd,
   zHrCandidateEdit,
   zHrCandidateEraseResult,
@@ -733,6 +745,11 @@ export const hrContract = {
       cancel: oc.input(zHrOnboardingSubmissionRef).output(zHrOnboardingCancelResult),
       ocrAutofill: oc.input(zHrIdOcrAutofillInput).output(zHrIdOcrAutofillResult),
     },
+    dependents: {
+      get: oc.input(zHrSelfDependentsGetAsk).output(zHrSelfDependentsState),
+      submit: oc.input(zHrSelfDependentRequestSubmit).output(zHrSelfDependentSubmitResult),
+      cancel: oc.input(zHrDependentRequestRef).output(zHrDependentRequestActionResult),
+    },
     overtime: {
       list: oc.input(zHrSelfOvertimeList).output(zHrSelfOvertimeListResult),
       submit: oc.input(zHrSelfOvertimeSubmit).output(zHrSelfOvertimeSubmitResult),
@@ -903,6 +920,11 @@ export const hrContract = {
     approveL1: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
     approveFinal: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
     reject: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
+  },
+  dependentRequests: {
+    list: oc.input(zHrDependentRequestList).output(z.array(zHrDependentRequestView)),
+    approve: oc.input(zHrDependentRequestDecide).output(zHrDependentRequestApproveResult),
+    reject: oc.input(zHrDependentRequestDecide).output(zHrDependentRequestActionResult),
   },
   payroll: {
     employees: {
