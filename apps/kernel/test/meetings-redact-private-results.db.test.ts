@@ -133,6 +133,24 @@ suite("the recorder's redaction drops the private Vy results of every member of 
       `SELECT member_user_id, feature FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_type IN ('meeting', 'meetings.meeting') AND subject_id = $2 ORDER BY member_user_id, feature`,
       [orgId, meetingId],
     ).then((r) => r.rows);
+  // A private result seeded as the superuser with the binding set aside: the subject type a feature uses for a meeting ('meeting', or 'meetings.meeting' for the proposal of Projects' tasks_from_source), whoever the member.
+  async function seedResult(userId: string, subjectType: string, subjectId: string, feature = 'projects.tasks_from_source'): Promise<void> {
+    await admin(async (c) => {
+      await c.query('SET session_replication_role = replica');
+      let agentId = (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.agent WHERE org_id = $1 AND kind = 'member_vy' AND member_user_id = $2`, [orgId, userId])).rows[0]?.id;
+      if (!agentId) {
+        agentId = randomUUID();
+        await c.query(`INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`, [orgId, agentId, userId]);
+      }
+      const runId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at) VALUES ($1, $2, $3, 'meetings', 'succeeded', true, now() - interval '2 hours', now() + interval '1 hour', now() - interval '90 minutes')`, [orgId, runId, agentId]);
+      await c.query(
+        `INSERT INTO ludy_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', 'Kết quả riêng', now(), now() + interval '30 days')`,
+        [orgId, randomUUID(), userId, runId, feature, subjectType, subjectId],
+      );
+    });
+  }
   const dropAs = (who: string, meetingId: string) => exec<{ n: number }>(who, 'meetings.redact_drop_test.run', { meetingId });
 
   it('drops the results of the other members of the meeting and ends their open run, for the meeting the redaction rewrote only', async () => {
@@ -163,6 +181,24 @@ suite("the recorder's redaction drops the private Vy results of every member of 
     // The audit names the count of the other members' results and nothing else of them.
     const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.redact' AND detail ->> 'meetingId' = $2 ORDER BY id DESC LIMIT 1", [orgId, meetingId]);
     expect(audit.rows[0]?.detail).toMatchObject({ droppedVyResults: 1, droppedOtherVyResults: 3 });
+  });
+
+  it('drops the results stored under the subject meetings.meeting too (the proposal of Projects tasks_from_source), the recorder\'s own and another member\'s, and leaves an untouched meeting alone (#6038, audit of #2592)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const untouched = await seedMeeting('recorder', ['attendee']);
+    await lineWith(meetingId, 'Liên hệ 0912345678 để gửi báo giá');
+    await lineWith(untouched, 'Chốt báo giá tuần này');
+    await seedResult(users.recorder as string, 'meetings.meeting', meetingId);
+    await seedResult(users.attendee as string, 'meetings.meeting', meetingId);
+    await seedResult(users.attendee as string, 'meetings.meeting', untouched);
+    expect(await heldIn(meetingId)).toHaveLength(2);
+    const done = await redactAll(meetingId);
+    // The recorder's own drop is by the subject `meeting` and finds nothing here; the definer drops both subject types, so it is the one that removes these.
+    expect(done.droppedVyResults).toBe(0);
+    expect(await heldIn(meetingId), 'no member holds a result of the redacted meeting under either subject').toEqual([]);
+    expect(await heldIn(untouched), 'the meeting the redaction did not touch keeps its result').toHaveLength(1);
+    const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.redact' AND detail ->> 'meetingId' = $2 ORDER BY id DESC LIMIT 1", [orgId, meetingId]);
+    expect(audit.rows[0]?.detail).toMatchObject({ droppedVyResults: 0, droppedOtherVyResults: 2 });
   });
 
   it('answers to the recorder of the meeting alone: the owner, an admin, a reader and a stranger to the meeting are refused and drop nothing', async () => {
