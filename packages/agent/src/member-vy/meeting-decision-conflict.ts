@@ -2,7 +2,7 @@
 // The recorder's Vy warning that a decision of a draft contradicts an earlier one of the same series (#6097, ADR-0049 stage A). The model is asked once, through the member-Vy ports, with the draft's
 // decisions and the published decisions of the series' earlier meetings (numbered, at most 40, which the recorder may read), and what it answers is only a proposal: the checks below are code, not the model.
 // A conflict is dropped, never repaired, when either number it names is not a line of the set (so a made-up line cannot show), when the two lines are the same words, or when its one line of explanation is empty,
-// longer than 200 characters after cleaning, carries a link, an address, a phone number, a run of 8 or more digits, a figure that neither of the two lines writes, a money or scale word neither line holds,
+// longer than 200 characters after cleaning, carries a link, an address, a phone number, a run of 8 or more digits, a figure (in digits or in words, as "năm trăm" or "fifty") that neither of the two lines writes, a money or scale word neither line holds,
 // markup of the prompt, a hidden control character or an instruction to act. What shows are the TWO LINES AS WRITTEN (copied by code from what was given, never the model's rewording of them) and the checked
 // explanation; whether two decisions really conflict is the model's reading, not something code can prove: the recorder reads both lines, and the card says "có thể mâu thuẫn" (may conflict). At most three
 // show. The answer has no field for a person, tone or judgment. Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that); the answer goes back to the
@@ -10,6 +10,7 @@
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasStealthControls, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { numberWordsGrounded } from './meeting-grounding.ts';
 import { hasContact, numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -33,10 +34,13 @@ const DROPPED_MAX = 1000;
 export type DecisionConflictErrorCode = 'DECISION_CONFLICT_UNPARSABLE' | 'DECISION_CONFLICT_EMPTY' | 'DECISION_CONFLICT_TOO_LONG' | 'DECISION_CONFLICT_NOTHING';
 export class DecisionConflictError extends Error {
   code: DecisionConflictErrorCode;
-  constructor(code: DecisionConflictErrorCode) {
+  // For DECISION_CONFLICT_EMPTY: how many proposed conflicts the checks removed. 0 means the model itself found none; more means it proposed some and none passed, which is not "no conflict".
+  dropped: number;
+  constructor(code: DecisionConflictErrorCode, dropped = 0) {
     super(code);
     this.name = 'DecisionConflictError';
     this.code = code;
+    this.dropped = dropped;
   }
 }
 
@@ -123,6 +127,7 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
       why.includes('@') ||
       /\p{Nd}{8}/u.test(why.normalize('NFKC')) ||
       numbersIn(why).some((n) => !figures.has(n)) ||
+      !numberWordsGrounded(why, lines) ||
       seen.has(key) ||
       kept.length >= DECISION_CONFLICT_LIMITS.conflicts
     ) {
@@ -132,7 +137,7 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
     seen.add(key);
     kept.push({ draft: d, earlier: e.text, earlierMeetingId: e.meetingId, earlierHeldOn: e.heldOn, why });
   }
-  if (kept.length === 0) throw new DecisionConflictError('DECISION_CONFLICT_EMPTY');
+  if (kept.length === 0) throw new DecisionConflictError('DECISION_CONFLICT_EMPTY', Math.min(dropped, DROPPED_MAX));
   return { conflicts: kept, dropped: Math.min(dropped, DROPPED_MAX) };
 }
 

@@ -27,7 +27,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingDecisionConflict, DecisionConflictResult, decisionConflictRunCodeOf } = await import('../src/components/meeting-decision-conflict.tsx');
+const { MeetingDecisionConflict, DecisionConflictResult, decisionConflictRunCodeOf, decisionConflictNoneKey } = await import('../src/components/meeting-decision-conflict.tsx');
 
 const wrap = (node: React.ReactNode, locale: 'en' | 'vi' = 'vi') =>
   renderToStaticMarkup(
@@ -97,6 +97,11 @@ describe('the answer', () => {
     expect(result({ state: 'failed', errorCode: 'SOMETHING_ELSE', conflicts: [], dropped: 0 }, 'cty-a', 'en')).toContain('You can still publish.');
     expect(decisionConflictRunCodeOf('DECISION_CONFLICT_TIMEOUT')).toBe('DECISION_CONFLICT_TIMEOUT');
     expect(decisionConflictRunCodeOf(null)).toBe('default');
+    // A reading Vy could not make is a failure with its own words, never "no conflict"; and an answer whose every point was dropped says "could not check", not "none found".
+    expect(decisionConflictRunCodeOf('DECISION_CONFLICT_UNPARSABLE')).toBe('DECISION_CONFLICT_UNPARSABLE');
+    expect(result({ state: 'failed', errorCode: 'DECISION_CONFLICT_UNPARSABLE', conflicts: [], dropped: 0 }, 'cty-a', 'vi')).toContain('Vy chưa kiểm tra được');
+    expect(decisionConflictNoneKey(0)).toBe('none');
+    expect(decisionConflictNoneKey(2)).toBe('unchecked');
   });
 
   it('has every word in both languages', () => {

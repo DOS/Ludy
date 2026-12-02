@@ -7338,6 +7338,7 @@ export const en = {
       open: 'Open that meeting (new tab)',
       found: '{count, plural, one {# possible conflict} other {# possible conflicts}}',
       none: 'No conflict found with the earlier decisions of this series.',
+      unchecked: 'Vy could not check: its points did not pass the checks, so it cannot say there is no conflict.',
       dropped: '{count} of Vy\'s points were left out because they did not pass the checks.',
       private: 'Only you see this, and it is not saved. These are possible conflicts: read both lines before you rely on it.',
       dismiss: 'Hide',
@@ -7350,6 +7351,7 @@ export const en = {
         DECISION_CONFLICT_FAILED: 'The AI service did not answer.',
         DECISION_CONFLICT_TOO_LONG: 'There are too many decisions for Vy to compare in one go.',
         DECISION_CONFLICT_BUSY: 'A run is already going. Wait a moment.',
+        DECISION_CONFLICT_UNPARSABLE: 'Vy could not check, because its answer could not be read. You can still publish.',
       },
     },
     openPoints: {

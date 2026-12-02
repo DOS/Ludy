@@ -1231,18 +1231,15 @@ export async function runMeetingDecisionConflict(deps: MeetingSummaryDeps, orgId
     } catch (error: unknown) {
       // Refused before any call (nothing to compare, too long): no model call was made, so the slot is given back.
       if (error instanceof DecisionConflictError && (error.code === 'DECISION_CONFLICT_NOTHING' || error.code === 'DECISION_CONFLICT_TOO_LONG')) ticket.refund?.();
-      // An answer with no conflict left, or none that could be read, is "no warning", not a failure of the service; the run's result still says which.
-      if (error instanceof DecisionConflictError && error.code === 'DECISION_CONFLICT_UNPARSABLE') {
-        await fail('DECISION_CONFLICT_UNPARSABLE');
-        return none();
-      }
+      // An answer that could not be read is "could not check" (a failed state with its code), never "no conflict": the recorder must not read a reassurance Vy did not give.
+      // An answer with no conflict left says how many the checks removed: 0 is the model's own "none", more is "could not check" for the card (the counts are stored, never a line).
       if (error instanceof DecisionConflictError && error.code === 'DECISION_CONFLICT_EMPTY') {
         try {
-          await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, conflicts: 0, dropped: 0 }) } }, as);
+          await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, conflicts: 0, dropped: error.dropped }) } }, as);
         } catch (storeError: unknown) {
           console.error(`[meetings-decision-conflict] result not stored: ${decisionConflictCodeOf(storeError)}`);
         }
-        return none();
+        return none(error.dropped);
       }
       return await fail(decisionConflictCodeOf(error));
     }

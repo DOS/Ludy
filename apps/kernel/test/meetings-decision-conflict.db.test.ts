@@ -230,6 +230,16 @@ suite('the decision conflict warning (#6097)', () => {
     expect((await pending).state).toBe('none');
   });
 
+  it('an answer that cannot be read is a failure with its code, never "no conflict"', async () => {
+    const draftM = await meeting({ title: 'Họp mới 8', startedAt: '2026-12-08T03:00:00Z', series: randomUUID() });
+    const series = (await sqlAdmin<{ series_id: string }>('SELECT series_id FROM ludy_meetings.meeting WHERE id = $1', [draftM])).rows[0]?.series_id as string;
+    await result(draftM, 'draft', ['Giá sỉ từ 100 cái.']);
+    const old = await meeting({ title: 'Họp cũ 8', startedAt: '2026-11-20T03:00:00Z', series });
+    await result(old, 'published', ['Giá sỉ từ 50 cái.']);
+    const garbled: ModelPort = { generate: async () => ({ text: 'Tôi không chắc.', usage: { inputTokens: 1, outputTokens: 1 } }) };
+    expect(await run('recorder', draftM, { model: garbled })).toEqual({ state: 'failed', errorCode: 'DECISION_CONFLICT_UNPARSABLE', conflicts: [], dropped: 0 });
+  });
+
   it('drops a conflict that names a made-up line, a link or a figure no line writes, and keeps an instruction inside a line as data', async () => {
     const draftM = await meeting({ title: 'Họp mới 7', startedAt: '2026-12-07T03:00:00Z', series: randomUUID() });
     const series = (await sqlAdmin<{ series_id: string }>('SELECT series_id FROM ludy_meetings.meeting WHERE id = $1', [draftM])).rows[0]?.series_id as string;
@@ -244,9 +254,10 @@ suite('the decision conflict warning (#6097)', () => {
       ],
     }));
     const answer = await run('recorder', draftM, { model: bad });
-    expect(answer).toEqual({ state: 'none', errorCode: null, conflicts: [], dropped: 0 });
+    // Every point was dropped: the answer says how many (so the card says "could not check", not "none found"), and the run's counts say the same.
+    expect(answer).toEqual({ state: 'none', errorCode: null, conflicts: [], dropped: 3 });
     const rows = await resultRows();
-    expect(JSON.parse(rows[rows.length - 1]?.body as string)).toEqual({ v: 1, conflicts: 0, dropped: 0 });
+    expect(JSON.parse(rows[rows.length - 1]?.body as string)).toEqual({ v: 1, conflicts: 0, dropped: 3 });
     // The instruction in the earlier line went to the model inside the data, never as an instruction.
     expect(lastPrompt).toContain('evil.example');
   });

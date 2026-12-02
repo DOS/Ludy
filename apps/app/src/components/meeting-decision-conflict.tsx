@@ -12,8 +12,11 @@ import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
 // The failures of a run the person is told about in their own words; any other code gets the general line.
-const RUN_CODES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'DECISION_CONFLICT_TIMEOUT', 'DECISION_CONFLICT_FAILED', 'DECISION_CONFLICT_TOO_LONG', 'DECISION_CONFLICT_BUSY'] as const;
+const RUN_CODES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'DECISION_CONFLICT_TIMEOUT', 'DECISION_CONFLICT_FAILED', 'DECISION_CONFLICT_TOO_LONG', 'DECISION_CONFLICT_BUSY', 'DECISION_CONFLICT_UNPARSABLE'] as const;
 export const decisionConflictRunCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' => RUN_CODES.find((c) => c === code) ?? 'default';
+
+// What the card says for an answer with no conflict: "none found" only when Vy itself found none; when it proposed something that did not pass the checks it says it could not check.
+export const decisionConflictNoneKey = (dropped: number): 'none' | 'unchecked' => (dropped > 0 ? 'unchecked' : 'none');
 
 export function MeetingDecisionConflict({ meetingId, isRecorder, slug }: { meetingId: string; isRecorder: boolean; slug?: string | undefined }) {
   const t = useTranslations('meetings.decisionConflict');
@@ -46,7 +49,7 @@ export function MeetingDecisionConflict({ meetingId, isRecorder, slug }: { meeti
       <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
         {run.isPending && <p className="text-xs">{t('running')}</p>}
         {answer?.state === 'listed' && !run.isPending && <p className="sr-only">{t('found', { count: answer.conflicts.length })}</p>}
-        {answer?.state === 'none' && !run.isPending && <p className="text-xs text-muted-foreground">{t('none')}</p>}
+        {answer?.state === 'none' && !run.isPending && <p className="text-xs text-muted-foreground">{t(decisionConflictNoneKey(answer.dropped))}</p>}
       </div>
       {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
       {answer && !run.isPending && <DecisionConflictResult answer={answer} slug={slug} onDismiss={() => setDismissed(true)} />}
@@ -54,7 +57,7 @@ export function MeetingDecisionConflict({ meetingId, isRecorder, slug }: { meeti
   );
 }
 
-// What the one answer shows: the conflicts, or the fixed words of a failure ("no conflict" is said by the live region above). Plain text only: a line is what people wrote, the explanation the model's words, never markup.
+// What the one answer shows: the conflicts, or the fixed words of a failure ("no conflict", or "could not check" when Vy proposed something that did not pass the checks, is said by the live region above, and a reading Vy could not make is a failure, never a "no conflict"). Plain text only: a line is what people wrote, the explanation the model's words, never markup.
 export function DecisionConflictResult({ answer, slug, onDismiss }: { answer: DecisionConflictAnswer; slug?: string | undefined; onDismiss: () => void }) {
   const t = useTranslations('meetings.decisionConflict');
   if (answer.state === 'none') return null;

@@ -7339,6 +7339,7 @@ export const vi = {
       open: 'Mở cuộc họp đó (thẻ mới)',
       found: '{count, plural, other {# chỗ có thể mâu thuẫn}}',
       none: 'Không thấy mâu thuẫn với các quyết định trước đó của chuỗi này.',
+      unchecked: 'Vy chưa kiểm tra được: các ý của Vy không qua được bước kiểm tra, nên chưa thể nói là không có mâu thuẫn.',
       dropped: '{count} ý của Vy bị bỏ vì không qua được các bước kiểm tra.',
       private: 'Chỉ mình bạn thấy và không được lưu. Đây chỉ là chỗ có thể mâu thuẫn: hãy đọc cả hai dòng trước khi tin.',
       dismiss: 'Ẩn',
@@ -7351,6 +7352,7 @@ export const vi = {
         DECISION_CONFLICT_FAILED: 'Dịch vụ AI không trả lời.',
         DECISION_CONFLICT_TOO_LONG: 'Có quá nhiều quyết định để Vy so trong một lần.',
         DECISION_CONFLICT_BUSY: 'Đang có một lượt chạy. Hãy đợi một chút.',
+        DECISION_CONFLICT_UNPARSABLE: 'Vy chưa kiểm tra được vì câu trả lời không đọc được. Bạn vẫn đăng được.',
       },
     },
     openPoints: {
