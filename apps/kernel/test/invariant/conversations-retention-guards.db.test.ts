@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Security invariants for conversation retention guards (#2355, follow-up of #2338):
+// - ludy_kernel.conversation_identity.erased_at can only be written or inserted non-null inside a sealed context by
+//   the system actor or an active (disabled_at IS NULL) owner/admin of that exact org (checking both OLD.org_id and
+//   NEW.org_id on UPDATE, and refusing context-locked transactions whose GUCs were cleared), on both ludy_tenant (RLS)
+//   and RLS-bypassed connections;
+// - ludy_kernel.conversation_purge_due(integer) and ludy_kernel.conversation_deletion_claim(integer) are SECURITY DEFINER
+//   with search_path = pg_catalog, pg_temp, executable by ludy_worker alone, require SESSION_USER in ludy_worker, and
+//   refuse any call inside a sealed context, legacy org/user GUC, or transaction holding the active context advisory lock
+//   (even if GUCs were cleared mid-transaction), without rejecting unrelated legacy locks.
+// Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md). Set
+// LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, type Db } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { Runtime } from '@ludy/kernel-runtime';
+import { contextToken } from './fixtures/context-token.ts';
+import {
+  auditRoleFunctionExecute,
+  createDbClient,
+  createDbPool,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('conversation retention security guards on PostgreSQL (#2355)', () => {
+  const dbName = `ludy_test_conv_ret_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let db: Db;
+  let rt: Runtime;
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
+
+  const urlFor = (user: string, password: string) => {
+    const u = new URL(adminUrl);
+    u.username = dbIds ? dbIds.roleName(user) : user;
+    u.password = password;
+    return u.toString();
+  };
+
+  async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => withAdmin(async (c) => (await c.query<T>(text, params)).rows);
+
+  type Org = { orgId: string; owner: string; admin: string; member: string; viewer: string; connectionId: string };
+
+  async function org(): Promise<Org> {
+    const user = async (tag: string) =>
+      (await upsertIdentity(db, {
+        issuer: 'test',
+        subject: randomUUID(),
+        email: `${tag}-${randomUUID().slice(0, 8)}@ret-inv.test`,
+        name: null,
+      })) as string;
+    const [owner, adm, member, viewer] = [await user('owner'), await user('admin'), await user('member'), await user('viewer')];
+    const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
+    await withAdmin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [
+        orgId,
+        adm,
+        member,
+        viewer,
+      ]);
+    });
+    const connectionId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh thử', $4)",
+        [orgId, connectionId, `acct-${randomUUID().slice(0, 8)}`, owner],
+      );
+    });
+    return { orgId, owner, admin: adm, member, viewer, connectionId };
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    appPool = createDbPool({ connectionString: urlFor('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
+    workerPool = createDbPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
+    db = createDb(appPool);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null })],
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await appPool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('guards conversation_identity.erased_at for active owner, admin, or system of the row org on both tenant and RLS-bypassed connections (#2355)', async () => {
+    const o = await org();
+    const elsewhere = await org();
+    const identityId = randomUUID();
+    const convId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        "INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'sandbox', 'u-guard', 'Khách')",
+        [o.orgId, identityId],
+      );
+      await c.query(
+        "INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id) VALUES ($1, $2, $3, 'comment_thread', 'guard-1', $4)",
+        [o.orgId, convId, o.connectionId, identityId],
+      );
+    });
+    const state = async () =>
+      (await rows<{ org_id: string; erased: boolean }>('SELECT org_id, erased_at IS NOT NULL AS erased FROM ludy_kernel.conversation_identity WHERE id = $1', [identityId]))[0];
+    const person = (user: string, role: string) => ({ v: 1, org: o.orgId, actor: 'user', user, role, le_scope: ['*'], flags: [] });
+    const agent = {
+      v: 1,
+      org: o.orgId,
+      actor: 'agent',
+      user: null,
+      role: 'admin',
+      agent: randomUUID(),
+      run: null,
+      position: null,
+      module: 'kernel',
+      max_risk: 'R0',
+      tainted: true,
+      le_scope: ['*'],
+      flags: [],
+      kind: 'mcp_company',
+    };
+    const system = { v: 1, org: o.orgId, actor: 'system', le_scope: ['*'], flags: [] };
+
+    const writeBypass = (ctx: object | null, query = 'UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND id = $2', params: unknown[] = [o.orgId, identityId]) =>
+      withAdmin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          if (ctx) await c.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [JSON.stringify(ctx)]);
+          await c.query(query, params);
+          await c.query('COMMIT');
+        } catch (error) {
+          await c.query('ROLLBACK').catch(() => undefined);
+          throw error;
+        }
+      });
+
+    const writeAsTenant = async (userId: string) => {
+      const c = await appPool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(userId, o.orgId)]);
+        await c.query('UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, identityId]);
+        await c.query('COMMIT');
+      } catch (error) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        c.release();
+      }
+    };
+
+    const insertErasedAsTenantCleared = async (userId: string) => {
+      const c = await appPool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(userId, o.orgId)]);
+        await c.query("SELECT pg_catalog.set_config('ludy.ctx', '', true), pg_catalog.set_config('ludy.ctx_seal', '', true)");
+        await c.query(
+          "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', 'u-ins-cleared', now())",
+          [o.orgId],
+        );
+        await c.query('COMMIT');
+      } catch (error) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        c.release();
+      }
+    };
+
+    const clear = () => rows('UPDATE ludy_kernel.conversation_identity SET erased_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, identityId]);
+
+    // Member and viewer are refused on both RLS-bypassed and ludy_tenant connections.
+    for (const ctx of [person(o.member, 'member'), person(o.viewer, 'viewer')]) {
+      await expect(writeBypass(ctx)).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      expect(await state()).toEqual({ org_id: o.orgId, erased: false });
+    }
+    for (const who of [o.member, o.viewer]) {
+      await expect(writeAsTenant(who)).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      expect(await state()).toEqual({ org_id: o.orgId, erased: false });
+    }
+
+    // A transaction that entered a context and cleared its GUCs still holds the context advisory lock and is refused even on an RLS-bypassed connection.
+    await expect(
+      withAdmin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.context_reentry_guard()');
+          await c.query('UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, identityId]);
+          await c.query('COMMIT');
+        } catch (error) {
+          await c.query('ROLLBACK').catch(() => undefined);
+          throw error;
+        }
+      }),
+    ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    await expect(insertErasedAsTenantCleared(o.owner)).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    expect(await state()).toEqual({ org_id: o.orgId, erased: false });
+
+    // Legacy org/user GUCs alone (without sealed context or advisory lock) are also refused on RLS-bypassed connections.
+    for (const [guc, val] of [
+      ['ludy.org_id', o.orgId],
+      ['ludy.user_id', o.owner],
+    ] as const) {
+      await expect(
+        withAdmin(async (c) => {
+          await c.query('BEGIN');
+          try {
+            await c.query('SELECT pg_catalog.set_config($1, $2, true)', [guc, val]);
+            await c.query('UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, identityId]);
+            await c.query('COMMIT');
+          } catch (error) {
+            await c.query('ROLLBACK').catch(() => undefined);
+            throw error;
+          }
+        }),
+      ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    }
+    expect(await state()).toEqual({ org_id: o.orgId, erased: false });
+
+    // Inserting a row with non-null erased_at inside a non-admin context is also refused.
+    await expect(
+      writeBypass(
+        person(o.member, 'member'),
+        "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', 'u-ins-erased', now())",
+        [o.orgId],
+      ),
+    ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+
+    // Agent is refused too (by agent_write_guard or conversation_identity_erased_guard).
+    await expect(writeBypass(agent)).rejects.toThrow(/AGENT_FORBIDDEN|CONVERSATION_ERASE_FORBIDDEN/);
+    expect(await state()).toEqual({ org_id: o.orgId, erased: false });
+
+    // Owner, admin, and same-org system succeed (and clear).
+    await writeBypass(person(o.admin, 'admin'));
+    expect(await state()).toEqual({ org_id: o.orgId, erased: true });
+    await clear();
+    await writeAsTenant(o.admin);
+    expect(await state()).toEqual({ org_id: o.orgId, erased: true });
+    await clear();
+    await writeBypass(person(o.owner, 'owner'));
+    expect(await state()).toEqual({ org_id: o.orgId, erased: true });
+    await clear();
+    await writeAsTenant(o.owner);
+    expect(await state()).toEqual({ org_id: o.orgId, erased: true });
+    await clear();
+    await writeBypass(system);
+    expect(await state()).toEqual({ org_id: o.orgId, erased: true });
+    await clear();
+
+    // A disabled admin (user_account.disabled_at IS NOT NULL while tenant_member row stays) is refused.
+    await rows('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [o.admin]);
+    await expect(writeBypass(person(o.admin, 'admin'))).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    expect(await state()).toEqual({ org_id: o.orgId, erased: false });
+    await rows('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [o.admin]);
+
+    // Non-member admin, wrong-org admin, and wrong-org system are refused.
+    await expect(writeBypass(person(randomUUID(), 'admin'))).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    await expect(writeBypass({ ...person(o.admin, 'admin'), org: elsewhere.orgId })).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    await expect(writeBypass({ ...system, org: elsewhere.orgId })).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+
+    // An unreferenced identity cannot be moved across orgs while setting erased_at under the target org's admin/system context.
+    const orphanId = randomUUID();
+    await withAdmin((c) =>
+      c.query("INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id) VALUES ($1, $2, 'sandbox', 'u-orphan-move')", [
+        o.orgId,
+        orphanId,
+      ]),
+    );
+    await expect(
+      writeBypass(
+        { v: 1, org: elsewhere.orgId, actor: 'user', user: elsewhere.admin, role: 'admin', le_scope: ['*'], flags: [] },
+        'UPDATE ludy_kernel.conversation_identity SET org_id = $1, erased_at = now() WHERE id = $2',
+        [elsewhere.orgId, orphanId],
+      ),
+    ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    const orphanRow = (await rows<{ org_id: string; erased: boolean }>('SELECT org_id, erased_at IS NOT NULL AS erased FROM ludy_kernel.conversation_identity WHERE id = $1', [orphanId]))[0];
+    expect(orphanRow).toEqual({ org_id: o.orgId, erased: false });
+
+    // Unsealed operator/migration writes remain permitted.
+    await writeBypass(null);
+    expect(await state()).toEqual({ org_id: o.orgId, erased: true });
+  });
+
+  it('refuses the two orgless relay definers inside any org context or context-locked tx, and grants EXECUTE to ludy_worker alone (#2355)', async () => {
+    const o = await org();
+    const workerRole = dbIds ? dbIds.role('worker') : 'ludy_worker';
+    const inOrgBypass = (fn: string, actor: object) =>
+      withAdmin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [JSON.stringify({ v: 1, org: o.orgId, le_scope: ['*'], flags: [], ...actor })]);
+          await c.query(`SET LOCAL ROLE ${pg.escapeIdentifier(workerRole)}`);
+          await c.query(`SELECT * FROM ludy_kernel.${fn}(10)`);
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+
+    const inWorkerSystemOrg = async (fn: string, clearGucs: boolean) => {
+      const c = await workerPool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+        await c.query('RESET ROLE');
+        if (clearGucs) {
+          await c.query("SELECT pg_catalog.set_config('ludy.ctx', '', true), pg_catalog.set_config('ludy.ctx_seal', '', true)");
+        }
+        await c.query(`SELECT * FROM ludy_kernel.${fn}(10)`);
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        c.release();
+      }
+    };
+
+    const withRetiredNamespaceLock = async (fn: string) => {
+      const c = await workerPool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT pg_catalog.pg_advisory_xact_lock(1129467734, pg_catalog.pg_backend_pid())');
+        return await c.query(`SELECT * FROM ludy_kernel.${fn}(10)`);
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        c.release();
+      }
+    };
+
+    const withLegacyGuc = async (fn: string, guc: 'ludy.org_id' | 'ludy.user_id', val: string) => {
+      const c = await workerPool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT pg_catalog.set_config($1, $2, true)', [guc, val]);
+        await c.query(`SELECT * FROM ludy_kernel.${fn}(10)`);
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        c.release();
+      }
+    };
+
+    const withGrantedNonWorker = async (fn: string) => {
+      const appRole = dbIds ? dbIds.role('app') : 'ludy_app';
+      await withAdmin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query(`GRANT EXECUTE ON FUNCTION ludy_kernel.${fn}(integer) TO ${pg.escapeIdentifier(appRole)}`);
+          await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(appRole)}`);
+          await c.query(`SELECT * FROM ludy_kernel.${fn}(10)`);
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+    };
+
+    for (const fn of ['conversation_purge_due', 'conversation_deletion_claim'] as const) {
+      await expect(inWorkerSystemOrg(fn, false)).rejects.toMatchObject({ code: '42501', message: 'NOT_ORGLESS' });
+      await expect(inWorkerSystemOrg(fn, true)).rejects.toMatchObject({ code: '42501', message: 'NOT_ORGLESS' });
+      await expect(withLegacyGuc(fn, 'ludy.org_id', o.orgId)).rejects.toMatchObject({ code: '42501', message: 'NOT_ORGLESS' });
+      await expect(withLegacyGuc(fn, 'ludy.user_id', o.owner)).rejects.toMatchObject({ code: '42501', message: 'NOT_ORGLESS' });
+      await expect(inOrgBypass(fn, { actor: 'system' })).rejects.toMatchObject({ code: '42501', message: 'NOT_ORGLESS' });
+      await expect(inOrgBypass(fn, { actor: 'user', user: o.owner, role: 'owner' })).rejects.toMatchObject({ code: '42501', message: 'NOT_ORGLESS' });
+      await expect(withGrantedNonWorker(fn)).rejects.toMatchObject({ code: '42501', message: 'CONVERSATION_WORKER_ONLY' });
+      await expect(withRetiredNamespaceLock(fn)).resolves.toBeDefined();
+      await expect(workerPool.query(`SELECT * FROM ludy_kernel.${fn}(10)`)).resolves.toBeDefined();
+      await expect(appPool.query(`SELECT * FROM ludy_kernel.${fn}(10)`)).rejects.toMatchObject({ code: '42501' });
+
+      const sig = `ludy_kernel.${fn}(integer)`;
+      await withAdmin(async (c) => {
+        const meta = await c.query<{ prosecdef: boolean; proconfig: string[] | null }>(
+          'SELECT prosecdef, proconfig FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure',
+          [sig],
+        );
+        expect(meta.rows[0]).toEqual({ prosecdef: true, proconfig: ['search_path=pg_catalog, pg_temp'] });
+
+        const execAudit = await auditRoleFunctionExecute(c, dbIds, sig, ['ludy_worker']);
+        const bad = execAudit.rows.filter((r) => r.ok !== r.expected);
+        expect(bad, `${sig} execute matrix`).toEqual([]);
+      });
+    }
+  });
+});

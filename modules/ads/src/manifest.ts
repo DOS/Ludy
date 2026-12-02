@@ -19,7 +19,7 @@ export const adsManifest = defineModule({
           'org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'external_account_id', 'name', 'currency', 'time_zone', 'expense_account_code', 'result_kind',
           'backfill_from', 'settled_through', 'synced_through', 'last_requested_at', 'last_run_at', 'last_error_kind', 'next_run_at', 'created_by', 'created_at', 'updated_at', 'write_enabled', 'write_connection_id',
         ],
-        { granted_by_hash: 'pii', write_granted_by_hash: 'pii' },
+        { granted_by_hash: 'sensitive', write_granted_by_hash: 'sensitive' },
       ),
       // A campaign draft (W1, #2295): one campaign with its ad set and ad, in the account's legal entity. The names and texts are business text the
       // owner or the AI coworker wrote for an ad, never a customer's, so internal.

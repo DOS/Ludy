@@ -56,6 +56,7 @@ import {
   TODAY_WEEKLY_READ,
   TaxLookupLimiter,
   TaxLookupUpstreamError,
+  caldavUrlHashes,
   clientOverviews,
   createOrg,
   isHouseholdTaxLookupResult,
@@ -4007,7 +4008,7 @@ export function createRpcHandler(
             throw caldavFailure(error);
           });
           const parsedSecret = calDavSecretOf(account.secret);
-          const urlHash = parsedSecret ? sha256Hex(parsedSecret.url) : undefined;
+          const urlHashes = parsedSecret ? caldavUrlHashes(broker, orgId, parsedSecret.url) : undefined;
           const sealed = broker.seal(account.secret, calendarBinding(orgId, adapter.provider, account.externalAccount));
           const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
             'kernel.calendar.connect',
@@ -4018,7 +4019,7 @@ export function createRpcHandler(
               scopes: account.scopes,
               expiresAt: account.expiresAt.toISOString(),
               credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
-              ...(urlHash ? { urlHash } : {}),
+              ...(urlHashes ? { urlHash: urlHashes.current, urlHashMatches: urlHashes.matchSet } : {}),
             },
             { actor, orgId },
           );
