@@ -589,5 +589,35 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
       events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
     }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // A stale history sync started before hide_record('done') must not revert a just-confirmed hide.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: 5 })).toBe('done');
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(true);
+    await worker.execute('kernel.conversation.ingest', {
+      connectionId: o.connectionId,
+      observedAt: new Date(Date.now() - 60_000).toISOString(),
+      events: [event('c-stale-hide-2', 'Spam 2', { messageId: 'm-stale-2', hidden: false, hiddenOnly: true })],
+    }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(true);
+
+    // Rolling upgrade: a legacy hide job (no hideAttempt) with an older eventId is rejected when hide_event_id belongs to
+    // the current hide_attempt, yet allowed when hide_event_id still holds an older attempt's event id.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const currentEventRow = await rows<{ hide_event_id: string }>('SELECT hide_event_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2', [o.orgId, m2]);
+    const currentEventId = currentEventRow[0]?.hide_event_id as string;
+    const staleEventId = randomUUID();
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideEventId: staleEventId })).toBe('none');
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(true);
+    // Simulate stale hide_event_id left over from attempt 5 while attempt 6 was queued by an older API without updating hide_event_id.
+    const priorEventRows = await rows<{ id: string }>(
+      `SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.conversation.hide_queued' AND payload->>'messageId' = $2 AND (payload->>'hideAttempt')::int = 5 LIMIT 1`,
+      [o.orgId, m2],
+    );
+    await admin(async (c) => {
+      await c.query('UPDATE ludy_kernel.conversation_message SET hide_event_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, m2, priorEventRows[0]?.id]);
+    });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideEventId: currentEventId })).toBe('done');
+    expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
   });
 });

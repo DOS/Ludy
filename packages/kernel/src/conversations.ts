@@ -941,19 +941,36 @@ async function ingestEvent(
           }
         } else if (!existing.hide_uncertain) {
           if (hiddenChanged) {
-            await ctx.trx
-              .updateTable('ludy_kernel.conversation_message')
-              .set({
-                hidden_at: event.hidden ? ctx.now : null,
-                ...(event.hidden ? {} : { hidden_by: null }),
-                hide_error_code: null,
-              })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', existing.id)
-              .where('hide_request', 'is', null)
-              .where('hide_uncertain', '=', false)
-              .where('hide_attempt', '=', existing.hide_attempt)
-              .execute();
+            let syncIsFresh = true;
+            if (observedAtMs !== null) {
+              const confirmedFromHiddenAt = existing.hidden_at?.getTime() ?? 0;
+              let confirmedFromCall = 0;
+              if (existing.hide_attempt > 0) {
+                const lastCall = await ctx.trx
+                  .selectFrom('ludy_kernel.external_call')
+                  .select(['finished_at', 'updated_at'])
+                  .where('org_id', '=', ctx.orgId)
+                  .where('key', '=', hideCallKey(existing.id, existing.hide_attempt))
+                  .executeTakeFirst();
+                confirmedFromCall = lastCall?.finished_at?.getTime() ?? lastCall?.updated_at?.getTime() ?? 0;
+              }
+              if (observedAtMs <= Math.max(confirmedFromHiddenAt, confirmedFromCall)) syncIsFresh = false;
+            }
+            if (syncIsFresh) {
+              await ctx.trx
+                .updateTable('ludy_kernel.conversation_message')
+                .set({
+                  hidden_at: event.hidden ? ctx.now : null,
+                  ...(event.hidden ? {} : { hidden_by: null }),
+                  hide_error_code: null,
+                })
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', existing.id)
+                .where('hide_request', 'is', null)
+                .where('hide_uncertain', '=', false)
+                .where('hide_attempt', '=', existing.hide_attempt)
+                .execute();
+            }
           }
         } else if (observedAtMs !== null) {
           // A fresh history sync that started strictly after the uncertain hide timestamp confirms the platform's
@@ -2615,7 +2632,16 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
       if (!message.hide_request || !message.external_message_id) return { action: 'none' };
       if (input.hideAttempt !== undefined && input.hideAttempt !== message.hide_attempt) return { action: 'none' };
       if (input.hideAttempt === undefined && input.eventId !== undefined && message.hide_event_id !== null && input.eventId !== message.hide_event_id) {
-        return { action: 'none' };
+        // Only reject when hide_event_id is proved to belong to the current hide_attempt (during rolling upgrade,
+        // an older worker/API sequence may leave a stale hide_event_id from an earlier attempt on the row).
+        const storedEvent = await ctx.trx
+          .selectFrom('ludy_kernel.outbox_event')
+          .select('payload')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.hide_event_id)
+          .executeTakeFirst();
+        const storedPayload = storedEvent?.payload && typeof storedEvent.payload === 'object' ? (storedEvent.payload as Record<string, unknown>) : null;
+        if (storedPayload?.hideAttempt === message.hide_attempt) return { action: 'none' };
       }
       const callKey = hideCallKey(message.id, message.hide_attempt);
       const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
