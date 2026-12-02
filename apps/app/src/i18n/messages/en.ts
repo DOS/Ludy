@@ -19649,6 +19649,7 @@ export const en = {
       INVALID_PURPOSE: 'This file cannot be uploaded for the purpose chosen.',
       MEDIA_RETENTION_PASSED: 'The period this meeting was to be kept has ended, so no new audio or video is accepted.',
       CAPTURE_ALREADY_RUNNING: 'This meeting is already being recorded somewhere else. Use that recording, or stop it before recording again.',
+      CAPTURE_EVENT_NOT_NEAR: 'This calendar event is no longer close to the time of the meeting. Choose again, or leave the event out.',
       CONSENT_METHOD_NOT_ALLOWED: 'This organization accepts only a written notice: choose pasting the notice in the call chat, stating it in the invitation or notifying in writing.',
       LIVE_ASSEMBLE_TIMEOUT: 'Joining the pieces took too long and was stopped; nothing was changed. Try again.',
       LIVE_NO_PIECES: 'This meeting has no live pieces to join.',
