@@ -16,7 +16,6 @@ import {
   parseVitestTimes,
   plan,
   PER_FILE_OVERHEAD_S,
-  PLANNED_BUDGET_S,
   staleness,
 } from '../ci/db-shards.mjs';
 
@@ -58,11 +57,6 @@ describe('database test shards', () => {
     expect(placed.flatMap((s) => s.files)).toHaveLength(files.length);
   });
 
-  it('plans every shard under the budget the 30-minute job limit allows', () => {
-    // Each shard is about a minute of setup plus its planned seconds; the budget leaves room for a runner 30% slower than the plan.
-    expect(Math.max(...shards.map((s) => s.seconds))).toBeLessThanOrEqual(PLANNED_BUDGET_S);
-  });
-
   it('counts a file with no measured time as the mean of the measured ones, and every file with its import overhead', () => {
     const placed: Shard[] = assignShards(['a', 'b', 'c'], { a: 10, b: 20 }, 1, { fallback: 15, overhead: PER_FILE_OVERHEAD_S });
     expect(placed[0]?.seconds).toBeCloseTo(10 + 20 + 15 + 3 * PER_FILE_OVERHEAD_S, 5);
@@ -71,7 +65,8 @@ describe('database test shards', () => {
   });
 
   it('keeps most files timed, so the plan reflects real durations (#5833)', () => {
-    // Not a gate on new files (CI warns past 5%, see --check); a floor that fails only if the file was lost or never refreshed.
+    // Not a gate on new files or on the planned time (CI only warns past 5% untimed or 1260 s, see --check, so a surge of new
+    // files never blocks unrelated PRs); a floor that fails only if the file was lost or never refreshed.
     expect(staleness(COUNT, ROOT).untimedShare).toBeLessThan(0.25);
   });
 
@@ -88,7 +83,7 @@ describe('database test shards', () => {
   it('reads the per-file times from the vitest output of a job, with or without a log prefix and colours', () => {
     const log = [
       '2026-12-02T03:35:48.3960955Z  ✓  db  apps/kernel/test/meetings.db.test.ts (49 tests) 16845ms',
-      'Database tests (shard 1 of 8)\tRun\t2026-12-02T03:36:00.0Z \u001b[32m ✓ \u001b[39m db  packages/db/test/a.db.test.ts (3 tests) 1250ms',
+      'Database tests (shard 1 of 10)\tRun\t2026-12-02T03:36:00.0Z \u001b[32m ✓ \u001b[39m db  packages/db/test/a.db.test.ts (3 tests) 1250ms',
       '2026-12-02T03:59:17.0978658Z  ↓  db  packages/db/test/supabase.db.test.ts (3 tests | 3 skipped)',
       '2026-12-02T03:59:18.0Z  ✗  db  packages/db/test/failed.db.test.ts (2 tests | 1 failed) 900ms',
       '2026-12-02T03:59:19.0Z  ✓  unit  packages/db/test/other.test.ts (4 tests) 20ms',

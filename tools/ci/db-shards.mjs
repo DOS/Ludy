@@ -17,7 +17,7 @@
 //
 // Refreshing the times: take the vitest output of the database jobs of one green run (`gh run view <run> --log`, or
 // `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs` per job; the log lists `<file> (N tests) NNNms`) and pass the
-// files to `--refresh`. Files the logs do not time keep their old entry if they still exist; entries of files that are gone
+// files to `--refresh`. Files the logs do not time (skipped or failed ones) keep their old entry if they still exist; entries of files that are gone
 // are dropped. The plan stays valid if the times are stale, only less even, and `--check` says when to refresh.
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
