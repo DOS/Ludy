@@ -72,7 +72,7 @@ export interface MeetingProcedureResult {
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds));
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
-const labelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, PROCEDURE_LIMITS.whoChars);
+const labelOf = (value: string | null | undefined): string => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, PROCEDURE_LIMITS.whoChars);
 // Text as it is checked and shown: Unicode NFKC first (so a full-width digit or at sign is the plain one), then one line without control or invisible characters.
 const cleanText = (raw: string): string => foldTitleText(raw.normalize('NFKC'));
 const length = (text: string): number => Array.from(text).length;

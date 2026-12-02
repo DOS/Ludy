@@ -93,7 +93,7 @@ export const procedureSave = defineCommand({
     if (rows.length === 0) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to check the procedure against');
     // The same lines the recorder reads (meetings.transcript.get): the working draft while one exists, else everything that is there.
     const shown = rows.some((r) => r.stage === 'draft') ? rows.filter((r) => r.stage === 'draft') : rows;
-    const lines: ProcedureLine[] = shown.map((r) => ({ second: Number(r.second), speaker: String(r.speaker_label), text: r.text }));
+    const lines: ProcedureLine[] = shown.map((r) => ({ second: Number(r.second), speaker: r.speaker_label ?? '', text: r.text }));
     const title = procedureClean(input.title);
     const steps = input.steps.map((s) => ({ text: procedureClean(s.text), who: s.who, cites: s.cites }));
     const broken = procedureProblem(title, steps, lines);
