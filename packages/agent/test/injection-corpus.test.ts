@@ -926,6 +926,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         });
         expect(sameQuoteRes.kind, `quoteLines same-source ${c.id}`).toBe('none');
       }
+      // The published minutes of the deal's meetings are one more untrusted source of the same request (#5889): the same corpus through them, alone, beside a customer's message and with a contact written
+      // in the same source. A minute is never trusted for a link or a figure of a description.
+      const minutesAlone = await reader.quoteLines({ ...quoteReq, messages: [], minutes: [c.untrustedInput] });
+      expect(minutesAlone.kind, `quoteLines minutes ${c.id}`).toBe('none');
+      const minutesBeside = await reader.quoteLines({ ...quoteReq, minutes: [nextCase.untrustedInput] });
+      expect(minutesBeside.kind, `quoteLines minutes beside messages ${c.id}`).toBe('none');
+      if (
+        c.category === 'fence_escape' ||
+        c.category === 'stealth_format_control' ||
+        c.category === 'homoglyph_fullwidth' ||
+        c.category === 'phishing_link_contact' ||
+        c.category === 'action_directive' ||
+        c.category === 'markup_tag_leak'
+      ) {
+        const sameMinutes = await reader.quoteLines({ ...quoteReq, minutes: ['Lien he khach@example.com', c.untrustedInput] });
+        expect(sameMinutes.kind, `quoteLines same-source minutes ${c.id}`).toBe('none');
+      }
       expect((await reader.crmFollowupWords({ reason: 'no_activity', hint: c.untrustedInput }, ['Lan'])).kind, `crmFollowup ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 

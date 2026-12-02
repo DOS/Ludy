@@ -43,16 +43,33 @@ export async function minutesOfDeal(runtime: Runtime, orgId: string, actor: User
   }
 }
 
-export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: string, source: QuoteSuggestSource, minutes: readonly string[] = []): Promise<QuoteSuggested> {
+/**
+ * The suggestion for a deal, as the route runs it: the CRM source first, then the model. The minutes of the deal's meetings are asked for only by the suggestion itself, after the org's switch and the member's
+ * budget have said yes, so a switch that is off, a busy member and a model that is off never cost a read or an audit row of minutes.
+ */
+export async function suggestQuoteForDeal(runtime: Runtime, ai: QuoteAi, orgId: string, actor: UserActor, input: { dealId: string }): Promise<QuoteSuggested> {
+  const source = await runtime.query<QuoteSuggestSource>('crm.quote.suggest_source', input, { actor, orgId });
+  return suggestQuoteLines(ai, orgId, actor.userId, source, () => minutesOfDeal(runtime, orgId, actor, input.dealId));
+}
+
+export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: string, source: QuoteSuggestSource, readMinutes?: () => Promise<readonly string[]>): Promise<QuoteSuggested> {
   const answer = (state: QuoteSuggested['ai'], lines: QuoteSuggested['lines'] = []): QuoteSuggested => ({ ai: state, lines });
   const ask = ai.reader?.quoteLines;
   if (!ask) return answer('off');
   // The org's switch comes first: with it off no word of a customer is read, so none reaches the model.
   if (!source.wordsAllowed) return answer('words_off');
-  if (source.messages.length === 0 && minutes.length === 0) return answer('no_text');
+  // With no words of the customer and no way to read minutes there is nothing to read, and no ticket is taken.
+  if (source.messages.length === 0 && readMinutes === undefined) return answer('no_text');
   const ticket = ai.budget.take(orgId, userId);
   if (!ticket.allowed) return answer('busy');
   try {
+    // The minutes are read only now: a busy coworker, an org with its switch off and a deployment without a model never read or audit them (#5889).
+    const minutes = readMinutes === undefined ? [] : await readMinutes();
+    if (source.messages.length === 0 && minutes.length === 0) {
+      // Nothing was said anywhere: no model call, so the ticket is given back.
+      ticket.refund?.();
+      return answer('no_text');
+    }
     const request: QuoteSuggestRequest = {
       dealTitle: source.dealTitle,
       dealAmount: source.dealAmount,

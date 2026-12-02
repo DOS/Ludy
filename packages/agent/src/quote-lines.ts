@@ -156,7 +156,9 @@ export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModel
   // The latest line of a description wins: `earlier` is newest first, so a later entry never replaces one already there.
   const byDescription = new Map<string, QuoteEarlierLine>();
   for (const l of earlier) if (!byDescription.has(key(l.description))) byDescription.set(key(l.description), l);
-  const trusted = [...sourceText, ...earlier.map((l) => l.description), ...earlier.map((l) => l.unit ?? ''), dealAmount ?? ''];
+  // What a link, an address or a money word of a description may rest on: the customer's own words, the deal's title and amount and the earlier lines. NOT the minutes: they are one more untrusted source (a
+  // quantity may rest on them, a link or a figure of a description may not), so a link or a figure that only a minute holds cannot reach a line.
+  const trusted = [written, request.dealTitle, ...earlier.map((l) => l.description), ...earlier.map((l) => l.unit ?? ''), dealAmount ?? ''];
   const lines: QuoteProposedLine[] = [];
   const trustedHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(trusted.join('\n'));
   const check = (line: QuoteModelLine): QuoteProposedLine | LineProblem => {

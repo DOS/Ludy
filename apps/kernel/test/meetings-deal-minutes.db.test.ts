@@ -59,11 +59,11 @@ suite('the published minutes of a deal\'s meetings (#5889)', () => {
       stage,
       stage === 'draft',
     ]);
-  const item = (meetingId: string, stage: 'draft' | 'published', title: string, owner = 'An') =>
+  const item = (meetingId: string, stage: 'draft' | 'published', title: string, owner = 'An', flags: string[] = []) =>
     sqlAdmin(
       `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted)
-       VALUES ($1, $2, $3, $4, $5, $5, 'Thu sau', '2026-11-27', 60, $6, 'suggested', '[]'::jsonb, $7)`,
-      [orgId, randomUUID(), meetingId, title, owner, stage, stage === 'draft'],
+       VALUES ($1, $2, $3, $4, $5, $5, 'Thu sau', '2026-11-27', 60, $6, 'suggested', $8::jsonb, $7)`,
+      [orgId, randomUUID(), meetingId, title, owner, stage, stage === 'draft', JSON.stringify(flags)],
     );
 
   beforeAll(async () => {
@@ -113,6 +113,18 @@ suite('the published minutes of a deal\'s meetings (#5889)', () => {
     ]);
     const all = JSON.stringify(got);
     for (const secret of ['DRAFT', 'TIEUDE-BI-MAT', 'TEN-NGUOI-PHU-TRACH']) expect(all).not.toContain(secret);
+  });
+
+  it('leaves out an item whose title carries a contact (flag contact_in_title) but keeps one that was only asked aloud', async () => {
+    const deal = randomUUID();
+    const m = await meeting({ title: 'Họp', startedAt: '2026-11-13T03:00:00Z' });
+    await link(m, deal);
+    await item(m, 'published', 'Gọi 0912345678 chốt đơn', 'An', ['contact_in_title']);
+    await item(m, 'published', 'Gửi báo giá bộ quà', 'An', ['asked_aloud']);
+    await item(m, 'published', 'Chuẩn bị mẫu', 'An', ['asked_aloud', 'contact_in_title']);
+    const got = await minutes('recorder', deal);
+    expect(got.lines).toEqual([{ kind: 'item', text: 'Gửi báo giá bộ quà' }]);
+    expect(JSON.stringify(got)).not.toContain('0912345678');
   });
 
   it('leaves out an attendees-only meeting the asker is not a reader of, and gives it to a reader', async () => {

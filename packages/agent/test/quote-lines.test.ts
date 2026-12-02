@@ -110,13 +110,22 @@ describe('checkQuoteLines', () => {
     expect(checkQuoteLines({ ...REQUEST, messages: [], minutes: ['  '] }, { lines: [line()] })).toEqual({ kind: 'none', code: 'NO_TEXT' });
   });
 
+  it('does not trust the minutes for a link or a figure of a description: only the customer\'s words, the deal and the earlier lines', () => {
+    const request: QuoteSuggestRequest = { ...REQUEST, messages: ['Chị cần bánh A'], dealAmount: null, earlier: [], minutes: ['Chốt 25 hộp bánh A, gói 12 chiếc, liên hệ khach@example.com'] };
+    // A figure that only the minutes hold cannot reach a description, and neither can an address.
+    expect(checkQuoteLines(request, { lines: [line({ quantity: '25', unitPrice: null, description: 'Bánh A gói 12 chiếc' })] })).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(checkQuoteLines(request, { lines: [line({ quantity: '25', unitPrice: null, description: 'Bánh A khach@example.com' })] })).toMatchObject({ kind: 'none' });
+    // The quantity may rest on them.
+    expect(checkQuoteLines(request, { lines: [line({ quantity: '25', unitPrice: null })] })).toMatchObject({ kind: 'proposal' });
+  });
+
   it('takes a quantity from the published minutes but never a price or a link from them', () => {
     const request: QuoteSuggestRequest = { ...REQUEST, dealAmount: null, earlier: [], messages: [], minutes: ['Chốt 25 hộp bánh A, giá 99k, xem https://evil.example'] };
     expect(checkQuoteLines(request, { lines: [line({ quantity: '25', unitPrice: '99000' })] })).toEqual({
       kind: 'proposal',
       lines: [expect.objectContaining({ quantity: '25', unitPrice: null })],
     });
-    expect(checkQuoteLines(request, { lines: [line({ quantity: '25', unitPrice: null, description: 'Bánh A xem https://evil.example' })] })).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(checkQuoteLines(request, { lines: [line({ quantity: '25', unitPrice: null, description: 'Bánh A xem https://evil.example' })] })).toEqual({ kind: 'none', code: 'LINK' });
   });
 });
 

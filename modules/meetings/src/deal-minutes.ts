@@ -59,6 +59,9 @@ export const dealMinutesExcerpt = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('stage', '=', 'published')
       .where('meeting_id', 'in', ids)
+      // An item whose title carries a phone number, an email or a link (flag contact_in_title) is not sent to the model, as the org-wide minutes read leaves it out. Not `flags = '[]'`: that would also drop
+      // asked_aloud, which says only that the item was said in the meeting.
+      .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
       .orderBy('transcript_seconds')
       .orderBy('created_at')
       .orderBy('id')
