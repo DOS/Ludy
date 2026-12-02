@@ -146,6 +146,7 @@ export {
   addDaysIso,
   dayEpochDays,
   parseContractValueDecimal,
+  resolveSealedContractValueFromFields,
   signObligationCommands,
   signObligationQueries,
   signObligationsToday,
@@ -170,6 +171,7 @@ export {
   type SignAiRiskClause,
   type SignAiSource,
   type SignLogicSuggestSource,
+  type SignPostSealSource,
 } from './ai.ts';
 export {
   SIGN_COMPLETED_MAIL_SOURCE,

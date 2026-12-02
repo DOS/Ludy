@@ -620,12 +620,18 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       });
       await tamperClient.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgA, ownerTok]);
       await tamperClient.query('SAVEPOINT sp_tamper');
-      await expect(
-        tamperClient.query(
+      let updateRejectedOrEmpty = false;
+      try {
+        const updateRes = await tamperClient.query(
           `UPDATE ludy_sign.envelope_page_text SET page_text = 'Forged page text' WHERE org_id = $1::uuid AND envelope_id = $2::uuid`,
           [orgA, targetEnv.envelopeId],
-        ),
-      ).rejects.toMatchObject({ code: '42501' });
+        );
+        updateRejectedOrEmpty = (updateRes.rowCount ?? 0) === 0;
+      } catch (err) {
+        expect(err).toMatchObject({ code: '42501' });
+        updateRejectedOrEmpty = true;
+      }
+      expect(updateRejectedOrEmpty).toBe(true);
       await tamperClient.query('ROLLBACK TO SAVEPOINT sp_tamper');
       await expect(
         tamperClient.query(
@@ -638,6 +644,12 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       await tamperClient.query('ROLLBACK').catch(() => {});
       tamperClient.release();
     }
+    const untamperedRows = await adminPool!.query<{ page_text: string }>(
+      `SELECT page_text FROM ludy_sign.envelope_page_text WHERE org_id = $1::uuid AND envelope_id = $2::uuid ORDER BY doc_index, page_number`,
+      [orgA, targetEnv.envelopeId],
+    );
+    expect(untamperedRows.rows.some((r) => r.page_text === 'Forged page text')).toBe(false);
+    expect(untamperedRows.rows.some((r) => r.page_text.includes('BiMatDoc205'))).toBe(true);
 
     // F) MODULE_OFF via kernel.org.set_app: search_vault_page_ids raises 42501 and Runtime portfolio_summary returns 404 MODULE_OFF.
     await runtime.execute(

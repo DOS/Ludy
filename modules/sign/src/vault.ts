@@ -1102,10 +1102,9 @@ export const vaultSearch = defineQuery({
             );
           }
         }
-        if (allPageMatchedIds.length > 0) {
-          clauses.unshift(eb('id', 'in', allPageMatchedIds));
-        }
-        return eb.or(clauses);
+        return allPageMatchedIds.length > 0
+          ? eb.or([eb('id', 'in', allPageMatchedIds), ...clauses])
+          : eb.or(clauses);
       });
     } else if (parsed.hasRenewalIntent || parsed.hasValueIntent || parsed.hasObligationIntent) {
       q = q.where((eb) => {

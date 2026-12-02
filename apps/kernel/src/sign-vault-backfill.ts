@@ -66,7 +66,12 @@ async function indexSingleDocument(
   );
   const textRes = await deps.extract.extract('pdf_pages_text', pdfBytes);
   let pagesToIndex: Array<{ page: number; text: string }> | null = null;
-  if (textRes.ok && textRes.kind === 'pdf_pages_text' && textRes.pages.length > 0) {
+  if (
+    textRes.ok &&
+    textRes.kind === 'pdf_pages_text' &&
+    textRes.pages.length > 0 &&
+    textRes.pages.every((p) => typeof p.text === 'string')
+  ) {
     pagesToIndex = textRes.pages;
   } else if (!textRes.ok && INPUT_ERROR_CODES.includes(textRes.code)) {
     return 'unreadable';
@@ -78,7 +83,13 @@ async function indexSingleDocument(
       }
       throw new Error(`crove-extract pdf_inspect ${inspectRes.code}: ${inspectRes.message}`);
     }
-    pagesToIndex = inspectRes.pages.map((p) => ({ page: p.page, text: p.text }));
+    if (
+      Array.isArray(inspectRes.pages) &&
+      inspectRes.pages.length > 0 &&
+      inspectRes.pages.every((p) => typeof p.text === 'string')
+    ) {
+      pagesToIndex = inspectRes.pages.map((p) => ({ page: p.page, text: p.text }));
+    }
   }
   if (!pagesToIndex || pagesToIndex.length === 0) {
     return 'skipped';

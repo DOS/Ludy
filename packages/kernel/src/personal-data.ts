@@ -30,6 +30,9 @@ import {
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
   PROJECT_NAME_MAX,
+  PROJECT_PORTAL_LABEL_MAX,
+  PROJECT_PORTAL_TASK_SUMMARY_MAX,
+  PROJECT_PORTAL_TASK_TITLE_MAX,
   PROJECT_TASK_TITLE_MAX,
   PROJECT_TEMPLATE_TASK_DESCRIPTION_MAX,
   PROJECT_TIME_NOTE_MAX,
@@ -51,7 +54,7 @@ import {
   type PersonalDataResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
-import { MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
+import { EXPORT_FORMAT, EXPORT_RETENTION_MAX_DAYS, MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
 
 export { personalDataProbe, type Probe };
 
@@ -745,6 +748,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project cycle's goal, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.portal_link.label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client portal link label, which may name a person or carry an email or number; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_link.allowed_emails': {
+    kind: 'email_list',
+    handling: 'erase',
+    reason: 'Optional client email allowlist on a project client portal link; erased on matching email (and revokes the link if empty)',
+  },
+  'ludy_projects.portal_task.client_title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional client-facing deliverable title override on a portal task; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_task.client_summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional client-facing deliverable summary on a portal task; mentions are replaced with a redaction marker',
   },
   'ludy_projects.roadmap_board.title': {
     kind: 'free_text',
@@ -1695,6 +1718,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_column.name',
   'ludy_projects.project_cycle.name',
   'ludy_projects.project_cycle.goal',
+  'ludy_projects.portal_link.label',
+  'ludy_projects.portal_task.client_title',
+  'ludy_projects.portal_task.client_summary',
   'ludy_finance.cash_forecast_item.label',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
@@ -2155,6 +2181,34 @@ export const personalDataErase = defineCommand({
            SET recipients = ARRAY(SELECT r.v FROM pg_catalog.unnest(t.recipients) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
          WHERE t.org_id = ${ctx.orgId}::uuid AND ${match('email_list', 't.recipients') ?? never}`.execute(ctx.trx);
       add('ludy_social.report_schedule.recipients', Number(schedules.numAffectedRows ?? 0) + Number(dropped.numAffectedRows ?? 0));
+
+      // Client portal allowed_emails (#5893, ADR-0062): compute remaining emails and revoke in one atomic UPDATE
+      // so concurrent erasures never strip the last email without setting revoked_at.
+      const portalErased = await sql`
+        UPDATE ludy_projects.portal_link t
+           SET allowed_emails = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN NULL
+                 ELSE ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+               END,
+               revoked_at = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN COALESCE(t.revoked_at, ${ctx.now})
+                 ELSE t.revoked_at
+               END,
+               updated_at = ${ctx.now}
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND t.allowed_emails IS NOT NULL
+           AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
+      add('ludy_projects.portal_link.allowed_emails', Number(portalErased.numAffectedRows ?? 0));
     }
 
     // Unsealed eSign recipients (#3323, #3427): erase unsealed signers (locking envelope -> signer -> signing_token ->
@@ -2779,6 +2833,48 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_board.title', roadmapBoards.filter((r) => r.title).length);
       add('ludy_projects.roadmap_board.description', roadmapBoards.filter((r) => r.description).length);
 
+      // Client portal tasks and links (#5893, ADR-0062) BEFORE projects: preserves child-before-parent lock order.
+      const portalTaskTitleMatch = freeTextMatch(probe, sql.ref('pt.client_title'));
+      const portalTaskSummaryMatch = freeTextMatch(probe, sql.ref('pt.client_summary'));
+      const { rows: portalTasks } = await sql<{ client_title: boolean; client_summary: boolean }>`
+        UPDATE ludy_projects.portal_task pt
+           SET client_title = CASE
+                                WHEN pt.client_title IS NOT NULL AND ${portalTaskTitleMatch}
+                                  THEN COALESCE(
+                                    NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pt.client_title'), REDACTED_MARK)}, ${PROJECT_PORTAL_TASK_TITLE_MAX}::int)), ''),
+                                    ${REDACTED_MARK}
+                                  )
+                                ELSE pt.client_title
+                              END,
+               client_summary = CASE
+                                  WHEN pt.client_summary IS NOT NULL AND ${portalTaskSummaryMatch}
+                                    THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pt.client_summary'), REDACTED_MARK)}, ${PROJECT_PORTAL_TASK_SUMMARY_MAX}::int)
+                                  ELSE pt.client_summary
+                                END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_task o
+         WHERE o.org_id = pt.org_id AND o.id = pt.id AND pt.org_id = ${ctx.orgId}::uuid
+           AND ((pt.client_title IS NOT NULL AND coalesce(${portalTaskTitleMatch}, false))
+             OR (pt.client_summary IS NOT NULL AND coalesce(${portalTaskSummaryMatch}, false)))
+         RETURNING (o.client_title IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.client_title'))}, false)) AS client_title,
+                   (o.client_summary IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.client_summary'))}, false)) AS client_summary`.execute(ctx.trx);
+      add('ludy_projects.portal_task.client_title', portalTasks.filter((r) => r.client_title).length);
+      add('ludy_projects.portal_task.client_summary', portalTasks.filter((r) => r.client_summary).length);
+
+      const portalLinkLabelMatch = freeTextMatch(probe, sql.ref('pl.label'));
+      const { rows: portalLinks } = await sql<{ label: boolean }>`
+        UPDATE ludy_projects.portal_link pl
+           SET label = COALESCE(
+                         NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pl.label'), REDACTED_MARK)}, ${PROJECT_PORTAL_LABEL_MAX}::int)), ''),
+                         ${REDACTED_MARK}
+                       ),
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_link o
+         WHERE o.org_id = pl.org_id AND o.id = pl.id AND pl.org_id = ${ctx.orgId}::uuid
+           AND ${portalLinkLabelMatch}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
+      add('ludy_projects.portal_link.label', portalLinks.filter((r) => r.label).length);
+
       // Projects and project templates that quote the person (#2591, #2607): replace mentions in name, description, and template_tasks, bounded to column limits.
       const projectName = freeTextMatch(probe, sql.ref('p.name'));
       const projectDescription = freeTextMatch(probe, sql.ref('p.description'));
@@ -3167,13 +3263,55 @@ export const personalDataErase = defineCommand({
       if (k.column === 'ludy_notes.attachment') continue;
       keptRows.set(k.column, (keptRows.get(k.column) ?? 0) + k.rows);
     }
+    // Unexpired sealed org exports (#6048): kept intact until expires_at (+1 day retention) so archive verification
+    // and audit trail integrity hold; report count and latest expiry to the owner without exposing manifest keys or PII.
+    const { rows: sealedExportRows } = await sql<{ count: number; latest_expires_at: Date | null }>`
+      WITH export_records AS MATERIALIZED (
+        SELECT a.detail ->> 'manifest_key' AS manifest_key,
+               a.detail ->> 'expires_at' AS expires_at_text
+          FROM ludy_kernel.audit_event a
+         WHERE a.org_id = ${ctx.orgId}::uuid
+           AND a.occurred_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${EXPORT_RETENTION_MAX_DAYS + 1}::int)
+           AND a.command = 'kernel.org.export.record'
+           AND a.outcome = 'ok'
+           AND a.actor_type = 'system'
+           AND a.detail ->> 'format' = ${EXPORT_FORMAT}
+           AND NULLIF(a.detail ->> 'manifest_key', '') IS NOT NULL
+           AND a.detail ->> 'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+      ), live_exports AS (
+        SELECT manifest_key,
+               pg_catalog.max(expires_at_text::timestamptz) AS expires_at
+          FROM export_records
+         WHERE expires_at_text::timestamptz > pg_catalog.now()
+         GROUP BY manifest_key
+      )
+      SELECT pg_catalog.count(*)::int AS count,
+             pg_catalog.max(expires_at) AS latest_expires_at
+        FROM live_exports`.execute(ctx.trx);
+    const sealedExportCount = Number(sealedExportRows[0]?.count ?? 0);
+    const sealedExportLatest = sealedExportRows[0]?.latest_expires_at ?? null;
+    const sealedExports =
+      sealedExportCount > 0 && sealedExportLatest
+        ? { count: sealedExportCount, latestExpiresAt: new Date(sealedExportLatest).toISOString() }
+        : undefined;
     const result: PersonalDataErasure = {
       erased: [...erased].map(([column, rows]) => ({ column, rows })),
       ...((noteErase ?? []).length > 0 ? { meetingNotes: noteErase ?? [] } : {}),
       kept: [...kept.values()].map((k) => ({ column: k.column, rows: k.rows, reason: k.reason })),
+      ...(sealedExports ? { sealedExports } : {}),
     };
     // Counts and ids only: the value and the text never reach the audit log.
-    ctx.audit({ kind: probe.kind, erased: Object.fromEntries(erased), kept: Object.fromEntries(keptRows), kept_parties: keptParties, follow_up_mails: followupMails, tracker_alert_mails: trackerAlertMails, project_weekly_mails: projectWeeklyMails, private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) } });
+    ctx.audit({
+      kind: probe.kind,
+      erased: Object.fromEntries(erased),
+      kept: Object.fromEntries(keptRows),
+      kept_parties: keptParties,
+      follow_up_mails: followupMails,
+      tracker_alert_mails: trackerAlertMails,
+      project_weekly_mails: projectWeeklyMails,
+      private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) },
+      ...(sealedExports ? { sealed_exports: sealedExports.count } : {}),
+    });
     return result;
   },
 });
