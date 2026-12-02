@@ -13849,6 +13849,7 @@ export const en = {
     dataRecords: 'Personal data and activity log',
     dataRecordsHint: 'Open the personal data the organization holds and the log of who did what.',
     dataOwnerOnly: 'Only an owner can delete the organization.',
+    aiConnectionsHint: 'Connect outside AI tools (MCP) to the organization and see what they may read.',
     signSettingsHint: 'Set up CA digital signatures, company stamps, playbook rules, API keys, and deposit accounts.',
     org: 'Organization',
     name: 'Name',
