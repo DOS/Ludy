@@ -26,9 +26,6 @@ export interface SignVaultPageIndexJob {
   envelopeId: string;
   documentId?: string;
   docIndex: number;
-  storageKey: string;
-  generation: string;
-  sourceSha256: string;
 }
 
 export function isSignVaultPageIndexJob(job: unknown): job is SignVaultPageIndexJob {
@@ -67,10 +64,10 @@ async function indexSingleDocument(
     { key: item.storageKey, generation: item.generation, sha256: item.sourceSha256 },
     EXTRACT_LIMITS.maxFileBytes,
   );
-  const textRes = await deps.extract.extract('pdf_text', pdfBytes);
+  const textRes = await deps.extract.extract('pdf_pages_text', pdfBytes);
   let pagesToIndex: Array<{ page: number; text: string }> | null = null;
-  if (textRes.ok && textRes.kind === 'pdf_text' && textRes.pageTexts && textRes.pageTexts.length > 0) {
-    pagesToIndex = textRes.pageTexts;
+  if (textRes.ok && textRes.kind === 'pdf_pages_text' && textRes.pages.length > 0) {
+    pagesToIndex = textRes.pages;
   } else if (!textRes.ok && INPUT_ERROR_CODES.includes(textRes.code)) {
     return 'unreadable';
   } else {
@@ -101,18 +98,40 @@ async function indexSingleDocument(
 }
 
 export async function runSignVaultPageIndexJob(
-  deps: { runtime: Pick<Runtime, 'execute' | 'appOn'>; store: BlobStore; extract: ExtractClient },
+  deps: { runtime: Pick<Runtime, 'execute' | 'query' | 'appOn'>; store: BlobStore; extract: ExtractClient },
   job: SignVaultPageIndexJob,
 ): Promise<{ status: 'indexed' | 'skipped' | 'unreadable' }> {
   try {
+    if (!(await deps.runtime.appOn(job.orgId, 'sign', { fresh: true }))) {
+      return { status: 'skipped' };
+    }
+    const jobData = await deps.runtime.query<{
+      envelopeId: string;
+      documentId: string | null;
+      docIndex: number;
+      storageKey: string;
+      generation: string;
+      sourceSha256: string;
+    } | null>(
+      'sign.vault.page_index_job_data',
+      {
+        envelopeId: job.envelopeId,
+        ...(job.documentId ? { documentId: job.documentId } : {}),
+        docIndex: job.docIndex,
+      },
+      { actor: ACTOR, orgId: job.orgId },
+    );
+    if (!jobData) {
+      return { status: 'skipped' };
+    }
     const status = await indexSingleDocument(deps, {
       orgId: job.orgId,
-      envelopeId: job.envelopeId,
-      documentId: job.documentId ?? null,
-      docIndex: job.docIndex,
-      storageKey: job.storageKey,
-      generation: job.generation,
-      sourceSha256: job.sourceSha256,
+      envelopeId: jobData.envelopeId,
+      documentId: jobData.documentId,
+      docIndex: jobData.docIndex,
+      storageKey: jobData.storageKey,
+      generation: jobData.generation,
+      sourceSha256: jobData.sourceSha256,
     });
     return { status };
   } catch (error: unknown) {

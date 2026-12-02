@@ -218,6 +218,24 @@ describe('sign.vault_qa prompt fencing and control-character stripping (#4439)',
       summary: null,
       droppedCitationCount: 0,
     });
+
+    // Attributing portfolio total via singular pronoun ("Hop dong nay...") without portfolio scope is also rejected!
+    const singularMisattributedRes = checkSignVaultAnswer(requestWithPortfolio, {
+      answer: 'Hop dong nay co tong gia tri 150.000.000 VND.',
+      citations: [
+        {
+          envelopeId: ENV_A,
+          pageNumber: 5,
+          quoteExcerpt: 'gia tri don hang 50000000 VND',
+        },
+      ],
+    });
+    expect(singularMisattributedRes).toEqual({
+      kind: 'none',
+      code: 'REFUSED',
+      summary: null,
+      droppedCitationCount: 0,
+    });
   });
 });
 

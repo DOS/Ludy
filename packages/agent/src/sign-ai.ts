@@ -4022,7 +4022,10 @@ function collectDistinctiveContractTitleTokens(candidates: readonly BoundedVault
 }
 
 const PORTFOLIO_AGGREGATE_CUE_RE =
-  /(?:danh\s+m[uụ]c|t[oổ]ng(?:\s+s[oố]|\s+gi[aá]\s+tr[iị]|\s+c[oộ]ng)?|hi[eệ]n\s+c[oó]|s[aắ]p\s+h[eế]t\s+h[aạ]n|qu[aá]\s+h[aạ]n|c[aả]nh\s+b[aá]o\s+playbook|portfolio|overall|across\s+all|in\s+total|total\s+value|summary|expiring|overdue|within\s+(?:30|60|90)\s+days)/iu;
+  /(?:danh\s+m[uụ]c|to[aà]n\s+b[oộ]\s+(?:kho|h[oợ]p\s+[đd][oồ]ng)|t[aấ]t\s+c[aả]\s+h[oợ]p\s+[đd][oồ]ng|c[aá]c\s+h[oợ]p\s+[đd][oồ]ng|\d+\s+h[oợ]p\s+[đd][oồ]ng|c[aả]nh\s+b[aá]o\s+playbook|portfolio|across\s+all|all\s+contracts|overall)/iu;
+
+const SINGULAR_CONTRACT_REF_RE =
+  /(?:h[oợ]p\s+[đd][oồ]ng\s+(?:n[aà]y|tr[eê]n|[đd][oó]|v[uừ]a\s+n[eê]u|[đd][uư][oợ]c\s+tr[ií]ch)|t[aà]i\s+li[eệ]u\s+(?:n[aà]y|tr[eê]n)|this\s+(?:contract|agreement|envelope)|that\s+(?:contract|agreement|envelope)|(?:the\s+)?cited\s+(?:contract|agreement|envelope)|each\s+(?:contract|agreement))/iu;
 
 function splitVaultAnswerClauses(answer: string): string[] {
   return answer
@@ -4057,7 +4060,7 @@ function hasInventedNumbersWithPortfolioRollup(params: {
     if (hasInventedNumbers(clause, portfolioSourceNumbers, params.maxCitedPage)) {
       return true;
     }
-    if (!PORTFOLIO_AGGREGATE_CUE_RE.test(clause)) {
+    if (!PORTFOLIO_AGGREGATE_CUE_RE.test(clause) || SINGULAR_CONTRACT_REF_RE.test(clause)) {
       return true;
     }
     const clauseWords = new Set(foldVaultTitleWords(clause));

@@ -145,6 +145,10 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
     orgA = (await createOrg(runtime, asUser(ownerA), 'Cong ty Vault FTS A')).orgId;
     orgB = (await createOrg(runtime, asUser(ownerB), 'Cong ty Vault FTS B')).orgId;
 
+    await adminPool.query('UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE org_id = $1::uuid', [orgA]).catch((error: { code?: string }) => {
+      if (error.code !== '42703') throw error;
+    });
+
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1::uuid, $2::uuid, 'admin'),
@@ -336,34 +340,75 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
 
-    // 4. Null-source meeting_minutes envelope created by ownerA (ADR-0047: creator ownerA can read; adminA/memberA cannot).
-    const mtgNullEnvId = randomUUID();
-    const mtgInsertClient = await adminPool!.connect();
+    // 4. Real attendees-only meeting with completed + draft meeting_minutes envelopes (ownerA only reader).
+    const meetingId = randomUUID();
+    const mtgSetupClient = await adminPool!.connect();
     try {
-      await mtgInsertClient.query('BEGIN');
-      await mtgInsertClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
-      await mtgInsertClient.query(
-        `INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count, created_by)
-         VALUES ($1::uuid, $2::uuid, 'Bien ban hop HDQT', 'completed', 'meeting_minutes', NULL, $3::uuid, $4::text, $5::text, $6::text, 'passed', 1, $7::uuid)`,
-        [orgA, mtgNullEnvId, mtgFileA.fileId, mtgFileA.storageKey, mtgFileA.generation, mtgFileA.sha256, ownerA],
+      await mtgSetupClient.query('BEGIN');
+      await mtgSetupClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
+      await mtgSetupClient.query(
+        `INSERT INTO ludy_meetings.meeting
+           (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status,
+            consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+         VALUES ($1::uuid, $2::uuid, 'Hop HDQT Mat 2027', 'vi', now() - interval '2 hours', now() - interval '1 hour', 3600, $3::uuid, 'attendees', 'ready',
+                 'told_at_start', $3::uuid, now(), '1.0', current_date + 30, current_date + 365)`,
+        [orgA, meetingId, ownerA],
       );
-      await mtgInsertClient.query('COMMIT');
+      await mtgSetupClient.query(
+        `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid)
+         ON CONFLICT DO NOTHING`,
+        [orgA, randomUUID(), meetingId, ownerA],
+      );
+      await mtgSetupClient.query(
+        `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+         VALUES ($1::uuid, $2::uuid, 'Tom tat bien ban hop HDQT', '[]'::jsonb, 'manual', 'published')`,
+        [orgA, meetingId],
+      );
+      await mtgSetupClient.query('COMMIT');
     } finally {
-      await mtgInsertClient.query('ROLLBACK').catch(() => {});
-      mtgInsertClient.release();
+      await mtgSetupClient.query('ROLLBACK').catch(() => {});
+      mtgSetupClient.release();
     }
+
+    const mtgCompletedEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Bien ban hop HDQT da ky', sourceKind: 'meeting_minutes', sourceId: meetingId, sourceFileId: mtgFileA.fileId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
     await workerRuntime.execute(
-      'sign.vault.backfill_page_text',
+      'sign.envelope.inspect_complete',
       {
-        envelopeId: mtgNullEnvId,
-        docIndex: 1,
-        sourceSha256: mtgFileA.sha256,
-        pages: [{ page: 1, text: 'Noi dung mat BiMatBienBanHopNull2027 trong bien ban hop.' }],
+        envelopeId: mtgCompletedEnv.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [],
+        pages: [{ page: 1, text: 'Noi dung mat BiMatBienBanCompleted2027 trong bien ban da ky.' }],
       },
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
 
-    // 5. Cross-org envelope in orgB + confirmed obligations in orgA for portfolio rollup checks.
+    const mtgDraftFileA = await ingestSignPdf(ownerA, orgA, 'mtg-draft-secret');
+    const mtgDraftEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Bien ban hop chua ky BiMatBienBanDraft2027', sourceKind: 'meeting_minutes', sourceId: meetingId, sourceFileId: mtgDraftFileA.fileId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: mtgDraftEnv.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [],
+        pages: [{ page: 1, text: 'Noi dung nhap BiMatBienBanDraft2027 phai bi xoa khi xoa cuoc hop.' }],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+
+    // 5. Cross-org envelope in orgB + confirmed obligations + meeting completion + cleanup in orgA.
     const orgBEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
       { title: 'Hop dong Org B BiMatToChucKhac2027', sourceKind: 'standalone', sourceFileId: otherOrgFileB.fileId },
@@ -387,8 +432,8 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       await oblClient.query('BEGIN');
       await oblClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
       await oblClient.query(
-        `UPDATE ludy_sign.envelope SET status = 'completed', completed_at = now() WHERE org_id = $1::uuid AND id IN ($2::uuid, $3::uuid)`,
-        [orgA, targetEnv.envelopeId, hrEnv.envelopeId],
+        `UPDATE ludy_sign.envelope SET status = 'completed', completed_at = now() WHERE org_id = $1::uuid AND id IN ($2::uuid, $3::uuid, $4::uuid)`,
+        [orgA, targetEnv.envelopeId, hrEnv.envelopeId, mtgCompletedEnv.envelopeId],
       );
       await oblClient.query(
         `INSERT INTO ludy_sign.envelope_obligation (org_id, id, envelope_id, counterparty_name, contract_value, currency, expiry_date, status, confirmed_by, confirmed_at)
@@ -396,11 +441,33 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
                 ($1::uuid, $5::uuid, $6::uuid, 'Giam doc Nhan su', 180000000.00, 'VND', (current_date + 45), 'confirmed', $4::uuid, now())`,
         [orgA, randomUUID(), targetEnv.envelopeId, ownerA, randomUUID(), hrEnv.envelopeId],
       );
+      await oblClient.query(
+        `SELECT ludy_sign.cleanup_meeting_minutes_envelopes($1::uuid, $2::uuid, false, ARRAY[$3::uuid])`,
+        [orgA, meetingId, ownerA],
+      );
       await oblClient.query('COMMIT');
     } finally {
       await oblClient.query('ROLLBACK').catch(() => {});
       oblClient.release();
     }
+
+    // Unsigned meeting minutes page_text was deleted on meeting cleanup and backfill refuses re-indexing it!
+    const erasedDraftPages = await adminPool!.query<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM ludy_sign.envelope_page_text WHERE org_id = $1::uuid AND envelope_id = $2::uuid`,
+      [orgA, mtgDraftEnv.envelopeId],
+    );
+    expect(Number(erasedDraftPages.rows[0]?.cnt ?? -1)).toBe(0);
+    const reindexErased = await workerRuntime.execute<{ indexed: boolean; pageCount: number }>(
+      'sign.vault.backfill_page_text',
+      {
+        envelopeId: mtgDraftEnv.envelopeId,
+        docIndex: 1,
+        sourceSha256: mtgDraftFileA.sha256,
+        pages: [{ page: 1, text: 'BiMatBienBanDraft2027' }],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+    expect(reindexErased).toEqual({ indexed: false, pageCount: 0 });
 
     // A) Unaccented Vietnamese query past 205 envelopes matches targetEnv Doc 2 Page 2 (global page 3)!
     const memberSearch = await runtime.query<SignVaultSearchResult>(
@@ -412,8 +479,8 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
     const pageSnip = memberSearch.items[0]?.snippets.find((s) => s.kind === 'page_text');
     expect(pageSnip).toMatchObject({ docIndex: 2, docPageNumber: 2, pageNumber: 3 });
 
-    // B) memberA NEVER sees hr_contract, null-source meeting_minutes, or orgB secrets.
-    for (const secret of ['BiMatLuongGiamDoc2027', 'BiMatBienBanHopNull2027', 'BiMatToChucKhac2027']) {
+    // B) memberA NEVER sees hr_contract, completed attendees-only meeting_minutes, erased draft minutes, or orgB secrets.
+    for (const secret of ['BiMatLuongGiamDoc2027', 'BiMatBienBanCompleted2027', 'BiMatBienBanDraft2027', 'BiMatToChucKhac2027']) {
       const leakCheck = await runtime.query<SignVaultSearchResult>(
         'sign.vault.search',
         { question: secret, limit: 20 },
@@ -422,7 +489,7 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
       expect(leakCheck.items, secret).toEqual([]);
     }
 
-    // C) ownerA sees hr_contract & creator-owned meeting_minutes; adminA sees hr_contract but NEVER another member's null-source meeting_minutes!
+    // C) ownerA sees hr_contract & retained meeting_minutes; adminA sees hr_contract but NEVER another member's attendees-only meeting_minutes!
     const ownerHrSearch = await runtime.query<SignVaultSearchResult>(
       'sign.vault.search',
       { question: 'BiMatLuongGiamDoc2027', limit: 20 },
@@ -432,14 +499,14 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
 
     const ownerMtgSearch = await runtime.query<SignVaultSearchResult>(
       'sign.vault.search',
-      { question: 'BiMatBienBanHopNull2027', limit: 20 },
+      { question: 'BiMatBienBanCompleted2027', limit: 20 },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    expect(ownerMtgSearch.items.map((x) => x.envelopeId)).toEqual([mtgNullEnvId]);
+    expect(ownerMtgSearch.items.map((x) => x.envelopeId)).toEqual([mtgCompletedEnv.envelopeId]);
 
     const adminMtgLeak = await runtime.query<SignVaultSearchResult>(
       'sign.vault.search',
-      { question: 'BiMatBienBanHopNull2027', limit: 20 },
+      { question: 'BiMatBienBanCompleted2027', limit: 20 },
       { actor: asUser(adminA), orgId: orgA },
     );
     expect(adminMtgLeak.items).toEqual([]);
@@ -481,18 +548,25 @@ suite('eSign Contract Vault FTS, RLS isolation & portfolio invariants (#6023, Sl
     // E) memberVy agent context cannot read envelope_page_text and is refused (42501) by search_vault_page_ids!
     const vyAgentId = randomUUID();
     const vyRunId = randomUUID();
-    const vySetupClient = await adminPool!.connect();
+    const vySetupClient = await appPool!.connect();
     try {
       await vySetupClient.query('BEGIN');
-      await vySetupClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
+      const ownerTok = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
+        userId: ownerA,
+        orgId: orgA,
+        sessionId: null,
+        aal: 'aal1',
+        mfaAt: null,
+      });
+      await vySetupClient.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgA, ownerTok]);
       await vySetupClient.query(
         `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
          VALUES ($1::uuid, $2::uuid, 'kernel.member_vy', 'Vy', 'member_vy', $3::uuid, $3::uuid)`,
         [orgA, vyAgentId, ownerA],
       );
       await vySetupClient.query(
-        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at, feature)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, 'sign', 'running', now(), now() + interval '1 hour', 'sign.vault_qa')`,
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'sign', 'running', true, now(), now() + interval '1 hour', 'sign.vault_qa')`,
         [orgA, vyRunId, vyAgentId],
       );
       await vySetupClient.query('COMMIT');

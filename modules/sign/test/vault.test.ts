@@ -427,5 +427,19 @@ describe('scoreSignVaultCandidates deterministic search (#4439)', () => {
     });
     await vaultSearch.handler(makeUserQueryCtx(intentTrx, MEMBER_ID, 'member'), { question: 'deadline', limit: 10 });
     expect(intentQueries.some((q) => q.sql.includes('search_vault_page_ids'))).toBe(true);
+
+    // Intent-only expiry query ("Hợp đồng nào hết hạn quý này?") adds confirmed expiry_date/auto_renew SQL clause.
+    const { trx: expiryIntentTrx, queries: expiryIntentQueries } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('org_app_on')) {
+        return { rows: [{ enabled: true }] };
+      }
+      return { rows: [] };
+    });
+    await vaultSearch.handler(makeUserQueryCtx(expiryIntentTrx, MEMBER_ID, 'member'), {
+      question: 'Hợp đồng nào hết hạn quý này?',
+      limit: 10,
+    });
+    const expiryEnvelopeSql = expiryIntentQueries.find((q) => q.sql.includes('from "ludy_sign"."envelope"'));
+    expect(expiryEnvelopeSql?.sql).toContain('o.expiry_date IS NOT NULL OR o.renewal_notice_days IS NOT NULL');
   });
 });

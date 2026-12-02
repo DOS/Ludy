@@ -190,15 +190,14 @@ async function inspectPdfTarget(
       0,
     );
     if (inspectTextBytes >= EXTRACT_LIMITS.maxPdfInspectTextBytes - 256) {
-      const fullTextRes = await deps.extract.extract('pdf_text', pdfBytes).catch(() => null);
+      const fullTextRes = await deps.extract.extract('pdf_pages_text', pdfBytes).catch(() => null);
       if (
         fullTextRes &&
         fullTextRes.ok &&
-        fullTextRes.kind === 'pdf_text' &&
-        fullTextRes.pageTexts &&
-        fullTextRes.pageTexts.length > 0
+        fullTextRes.kind === 'pdf_pages_text' &&
+        fullTextRes.pages.length > 0
       ) {
-        inspectPages = fullTextRes.pageTexts;
+        inspectPages = fullTextRes.pages;
       }
     }
   }

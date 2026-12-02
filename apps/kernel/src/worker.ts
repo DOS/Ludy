@@ -3893,9 +3893,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     ? { documentId: row.payload.documentId }
                     : {}),
                   docIndex: typeof row.payload.docIndex === 'number' ? row.payload.docIndex : 1,
-                  storageKey: String(row.payload.storageKey),
-                  generation: String(row.payload.generation),
-                  sourceSha256: String(row.payload.sourceSha256),
                 });
               }
               let signDocxRecoveryError: unknown;

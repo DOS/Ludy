@@ -23741,6 +23741,7 @@ export const vi = {
       today: 'Xem hồ sơ ký kết cần bạn hôm nay',
       vault: {
         backfill_page_text: 'Lưu văn bản theo trang để lập chỉ mục toàn văn cho hồ sơ ký (hệ thống)',
+        page_index_job_data: 'Đọc thông tin lưu trữ tệp để lập chỉ mục văn bản theo trang (hệ thống)',
         portfolio_summary: 'Tổng hợp giá trị, hạn hợp đồng và rủi ro trong phạm vi được phân quyền',
         search: 'Tìm kiếm hợp đồng, nghĩa vụ và điều khoản trong phạm vi được phân quyền',
       },

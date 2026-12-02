@@ -880,11 +880,12 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
     return { ai: 'off', items, summary: null };
   }
 
-  const portfolioSummary = await runtime.query<SignVaultPortfolioSummaryResult>(
-    'sign.vault.portfolio_summary',
-    {},
-    { actor, orgId },
-  );
+  // Only include org-wide portfolio rollups when the search is unfiltered by status
+  // so filtered queries (e.g. status: 'completed') never mix unfiltered totals into Vy's answer.
+  const portfolioSummary =
+    input.status === undefined
+      ? await runtime.query<SignVaultPortfolioSummaryResult>('sign.vault.portfolio_summary', {}, { actor, orgId })
+      : null;
 
   const ticket = ai.budget.take(orgId, actorRateKey(actor));
   if (!ticket.allowed) {

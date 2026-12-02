@@ -3624,9 +3624,6 @@ export const templateInstantiate = defineCommand({
             envelopeId: env.id,
             ...(envDocId ? { documentId: envDocId } : {}),
             docIndex: d.docIndex,
-            storageKey: d.storageKey,
-            generation: d.generation,
-            sourceSha256: d.sourceSha256,
           });
         }
       }

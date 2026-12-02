@@ -32,7 +32,6 @@ import { parseSharedSummary, resolvePrimaryEnvelopeDocMap } from './shared.ts';
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const VAULT_FTS_ENVELOPE_LIMIT = 80;
 const VAULT_FTS_PAGE_LIMIT = 80;
-const VAULT_EXTRA_PAGE_FETCH_LIMIT = 400;
 const SNIPPET_EXCERPT_MAX = 400;
 const SNIPPETS_PER_ENVELOPE_MAX = 6;
 const FORMAT_CONTROL_RE = /\p{Cf}+/gu;
@@ -1061,8 +1060,85 @@ export const vaultSearch = defineQuery({
           )`,
           sql<boolean>`(shared_summary_json IS NOT NULL AND ludy_kernel.search_vector(shared_summary_json::text) @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQueryStr}))`,
         ];
+        if (parsed.entityFoldedTokens.length === 0) {
+          if (parsed.hasRenewalIntent) {
+            clauses.push(
+              sql<boolean>`EXISTS (
+                SELECT 1 FROM ludy_sign.envelope_obligation o
+                WHERE o.org_id = ludy_sign.envelope.org_id
+                  AND o.envelope_id = ludy_sign.envelope.id
+                  AND o.status = 'confirmed'
+                  AND (o.expiry_date IS NOT NULL OR o.renewal_notice_days IS NOT NULL OR o.auto_renew = true)
+              )`,
+            );
+          }
+          if (parsed.hasValueIntent) {
+            clauses.push(
+              sql<boolean>`EXISTS (
+                SELECT 1 FROM ludy_sign.envelope_obligation o
+                WHERE o.org_id = ludy_sign.envelope.org_id
+                  AND o.envelope_id = ludy_sign.envelope.id
+                  AND o.status = 'confirmed'
+                  AND o.contract_value IS NOT NULL
+              )`,
+            );
+          }
+          if (parsed.hasObligationIntent) {
+            clauses.push(
+              sql<boolean>`EXISTS (
+                SELECT 1 FROM ludy_sign.envelope_obligation o
+                WHERE o.org_id = ludy_sign.envelope.org_id
+                  AND o.envelope_id = ludy_sign.envelope.id
+                  AND o.status = 'confirmed'
+                  AND o.obligations_json IS NOT NULL
+                  AND pg_catalog.jsonb_typeof(o.obligations_json) = 'array'
+                  AND pg_catalog.jsonb_array_length(o.obligations_json) > 0
+              )`,
+            );
+          }
+        }
         if (allPageMatchedIds.length > 0) {
           clauses.unshift(eb('id', 'in', allPageMatchedIds));
+        }
+        return eb.or(clauses);
+      });
+    } else if (parsed.hasRenewalIntent || parsed.hasValueIntent || parsed.hasObligationIntent) {
+      q = q.where((eb) => {
+        const clauses = [];
+        if (parsed.hasRenewalIntent) {
+          clauses.push(
+            sql<boolean>`EXISTS (
+              SELECT 1 FROM ludy_sign.envelope_obligation o
+              WHERE o.org_id = ludy_sign.envelope.org_id
+                AND o.envelope_id = ludy_sign.envelope.id
+                AND o.status = 'confirmed'
+                AND (o.expiry_date IS NOT NULL OR o.renewal_notice_days IS NOT NULL OR o.auto_renew = true)
+            )`,
+          );
+        }
+        if (parsed.hasValueIntent) {
+          clauses.push(
+            sql<boolean>`EXISTS (
+              SELECT 1 FROM ludy_sign.envelope_obligation o
+              WHERE o.org_id = ludy_sign.envelope.org_id
+                AND o.envelope_id = ludy_sign.envelope.id
+                AND o.status = 'confirmed'
+                AND o.contract_value IS NOT NULL
+            )`,
+          );
+        }
+        if (parsed.hasObligationIntent) {
+          clauses.push(
+            sql<boolean>`EXISTS (
+              SELECT 1 FROM ludy_sign.envelope_obligation o
+              WHERE o.org_id = ludy_sign.envelope.org_id
+                AND o.envelope_id = ludy_sign.envelope.id
+                AND o.status = 'confirmed'
+                AND o.obligations_json IS NOT NULL
+                AND pg_catalog.jsonb_typeof(o.obligations_json) = 'array'
+                AND pg_catalog.jsonb_array_length(o.obligations_json) > 0
+            )`,
+          );
         }
         return eb.or(clauses);
       });
@@ -1099,6 +1175,7 @@ export const vaultSearch = defineQuery({
 
     const accessibleIds = accessibleEnvRows.map((r) => r.id);
     const uniquePageHitIds = [...new Set(pageHitIds)].slice(0, VAULT_FTS_PAGE_LIMIT * 3);
+    const extraOrTsQueryStr = rawSearchTokens.length > 0 ? rawSearchTokens.map((t) => `${t}:*`).join(' | ') : null;
 
     const [
       obligationRows,
@@ -1154,15 +1231,18 @@ export const vaultSearch = defineQuery({
             .orderBy('page_number', 'asc')
             .execute()
         : Promise.resolve([]),
-      rawSearchTokens.length > 0
+      extraOrTsQueryStr
         ? ctx.trx
             .selectFrom('ludy_sign.envelope_page_text')
             .select(['id', 'envelope_id', 'doc_index', 'page_number', 'global_page_number', 'page_text'])
             .where('org_id', '=', ctx.orgId)
             .where('envelope_id', 'in', accessibleIds)
+            .where(
+              sql<boolean>`search @@ pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${extraOrTsQueryStr})`,
+            )
             .orderBy('doc_index', 'asc')
             .orderBy('page_number', 'asc')
-            .limit(VAULT_EXTRA_PAGE_FETCH_LIMIT)
+            .limit(VAULT_FTS_PAGE_LIMIT)
             .execute()
         : Promise.resolve([]),
       ctx.trx

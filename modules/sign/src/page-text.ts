@@ -12,7 +12,7 @@ import {
   tableWrite,
   zId,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { signManifest } from './manifest.ts';
 
 export const ENVELOPE_PAGE_TEXT_WRITE_COLS = [
@@ -293,12 +293,16 @@ export const vaultBackfillPageText = defineCommand({
 
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'inspect_status', 'source_sha256'])
+      .select(['id', 'status', 'source_kind', 'title', 'inspect_status', 'source_sha256'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
       .executeTakeFirst();
-    if (!env || env.status === 'voided') {
+    if (
+      !env ||
+      env.status === 'voided' ||
+      (env.source_kind === 'meeting_minutes' && env.title === '[Erased meeting minutes]')
+    ) {
       return { indexed: false, pageCount: 0 };
     }
 
@@ -361,4 +365,90 @@ export const vaultBackfillPageText = defineCommand({
 });
 
 export const signPageTextCommands = [vaultBackfillPageText];
+
+const zVaultPageIndexJobDataInput = z.strictObject({
+  envelopeId: zId,
+  documentId: zId.optional(),
+  docIndex: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).default(1),
+});
+
+export interface SignVaultPageIndexJobData {
+  envelopeId: string;
+  documentId: string | null;
+  docIndex: number;
+  storageKey: string;
+  generation: string;
+  sourceSha256: string;
+}
+
+export const vaultPageIndexJobData = defineQuery({
+  name: 'sign.vault.page_index_job_data',
+  input: zVaultPageIndexJobDataInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<SignVaultPageIndexJobData | null> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only system workers can read Contract Vault index job data');
+    }
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'status', 'source_kind', 'title', 'inspect_status', 'source_storage_key', 'source_generation', 'source_sha256'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (
+      !env ||
+      env.status === 'voided' ||
+      (env.source_kind === 'meeting_minutes' && env.title === '[Erased meeting minutes]')
+    ) {
+      return null;
+    }
+    if (input.documentId) {
+      const doc = await ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select(['id', 'doc_index', 'storage_key', 'generation', 'source_sha256', 'inspect_status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('id', '=', input.documentId)
+        .executeTakeFirst();
+      if (!doc || doc.inspect_status !== 'passed') return null;
+      return {
+        envelopeId: env.id,
+        documentId: doc.id,
+        docIndex: Number(doc.doc_index),
+        storageKey: doc.storage_key,
+        generation: doc.generation,
+        sourceSha256: doc.source_sha256,
+      };
+    }
+    const doc = await ctx.trx
+      .selectFrom('ludy_sign.envelope_document')
+      .select(['id', 'doc_index', 'storage_key', 'generation', 'source_sha256', 'inspect_status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('doc_index', '=', input.docIndex)
+      .executeTakeFirst();
+    if (doc) {
+      if (doc.inspect_status !== 'passed') return null;
+      return {
+        envelopeId: env.id,
+        documentId: doc.id,
+        docIndex: Number(doc.doc_index),
+        storageKey: doc.storage_key,
+        generation: doc.generation,
+        sourceSha256: doc.source_sha256,
+      };
+    }
+    if (input.docIndex !== 1 || env.inspect_status !== 'passed') return null;
+    return {
+      envelopeId: env.id,
+      documentId: null,
+      docIndex: 1,
+      storageKey: env.source_storage_key,
+      generation: env.source_generation,
+      sourceSha256: env.source_sha256,
+    };
+  },
+});
+
+export const signPageTextQueries = [vaultPageIndexJobData];
 

@@ -23740,6 +23740,7 @@ export const en = {
       today: 'Read signing envelopes that need you today',
       vault: {
         backfill_page_text: 'Persist full-text contract page snippets for a signing envelope (system)',
+        page_index_job_data: 'Read storage metadata for Contract Vault page text indexing (system)',
         portfolio_summary: 'Summarize permitted contract portfolio values, expiries, and risks',
         search: 'Search permitted signing contracts, obligations, and clause summaries',
       },
