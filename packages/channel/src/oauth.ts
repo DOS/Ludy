@@ -77,8 +77,8 @@ export function newOAuthAttempt(
 }
 
 // The "also read comments" choice an attempt began with (#3140), from its state; call it only on a state the database has consumed.
-export function oauthStateComments(state: string): boolean {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return false;
+export function oauthStateComments(state: string | null | undefined): boolean {
+  if (typeof state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(state)) return false;
   const bytes = Buffer.from(state, 'base64url');
   return bytes.length === 32 && base64url(bytes) === state && bytes.subarray(24, 31).equals(OAUTH_COMMENTS_TAG) && bytes[31] === 1;
 }

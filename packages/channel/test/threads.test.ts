@@ -115,6 +115,8 @@ describe('ThreadsConnector', () => {
     expect(oauthStateComments(legacy.toString('base64url'))).toBe(false);
     expect(oauthStateComments('short')).toBe(false);
     expect(oauthStateComments('!'.repeat(43))).toBe(false);
+    expect(oauthStateComments(null)).toBe(false);
+    expect(oauthStateComments(undefined)).toBe(false);
   });
 
   it('maps a refused code to invalid_grant', async () => {
