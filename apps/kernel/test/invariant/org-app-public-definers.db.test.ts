@@ -147,6 +147,22 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
       expires: '2026-12-31',
     },
   ],
+  [
+    'ludy_email.dkim_key_put(uuid,text,bytea)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
+    {
+      reason: 'Step 1 of 2 pre-registration for #540 (Email E3 sender domain DKIM private key seal definer, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
+  [
+    'ludy_email.domain_held_elsewhere(text)',
+    'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement',
+    {
+      reason: 'Step 1 of 2 pre-registration for #540 (Email E3 cross-org sender domain uniqueness check definer, granted to ludy_tenant)',
+      expires: '2026-12-31',
+    },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
