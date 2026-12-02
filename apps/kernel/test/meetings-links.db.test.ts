@@ -178,8 +178,8 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     await admin((c) => c.query('UPDATE ludy_kernel.party SET email = $3 WHERE org_id = $1 AND id = $2', [orgId, invited, email]));
     await admin((c) => c.query('UPDATE ludy_kernel.party SET email = $3 WHERE org_id = $1 AND id = $2', [orgId, notInvited, 'khac@khongmoi.test']));
     const invitedDeal = await deal('recorder', invited);
-    // The recorder's own calendar event (read switched on) linked to the meeting, with the invitee's keyed email hash; another member's event linked to the same meeting names another contact.
-    const agenda = async (who: string, address: string) => {
+    // A member's own calendar event (read switched on) linked to a meeting, with the invitee's keyed email hash. A meeting has at most one linked event.
+    const agenda = async (who: string, address: string, meetingId: string) => {
       const connectionId = randomUUID();
       await admin((c) =>
         c.query(
@@ -192,12 +192,15 @@ suite('meeting links on PostgreSQL (#2587)', () => {
         c.query(
           `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count, meeting_id, attendee_email_hashes)
            VALUES ($1, $2, $3, $4, $5, 'Họp theo lịch', now(), now() + interval '30 minutes', 'Asia/Ho_Chi_Minh', 2, $6, ARRAY[ludy_kernel.email_exact_hash($7)])`,
-          [orgId, randomUUID(), connectionId, users[who], `ev-${randomUUID().slice(0, 8)}`, m, address],
+          [orgId, randomUUID(), connectionId, users[who], `ev-${randomUUID().slice(0, 8)}`, meetingId, address],
         ),
       );
     };
-    await agenda('recorder', email);
-    await agenda('attendee', 'khac@khongmoi.test');
+    await agenda('recorder', email, m);
+    // Another member's event is linked to another meeting of the recorder's and names another contact: it is never read for the recorder, so nothing is suggested from it.
+    const other = await meeting('recorder', 'Họp lịch của người khác');
+    await agenda('attendee', 'khac@khongmoi.test', other);
+    expect(await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: other })).toEqual({ tainted: true, ai: 'off', parties: [], deals: [] });
 
     // No transcript yet: the invitee's contact and its open deal are suggested, flagged as invited; another member's calendar is not read.
     const before = await linkCount(m);
