@@ -6270,6 +6270,14 @@ export const en = {
       },
       chip: '{title}, {date}, {time}',
     },
+    // The box on a contact's and a deal's page (#5980): the same Vy as "ask about your meetings", limited to the meetings linked to this customer that the member reads.
+    askCustomer: {
+      label: 'Ask about this customer\'s meetings',
+      placeholder: 'For example: What did they ask about the price?',
+      hint: 'Vy reads only the transcript lines of the meetings linked here that you can read (up to 40 lines from 8 meetings), sent to the AI provider of this system. The answer is shown only to you and is not saved.',
+      plainNote: 'Without Vy, this box lists the lines of the meetings linked here that hold the main words of your question.',
+      none: 'Nothing found in the linked meetings you can read',
+    },
     askThis: {
       label: 'Ask about this meeting',
       placeholder: 'For example: What price did customer A agree to?',
