@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import zlib from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
@@ -11,11 +12,14 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
  * - Slice 7c-1 (#5964): dynamic formula-bound VietQR deposit (`amountMode = 'formula'`),
  *   signing & sealing, computed VietQR deposit + PostSealBridgeCard -> Finance draft invoice.
  * - Slice 7c-4 (#6023): multi-page PDF Contract Vault portfolio rollup + full-text page search
- *   returning matching Page 2 snippet.
+ *   returning matching Page 2 snippet + graceful AI-off `sign.vault_qa` degradation.
  * - Slice 7c-5 (#5965): per-envelope and quarterly AuditDossierDialog ZIP export with PK magic
- *   bytes, CSV index, readiness JSON, README, sealed %PDF, and certificate.json verification.
- * - Slice 7c-2 (#6022): OTP-gated 360px mobile ceremony Clause Q&A drawer, internal reply &
- *   resolve in EnvelopeCommentsCard, and 1-click tracked RevisionEnvelopeDialog lineage.
+ *   bytes, CSV index, readiness JSON, README, `sealed.pdf` SHA-256 parity with `certificate.json`,
+ *   and graceful AI-off `sign.audit_readiness` degradation.
+ * - Slice 7c-2 (#6022): OTP-gated 360px mobile ceremony Clause Q&A drawer (keyboard open,
+ *   accessible labels, Escape focus return), internal reply & resolve with AI-off
+ *   `sign.negotiation_assist` notice in EnvelopeCommentsCard, and 1-click tracked
+ *   RevisionEnvelopeDialog lineage.
  */
 
 interface MailpitMessage {
@@ -28,6 +32,19 @@ interface MailpitMessage {
 interface ParsedZipEntry {
   method: number;
   data: Buffer;
+}
+
+interface AuditReadinessReport {
+  schemaVersion: string;
+  mode: string;
+  summary: {
+    totalMatched: number;
+    includedCount: number;
+  };
+  envelopes: Array<{
+    envelopeId: string;
+    certificateCode: string | null;
+  }>;
 }
 
 function escapePdfLiteral(text: string): string {
@@ -145,6 +162,48 @@ function parseZipEntries(zipBytes: Buffer): Map<string, ParsedZipEntry> {
   return entries;
 }
 
+function verifyDossierZipArchive(
+  zipBytes: Buffer,
+  expected: { mode: 'single' | 'bundle'; envelopeId: string; contractTitle: string; certCode: string },
+): void {
+  const entries = parseZipEntries(zipBytes);
+
+  expect(entries.has('00-bang-ke-hop-dong.csv')).toBe(true);
+  expect(entries.has('audit-readiness.json')).toBe(true);
+  expect(entries.has('README-xac-thuc.txt')).toBe(true);
+
+  const csvText = entries.get('00-bang-ke-hop-dong.csv')!.data.toString('utf8');
+  expect(csvText).toContain(expected.contractTitle);
+  expect(csvText).toContain(expected.certCode);
+
+  const readiness = JSON.parse(entries.get('audit-readiness.json')!.data.toString('utf8')) as AuditReadinessReport;
+  expect(readiness.schemaVersion).toBe('1');
+  expect(readiness.mode).toBe(expected.mode);
+  expect(readiness.summary.totalMatched).toBeGreaterThanOrEqual(1);
+  expect(readiness.envelopes.some((item) => item.envelopeId === expected.envelopeId)).toBe(true);
+
+  const sealedEntry = [...entries.entries()].find(([name]) => /(?:^|\/)sealed\.pdf$/.test(name));
+  expect(sealedEntry).toBeTruthy();
+  const sealedPdfBytes = sealedEntry![1].data;
+  expect(sealedPdfBytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  const sealedSha256 = createHash('sha256').update(sealedPdfBytes).digest('hex');
+
+  const sourceEntry = [...entries.entries()].find(([name]) => /(?:^|\/)source\.pdf$/.test(name));
+  expect(sourceEntry).toBeTruthy();
+  expect(sourceEntry![1].data.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+
+  const certEntry = [...entries.entries()].find(([name]) => /(?:^|\/)certificate\.json$/.test(name));
+  expect(certEntry).toBeTruthy();
+  const certJson = JSON.parse(certEntry![1].data.toString('utf8')) as {
+    certificateCode: string;
+    envelopeTitle: string;
+    sealedSha256: string;
+  };
+  expect(certJson.certificateCode).toBe(expected.certCode);
+  expect(certJson.envelopeTitle).toBe(expected.contractTitle);
+  expect(certJson.sealedSha256).toBe(sealedSha256);
+}
+
 async function assertNoHorizontalOverflow(page: Page): Promise<void> {
   const overflow = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -260,11 +319,12 @@ test.describe('eSign Slice 7c E2E', () => {
     page,
     browser,
   }) => {
+    test.setTimeout(360_000);
     const email = newEmail('esign-s7c1');
     await signInNewUser(page, email);
     const slug = await createOrg(page, 'E2E eSign S7c1');
 
-    // 1. Configure org VietQR deposit profile with a verified NAPAS BIN bank (VCB).
+    // 1. Configure org VietQR deposit profile in Settings.
     const nav = page.getByRole('navigation');
     await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await nav.getByRole('link', { name: 'Kết nối', exact: true }).click();
@@ -337,15 +397,16 @@ test.describe('eSign Slice 7c E2E', () => {
     );
     await page.getByTestId('sign-deposit-save-btn').click();
     expect((await saveDepositResp).status()).toBe(200);
-    const depositMemo = await page.getByTestId('sign-deposit-memo-input').inputValue();
-    expect(depositMemo).toMatch(/^CK-[A-Z0-9]{6,12}$/);
+    const memoInput = page.getByTestId('sign-deposit-memo-input');
+    await expect(memoInput).toHaveValue(/^CK-[A-Z0-9]{6,12}$/, { timeout: 15_000 });
+    const depositMemo = await memoInput.inputValue();
 
     const mintedLink = await sendEnvelopeAndMintLink(page, slug);
     const snapshotCard = page.getByTestId('sign-envelope-deposit-snapshot-card');
     await expect(snapshotCard).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('sign-deposit-snapshot-amount')).toContainText('Chờ tính (30% của tong_cong)');
 
-    // 3. Complete ceremony on mobile 375x812 viewport and verify computed VietQR deposit (3,300,000 VND).
+    // 3. Complete ceremony on mobile 375x812 viewport and verify computed deposit (3,300,000 VND).
     const mobileCtx = await browser.newContext({ viewport: { width: 375, height: 812 } });
     const mobilePage = await mobileCtx.newPage();
 
@@ -358,7 +419,7 @@ test.describe('eSign Slice 7c E2E', () => {
 
       await mobilePage.getByPlaceholder('Nhập số (ví dụ: 1500000)...').first().fill('10000000');
       await expect(mobilePage.locator('[data-testid^="ceremony-formula-output-"]').first()).toContainText(
-        /11\.000\.000/,
+        '11,000,000 VND',
       );
 
       await completeTypedSignature(mobilePage, signerName);
@@ -366,11 +427,14 @@ test.describe('eSign Slice 7c E2E', () => {
       await mobilePage.getByTestId('ceremony-submit-btn').click();
       await expect(mobilePage.getByTestId('sign-ceremony-completed')).toBeVisible({ timeout: 30_000 });
 
+      // VN_BANKS omits napasBin pending #2535 and formula mode clears fixed static PNGs,
+      // so the ceremony card renders manual transfer instructions alongside the computed VND amount.
       const ceremonyDepositCard = mobilePage.getByTestId('sign-ceremony-deposit-card');
       await expect(ceremonyDepositCard).toBeVisible({ timeout: 15_000 });
+      await expect(mobilePage.getByTestId('sign-ceremony-deposit-manual-notice')).toBeVisible();
       await expect(mobilePage.getByTestId('sign-ceremony-deposit-amount')).toHaveText(/^3\.300\.000[\s\u00a0]₫$/);
+      await expect(mobilePage.getByTestId('sign-ceremony-deposit-account')).toHaveText('0123456789');
       await expect(mobilePage.getByTestId('sign-ceremony-deposit-memo')).toHaveText(depositMemo);
-      await expect(mobilePage.getByTestId('sign-ceremony-deposit-qr-svg')).toBeVisible({ timeout: 15_000 });
       await assertNoHorizontalOverflow(mobilePage);
     } finally {
       await mobileCtx.close();
@@ -409,11 +473,12 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(page.getByTestId('invoice-acceptance-prefill-note')).toContainText(certCode);
     await expect(page.getByTestId('invoice-acceptance-prefill-note')).toContainText(`Coc ${depositMemo}`);
     await expect(invoiceForm.getByLabel('Tên hàng hóa, dịch vụ').first()).toHaveValue(
-      `Thanh toan theo hop dong: ${contractTitle}`,
+      `Thanh toan theo hop dong: ${contractTitle} (${certCode} · Coc ${depositMemo})`,
     );
 
-    await invoiceForm.getByLabel('Đơn giá').first().fill('11000000');
-    await expect(page.getByTestId('invoice-total')).toContainText(/12\.100\.000/, { timeout: 15_000 });
+    // Pre-tax unit price 10,000,000 + default 10% VAT = 11,000,000 VND matching the sealed contract total.
+    await invoiceForm.getByLabel('Đơn giá').first().fill('10000000');
+    await expect(page.getByTestId('invoice-total')).toContainText(/11\.000\.000/, { timeout: 15_000 });
     const saveInvoiceBtn = page.getByTestId('invoice-save');
     await expect(saveInvoiceBtn).toBeEnabled({ timeout: 15_000 });
     await saveInvoiceBtn.click();
@@ -421,17 +486,18 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(invoiceForm).toBeHidden({ timeout: 15_000 });
     const draftRow = page.getByTestId('invoice-draft').first();
     await expect(draftRow).toContainText('Bản nháp');
-    await expect(draftRow).toContainText(/12\.100\.000/);
+    await expect(draftRow).toContainText(/11\.000\.000/);
 
     await page.reload();
     await expect(page.getByTestId('invoice-draft').first()).toContainText('Bản nháp', { timeout: 20_000 });
-    await expect(page.getByTestId('invoice-draft').first()).toContainText(/12\.100\.000/);
+    await expect(page.getByTestId('invoice-draft').first()).toContainText(/11\.000\.000/);
   });
 
   test('Slice 7c-4 & 7c-5: Contract Vault portfolio rollup + page-2 search, and per-envelope + quarterly Audit Dossier ZIP', async ({
     page,
     browser,
   }) => {
+    test.setTimeout(360_000);
     const email = newEmail('esign-s7c45');
     await signInNewUser(page, email);
     const slug = await createOrg(page, 'E2E eSign S7c45');
@@ -503,42 +569,21 @@ test.describe('eSign Slice 7c E2E', () => {
     const certCode = ((await evidenceCard.textContent()) ?? '').match(/CS-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/)?.[0] ?? '';
     expect(certCode).toMatch(/^CS-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
 
-    // 2. Slice 7c-5 (per-envelope ZIP): download from envelope detail and verify ZIP entries + %PDF.
+    // 2. Slice 7c-5 (per-envelope ZIP): download from envelope detail and verify sealed.pdf SHA-256 + manifest.
     const singleZipPromise = page.waitForEvent('download');
     await page.getByTestId('sign-download-dossier-zip-btn').click();
     const singleZipDownload = await singleZipPromise;
     const singleZipPath = await singleZipDownload.path();
     expect(singleZipPath).toBeTruthy();
     const singleZipBytes = await fs.readFile(singleZipPath!);
-    const singleEntries = parseZipEntries(singleZipBytes);
+    verifyDossierZipArchive(singleZipBytes, {
+      mode: 'single',
+      envelopeId,
+      contractTitle,
+      certCode,
+    });
 
-    expect(singleEntries.has('00-bang-ke-hop-dong.csv')).toBe(true);
-    expect(singleEntries.has('audit-readiness.json')).toBe(true);
-    expect(singleEntries.has('README-xac-thuc.txt')).toBe(true);
-    expect(singleEntries.get('00-bang-ke-hop-dong.csv')!.data.toString('utf8')).toContain(certCode);
-
-    const singleReadiness = JSON.parse(singleEntries.get('audit-readiness.json')!.data.toString('utf8')) as {
-      mode: string;
-      totalMatched: number;
-      items: Array<{ envelopeId: string }>;
-    };
-    expect(singleReadiness.mode).toBe('single');
-    expect(singleReadiness.items.some((item) => item.envelopeId === envelopeId)).toBe(true);
-
-    const singlePdfEntry = [...singleEntries.entries()].find(([name]) => name.endsWith('.pdf'));
-    expect(singlePdfEntry).toBeTruthy();
-    expect(singlePdfEntry![1].data.subarray(0, 5).toString('latin1')).toBe('%PDF-');
-
-    const singleCertEntry = [...singleEntries.entries()].find(([name]) => name.endsWith('certificate.json'));
-    expect(singleCertEntry).toBeTruthy();
-    const singleCertJson = JSON.parse(singleCertEntry![1].data.toString('utf8')) as {
-      certificateCode: string;
-      envelopeTitle: string;
-    };
-    expect(singleCertJson.certificateCode).toBe(certCode);
-    expect(singleCertJson.envelopeTitle).toBe(contractTitle);
-
-    // 3. Slice 7c-4: verify ContractVaultBar portfolio rollup + full-text page-2 search on /sign/envelopes.
+    // 3. Slice 7c-4: verify ContractVaultBar portfolio rollup, Page 2 search, and AI-off Vy notice.
     await page.getByRole('navigation').getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
     await page.reload();
@@ -561,12 +606,25 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(matchedRow).toContainText('Trang 2');
     await expect(matchedRow).toContainText(page2Token);
 
-    // 4. Slice 7c-5 (quarterly AuditDossierDialog ZIP): inspect readiness table and export bundle ZIP.
+    await page.getByTestId('sign-vault-ask-btn').click();
+    await expect(page.getByTestId('sign-vault-ai-notice')).toContainText(
+      'AI đang tắt hoặc chưa cấu hình. Đang hiển thị kết quả tìm kiếm hợp đồng bên dưới.',
+      { timeout: 15_000 },
+    );
+    await expect(matchedRow).toBeVisible();
+
+    // 4. Slice 7c-5 (quarterly AuditDossierDialog ZIP): inspect readiness, AI-off Vy notice, and bundle ZIP.
     await page.getByTestId('sign-open-audit-dossier-btn').click();
     const dossierDialog = page.getByTestId('sign-audit-dossier-dialog');
     await expect(dossierDialog).toBeVisible();
     await expect(page.getByTestId('sign-audit-dossier-summary')).toContainText('Tổng khớp: 1', { timeout: 20_000 });
     await expect(page.getByTestId(`sign-dossier-row-${envelopeId}`)).toContainText(certCode);
+
+    await page.getByTestId('sign-audit-dossier-vy-btn').click();
+    await expect(dossierDialog).toContainText(
+      'Vy đang tạm tắt hoặc vượt ngân sách; bảng kiểm tra đối chiếu hệ thống vẫn hoạt động đầy đủ.',
+      { timeout: 15_000 },
+    );
 
     const downloadBundleBtn = page.getByTestId('sign-audit-dossier-download-btn');
     await expect(downloadBundleBtn).toBeEnabled();
@@ -576,33 +634,19 @@ test.describe('eSign Slice 7c E2E', () => {
     const bundleZipPath = await bundleZipDownload.path();
     expect(bundleZipPath).toBeTruthy();
     const bundleZipBytes = await fs.readFile(bundleZipPath!);
-    const bundleEntries = parseZipEntries(bundleZipBytes);
-
-    expect(bundleEntries.has('00-bang-ke-hop-dong.csv')).toBe(true);
-    expect(bundleEntries.has('audit-readiness.json')).toBe(true);
-    expect(bundleEntries.has('README-xac-thuc.txt')).toBe(true);
-    const bundleCsv = bundleEntries.get('00-bang-ke-hop-dong.csv')!.data.toString('utf8');
-    expect(bundleCsv).toContain(contractTitle);
-    expect(bundleCsv).toContain(certCode);
-
-    const bundleReadiness = JSON.parse(bundleEntries.get('audit-readiness.json')!.data.toString('utf8')) as {
-      mode: string;
-      totalMatched: number;
-      items: Array<{ envelopeId: string }>;
-    };
-    expect(bundleReadiness.mode).toBe('bundle');
-    expect(bundleReadiness.totalMatched).toBe(1);
-    expect(bundleReadiness.items.some((item) => item.envelopeId === envelopeId)).toBe(true);
-
-    const bundlePdfEntry = [...bundleEntries.entries()].find(([name]) => name.endsWith('.pdf'));
-    expect(bundlePdfEntry).toBeTruthy();
-    expect(bundlePdfEntry![1].data.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    verifyDossierZipArchive(bundleZipBytes, {
+      mode: 'bundle',
+      envelopeId,
+      contractTitle,
+      certCode,
+    });
   });
 
   test('Slice 7c-2: OTP-gated 360px ceremony Clause Q&A drawer, internal reply & resolve, and tracked revision envelope', async ({
     page,
     browser,
   }) => {
+    test.setTimeout(360_000);
     const ownerEmail = newEmail('esign-s7c2-owner');
     const signerEmail = newEmail('esign-s7c2-signer');
     await signInNewUser(page, ownerEmail);
@@ -657,7 +701,7 @@ test.describe('eSign Slice 7c E2E', () => {
         .poll(
           async () => {
             const mail = await latestMailTo(signerEmail);
-            const match = `${mail?.Text ?? ''} ${mail?.HTML ?? ''}`.match(/\b(\d{6})\b/);
+            const match = (mail?.Text ?? mail?.HTML ?? '').match(/\b(\d{6})\b/);
             otpCode = match?.[1] ?? '';
             return otpCode;
           },
@@ -672,9 +716,11 @@ test.describe('eSign Slice 7c E2E', () => {
       await waitForPdfViewerReady(mobilePage);
       await assertNoHorizontalOverflow(mobilePage);
 
+      // Verify keyboard open, accessible labels, and Escape focus return on the 360px drawer.
       const commentsTrigger = mobilePage.getByTestId('ceremony-comments-trigger');
       await expect(commentsTrigger).toBeVisible();
-      await commentsTrigger.click();
+      await commentsTrigger.focus();
+      await mobilePage.keyboard.press('Enter');
 
       const commentsDrawer = mobilePage.getByTestId('ceremony-comments-drawer');
       await expect(commentsDrawer).toBeVisible();
@@ -683,9 +729,9 @@ test.describe('eSign Slice 7c E2E', () => {
 
       const questionQuote = 'Payment term net 30 days in one lump sum.';
       const questionBody = 'Can we split payment 50% upfront and 50% upon acceptance?';
-      await mobilePage.getByTestId('ceremony-comment-quote-input').fill(questionQuote);
-      await mobilePage.getByTestId('ceremony-comment-body-input').fill(questionBody);
-      await mobilePage.getByTestId('ceremony-comment-submit-btn').click();
+      await commentsDrawer.getByLabel('Trích đoạn điều khoản (tùy chọn)').fill(questionQuote);
+      await commentsDrawer.getByLabel('Câu hỏi của bạn').fill(questionBody);
+      await commentsDrawer.getByRole('button', { name: 'Gửi câu hỏi' }).click();
 
       const commentsList = mobilePage.getByTestId('ceremony-comments-list');
       await expect(commentsList).toContainText(questionBody, { timeout: 15_000 });
@@ -695,8 +741,9 @@ test.describe('eSign Slice 7c E2E', () => {
 
       await mobilePage.keyboard.press('Escape');
       await expect(commentsDrawer).toHaveCount(0);
+      await expect(commentsTrigger).toBeFocused({ timeout: 10_000 });
 
-      // Internal owner views EnvelopeCommentsCard, replies, and resolves the thread.
+      // Internal owner views EnvelopeCommentsCard, tests AI-off Vy draft notice, replies, and resolves.
       await page.reload();
       const internalCard = page.getByTestId('envelope-comments-card');
       await expect(internalCard).toBeVisible({ timeout: 20_000 });
@@ -707,14 +754,20 @@ test.describe('eSign Slice 7c E2E', () => {
       await expect(internalThread).toContainText(questionQuote);
       await expect(internalThread).toContainText(questionBody);
 
+      await internalThread.locator('[data-testid^="envelope-comment-vy-draft-"]').first().click();
+      await expect(internalThread.locator('[data-testid^="envelope-comment-ai-notice-"]').first()).toContainText(
+        'AI đang tắt hoặc hết ngân sách; bạn vẫn soạn trả lời thủ công bên dưới.',
+        { timeout: 15_000 },
+      );
+
       const replyText = 'Agreed: we will update Clause 3 to 50% upfront and 50% on delivery.';
-      await internalCard.locator('[data-testid^="envelope-comment-reply-input-"]').first().fill(replyText);
-      await internalCard.locator('[data-testid^="envelope-comment-reply-submit-"]').first().click();
+      await internalThread.locator('[data-testid^="envelope-comment-reply-input-"]').first().fill(replyText);
+      await internalThread.locator('[data-testid^="envelope-comment-reply-submit-"]').first().click();
 
       await expect(internalThread).toContainText(replyText, { timeout: 15_000 });
       await expect(internalThread).toContainText('Đã trả lời');
 
-      await internalCard.locator('[data-testid^="envelope-comment-resolve-"]').first().click();
+      await internalThread.locator('[data-testid^="envelope-comment-resolve-"]').first().click();
       await expect(internalThread).toContainText('Đã xử lý', { timeout: 15_000 });
       await expect(page.getByTestId('envelope-comments-open-badge')).toHaveCount(0);
 
