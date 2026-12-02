@@ -457,6 +457,23 @@ describe('transcription behind the AI budget meter', () => {
     expect(provider.seen).toHaveLength(0);
   });
 
+  it('counts a chunk whose request timed out at its seconds, though no answer came back (#5816)', async () => {
+    const slow = fakeProvider([{ throws: Object.assign(new Error('x'), { name: 'TimeoutError' }) }]);
+    const recorded: Array<{ audioSeconds?: number | undefined }> = [];
+    const meter: AiMeter = {
+      admit: async () => 'res-t',
+      record: async (_call, usage, reservationId) => {
+        recorded.push({ audioSeconds: usage.audioSeconds });
+        expect(reservationId).toBe('res-t');
+      },
+      release: async () => {
+        throw new Error('a timed-out chunk is settled, not released');
+      },
+    };
+    await expect(withAiScope({ orgId: 'org-1', meter }, () => transcribeChunks(slow.config, [chunk(0)]))).rejects.toBeInstanceOf(TranscriptionError);
+    expect(recorded).toEqual([{ audioSeconds: chunk(0).lengthSeconds }]);
+  });
+
   it('records nothing for a call that failed before an answer', async () => {
     const provider = fakeProvider([{ status: 503, raw: '' }]);
     const { meter, events } = recordingMeter();

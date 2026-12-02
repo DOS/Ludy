@@ -137,6 +137,18 @@ describe('metered', () => {
     expect(events).toEqual(['record:res-cut', 'record:res-cut']);
     expect(used).toEqual([cutOff, expected]);
 
+    // Wrapped aborts count too: an error whose cause is an abort (an HTTP client's wrapper), the AI SDK's ResponseAborted, and the transcription's own timeout kind.
+    events.length = 0;
+    used.length = 0;
+    const wrapped = Object.assign(new Error('request failed'), { cause: timeout() });
+    const responseAborted = Object.assign(new Error('aborted'), { name: 'ResponseAborted' });
+    const transcriptionTimeout = Object.assign(new Error('transcription failed (timeout)'), { name: 'TranscriptionError', kind: 'timeout' });
+    for (const thrown of [wrapped, responseAborted, transcriptionTimeout]) {
+      await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw thrown; }, undefined, expected))).rejects.toBe(thrown);
+    }
+    expect(events).toEqual(['record:res-cut', 'record:res-cut', 'record:res-cut']);
+    expect(used).toEqual([expected, expected, expected]);
+
     // Cut off with nothing to settle at: the hold is released, as before.
     events.length = 0;
     await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => { throw timeout(); }))).rejects.toHaveProperty('name', 'TimeoutError');

@@ -336,10 +336,15 @@ function tokens(usage: { inputTokens: number | undefined; outputTokens: number |
   return used;
 }
 
-// An abort or a deadline that cut the call off while the request was out (the fetch's AbortError, the timeout signal's TimeoutError): the provider has the whole input and may have
-// started the answer, so the call was paid for even though no usage came back (#5816).
-function isCutOff(error: unknown): boolean {
-  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+// An abort or a deadline that cut the call off while the request was out (the fetch's AbortError, the timeout signal's TimeoutError, the AI SDK's ResponseAborted): the provider has the
+// whole input and may have started the answer, so the call was paid for even though no usage came back (#5816). Also an error a call wraps its abort in: one whose cause is such an
+// abort, or the transcription's own `kind: 'timeout'` (its request is aborted by the deadline and re-thrown under its own name).
+const CUT_OFF_NAMES = new Set(['AbortError', 'TimeoutError', 'ResponseAborted']);
+function isCutOff(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error)) return false;
+  if (CUT_OFF_NAMES.has(error.name)) return true;
+  if ((error as { kind?: unknown }).kind === 'timeout') return true;
+  return depth < 2 && error.cause !== undefined && isCutOff(error.cause, depth + 1);
 }
 
 // The one door to the model: `call` is the generateText call, made only once the meter admitted it. The caller's own

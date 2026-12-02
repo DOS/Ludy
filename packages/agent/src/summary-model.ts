@@ -40,9 +40,9 @@ export async function generateMeetingSummaryText(
   }
   const abortSignal = controller ? controller.signal : AbortSignal.timeout(timeoutMs);
   try {
-    // A call cut off at its deadline is still paid for: the provider holds the whole prompt. It is counted at an estimate of that input (about 3 characters a token, Vietnamese included) and no
-    // output, so a timeout never costs the meter nothing (#5816).
-    const cutOff = { inputTokens: Math.ceil((prompt.system.length + prompt.user.length) / 3), outputTokens: 0 };
+    // A call cut off at its deadline is still paid for: the provider holds the whole prompt. It is counted at an estimate of that input (a token per 2.5 bytes, the translation's own
+    // estimate: Vietnamese text with its marks takes more tokens than the same count of plain letters) and no output, so a timeout never costs the meter nothing (#5816).
+    const cutOff = { inputTokens: Math.ceil(Buffer.byteLength(prompt.system + prompt.user, 'utf8') / 2.5), outputTokens: 0 };
     const { text, usage } = await metered(
       'meetings.summary',
       () => generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal, maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS }),

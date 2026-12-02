@@ -67,7 +67,7 @@ describe('generateMeetingSummaryText', () => {
       );
       expect((error as SummaryModelError).kind).toBe('timeout');
       expect(events).toEqual(['record:res-1']);
-      expect(recorded).toEqual([{ inputTokens: Math.ceil((PROMPT.system.length + PROMPT.user.length) / 3), outputTokens: 0 }]);
+      expect(recorded).toEqual([{ inputTokens: Math.ceil(Buffer.byteLength(PROMPT.system + PROMPT.user, 'utf8') / 2.5), outputTokens: 0 }]);
     } finally {
       clearTimeout(abortTimer);
       server.closeAllConnections();
