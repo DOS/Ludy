@@ -239,6 +239,19 @@ describe('the recording queue limit counts only what still waits for its upload'
   });
 });
 
+describe('the create key of an entry', () => {
+  it('keeps a UUID key (lower case), and reads any other value, or none, as no key', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    await store.save(SCOPE_A, [
+      makeRecording(1, { createKey: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' }),
+      makeRecording(2, { createKey: 'not-a-uuid' }),
+      makeRecording(3),
+    ]);
+    const loaded = await store.load(SCOPE_A);
+    expect(loaded.map((i) => i.createKey)).toEqual(['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', null, null]);
+  });
+});
+
 const NOW = 1_764_700_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 

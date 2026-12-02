@@ -131,8 +131,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // same guard. Only the connection-test job reaches the field so far (a later slice's push job adds itself). Classified before the field exists (step 0, as for `channels.misaAmis`: the base copy of
   // this suite must know it when the field lands).
   'channels.misaAsp': ['provider:misa_amis'],
-  // The outside calendar adapters (#2123): Google's OAuth and Calendar hosts, through @ludy/channel.
-  'channels.calendars': ['provider:channel'],
+  // The outside calendar adapters (#2123, #5521): Google and Microsoft Calendar hosts (provider:channel) plus
+  // member-named CalDAV hosts through the egress guard (tenant_url).
+  // TODO(#5521 Step 2): tighten once jobs-schema.ts lands
+  'channels.calendars': ['provider:channel', 'tenant_url'],
   // The meeting platform adapters (meetings integrations C1, #3173): the offline sandbox reaches nothing, and a real adapter (Google Meet, Zoom, Teams: C2 to C4) its platform's own API hosts, each bound to them by its allowlisted
   // fetch; the file itself is downloaded by the import job through guardedStream, so the field is classified for what it can reach: the platforms of @ludy/channel. Only the import job and its sweep reach the field.
   'channels.meetingPlatforms': ['provider:channel'],
@@ -564,11 +566,16 @@ function depsPath(expr: N): string[] | null {
   return null;
 }
 
-function depsReach(path: readonly string[], node: N): readonly Reach[] {
+function depsReach(path: readonly string[], node: N, pendingCalendarTenantUrl = false): readonly Reach[] {
   if (path.length === 0) throw new Error(`the whole of WorkerDeps is passed on at ${at(node)}: pass the fields it needs`);
   for (let n = path.length; n > 0; n--) {
     const key = path.slice(0, n).join('.');
-    if (Object.hasOwn(DEPS_REACH, key)) return DEPS_REACH[key] as readonly Reach[];
+    if (Object.hasOwn(DEPS_REACH, key)) {
+      const reach = DEPS_REACH[key] as readonly Reach[];
+      // TODO(#5521 Step 2): tighten once jobs-schema.ts lands
+      if (key === 'channels.calendars' && pendingCalendarTenantUrl) return reach.filter((r) => r !== 'tenant_url');
+      return reach;
+    }
   }
   throw new Error(`WorkerDeps field ${path[0]} is not classified in DEPS_REACH (apps/kernel/test/invariant/job-egress.ts)`);
 }
@@ -588,7 +595,7 @@ function tested(node: N, inside = false): boolean {
 }
 
 // What a node's code reaches, following what it refers to.
-export function reachOf(root: N, sources: Sources): Set<Reach> {
+export function reachOf(root: N, sources: Sources, options?: { pendingCalendarTenantUrl?: boolean }): Set<Reach> {
   const out = new Set<Reach>();
   const seen = new Set<N>();
   // A use of WorkerDeps: at `base` for a field destructured from it, else wherever the expression points.
@@ -605,7 +612,7 @@ export function reachOf(root: N, sources: Sources): Set<Reach> {
       else break;
     }
     if (tested(top)) return;
-    for (const r of depsReach(base ? [...base, ...chain] : (depsPath(top) as string[]), id)) out.add(r);
+    for (const r of depsReach(base ? [...base, ...chain] : (depsPath(top) as string[]), id, options?.pendingCalendarTenantUrl)) out.add(r);
   };
   // The field of WorkerDeps a name destructured from it stands for: `const { sender } = deps.push`.
   const destructured = (decl: N, id: N): string[] | null => {
@@ -673,15 +680,58 @@ const bossCall = (node: N, method: string): boolean =>
   node.callee.object.type === 'Identifier' &&
   node.callee.object.name === 'boss';
 
+const CALENDAR_PENDING_TENANT_URL_QUEUES: ReadonlySet<string> = new Set(['crm-booking-live', 'kernel-calendar-writeback']);
+
+// TODO(#5521 Step 2): tighten once jobs-schema.ts lands
+function declaredCalendarEgress(sources: Sources, known: Known): Map<string, readonly string[] | 'none'> {
+  const out = new Map<string, readonly string[] | 'none'>();
+  const jobsSchema = sources.get(`${KERNEL_SRC}/jobs-schema.ts`);
+  const decl = scopeDeclarations(jobsSchema.program).get('QUEUE_EGRESS');
+  if (decl?.type !== 'VariableDeclarator' || !decl.init) return out;
+  const init = strip(decl.init);
+  if (init.type !== 'ObjectExpression') return out;
+  for (const prop of init.properties as N[]) {
+    if (prop.type !== 'Property') continue;
+    try {
+      const key = prop.computed
+        ? evaluate(prop.key, sources, known)
+        : prop.key.type === 'Identifier'
+          ? prop.key.name
+          : prop.key.type === 'Literal'
+            ? prop.key.value
+            : null;
+      if (typeof key !== 'string' || !CALENDAR_PENDING_TENANT_URL_QUEUES.has(key)) continue;
+      const value = evaluate(prop.value, sources, known);
+      if (value === 'none' || (Array.isArray(value) && value.every((v) => typeof v === 'string'))) {
+        out.set(key, value as readonly string[] | 'none');
+      }
+    } catch {
+      // Ignore unrelated entries that evaluate() does not need to resolve.
+    }
+  }
+  return out;
+}
+
 // Every boss.work() in the worker, with its queues and what its handler reaches.
 export function workSites(sources: Sources, known: Known, file = `${KERNEL_SRC}/worker.ts`): WorkSite[] {
   const out: WorkSite[] = [];
+  const calendarDeclared = file === `${KERNEL_SRC}/worker.ts` ? declaredCalendarEgress(sources, known) : null;
+  // TODO(#5521 Step 2): tighten once jobs-schema.ts lands
+  // Only tolerate the legacy ['provider:channel'] declaration while BOTH calendar queues still hold it, so a partial Step 2 update fails.
+  const calendarPendingBoth =
+    calendarDeclared !== null &&
+    [...CALENDAR_PENDING_TENANT_URL_QUEUES].every((q) => {
+      const decl = calendarDeclared.get(q);
+      return Array.isArray(decl) && decl.length === 1 && decl[0] === 'provider:channel';
+    });
   each(sources.get(file).program, (node) => {
     if (!bossCall(node, 'work')) return;
     const queue = node.arguments[0];
     const handler = node.arguments.at(-1);
     if (!queue || !handler || !isFunction(handler)) throw new Error(`boss.work without a queue and a handler at ${at(node)}`);
-    out.push({ file, line: lineOf(node), queues: queuesOf(queue, sources, known), reaches: reachOf(handler, sources) });
+    const queues = queuesOf(queue, sources, known);
+    const pendingCalendarTenantUrl = calendarPendingBoth && queues.every((q) => CALENDAR_PENDING_TENANT_URL_QUEUES.has(q));
+    out.push({ file, line: lineOf(node), queues, reaches: reachOf(handler, sources, { pendingCalendarTenantUrl }) });
   });
   return out;
 }
