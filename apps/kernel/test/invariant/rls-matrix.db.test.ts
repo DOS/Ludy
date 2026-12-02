@@ -137,10 +137,6 @@ const PENDING_TABLES = new Set<string>([
   // #540 (Email E3, step 0): the sender domains of the Email module and their sealed DKIM keys (org_id, apply_tenant_rls; the key table is definer-only machinery).
   'ludy_email.dkim_key',
   'ludy_email.sender_domain',
-  // #5914 (Slice A, ADR-0063): frozen HR copy of published meeting minutes on a candidate or employee record (org_id, le_scope, apply_tenant_rls, owner_admin).
-  'ludy_hr.record_minutes',
-  // #5914 (Slice A, ADR-0063): id-only marker on an attendees-only meeting that published minutes were attached to HR (org_id, apply_tenant_rls, recorder and owner/admin only).
-  'ludy_meetings.minutes_hr_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) adds portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.

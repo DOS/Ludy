@@ -720,6 +720,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.candidate.cv_filename': { kind: 'free_text', handling: 'erase', reason: 'Uploaded CV filename for a candidate, which may name the applicant: cleared on direct erasure and mentions redacted on text match' },
   'ludy_hr.interview_scorecard.notes': { kind: 'free_text', handling: 'erase', reason: 'Interviewer notes on a candidate scorecard, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
   'ludy_hr.job_offer.notes': { kind: 'free_text', handling: 'erase', reason: 'Optional terms or remarks on a candidate job offer, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
+  'ludy_hr.record_minutes.summary': { kind: 'free_text', handling: 'erase', reason: 'Published meeting summary copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
+  'ludy_hr.record_minutes.decisions': { kind: 'free_text', handling: 'erase', reason: 'Published meeting decisions copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
+  'ludy_hr.record_minutes.action_items': { kind: 'free_text', handling: 'erase', reason: 'Published meeting action items copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
+  'ludy_hr.record_minutes.consent_subject_name': { kind: 'name', handling: 'erase', reason: 'Data subject name recorded on an HR minutes-copy consent record (#5914, ADR-0063): redacted on candidate or employee erasure' },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.template_tasks': {
@@ -1699,6 +1703,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_hr.candidate.cv_filename',
   'ludy_hr.interview_scorecard.notes',
   'ludy_hr.job_offer.notes',
+  'ludy_hr.record_minutes.summary',
+  'ludy_hr.record_minutes.decisions',
+  'ludy_hr.record_minutes.action_items',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
 const SHORT_NUMBER_MEETING_COLUMNS = new Set([
@@ -2038,6 +2045,30 @@ export const personalDataErase = defineCommand({
          WHERE jo.org_id = ${ctx.orgId}::uuid AND jo.candidate_id = ANY(${matchedCandidateIds}::uuid[]) AND jo.notes IS NOT NULL
          RETURNING jo.id`.execute(ctx.trx);
       add('ludy_hr.job_offer.notes', clearedOfferNotes.length);
+      const { rows: clearedRecordMinutes } = await sql<{ id: string }>`
+        UPDATE ludy_hr.record_minutes rm
+           SET summary = '[erased]',
+               decisions = '[]'::jsonb,
+               action_items = '[]'::jsonb,
+               consent_subject_name = ${ERASED_PARTY_NAME},
+               erased_at = COALESCE(rm.erased_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+         WHERE rm.org_id = ${ctx.orgId}::uuid
+           AND rm.candidate_id = ANY(${matchedCandidateIds}::uuid[])
+           AND (
+             rm.erased_at IS NULL
+             OR rm.summary <> '[erased]'
+             OR rm.decisions <> '[]'::jsonb
+             OR rm.action_items <> '[]'::jsonb
+             OR rm.consent_subject_name <> ${ERASED_PARTY_NAME}
+           )
+         RETURNING rm.id`.execute(ctx.trx);
+      if (clearedRecordMinutes.length > 0) {
+        add('ludy_hr.record_minutes.summary', clearedRecordMinutes.length);
+        add('ludy_hr.record_minutes.decisions', clearedRecordMinutes.length);
+        add('ludy_hr.record_minutes.action_items', clearedRecordMinutes.length);
+        add('ludy_hr.record_minutes.consent_subject_name', clearedRecordMinutes.length);
+      }
     }
 
     // Rows of a contact import not yet committed (#2229), matched by email, phone or tax code: deleted whole, for the row
@@ -2987,6 +3018,72 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = jo.org_id AND o.id = jo.id AND jo.org_id = ${ctx.orgId}::uuid AND coalesce(${offerNotes}, false)
          RETURNING coalesce(${freeTextMatch(probe, sql.ref('o.notes'))}, false) AS notes`.execute(ctx.trx);
       add('ludy_hr.job_offer.notes', offerNoteRows.filter((r) => r.notes).length);
+
+      const rmSummaryMatch = freeTextMatch(probe, sql.ref('rm.summary'));
+      const rmDecisionsMatch = freeTextMatch(probe, sql.ref('rm.decisions'));
+      const rmActionItemsMatch = freeTextMatch(probe, sql.ref('rm.action_items'));
+      const { rows: recordMinuteRows } = await sql<{ summary: boolean; decisions: boolean; action_items: boolean }>`
+        UPDATE ludy_hr.record_minutes rm
+           SET summary = CASE
+                           WHEN coalesce(${rmSummaryMatch}, false)
+                             THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('rm.summary'), REDACTED_MARK)}, 8000)), ''), ${REDACTED_MARK})
+                           ELSE rm.summary
+                         END,
+               decisions = CASE
+                             WHEN coalesce(${rmDecisionsMatch}, false)
+                               THEN COALESCE(
+                                 (
+                                   SELECT pg_catalog.jsonb_agg(
+                                     CASE
+                                       WHEN pg_catalog.jsonb_typeof(d.val) = 'string' AND ${freeTextMatch(probe, sql`d.val #>> '{}'`)}
+                                         THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`d.val #>> '{}'`, REDACTED_MARK)})
+                                       ELSE d.val
+                                     END
+                                   )
+                                   FROM pg_catalog.jsonb_array_elements(rm.decisions) AS d(val)
+                                 ),
+                                 '[]'::jsonb
+                               )
+                             ELSE rm.decisions
+                           END,
+               action_items = CASE
+                                WHEN coalesce(${rmActionItemsMatch}, false)
+                                  THEN COALESCE(
+                                    (
+                                      SELECT pg_catalog.jsonb_agg(
+                                        CASE
+                                          WHEN pg_catalog.jsonb_typeof(a.val) = 'object' THEN (
+                                            SELECT pg_catalog.jsonb_object_agg(
+                                              kv.key,
+                                              CASE
+                                                WHEN pg_catalog.jsonb_typeof(kv.value) = 'string' AND ${freeTextMatch(probe, sql`kv.value #>> '{}'`)}
+                                                  THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`kv.value #>> '{}'`, REDACTED_MARK)})
+                                                ELSE kv.value
+                                              END
+                                            )
+                                            FROM pg_catalog.jsonb_each(a.val) AS kv(key, value)
+                                          )
+                                          WHEN pg_catalog.jsonb_typeof(a.val) = 'string' AND ${freeTextMatch(probe, sql`a.val #>> '{}'`)}
+                                            THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`a.val #>> '{}'`, REDACTED_MARK)})
+                                          ELSE a.val
+                                        END
+                                      )
+                                      FROM pg_catalog.jsonb_array_elements(rm.action_items) AS a(val)
+                                    ),
+                                    '[]'::jsonb
+                                  )
+                                ELSE rm.action_items
+                              END,
+               updated_at = ${ctx.now}
+          FROM ludy_hr.record_minutes o
+         WHERE o.org_id = rm.org_id AND o.id = rm.id AND rm.org_id = ${ctx.orgId}::uuid
+           AND (coalesce(${rmSummaryMatch}, false) OR coalesce(${rmDecisionsMatch}, false) OR coalesce(${rmActionItemsMatch}, false))
+         RETURNING coalesce(${freeTextMatch(probe, sql.ref('o.summary'))}, false) AS summary,
+                   coalesce(${freeTextMatch(probe, sql.ref('o.decisions'))}, false) AS decisions,
+                   coalesce(${freeTextMatch(probe, sql.ref('o.action_items'))}, false) AS action_items`.execute(ctx.trx);
+      add('ludy_hr.record_minutes.summary', recordMinuteRows.filter((r) => r.summary).length);
+      add('ludy_hr.record_minutes.decisions', recordMinuteRows.filter((r) => r.decisions).length);
+      add('ludy_hr.record_minutes.action_items', recordMinuteRows.filter((r) => r.action_items).length);
     }
 
     // What stays, with its reason: the finder's answer after the erasure (the cleared values no longer match);
