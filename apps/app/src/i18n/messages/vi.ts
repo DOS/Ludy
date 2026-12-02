@@ -19395,6 +19395,7 @@ export const vi = {
       CALENDAR_EVENT_IS_EXTERNAL: 'Đây là giờ bận từ lịch bên ngoài; hãy ngắt kết nối lịch đó nếu không muốn dùng',
       CALENDAR_NOT_ACTIVE: 'Lịch này không còn hoạt động, hãy kết nối lại',
       CALENDAR_NOT_FOUND: 'Không tìm thấy lịch đã kết nối này',
+      CALENDAR_DISCONNECT_PENDING: 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút',
       CALENDAR_SCOPE_MISSING: 'Hãy kết nối lại lịch này và cho phép ghi lịch hẹn',
       OAUTH_ADMIN_CONSENT_REQUIRED: 'Tổ chức Microsoft của bạn yêu cầu quản trị viên cho phép ứng dụng này trước. Hãy nhờ quản trị viên Microsoft 365 cho phép Ludy đọc lịch, rồi kết nối lại.',
       OAUTH_MEETINGS_ADMIN_CONSENT_REQUIRED: 'Tổ chức Microsoft của bạn yêu cầu quản trị viên cho phép ứng dụng này trước. Quản trị viên Microsoft 365 của bạn phải cho phép Ludy đọc bản ghi cuộc họp Teams (Ludy không tự làm được việc này), rồi bạn kết nối lại.',
