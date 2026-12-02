@@ -69,8 +69,85 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #5893 (Slice 1 client portal read view definer gated via publicPageAllowed in projects-portal.ts)',
     expires: '2026-12-16',
   },
+  {
+    fn: 'ludy_projects.portal_link_open(text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #5894 (Slice 2 client portal link open definer gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2026-12-16',
+  },
+  {
+    fn: 'ludy_projects.portal_otp_request(text,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #5894 (Slice 2 client portal OTP request definer gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2026-12-16',
+  },
+  {
+    fn: 'ludy_projects.portal_otp_verify(text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #5894 (Slice 2 client portal OTP verify definer gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2026-12-16',
+  },
+  {
+    fn: 'ludy_projects.portal_feedback_submit(text,uuid,text,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #5894 (Slice 2 client portal feedback submit definer gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2026-12-16',
+  },
+  {
+    fn: 'ludy_sign.public_add_comment(text,integer,integer,text,text,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #6022 (Slice 7c-2 OTP-gated public clause question definer)',
+    expires: '2026-12-31',
+  },
 ];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_meetings.erase_drop_private_results(uuid[],uuid[])',
+    'sealed-context definer (requires ctx_org_id and an owner of the org); reachable only after the Runtime has run the owner-only erasure command',
+    { reason: '#5950 the erasure drops the private Vy results of the meetings it rewrote', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_projects.personal_erase_portal_machinery(text)',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    {
+      reason: 'Two-step pre-registration for #5894 (Slice 2 PDPL erasure definer for MACHINERY table ludy_projects.portal_otp)',
+      expires: '2026-12-16',
+    },
+  ],
+  [
+    'ludy_sign.search_vault_page_ids(text,text,integer)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Two-step pre-registration for #6023 (Slice 7c-4 Vault full-text search index helper)',
+      expires: '2026-12-31',
+    },
+  ],
+];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },

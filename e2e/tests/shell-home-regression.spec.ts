@@ -198,6 +198,16 @@ async function assertDesktopTopBarStability(
 }
 
 async function axeScanProblems(page: Page, label: string): Promise<string[]> {
+  // Wait for finite CSS entry/exit animations (e.g. SheetContent fade-in-0) to settle so mid-fade opacity does not trigger false contrast failures.
+  await page.evaluate(async () => {
+    const running = document.getAnimations().filter((animation) => {
+      if (animation.playState !== 'running' || !(animation.timeline instanceof DocumentTimeline)) return false;
+      return animation.effect?.getComputedTiming().iterations !== Infinity;
+    });
+    if (running.length > 0) {
+      await Promise.all(running.map((animation) => animation.finished.catch(() => undefined)));
+    }
+  });
   const problems: string[] = [];
   const widths = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -498,6 +508,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
     await mobileRows.nth(1).click();
     await expect(sheet).toBeVisible();
     await expect(sheet).toContainText('Lịch họp hôm nay');
+    await expect(page.getByTestId('notifications-unread-count')).toHaveCount(0);
     expect(await axeScanProblems(page, 'dark 360px notifications sheet')).toEqual([]);
 
     await page.keyboard.press('Escape');

@@ -1580,7 +1580,11 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
     const started = await deps.runtime.execute<{ meetingId: string; runId: string | null }>('meetings.live.notes_start', { meetingId }, as);
     const runId = started.runId;
     // Nothing new since the notes were last made: nothing was started and nothing is spent.
-    if (runId === null) return { meetingId, state: 'nothing', runId: null, errorCode: null, decisions: 0, items: 0 };
+    if (runId === null) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { meetingId, state: 'nothing', runId: null, errorCode: null, decisions: 0, items: 0 };
+    }
     const fail = async (errorCode: string): Promise<LiveNotesDone> => {
       try {
         await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
@@ -1797,7 +1801,11 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
   try {
     // 2. The lines the member's own search finds.
     const { lines } = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}) }, as);
-    if (lines.length === 0) return { state: 'none', errorCode: null, sentences: [], sources: [], hits: [], dropped: 0 };
+    if (lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { state: 'none', errorCode: null, sentences: [], sources: [], hits: [], dropped: 0 };
+    }
     const hits = lines.slice(0, ASK_HITS_MAX);
     // 3. The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run, and the member still has the lines their
     //    search found: the answer is the plain hit list with the fixed code.
@@ -1922,7 +1930,11 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
     // 2. The facts, as the member reads them. Nothing to say: no run and no call.
     const facts = await deps.runtime.query<BriefFacts>('meetings.brief.facts', target, as);
     const lines = briefLines(facts);
-    if (facts.empty || lines.length === 0) return none();
+    if (facts.empty || lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     // 3. The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run, and the member still has the facts list.
     let started: { runId: string };
     try {
@@ -2056,7 +2068,11 @@ export async function runMeetingAssignee(deps: MeetingBriefDeps, orgId: string, 
   if (!ticket.allowed) throw new DomainError('ASSIGNEE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     const facts = await deps.runtime.query<AssigneeFacts>('meetings.assignee.facts', ask, as);
-    if (!facts.eligible || facts.people.length === 0) return none();
+    if (!facts.eligible || facts.people.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.assignee.start', {}, as);
@@ -2159,7 +2175,11 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
     const facts = await deps.runtime.query<DigestFacts>('meetings.digest.facts', ask, as);
     const lines = digestLines(facts);
     count = lines.length;
-    if (facts.empty || lines.length === 0) return none();
+    if (facts.empty || lines.length === 0) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return none();
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.digest.start', {}, as);
@@ -2262,7 +2282,11 @@ export async function runMeetingAdherence(deps: MeetingBriefDeps, orgId: string,
   if (!ticket.allowed) throw new DomainError('ADHERENCE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     const facts = await deps.runtime.query<AdherenceFacts>('meetings.adherence.facts', ask, as);
-    if (!facts.eligible) return { state: 'none', errorCode: null, reason: facts.reason, items: [], dropped: 0 };
+    if (!facts.eligible) {
+      // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
+      ticket.refund?.();
+      return { state: 'none', errorCode: null, reason: facts.reason, items: [], dropped: 0 };
+    }
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.adherence.start', { meetingId: ask.meetingId }, as);
@@ -3691,6 +3715,8 @@ export async function runMeetingCatchUp(deps: MeetingBriefDeps, orgId: string, a
         { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, lines: 0, dropped: 0, decisions: 0, items: 0 }) } },
         as,
       );
+      // No model call is made: the slots of the rate limit are given back (#6031).
+      ticket.refund?.();
       return { state: 'none', errorCode: null, lines: [], dropped: 0 };
     }
 

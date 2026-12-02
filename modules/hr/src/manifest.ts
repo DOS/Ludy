@@ -259,7 +259,7 @@ export const hrManifest = defineModule({
       payroll_run: columns(['org_id', 'id', 'legal_entity_id', 'month', 'status', 'working_days', 'approved_by', 'approved_at', 'created_by', 'created_at', 'updated_at'], { approval: 'sensitive' }),
       // Internal payslip publishing receipts (#5382 Stage 7E): zero money columns; dispute/resolution notes scrubbed on PDPL employee erase.
       payslip_receipt: columns(
-        ['org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'status', 'viewed_at', 'confirmed_at', 'disputed_at', 'resolved_by', 'resolved_at', 'published_by', 'published_at', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'status', 'viewed_at', 'confirmed_at', 'disputed_at', 'disputed_by', 'resolved_by', 'resolved_at', 'published_by', 'published_at', 'created_by', 'created_at', 'updated_at'],
         { dispute_reason: 'pii', resolution_note: 'pii' },
       ),
       // Audited handbook/policy read acknowledgements (#5382 Stage 7E).

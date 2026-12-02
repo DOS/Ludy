@@ -1140,6 +1140,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         const conversationSecrets = metaConversationSecrets(config);
         const threadsWebhookSecret = config.CHANNEL_THREADS_APP_ID && config.CHANNEL_THREADS_APP_SECRET ? config.CHANNEL_THREADS_APP_SECRET : undefined;
         const threadsWebhookSecretPrevious = threadsWebhookSecret ? config.CHANNEL_THREADS_APP_SECRET_PREVIOUS : undefined;
+        const verifyPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
         // The MCP endpoint's authorization server (ADR-0051 decision 2, #2975), only when the deployment turned it on (OAUTH_SERVER=on, keys and cookie secrets checked at load).
         const oauth = config.OAUTH_SERVER === 'on' ? await createOauthServer(config, (fn) => runtime.orgless(fn)) : null;
         const app = createHttpApp({
@@ -1167,10 +1168,22 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           mailer: resolved.mail,
           // Meta's data deletion callback for the Ads connection (plan section 9): with the Meta ads app configured.
           ...(config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_SECRET
-            ? { adsDeletion: { appSecret: config.CHANNEL_META_ADS_APP_SECRET, ...(config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS } : {}) } }
+            ? {
+                adsDeletion: {
+                  appSecret: config.CHANNEL_META_ADS_APP_SECRET,
+                  ...(config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS } : {}),
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                },
+              }
             : {}),
           ...(config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_SECRET
-            ? { adsWriteDeletion: { appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, ...(config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS } : {}) } }
+            ? {
+                adsWriteDeletion: {
+                  appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET,
+                  ...(config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS } : {}),
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                },
+              }
             : {}),
           ...(conversationSecrets || threadsWebhookSecret
             ? {
@@ -1181,6 +1194,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   ...(conversationSecrets?.instagramPrevious ? { instagramAppSecretPrevious: conversationSecrets.instagramPrevious } : {}),
                   ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}),
                   ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
                 },
               }
             : {}),
@@ -1203,11 +1217,21 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
                   appSecretPrevious: conversationSecrets?.primaryPrevious ?? config.CHANNEL_META_APP_SECRET_PREVIOUS,
                   verifyToken: config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN,
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
                 },
               }
             : {}),
           // WhatsApp Business webhook for customers' messages (conversation core, #3131): with the WhatsApp app secret and its verify token configured.
-          ...(config.CHANNEL_WHATSAPP_APP_SECRET && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsappWebhook: { appSecret: config.CHANNEL_WHATSAPP_APP_SECRET, appSecretPrevious: config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS, verifyToken: config.CHANNEL_WHATSAPP_VERIFY_TOKEN } } : {}),
+          ...(config.CHANNEL_WHATSAPP_APP_SECRET && config.CHANNEL_WHATSAPP_VERIFY_TOKEN
+            ? {
+                whatsappWebhook: {
+                  appSecret: config.CHANNEL_WHATSAPP_APP_SECRET,
+                  appSecretPrevious: config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS,
+                  verifyToken: config.CHANNEL_WHATSAPP_VERIFY_TOKEN,
+                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                },
+              }
+            : {}),
           // MISA AMIS's callback (#3903): the route exists only where the ClientID, the HMAC key of its signature, is set.
           // The one address takes MISA ASP's results too (#4113), signed with ASP's own ClientID: each product's key that the deployment holds is tried, and the product of the key that verified the message goes with the result.
           ...(config.MISA_AMIS_CLIENT_ID || config.MISA_ASP_CLIENT_ID ? { misaAmisCallback: { keys: misaCallbackKeys(config) } } : {}),

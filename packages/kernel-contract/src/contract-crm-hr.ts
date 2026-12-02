@@ -352,6 +352,8 @@ import {
 import {
   zHrReceiptOcrAutofillInput,
   zHrReceiptOcrAutofillResult,
+  zHrSelfTripExpenseDuplicateCheck,
+  zHrSelfTripExpenseDuplicateCheckResult,
   zHrSelfTripExpenseList,
   zHrSelfTripExpenseListResult,
   zHrSelfTripExpenseSubmit,
@@ -469,6 +471,7 @@ import {
   zHrPolicyPublish,
   zHrPolicyPublishResult,
   zHrSelfPayslipDispute,
+  zHrSelfPayslipReceiptList,
   zHrSelfPayslipReceiptRef,
   zHrSelfPayslipReceiptView,
   zHrSelfPolicyAcknowledge,
@@ -709,7 +712,7 @@ export const hrContract = {
     payslips: {
       list: oc.input(zHrSelfPayslipsList).output(z.array(zHrSelfPayslipSummary)),
       get: oc.input(zHrPayslipRef).output(zHrPayslip),
-      receipts: oc.input(z.strictObject({})).output(z.array(zHrSelfPayslipReceiptView)),
+      receipts: oc.input(zHrSelfPayslipReceiptList).output(z.array(zHrSelfPayslipReceiptView)),
       markViewed: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
       confirm: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
       dispute: oc.input(zHrSelfPayslipDispute).output(zHrSelfPayslipReceiptView),
@@ -747,6 +750,9 @@ export const hrContract = {
     },
     businessTripExpenses: {
       list: oc.input(zHrSelfTripExpenseList).output(zHrSelfTripExpenseListResult),
+      checkDuplicate: oc
+        .input(zHrSelfTripExpenseDuplicateCheck)
+        .output(zHrSelfTripExpenseDuplicateCheckResult),
       submit: oc.input(zHrSelfTripExpenseSubmit).output(zHrTripExpenseActionResult),
       submitDraft: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),
       cancel: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),
