@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMeetingRecordingQueueStore,
+  MAX_RECORDING_SCOPES,
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from '../src/screens/meetings/recording-queue.ts';
@@ -131,4 +132,55 @@ describe('meeting recording persistent queue store', () => {
     const loaded = await store.load(SCOPE_A);
     expect(loaded.map((i) => i.id)).toEqual(['rec-3']);
   });
+
+  it('lists scopes, supports markScopeForRecovery in-process, evicts oldest without dropping same-ms new slot, and cleans orphans on clear', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+
+    await store.save(SCOPE_A, [makeRecording(1, { status: 'uploading' })]);
+    expect((await store.listScopes()).map((s) => s.orgSlug)).toEqual(['cong-ty-a']);
+    expect((await store.load(SCOPE_A))[0]?.status).toBe('uploading');
+
+    store.markScopeForRecovery(SCOPE_A);
+    expect((await store.load(SCOPE_A))[0]?.status).toBe('queued');
+
+    // Pin Date.now to the exact same millisecond across all scope insertions.
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_764_600_000_000);
+    for (let i = 1; i <= MAX_RECORDING_SCOPES + 2; i += 1) {
+      const scope: MeetingRecordingScope = {
+        serverUrl: SERVER,
+        orgId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        orgSlug: `org-${i}`,
+        userId: 'user-same-ms',
+      };
+      expect(await store.save(scope, [makeRecording(i)])).toBe(true);
+      expect((await store.load(scope)).map((r) => r.id)).toEqual([`rec-${i}`]);
+    }
+    nowSpy.mockRestore();
+
+    const activeScopes = await store.listScopes();
+    expect(activeScopes.length).toBeLessThanOrEqual(MAX_RECORDING_SCOPES);
+    expect(activeScopes.some((s) => s.orgSlug === `org-${MAX_RECORDING_SCOPES + 2}`)).toBe(true);
+
+    // Seed an orphan slot below nextSlotId and confirm clear() removes it.
+    await kv.set('ludy:meeting_rec_slot_meta:2', JSON.stringify({
+      v: 1,
+      slotId: 2,
+      gen: 1,
+      serverUrl: SERVER,
+      orgId: SCOPE_B_ORG.orgId,
+      orgSlug: SCOPE_B_ORG.orgSlug,
+      userId: 'orphan',
+      chunks: 1,
+      updatedAt: 1_764_600_000_000,
+    }));
+    await kv.set('ludy:meeting_rec_slot:2:1:0', '{"items":[]}');
+
+    await store.clear();
+    expect(kv.data.size).toBe(0);
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });

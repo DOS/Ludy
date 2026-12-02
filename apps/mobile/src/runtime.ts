@@ -20,6 +20,10 @@ import { createCaptureQueueStore, type CaptureQueueStore } from './screens/captu
 import { createCaptureQueueController, type CaptureQueueController } from './screens/capture/uploader.ts';
 import { createContactsCache, type ContactsCache } from './screens/contacts/cache.ts';
 import { createConversationsCache, type ConversationsCache } from './screens/conversations/cache.ts';
+import {
+  createActiveRecordingStore,
+  type ActiveRecordingStore,
+} from './screens/meetings/active-recording.ts';
 import { createMeetingsCache, type MeetingsCache } from './screens/meetings/cache.ts';
 import {
   createMeetingRecordingQueueStore,
@@ -36,6 +40,7 @@ export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValu
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
 export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
+export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
 export const meetingRecordingQueueStore: MeetingRecordingQueueStore =
   createMeetingRecordingQueueStore(secureKeyValue);
@@ -88,9 +93,14 @@ export const captureController: CaptureQueueController = createCaptureQueueContr
 export const meetingRecordingController: MeetingRecordingController = createMeetingRecordingController({
   store: meetingRecordingQueueStore,
   crypto: deviceCrypto,
-  createClient: (serverUrl) => clientFor(serverUrl),
+  createClient: (serverUrl, orgSlug, accessToken) =>
+    createLudyClient({
+      origin: serverUrl,
+      headers: () => requestHeaders(accessToken, orgSlug),
+    }),
   blobPort: deviceReceiptBlobPort,
   deleteLocalFile: (uri) => deviceAudioRecorder.deleteLocalFile(uri),
+  streamLocalFileInFormData: true,
   fetchFn: (input, init) => fetch(input, init),
   getAccessToken: () => session.accessToken(),
   now: () => Date.now(),

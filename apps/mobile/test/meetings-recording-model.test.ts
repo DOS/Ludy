@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createActiveRecordingStore } from '../src/screens/meetings/active-recording.ts';
 import {
   allowedConsentMethodsForPolicy,
   CONSENT_NOTICE_VERSION,
@@ -217,14 +218,66 @@ describe('Slice 3b wiring and safety guards', () => {
     'utf8',
   );
   const appSource = readFileSync(join(mobileRoot, 'src', 'App.tsx'), 'utf8');
+  const screensSource = readFileSync(join(mobileRoot, 'src', 'ui', 'screens.tsx'), 'utf8');
+  const accountPrivacySource = readFileSync(
+    join(mobileRoot, 'src', 'screens', 'account', 'AccountPrivacyScreen.tsx'),
+    'utf8',
+  );
 
-  it('enforces pre-recording consent gate and disposes audio recorder on org-switch/sign-out', () => {
+  it('enforces pre-recording consent gate, preserves active recording across lock unmounts, and disposes on org-switch/sign-out', () => {
     expect(recordScreenSource).toContain('validatePreRecordingConsent');
-    expect(recordScreenSource).toContain('disabled={!consentCheck.ok || recorderAvailable !== true || busyAction !== null}');
+    expect(recordScreenSource).toContain('!consentCheck.ok');
+    expect(recordScreenSource).toContain('recorderAvailable !== true');
+    expect(recordScreenSource).toContain('!scope');
+    expect(recordScreenSource).toContain('policyQuery.isPending');
+    expect(recordScreenSource).toContain('meetings.record.scopeSyncing');
+    expect(recordScreenSource).toContain('meetings.record.policyLoading');
+    expect(recordScreenSource).toContain('meetings.record.retryItemA11y');
+    expect(recordScreenSource).toContain('meetings.record.discardItemA11y');
     expect(recordScreenSource).toContain('enableBackgroundRecording: true');
+    expect(recordScreenSource).toContain('activeRecordingStore');
+    expect(recordScreenSource).not.toContain('recorder.dispose()');
+    expect(recordScreenSource).not.toContain('accessibilityLiveRegion');
     expect(listScreenSource).toContain("role !== 'viewer'");
     expect(listScreenSource).toContain('RecordMeetingScreen');
+    expect(listScreenSource).toContain('activeRecordingStore');
+    expect(screensSource).toContain('activeRecordingStore');
     expect(appSource).toContain('deviceAudioRecorder.dispose()');
+    expect(appSource).toContain('activeRecordingStore.clear()');
     expect(appSource).toContain('clearMeetingRecordingQueue');
+    expect(accountPrivacySource).toContain('activeRecordingStore.clear()');
+  });
+
+  it('tracks active recording session metadata across scope checks and sign-out clear', () => {
+    const store = createActiveRecordingStore();
+    let notifications = 0;
+    const unsub = store.subscribe(() => {
+      notifications += 1;
+    });
+
+    expect(store.get()).toBeNull();
+    expect(store.matchesScope({ serverUrl: 'https://ludy.test', orgSlug: 'acme', userId: 'user-1' })).toBe(false);
+
+    store.set({
+      serverUrl: 'https://ludy.test',
+      orgId: '11111111-1111-4111-8111-111111111111',
+      orgSlug: 'acme',
+      userId: 'user-1',
+      title: 'Họp giao ban',
+      language: 'vi',
+      visibility: 'attendees',
+      consentMethod: 'in_writing',
+      consentPolicy: 'strict',
+    });
+
+    expect(notifications).toBe(1);
+    expect(store.matchesScope({ serverUrl: 'https://ludy.test', orgSlug: 'acme', userId: 'user-1' })).toBe(true);
+    expect(store.matchesScope({ serverUrl: 'https://ludy.test', orgSlug: 'other', userId: 'user-1' })).toBe(false);
+    expect(store.matchesScope({ serverUrl: 'https://ludy.test', orgSlug: 'acme', userId: null })).toBe(false);
+
+    store.clear();
+    expect(notifications).toBe(2);
+    expect(store.get()).toBeNull();
+    unsub();
   });
 });

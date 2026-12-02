@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import { isMfaRequired } from '@ludy/client';
 import type { MessageKey } from '../i18n.ts';
-import { SERVER_POLICY, clientFor, conversationsCache, locale, session, t } from '../runtime.ts';
+import { SERVER_POLICY, activeRecordingStore, clientFor, conversationsCache, locale, session, t } from '../runtime.ts';
 import { AccountPrivacyScreen } from '../screens/account/AccountPrivacyScreen.tsx';
 import { roleLabelKey } from '../screens/account/model.ts';
 import { ApprovalsQueueScreen } from '../screens/approvals/ApprovalsQueueScreen.tsx';
@@ -150,13 +150,17 @@ export function HomeScreen(props: {
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
-  const [activeTab, setActiveTab] = useState<HomeTab>(() =>
-    props.initialMeetingId
-      ? 'meetings'
-      : props.initialConversationId
-        ? 'conversations'
-        : (props.initialTab ?? 'approvals'),
-  );
+  const [activeTab, setActiveTab] = useState<HomeTab>(() => {
+    if (props.initialMeetingId) return 'meetings';
+    if (props.initialConversationId) return 'conversations';
+    if (!props.initialTab) {
+      const activeRec = activeRecordingStore.get();
+      if (activeRec && activeRec.serverUrl === serverUrl && activeRec.orgSlug === orgSlug) {
+        return 'meetings';
+      }
+    }
+    return props.initialTab ?? 'approvals';
+  });
   const [capturePendingCount, setCapturePendingCount] = useState(0);
   const [accountOpen, setAccountOpen] = useState(false);
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(

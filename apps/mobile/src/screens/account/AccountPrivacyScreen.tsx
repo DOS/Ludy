@@ -9,6 +9,7 @@ import { resolveWebAppOrigin } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
 import {
   SERVER_POLICY,
+  activeRecordingStore,
   approvalsCache,
   captureController,
   contactsCache,
@@ -129,6 +130,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
       } else {
         await disconnectDeviceAndWipe({
           signOut: async () => {
+            activeRecordingStore.clear();
             await deviceAudioRecorder.dispose();
             await session.signOut();
           },

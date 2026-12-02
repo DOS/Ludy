@@ -6,6 +6,7 @@ import { ActivityIndicator, AppState, View } from 'react-native';
 import { shouldAutoLock } from './auth/auto-lock.ts';
 import { deviceAudioRecorder } from './platform/audio-recorder.ts';
 import {
+  activeRecordingStore,
   approvalsCache,
   captureController,
   contactsCache,
@@ -52,6 +53,7 @@ export default function App() {
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
+        activeRecordingStore.clear();
         void deviceAudioRecorder.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
@@ -60,6 +62,7 @@ export default function App() {
       previousScope.current = activeScope;
     }
     if (state.status === 'signed-out') {
+      activeRecordingStore.clear();
       void deviceAudioRecorder.dispose();
       void wipeLocalMobileData({
         clearQueryCache: () => queryClient.clear(),

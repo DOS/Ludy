@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Platform port for mobile in-person meeting audio recording with background / lock-screen control configuration and graceful fallback (issue #4889, Slice 3b).
 
+import { isSafeLocalReceiptUri } from './media.ts';
+
 export type AudioPermissionResult = 'granted' | 'denied' | 'unavailable';
 
 export interface StartAudioRecordingOptions {
@@ -31,6 +33,11 @@ export interface AudioRecorderStatus {
   durationMs: number;
   canPause: boolean;
   backgroundEnabled: boolean;
+}
+
+export interface LocalAudioFilePort {
+  getSizeBytes?(uri: string): Promise<number | null>;
+  deleteFile?(uri: string): Promise<void>;
 }
 
 export interface AudioRecorderPort {
@@ -79,7 +86,6 @@ export interface ExpoAudioModuleLike {
   RecordingPresets?: {
     HIGH_QUALITY?: unknown;
   };
-  deleteLocalAudioFileAsync?(uri: string): Promise<void>;
 }
 
 export type ExpoAudioLoader = () => Promise<ExpoAudioModuleLike | null>;
@@ -119,17 +125,35 @@ function defaultExpoAudioLoader(): Promise<ExpoAudioModuleLike | null> {
     .catch(() => null);
 }
 
-async function measureUriBytes(uri: string): Promise<number> {
+/**
+ * Probes local audio size via optional `LocalAudioFilePort` first, falling back to `HEAD` `content-length`
+ * without buffering up to 300 MiB into JS memory.
+ */
+async function measureUriBytes(
+  uri: string,
+  filePort?: LocalAudioFilePort,
+  fetchFn: typeof fetch = (input, init) => fetch(input, init),
+): Promise<number> {
+  if (!isSafeLocalReceiptUri(uri)) return 0;
+  if (filePort?.getSizeBytes) {
+    try {
+      const size = await filePort.getSizeBytes(uri);
+      if (typeof size === 'number' && Number.isFinite(size) && size > 0) {
+        return Math.trunc(size);
+      }
+    } catch {
+      // Fall back to HEAD content-length below.
+    }
+  }
   try {
-    const response = await fetch(uri);
+    const response = await fetchFn(uri, { method: 'HEAD' });
     if (!response.ok) return 0;
     const contentLength = response.headers.get('content-length');
     if (contentLength && /^\d+$/.test(contentLength.trim())) {
       const parsed = Number(contentLength.trim());
       if (Number.isFinite(parsed) && parsed > 0) return parsed;
     }
-    const buffer = await response.arrayBuffer();
-    return buffer.byteLength;
+    return 0;
   } catch {
     return 0;
   }
@@ -137,12 +161,15 @@ async function measureUriBytes(uri: string): Promise<number> {
 
 export function createAudioRecorderPort(options?: {
   loadModule?: ExpoAudioLoader;
+  filePort?: LocalAudioFilePort;
+  fetchFn?: typeof fetch;
   now?: () => number;
   probeSizeBytes?: (uri: string) => Promise<number>;
 }): AudioRecorderPort {
   const loadModule = options?.loadModule ?? defaultExpoAudioLoader;
+  const filePort = options?.filePort;
   const nowFn = options?.now ?? (() => Date.now());
-  const probeSize = options?.probeSizeBytes ?? measureUriBytes;
+  const probeSize = options?.probeSizeBytes ?? ((uri: string) => measureUriBytes(uri, filePort, options?.fetchFn));
 
   let cachedModule: ExpoAudioModuleLike | null | undefined;
   let activeRecorder: ExpoAudioRecorderInstance | null = null;
@@ -150,6 +177,8 @@ export function createAudioRecorderPort(options?: {
   let backgroundEnabled = false;
   let startedAtMs: number | null = null;
   let accumulatedMs = 0;
+  let startInFlight = false;
+  let disposeEpoch = 0;
 
   async function resolveModule(): Promise<ExpoAudioModuleLike | null> {
     if (cachedModule !== undefined) return cachedModule;
@@ -176,6 +205,40 @@ export function createAudioRecorderPort(options?: {
     accumulatedMs = 0;
   }
 
+  async function deleteSafeLocalFile(uri: string | null | undefined): Promise<void> {
+    if (!uri || !isSafeLocalReceiptUri(uri)) return;
+    if (filePort?.deleteFile) {
+      await filePort.deleteFile(uri).catch(() => undefined);
+    }
+  }
+
+  async function cleanupAbortedRecorder(
+    recorder: ExpoAudioRecorderInstance | null,
+    mod: ExpoAudioModuleLike | null,
+  ): Promise<void> {
+    if (recorder) {
+      try {
+        if (typeof recorder.setActiveForLockScreen === 'function') {
+          recorder.setActiveForLockScreen(false);
+        }
+        await recorder.stop().catch(() => undefined);
+        const uri = (recorder.uri ?? recorder.getStatus?.()?.url ?? '').trim() || null;
+        recorder.remove?.();
+        await deleteSafeLocalFile(uri);
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+    if (mod && typeof mod.setAudioModeAsync === 'function') {
+      await mod
+        .setAudioModeAsync({
+          allowsRecording: false,
+          shouldPlayInBackground: false,
+        })
+        .catch(() => undefined);
+    }
+  }
+
   return {
     async checkAvailability() {
       const mod = await resolveModule();
@@ -194,14 +257,22 @@ export function createAudioRecorderPort(options?: {
     },
 
     async start(startOptions) {
-      const mod = await resolveModule();
-      if (!mod) return { ok: false, reason: 'unavailable' };
-      if (currentState !== 'idle' || activeRecorder !== null) {
+      if (startInFlight || currentState !== 'idle' || activeRecorder !== null) {
         return { ok: false, reason: 'busy' };
       }
 
+      startInFlight = true;
+      const myDisposeEpoch = disposeEpoch;
+      let createdRecorder: ExpoAudioRecorderInstance | null = null;
+      let mod: ExpoAudioModuleLike | null = null;
+
       try {
+        mod = await resolveModule();
+        if (disposeEpoch !== myDisposeEpoch) return { ok: false, reason: 'error' };
+        if (!mod) return { ok: false, reason: 'unavailable' };
+
         const perm = await mod.requestRecordingPermissionsAsync();
+        if (disposeEpoch !== myDisposeEpoch) return { ok: false, reason: 'error' };
         if (!perm.granted) {
           return { ok: false, reason: 'permission-denied' };
         }
@@ -214,23 +285,32 @@ export function createAudioRecorderPort(options?: {
             interruptionMode: 'doNotMix',
             shouldRouteThroughEarpiece: false,
           });
+          if (disposeEpoch !== myDisposeEpoch) {
+            await cleanupAbortedRecorder(null, mod);
+            return { ok: false, reason: 'error' };
+          }
         }
 
         const preset = mod.RecordingPresets?.HIGH_QUALITY ?? DEFAULT_RECORDING_OPTIONS;
-        const recorder =
+        createdRecorder =
           typeof mod.createAudioRecorder === 'function'
             ? mod.createAudioRecorder(preset)
             : typeof mod.AudioRecorder === 'function'
               ? new mod.AudioRecorder(preset)
               : null;
 
-        if (!recorder) return { ok: false, reason: 'unavailable' };
+        if (!createdRecorder) return { ok: false, reason: 'unavailable' };
 
-        await recorder.prepareToRecordAsync(preset);
-        recorder.record();
+        await createdRecorder.prepareToRecordAsync(preset);
+        if (disposeEpoch !== myDisposeEpoch) {
+          await cleanupAbortedRecorder(createdRecorder, mod);
+          return { ok: false, reason: 'error' };
+        }
 
-        if (startOptions.enableBackgroundRecording && typeof recorder.setActiveForLockScreen === 'function') {
-          recorder.setActiveForLockScreen(
+        createdRecorder.record();
+
+        if (startOptions.enableBackgroundRecording && typeof createdRecorder.setActiveForLockScreen === 'function') {
+          createdRecorder.setActiveForLockScreen(
             true,
             {
               ...(startOptions.lockScreenTitle ? { title: startOptions.lockScreenTitle } : {}),
@@ -240,15 +320,18 @@ export function createAudioRecorderPort(options?: {
           );
         }
 
-        activeRecorder = recorder;
+        activeRecorder = createdRecorder;
         currentState = 'recording';
         backgroundEnabled = startOptions.enableBackgroundRecording;
         startedAtMs = nowFn();
         accumulatedMs = 0;
         return { ok: true };
       } catch {
+        await cleanupAbortedRecorder(createdRecorder, mod);
         resetTrackers();
         return { ok: false, reason: 'error' };
+      } finally {
+        startInFlight = false;
       }
     },
 
@@ -298,10 +381,12 @@ export function createAudioRecorderPort(options?: {
         const uri = (recorder.uri ?? statusUri ?? '').trim() || null;
 
         if (typeof mod.setAudioModeAsync === 'function') {
-          await mod.setAudioModeAsync({
-            allowsRecording: false,
-            shouldPlayInBackground: false,
-          }).catch(() => undefined);
+          await mod
+            .setAudioModeAsync({
+              allowsRecording: false,
+              shouldPlayInBackground: false,
+            })
+            .catch(() => undefined);
         }
 
         recorder.remove?.();
@@ -313,6 +398,7 @@ export function createAudioRecorderPort(options?: {
 
         const sizeBytes = await probeSize(uri);
         if (sizeBytes <= 0) {
+          await deleteSafeLocalFile(uri);
           return { ok: false, reason: 'empty' };
         }
 
@@ -327,8 +413,10 @@ export function createAudioRecorderPort(options?: {
           },
         };
       } catch {
+        const uri = (recorder.uri ?? recorder.getStatus?.()?.url ?? '').trim() || null;
         recorder.remove?.();
         resetTrackers();
+        await deleteSafeLocalFile(uri);
         return { ok: false, reason: 'error' };
       }
     },
@@ -347,32 +435,15 @@ export function createAudioRecorderPort(options?: {
     },
 
     async deleteLocalFile(uri) {
-      const mod = await resolveModule();
-      if (!mod || typeof mod.deleteLocalAudioFileAsync !== 'function') return;
-      await mod.deleteLocalAudioFileAsync(uri).catch(() => undefined);
+      await deleteSafeLocalFile(uri);
     },
 
     async dispose() {
+      disposeEpoch += 1;
       const recorder = activeRecorder;
-      const mod = cachedModule;
+      const mod = cachedModule ?? null;
       resetTrackers();
-      if (recorder) {
-        try {
-          if (typeof recorder.setActiveForLockScreen === 'function') {
-            recorder.setActiveForLockScreen(false);
-          }
-          await recorder.stop().catch(() => undefined);
-          recorder.remove?.();
-        } catch {
-          // Best-effort cleanup on sign-out / unmount.
-        }
-      }
-      if (mod && typeof mod.setAudioModeAsync === 'function') {
-        await mod.setAudioModeAsync({
-          allowsRecording: false,
-          shouldPlayInBackground: false,
-        }).catch(() => undefined);
-      }
+      await cleanupAbortedRecorder(recorder, mod);
     },
   };
 }

@@ -2,7 +2,7 @@
 // Mobile in-person meeting recording screen: pre-audio consent gate, lock-screen background recording HUD, and resilient offline upload queue (issue #4889, Slice 3b).
 
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -18,11 +18,13 @@ import {
   type AudioRecorderStatus,
 } from '../../platform/audio-recorder.ts';
 import {
+  activeRecordingStore,
   clientFor,
   meetingRecordingController,
   meetingRecordingQueueStore,
   t,
 } from '../../runtime.ts';
+import type { ActiveRecordingStore } from './active-recording.ts';
 import {
   Badge,
   Banner,
@@ -69,6 +71,7 @@ export interface RecordMeetingScreenProps {
   onRecordingUploaded?: () => void;
   recorderPort?: AudioRecorderPort;
   controller?: MeetingRecordingController;
+  activeStore?: ActiveRecordingStore;
 }
 
 function queueStatusBadge(
@@ -114,6 +117,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   } = props;
   const recorder = props.recorderPort ?? deviceAudioRecorder;
   const ctrl = props.controller ?? meetingRecordingController;
+  const activeStore = props.activeStore ?? activeRecordingStore;
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
@@ -138,13 +142,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
 
-  const activeConsentRef = useRef<{
-    title: string;
-    language: MeetingLanguage;
-    visibility: MeetingVisibility;
-    consentMethod: LiveConsentMethod;
-    consentPolicy: MeetingConsentPolicy;
-  } | null>(null);
+  useSyncExternalStore(activeStore.subscribe, activeStore.get);
 
   const scope = useMemo<MeetingRecordingScope | null>(
     () => (resolvedOrgId && userId ? { serverUrl, orgId: resolvedOrgId, orgSlug, userId } : null),
@@ -172,9 +170,14 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       .catch(() => {
         if (!cancelled) setRecorderAvailable(false);
       });
+    void recorder
+      .getStatus()
+      .then((status) => {
+        if (!cancelled) setRecorderStatus(status);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
-      void recorder.dispose();
     };
   }, [recorder]);
 
@@ -245,14 +248,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }, [ctrl, scope]);
 
   useEffect(() => {
+    let cancelled = false;
     setLoadingQueue(true);
     uploadedIdsRef.current.clear();
     void refreshQueue();
     const unsub = ctrl.subscribe(() => {
-      if (!scope) return;
+      if (cancelled || !scope) return;
       const targetKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
       void ctrl.load(scope).then((next) => {
-        if (scopeKeyRef.current !== targetKey) return;
+        if (cancelled || scopeKeyRef.current !== targetKey) return;
         setItems(next);
         let sawNewUpload = false;
         for (const item of next) {
@@ -264,7 +268,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         if (sawNewUpload) onRecordingUploaded?.();
       });
     });
-    return unsub;
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [ctrl, scope, refreshQueue, onRecordingUploaded]);
 
   useEffect(() => {
@@ -274,12 +281,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   useEffect(() => {
     if (recorderStatus.state !== 'recording' && recorderStatus.state !== 'paused') return;
+    let cancelled = false;
     const interval = setInterval(() => {
-      void recorder.getStatus().then((next) => {
-        setRecorderStatus(next);
-      });
+      void recorder
+        .getStatus()
+        .then((next) => {
+          if (!cancelled) setRecorderStatus(next);
+        })
+        .catch(() => undefined);
     }, 500);
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [recorder, recorderStatus.state]);
 
   const consentCheck = useMemo(
@@ -297,7 +311,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   );
 
   async function handleStartRecording() {
-    if (busyAction || recorderAvailable !== true) return;
+    if (busyAction || recorderAvailable !== true || !scope || (!isReadOnly && policyQuery.isPending)) return;
     setFeedback(null);
 
     if (!consentCheck.ok) {
@@ -340,13 +354,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
-      activeConsentRef.current = {
+      activeStore.set({
+        serverUrl: scope.serverUrl,
+        orgId: scope.orgId,
+        orgSlug: scope.orgSlug,
+        userId: scope.userId,
         title: consentCheck.value.title,
         language: consentCheck.value.language,
         visibility: consentCheck.value.visibility,
         consentMethod: consentCheck.value.consentMethod,
         consentPolicy,
-      };
+      });
       const status = await recorder.getStatus();
       setRecorderStatus(status);
     } finally {
@@ -377,6 +395,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       const stopped = await recorder.stop();
       setRecorderStatus({ state: 'idle', durationMs: 0, canPause: false, backgroundEnabled: false });
 
+      const activeMeta = activeStore.get();
+      activeStore.clear();
+
       if (!stopped.ok) {
         setFeedback({
           tone: 'danger',
@@ -388,9 +409,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
-      const activeMeta = activeConsentRef.current;
-      activeConsentRef.current = null;
-      if (!scope || !activeMeta) {
+      const scopeMatches =
+        activeMeta !== null &&
+        scope !== null &&
+        activeMeta.serverUrl === scope.serverUrl &&
+        activeMeta.orgSlug === scope.orgSlug &&
+        activeMeta.userId === scope.userId;
+
+      if (!scope || !activeMeta || !scopeMatches) {
+        if (stopped.asset.uri) {
+          await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
+        }
         setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
         return;
       }
@@ -471,6 +500,18 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         </Banner>
       ) : null}
 
+      {!isActiveRecording && !scope ? (
+        <Banner tone="info">
+          <Body tone="muted">{t('meetings.record.scopeSyncing')}</Body>
+        </Banner>
+      ) : null}
+
+      {!isActiveRecording && !isReadOnly && policyQuery.isPending ? (
+        <Banner tone="info">
+          <Body tone="muted">{t('meetings.record.policyLoading')}</Body>
+        </Banner>
+      ) : null}
+
       {feedback ? (
         <Banner tone={feedback.tone}>
           <Body tone={feedback.tone === 'danger' ? 'danger' : feedback.tone === 'warn' ? 'warning' : 'normal'}>
@@ -494,7 +535,6 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           </View>
 
           <Text
-            accessibilityLiveRegion="polite"
             style={{ fontSize: 36, fontWeight: '700', color: palette.text, fontVariant: ['tabular-nums'] }}
           >
             {formatRecordingClock(recorderStatus.durationMs)}
@@ -666,7 +706,13 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           <PrimaryButton
             label={busyAction === 'starting' ? t('meetings.record.starting') : t('meetings.record.startButton')}
             busy={busyAction === 'starting'}
-            disabled={!consentCheck.ok || recorderAvailable !== true || busyAction !== null}
+            disabled={
+              !consentCheck.ok ||
+              recorderAvailable !== true ||
+              busyAction !== null ||
+              !scope ||
+              (!isReadOnly && policyQuery.isPending)
+            }
             onPress={() => void handleStartRecording()}
           />
         </View>
@@ -724,11 +770,13 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                     {item.status === 'failed' && item.retryable && !isReadOnly ? (
                       <SecondaryButton
                         label={t('meetings.record.retryButton')}
+                        accessibilityLabel={t('meetings.record.retryItemA11y', { title: item.title })}
                         onPress={() => void ctrl.retryItem(scope, item.id, { isOffline: isReadOnly, isReadOnly })}
                       />
                     ) : null}
                     <SecondaryButton
                       label={t('meetings.record.discardButton')}
+                      accessibilityLabel={t('meetings.record.discardItemA11y', { title: item.title })}
                       onPress={() => void ctrl.removeItem(scope, item.id)}
                     />
                   </View>

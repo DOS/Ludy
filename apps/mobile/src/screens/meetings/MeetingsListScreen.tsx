@@ -2,7 +2,7 @@
 // Mobile meetings list screen: keyset-paginated meetings list, debounced title search, tenant-scoped offline cache, and drill-down to MeetingDetailScreen (issue #4889, Slice 3a).
 
 import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -15,6 +15,7 @@ import {
 import { normalizeServerUrl } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
 import {
+  activeRecordingStore,
   clientFor,
   meetingRecordingController,
   meetingRecordingQueueStore,
@@ -93,7 +94,14 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   const [rawQuery, setRawQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [recordingOpen, setRecordingOpen] = useState(false);
+  const [recordingOpen, setRecordingOpen] = useState(() =>
+    activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }),
+  );
+  useEffect(() => {
+    if (activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId })) {
+      setRecordingOpen(true);
+    }
+  }, [serverUrl, orgSlug, userId]);
   const [resolvedOrgId, setResolvedOrgId] = useState<string | null>(liveOrgId);
   const [pendingUploadCount, setPendingUploadCount] = useState(0);
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(() =>
@@ -349,6 +357,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (!ok) setWebFeedback(t('approvals.outcome.webError'));
   }
 
+  const handleRecordingUploaded = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] });
+  }, [qc, serverUrl, orgSlug]);
+
   if (recordingOpen) {
     return (
       <RecordMeetingScreen
@@ -362,9 +374,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         locale={locale}
         isReadOnly={isReadOnly}
         onBack={() => setRecordingOpen(false)}
-        onRecordingUploaded={() => {
-          void qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] });
-        }}
+        onRecordingUploaded={handleRecordingUploaded}
       />
     );
   }

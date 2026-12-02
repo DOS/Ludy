@@ -91,6 +91,8 @@ export interface MeetingRecordingQueueStore {
   putMemoryBytes(scope: MeetingRecordingScope, itemId: string, bytes: Uint8Array): void;
   getMemoryBytes(scope: MeetingRecordingScope, itemId: string): Uint8Array | null;
   deleteMemoryBytes(scope: MeetingRecordingScope, itemId: string): void;
+  listScopes(): Promise<MeetingRecordingScope[]>;
+  markScopeForRecovery(scope: MeetingRecordingScope): void;
   clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
   clear(): Promise<void>;
 }
@@ -419,16 +421,27 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
   }
 
   async function writeManifest(manifest: QueueManifest): Promise<void> {
+    let slots = manifest.slots.slice(-MAX_RECORDING_SCOPES);
+    const json = JSON.stringify({
+      v: QUEUE_VERSION,
+      nextSlotId: manifest.nextSlotId,
+      slots,
+    });
+    if (utf8ByteLength(json) > MAX_CHUNK_BYTES && slots.length > 1) {
+      slots = slots.slice(-Math.max(1, Math.floor(slots.length / 2)));
+    }
+    const keptIds = new Set(slots.map((s) => s.slotId));
+    const dropped = manifest.slots.filter((s) => !keptIds.has(s.slotId));
     const bounded: QueueManifest = {
       v: QUEUE_VERSION,
       nextSlotId: manifest.nextSlotId,
-      slots: manifest.slots.slice(-MAX_RECORDING_SCOPES),
+      slots,
     };
-    const json = JSON.stringify(bounded);
-    if (utf8ByteLength(json) > MAX_CHUNK_BYTES && bounded.slots.length > 1) {
-      bounded.slots = bounded.slots.slice(-Math.max(1, Math.floor(bounded.slots.length / 2)));
-    }
     await store.set(MANIFEST_KEY, JSON.stringify(bounded));
+    for (const s of dropped) {
+      deleteScopeMemory(s.serverUrl, s.orgId, s.userId);
+      await deleteSlotStorage(s.slotId);
+    }
   }
 
   async function readVerifiedOrgs(): Promise<VerifiedOrgsStore> {
@@ -476,9 +489,10 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
   }
 
   async function removeChunks(slotId: number, gen: number, count: number): Promise<void> {
-    for (let i = 0; i < count; i += 1) {
-      await store.remove(slotChunkKey(slotId, gen, i));
-    }
+    if (count <= 0) return;
+    await Promise.all(
+      Array.from({ length: count }, (_, i) => store.remove(slotChunkKey(slotId, gen, i))),
+    );
   }
 
   async function flushCleanup(entries: CleanupEntry[], skip?: { slotId: number; gen: number }): Promise<void> {
@@ -551,9 +565,13 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
         updatedAt: Date.now(),
       };
       manifest.slots.push(entry);
+      const newSlotId = entry.slotId;
       while (manifest.slots.length > MAX_RECORDING_SCOPES) {
-        let oldest = entry;
-        for (const s of manifest.slots) {
+        const candidates = manifest.slots.filter((s) => s.slotId !== newSlotId);
+        const first = candidates[0];
+        if (!first) break;
+        let oldest = first;
+        for (const s of candidates) {
           if (s.updatedAt < oldest.updatedAt) oldest = s;
         }
         manifest.slots = manifest.slots.filter((s) => s.slotId !== oldest.slotId);
@@ -588,9 +606,9 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
     const stage: SlotStage = { v: QUEUE_VERSION, slotId, gen: nextGen, chunks: chunks.length };
     await store.set(slotStageKey(slotId), JSON.stringify(stage));
 
-    for (let i = 0; i < chunks.length; i += 1) {
-      await store.set(slotChunkKey(slotId, nextGen, i), chunks[i] ?? '');
-    }
+    await Promise.all(
+      chunks.map((chunk, i) => store.set(slotChunkKey(slotId, nextGen, i), chunk)),
+    );
 
     if (isWriteStale(options)) {
       await removeChunks(slotId, nextGen, chunks.length);
@@ -761,6 +779,23 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
       memoryBytes.delete(memoryKey(scope, itemId));
     },
 
+    listScopes() {
+      return serialize(async () => {
+        const manifest = await readManifest();
+        return manifest.slots.map((s) => ({
+          serverUrl: s.serverUrl,
+          orgId: s.orgId,
+          orgSlug: s.orgSlug,
+          userId: s.userId,
+        }));
+      });
+    },
+
+    markScopeForRecovery(scope) {
+      if (!isValidScope(scope)) return;
+      recoveredScopesOnStart.delete(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
+    },
+
     clearScope(scope) {
       clearEpoch += 1;
       deleteScopeMemory(scope.serverUrl, scope.orgId, scope.userId);
@@ -796,8 +831,15 @@ export function createMeetingRecordingQueueStore(store: KeyValue): MeetingRecord
       return serialize(async () => {
         const manifest = await readManifest();
         const pending = await readCleanup();
+        const manifestSlotIds = new Set(manifest.slots.map((s) => s.slotId));
         for (const slot of manifest.slots) {
           await deleteSlotStorage(slot.slotId);
+        }
+        const maxOrphanSlotId = Math.min(manifest.nextSlotId - 1, 200);
+        for (let slotId = 1; slotId <= maxOrphanSlotId; slotId += 1) {
+          if (!manifestSlotIds.has(slotId)) {
+            await deleteSlotStorage(slotId);
+          }
         }
         await flushCleanup(pending);
         await store.remove(MANIFEST_KEY);
