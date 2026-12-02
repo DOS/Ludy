@@ -367,7 +367,7 @@ export async function uploadDesktopMedia(fetchImpl: FetchLike, ludyUrl: string, 
   }
 }
 
-async function uploadPreparedMedia(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMediaInput, bodyBytes: Uint8Array): Promise<{ fileId: string }> {
+async function uploadPreparedMedia(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMediaInput, bodyBytes: Uint8Array<ArrayBuffer>): Promise<{ fileId: string }> {
   const base = input.mimeType.split(';')[0]?.trim() ?? '';
   const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'audio/webm';
   const ext = type.endsWith('/ogg') ? 'ogg' : 'webm';
