@@ -195,7 +195,7 @@ export async function resolveScopedEntity(
 export async function computeExecutiveDashboard(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   input: HrExecutiveDashboardAsk,
-  options: { includeForbiddenTerms?: boolean; lang?: 'vi' | 'en' } = {},
+  options: { includeForbiddenTerms?: boolean | undefined; lang?: 'vi' | 'en' | undefined } = {},
 ): Promise<{ dashboard: HrExecutiveDashboardResult; forbiddenTerms: string[] }> {
   const parsed = zHrExecutiveDashboardAsk.parse(input);
   const entity = await resolveScopedEntity(ctx, parsed.legalEntityId);
@@ -1030,7 +1030,7 @@ export function renderExecutiveDashboardPdf(
 // Queries & Audit Commands
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-const entityTargetOf = (input: { legalEntityId?: string }) =>
+const entityTargetOf = (input: { legalEntityId?: string | undefined }) =>
   input.legalEntityId ? { type: 'kernel.legal_entity', id: input.legalEntityId } : null;
 
 export const executiveDashboardQuery = defineQuery({

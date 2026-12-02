@@ -85,11 +85,11 @@ export function HrExecutiveDashboard({
   entitiesOverride,
   selectedEntityOverride,
 }: {
-  dashboardOverride?: HrExecutiveDashboardResult;
-  digestOverride?: HrExecutiveDigestResult;
+  dashboardOverride?: HrExecutiveDashboardResult | undefined;
+  digestOverride?: HrExecutiveDigestResult | undefined;
   errorOverride?: unknown;
-  entitiesOverride?: ReadonlyArray<{ id: string; name: string }>;
-  selectedEntityOverride?: string;
+  entitiesOverride?: ReadonlyArray<{ id: string; name: string }> | undefined;
+  selectedEntityOverride?: string | undefined;
 }) {
   const t = useTranslations('hrPayroll.executive');
   const tc = useTranslations('hrPayroll.coworker');
@@ -453,13 +453,14 @@ export function HrExecutiveDashboard({
                 </Button>
               </div>
 
-              {trendTab === 'payroll' && (
-                <div
-                  id="hr-exec-tabpanel-payroll"
-                  role="tabpanel"
-                  aria-labelledby="hr-exec-tab-payroll"
-                  data-testid="hr-exec-tabpanel-payroll"
-                >
+              <div
+                id="hr-exec-tabpanel-payroll"
+                role="tabpanel"
+                aria-labelledby="hr-exec-tab-payroll"
+                hidden={trendTab !== 'payroll'}
+                data-testid="hr-exec-tabpanel-payroll"
+              >
+                {trendTab === 'payroll' && (
                   <DataTable
                     head={[t('colMonth'), t('colDepartment'), t('colPaid'), t('colGross'), t('colNet'), t('colEmployerCost')]}
                     numeric={[2, 3, 4, 5]}
@@ -475,16 +476,17 @@ export function HrExecutiveDashboard({
                       </TableRow>
                     ))}
                   </DataTable>
-                </div>
-              )}
+                )}
+              </div>
 
-              {trendTab === 'overtime' && (
-                <div
-                  id="hr-exec-tabpanel-overtime"
-                  role="tabpanel"
-                  aria-labelledby="hr-exec-tab-overtime"
-                  data-testid="hr-exec-tabpanel-overtime"
-                >
+              <div
+                id="hr-exec-tabpanel-overtime"
+                role="tabpanel"
+                aria-labelledby="hr-exec-tab-overtime"
+                hidden={trendTab !== 'overtime'}
+                data-testid="hr-exec-tabpanel-overtime"
+              >
+                {trendTab === 'overtime' && (
                   <DataTable
                     head={[t('colMonth'), t('colDepartment'), t('colOtHours'), t('colOtRequests')]}
                     numeric={[2, 3]}
@@ -498,16 +500,17 @@ export function HrExecutiveDashboard({
                       </TableRow>
                     ))}
                   </DataTable>
-                </div>
-              )}
+                )}
+              </div>
 
-              {trendTab === 'headcount' && (
-                <div
-                  id="hr-exec-tabpanel-headcount"
-                  role="tabpanel"
-                  aria-labelledby="hr-exec-tab-headcount"
-                  data-testid="hr-exec-tabpanel-headcount"
-                >
+              <div
+                id="hr-exec-tabpanel-headcount"
+                role="tabpanel"
+                aria-labelledby="hr-exec-tab-headcount"
+                hidden={trendTab !== 'headcount'}
+                data-testid="hr-exec-tabpanel-headcount"
+              >
+                {trendTab === 'headcount' && (
                   <DataTable
                     head={[t('colMonth'), t('colDepartment'), t('colActive'), t('colNewHires'), t('colLeavers'), t('colTurnover')]}
                     numeric={[2, 3, 4, 5]}
@@ -523,8 +526,8 @@ export function HrExecutiveDashboard({
                       </TableRow>
                     ))}
                   </DataTable>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             {/* AI Coworker Ly Executive Digest */}

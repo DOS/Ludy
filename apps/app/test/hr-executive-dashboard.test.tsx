@@ -217,6 +217,9 @@ describe('HR Stage 7C Executive Dashboard UI & i18n (#5380)', () => {
     expect(htmlVi).toContain('aria-controls="hr-exec-tabpanel-payroll"');
     expect(htmlVi).toContain('aria-controls="hr-exec-tabpanel-overtime"');
     expect(htmlVi).toContain('aria-controls="hr-exec-tabpanel-headcount"');
+    expect(htmlVi).toContain('id="hr-exec-tabpanel-payroll"');
+    expect(htmlVi).toContain('id="hr-exec-tabpanel-overtime"');
+    expect(htmlVi).toContain('id="hr-exec-tabpanel-headcount"');
     expect(htmlVi).toContain('role="tabpanel"');
     expect(htmlVi).toContain('aria-labelledby="hr-exec-tab-payroll"');
     expect(htmlVi).toContain('max-md:min-h-11');
