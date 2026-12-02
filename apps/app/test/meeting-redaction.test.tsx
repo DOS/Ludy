@@ -328,6 +328,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       cancelledVyRuns: 0,
       droppedTranslations: 0,
       droppedQueuedMails: 0,
+      tasksKeepTitle: 0,
     };
     for (const locale of ['vi', 'en'] as const) {
       const html = render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
