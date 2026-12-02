@@ -10,17 +10,21 @@
 --   2. Locks down tombstone keys and state transitions:
 --      - INSERT in a sealed, legacy-GUC, or context-locked session cannot set erased_at or external_user_id LIKE 'erased:%'.
 --      - UPDATE cannot mutate id, provider, or created_at.
---      - UPDATE cannot change external_user_id unless transitioning an active non-tombstoned row
---        (OLD.erased_at IS NULL AND OLD.external_user_id NOT LIKE 'erased:%') to a valid erase tombstone
---        (NEW.erased_at IS NOT NULL, NEW.display_name IS NULL, NEW.party_id IS NULL, and
---        NEW.external_user_id = 'erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id)).
+--      - UPDATE cannot change external_user_id unless transitioning a non-tombstoned row
+--        (OLD.external_user_id NOT LIKE 'erased:%') to a valid erase tombstone (NEW.erased_at IS NOT NULL,
+--        NEW.erased_at >= COALESCE(OLD.erased_at, NEW.erased_at), NEW.display_name IS NULL, NEW.party_id IS NULL,
+--        and NEW.external_user_id = 'erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id)).
 --      - UPDATE cannot clear erased_at (OLD.erased_at IS NOT NULL AND NEW.erased_at IS NULL) except as the
 --        system actor (30-day retention purge) with external_user_id, display_name, and party_id unchanged, and
---        cannot mutate erased_at to another non-null value or re-erase an erased:% key.
+--        cannot mutate erased_at to another non-null value (except when completing tombstoning above) or re-erase
+--        an erased:% key.
 --      - UPDATE cannot change display_name, party_id, profile_checked_at, or profile_requested_at on a row
---        that is erased (OLD.erased_at IS NOT NULL) or holds an erased:% key.
+--        that is erased (OLD.erased_at IS NOT NULL) or holds an erased:% key (except clearing display_name and
+--        party_id when completing tombstoning above).
 --   3. DELETE in a sealed, legacy-GUC, or context-locked session refuses deleting an identity still referenced
---      by a conversation or conversation_message (preventing silent ON DELETE SET NULL orphaning).
+--      by a conversation or conversation_message (preventing silent ON DELETE SET NULL orphaning), and a deferred
+--      constraint trigger prevents non-system contexts from dropping an active tombstone (OLD.erased_at IS NOT NULL)
+--      unless replaced in the same transaction by a newer tombstone for the same (org_id, provider, external_user_id).
 -- Genuine unsealed maintenance sessions (no sealed context, no legacy org/user GUC, no active context advisory
 -- lock 1280656473) remain unrestricted.
 -- Idempotent; applied files stay untouched.
@@ -113,9 +117,9 @@ BEGIN
   END IF;
 
   IF OLD.external_user_id IS DISTINCT FROM NEW.external_user_id THEN
-    IF OLD.erased_at IS NOT NULL
-       OR OLD.external_user_id LIKE 'erased:%'
+    IF OLD.external_user_id LIKE 'erased:%'
        OR NEW.erased_at IS NULL
+       OR (OLD.erased_at IS NOT NULL AND NEW.erased_at < OLD.erased_at)
        OR NEW.display_name IS NOT NULL
        OR NEW.party_id IS NOT NULL
        OR NEW.external_user_id IS DISTINCT FROM (
@@ -137,16 +141,27 @@ BEGIN
          OR NEW.party_id IS DISTINCT FROM OLD.party_id THEN
         RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
-    ELSE
+    ELSIF NOT (
+      OLD.erased_at IS NOT NULL
+      AND NEW.erased_at IS NOT NULL
+      AND NEW.erased_at >= OLD.erased_at
+      AND OLD.external_user_id NOT LIKE 'erased:%'
+      AND NEW.external_user_id LIKE 'erased:%'
+    ) THEN
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
   END IF;
 
   IF OLD.erased_at IS NOT NULL OR OLD.external_user_id LIKE 'erased:%' THEN
-    IF NEW.display_name IS DISTINCT FROM OLD.display_name
-       OR NEW.party_id IS DISTINCT FROM OLD.party_id
-       OR NEW.profile_checked_at IS DISTINCT FROM OLD.profile_checked_at
-       OR NEW.profile_requested_at IS DISTINCT FROM OLD.profile_requested_at THEN
+    IF OLD.external_user_id IS NOT DISTINCT FROM NEW.external_user_id THEN
+      IF NEW.display_name IS DISTINCT FROM OLD.display_name
+         OR NEW.party_id IS DISTINCT FROM OLD.party_id
+         OR NEW.profile_checked_at IS DISTINCT FROM OLD.profile_checked_at
+         OR NEW.profile_requested_at IS DISTINCT FROM OLD.profile_requested_at THEN
+        RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
+      END IF;
+    ELSIF NEW.profile_checked_at IS DISTINCT FROM OLD.profile_checked_at
+          OR NEW.profile_requested_at IS DISTINCT FROM OLD.profile_requested_at THEN
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
   END IF;
@@ -154,7 +169,54 @@ BEGIN
   RETURN NEW;
 END $$;
 
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_identity_tombstone_delete_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_ctx jsonb := ludy_kernel.ctx_verified();
+  v_pid int := pg_catalog.pg_backend_pid();
+  v_actor text;
+BEGIN
+  IF v_ctx IS NULL THEN
+    IF nullif(pg_catalog.current_setting('ludy.org_id', true), '') IS NOT NULL
+       OR nullif(pg_catalog.current_setting('ludy.user_id', true), '') IS NOT NULL
+       OR nullif(pg_catalog.current_setting('crove.org_id', true), '') IS NOT NULL
+       OR nullif(pg_catalog.current_setting('crove.user_id', true), '') IS NOT NULL
+       OR EXISTS (
+         SELECT 1 FROM pg_catalog.pg_locks l
+         WHERE l.locktype = 'advisory'
+           AND l.classid = 1280656473::oid
+           AND l.objid = v_pid::oid
+           AND l.objsubid = 2
+           AND l.pid = v_pid
+           AND l.granted
+       ) THEN
+      RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    RETURN NULL;
+  END IF;
+
+  v_actor := v_ctx ->> 'actor';
+  IF v_actor = 'system' THEN
+    RETURN NULL;
+  END IF;
+
+  IF OLD.external_user_id NOT LIKE 'erased:%'
+     OR NOT EXISTS (
+       SELECT 1 FROM ludy_kernel.conversation_identity i
+       WHERE i.org_id = OLD.org_id
+         AND i.provider = OLD.provider
+         AND i.external_user_id = OLD.external_user_id
+         AND i.erased_at IS NOT NULL
+         AND i.erased_at >= OLD.erased_at
+     ) THEN
+    RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NULL;
+END $$;
+
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_erased_guard() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_delete_guard() FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -164,6 +226,7 @@ BEGIN
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_erased_guard() FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_delete_guard() FROM %I', v_role);
   END LOOP;
 END $$;
 
@@ -187,3 +250,11 @@ CREATE TRIGGER conversation_identity_insert_guard
   FOR EACH ROW WHEN (NEW.erased_at IS NULL AND NEW.external_user_id NOT LIKE 'erased:%')
   EXECUTE FUNCTION ludy_kernel.conversation_identity_erased_guard();
 ALTER TABLE ludy_kernel.conversation_identity ENABLE ALWAYS TRIGGER conversation_identity_insert_guard;
+
+DROP TRIGGER IF EXISTS conversation_identity_tombstone_delete_guard ON ludy_kernel.conversation_identity;
+CREATE CONSTRAINT TRIGGER conversation_identity_tombstone_delete_guard
+  AFTER DELETE ON ludy_kernel.conversation_identity
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (OLD.erased_at IS NOT NULL)
+  EXECUTE FUNCTION ludy_kernel.conversation_identity_tombstone_delete_guard();
+ALTER TABLE ludy_kernel.conversation_identity ENABLE ALWAYS TRIGGER conversation_identity_tombstone_delete_guard;

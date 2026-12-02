@@ -628,8 +628,10 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
       o.orgId,
       legInsId,
     ]);
-    await runAsUser(o.admin, 'DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, orphanId]);
-    await runAsSystem('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, legInsId]);
+    const delAdmin = await runAsUser(o.admin, 'DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, orphanId]);
+    expect(delAdmin.rowCount).toBe(1);
+    const delSys = await runAsSystem('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, legInsId]);
+    expect(delSys.rowCount).toBe(1);
 
     await runAsUser(
       o.admin,
@@ -640,7 +642,13 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
     expect(tomb).toMatchObject({ external_user_id: expectedHash, display_name: null, party_id: null });
     expect(tomb?.erased_at).toBeInstanceOf(Date);
 
-    // Owner/admin cannot clear erased_at, and neither user nor system can mutate erased_at, un-tombstone external_user_id, or repopulate PII on a tombstone.
+    // Owner/admin cannot delete an active tombstone directly, nor clear erased_at, and neither user nor system can mutate erased_at, un-tombstone external_user_id, or repopulate PII on a tombstone.
+    await expect(
+      runAsUser(o.owner, 'DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, identityId]),
+    ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    await expect(
+      runAsUser(o.admin, 'DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, identityId]),
+    ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     await expect(
       runAsUser(o.owner, 'UPDATE ludy_kernel.conversation_identity SET erased_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, identityId]),
     ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
@@ -668,21 +676,81 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
       ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     }
 
+    // Re-erasing a returned customer in the same transaction replaces the old tombstone with a newer one for the same key and succeeds at COMMIT.
+    const returnedId = randomUUID();
+    await runAsSystem("INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'sandbox', 'u-tomb-key', 'Quay lại')", [
+      o.orgId,
+      returnedId,
+    ]);
+    const reEraseClient = await appPool.connect();
+    try {
+      await reEraseClient.query('BEGIN');
+      await reEraseClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, contextToken(o.admin, o.orgId)]);
+      const delOld = await reEraseClient.query('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND external_user_id = $2 AND id <> $3', [
+        o.orgId,
+        expectedHash,
+        returnedId,
+      ]);
+      expect(delOld.rowCount).toBe(1);
+      await reEraseClient.query(
+        'UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() + interval \'1 second\' WHERE org_id = $2 AND id = $3',
+        [expectedHash, o.orgId, returnedId],
+      );
+      await reEraseClient.query('COMMIT');
+    } catch (error) {
+      await reEraseClient.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      reEraseClient.release();
+    }
+    expect(await readIdentity(identityId)).toBeUndefined();
+    expect(await readIdentity(returnedId)).toMatchObject({ external_user_id: expectedHash, display_name: null, party_id: null });
+
+    // A row that only had erased_at set (original external_user_id intact) can finish tombstoning without backdating erased_at,
+    // and cannot be deleted directly by owner/admin before tombstoning.
+    const partialId = randomUUID();
+    await withAdmin((c) =>
+      c.query("INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, erased_at) VALUES ($1, $2, 'sandbox', 'u-partial', 'Chưa băm', now())", [
+        o.orgId,
+        partialId,
+      ]),
+    );
+    const partialHash = (
+      await runAsUser(o.owner, "SELECT 'erased:' || ludy_kernel.conversation_identity_hash('sandbox', 'u-partial') AS k")
+    ).rows[0]?.k as string;
+    await expect(
+      runAsUser(o.admin, 'DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, partialId]),
+    ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    await expect(
+      runAsUser(
+        o.admin,
+        "UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() - interval '1 day' WHERE org_id = $2 AND id = $3",
+        [partialHash, o.orgId, partialId],
+      ),
+    ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+    await runAsUser(
+      o.admin,
+      "UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() + interval '1 second' WHERE org_id = $2 AND id = $3",
+      [partialHash, o.orgId, partialId],
+    );
+    expect(await readIdentity(partialId)).toMatchObject({ external_user_id: partialHash, display_name: null, party_id: null });
+
     // System actor can clear erased_at (30-day retention purge) while leaving external_user_id unchanged, then delete the orphan tombstone;
     // un-tombstoning or re-erasing that cleared erased:% row remains refused.
     await expect(
-      runAsSystem("UPDATE ludy_kernel.conversation_identity SET erased_at = NULL, display_name = 'Leak' WHERE org_id = $1 AND id = $2", [o.orgId, identityId]),
+      runAsSystem("UPDATE ludy_kernel.conversation_identity SET erased_at = NULL, display_name = 'Leak' WHERE org_id = $1 AND id = $2", [o.orgId, returnedId]),
     ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
-    await runAsSystem('UPDATE ludy_kernel.conversation_identity SET erased_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, identityId]);
-    expect(await readIdentity()).toMatchObject({ external_user_id: expectedHash, display_name: null, party_id: null, erased_at: null });
+    await runAsSystem('UPDATE ludy_kernel.conversation_identity SET erased_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, returnedId]);
+    expect(await readIdentity(returnedId)).toMatchObject({ external_user_id: expectedHash, display_name: null, party_id: null, erased_at: null });
     await expect(
-      runAsSystem('UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, identityId]),
+      runAsSystem('UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, returnedId]),
     ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     await expect(
-      runAsSystem("UPDATE ludy_kernel.conversation_identity SET external_user_id = 'u-restored' WHERE org_id = $1 AND id = $2", [o.orgId, identityId]),
+      runAsSystem("UPDATE ludy_kernel.conversation_identity SET external_user_id = 'u-restored' WHERE org_id = $1 AND id = $2", [o.orgId, returnedId]),
     ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
-    await runAsSystem('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, identityId]);
-    expect(await readIdentity()).toBeUndefined();
+    const delTomb = await runAsSystem('DELETE FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, returnedId]);
+    expect(delTomb.rowCount).toBe(1);
+    expect(await readIdentity(returnedId)).toBeUndefined();
   });
 
   it('refuses the two orgless relay definers inside any org context or context-locked tx, and grants EXECUTE to ludy_worker alone (#2355)', async () => {

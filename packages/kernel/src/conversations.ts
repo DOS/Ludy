@@ -3727,7 +3727,14 @@ export const conversationSyncRequest = defineCommand({
       await ctx.trx.updateTable('ludy_kernel.channel_connection').set({ history_requested_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.connectionId).execute();
       await ctx.emit(SYNC_QUEUED, { action: 'history', connectionId: input.connectionId });
     } else {
-      await ctx.trx.updateTable('ludy_kernel.conversation_identity').set({ profile_requested_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.identityId).execute();
+      const res = await ctx.trx
+        .updateTable('ludy_kernel.conversation_identity')
+        .set({ profile_requested_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.identityId)
+        .where('erased_at', 'is', null)
+        .executeTakeFirst();
+      if (Number(res.numUpdatedRows) === 0) return { queued: false };
       await ctx.emit(SYNC_QUEUED, { action: 'profile', connectionId: input.connectionId, identityId: input.identityId });
     }
     ctx.audit({ action: input.action, connection_id: input.connectionId });
