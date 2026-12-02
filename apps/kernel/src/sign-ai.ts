@@ -890,9 +890,10 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
   );
 
   const items = searchRes.items;
-  const aiEnabled = Boolean(ai.reader?.answerVaultQuestion) && !aiSource.aiStopped;
+  const reader = ai.reader;
+  const answerVaultFn = !aiSource.aiStopped ? reader?.answerVaultQuestion : undefined;
   if (items.length === 0) {
-    if (aiEnabled && input.status === undefined && PORTFOLIO_SUMMARY_QUESTION_RE.test(input.question)) {
+    if (reader && answerVaultFn && input.status === undefined && PORTFOLIO_SUMMARY_QUESTION_RE.test(input.question)) {
       const fallbackSummary = await runtime.query<SignVaultPortfolioSummaryResult>(
         'sign.vault.portfolio_summary',
         {},
@@ -910,10 +911,10 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
         };
       }
     }
-    return { ai: aiEnabled ? 'no_matches' : 'off', items: [], summary: null };
+    return { ai: reader && answerVaultFn ? 'no_matches' : 'off', items: [], summary: null };
   }
 
-  if (!aiEnabled) {
+  if (!reader || !answerVaultFn) {
     return { ai: 'off', items, summary: null };
   }
 
@@ -944,7 +945,7 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
   });
 
   try {
-    const answerVault = ai.reader.answerVaultQuestion.bind(ai.reader);
+    const answerVault = answerVaultFn.bind(reader);
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
       answerVault({
         question: input.question,

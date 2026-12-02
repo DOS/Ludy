@@ -68,6 +68,22 @@ CREATE POLICY writer_insert ON ludy_sign.envelope_page_text
   AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = envelope_page_text.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_sign.envelope e
+        WHERE e.org_id = envelope_page_text.org_id
+          AND e.id = envelope_page_text.envelope_id
+          AND e.status = 'draft'
+      )
+    )
   );
 
 DROP POLICY IF EXISTS writer_update ON ludy_sign.envelope_page_text;
@@ -146,6 +162,9 @@ BEGIN
   IF (SELECT ludy_kernel.ctx_actor_type()) = 'system'
      OR pg_catalog.current_setting('ludy.org_purge', true) = OLD.org_id::text
      OR pg_catalog.current_setting('ludy.sign_meeting_cleanup', true) = OLD.org_id::text THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RETURN NEW;
   END IF;
   IF NEW.org_id IS DISTINCT FROM OLD.org_id
@@ -479,7 +498,7 @@ GRANT EXECUTE ON FUNCTION ludy_sign.vault_page_text_backfill_due(integer, uuid, 
 -- ---------------------------------------------------------------------------
 -- 4. Restate cleanup_meeting_minutes_envelopes to purge unsigned page_text rows
 -- ---------------------------------------------------------------------------
--- Base definition: 20270323040000_ludy_sign_envelope_documents.sql (lines 1490-1697).
+-- Base definition: 20270323140000_ludy_sign_deposit_vietqr.sql (lines 1472-1684).
 CREATE OR REPLACE FUNCTION ludy_sign.cleanup_meeting_minutes_envelopes(
   p_org_id uuid,
   p_meeting_id uuid,
@@ -574,6 +593,7 @@ BEGIN
       PERFORM 1 FROM ludy_sign.envelope_obligation eo WHERE eo.org_id = p_org_id AND eo.envelope_id = ANY (v_unsigned_ids) ORDER BY eo.id FOR UPDATE;
       PERFORM 1 FROM ludy_sign.envelope_page_text pt WHERE pt.org_id = p_org_id AND pt.envelope_id = ANY (v_unsigned_ids) ORDER BY pt.id FOR UPDATE;
       PERFORM 1 FROM ludy_sign.envelope_document ed WHERE ed.org_id = p_org_id AND ed.envelope_id = ANY (v_unsigned_ids) ORDER BY ed.id FOR UPDATE;
+      PERFORM 1 FROM ludy_sign.envelope_deposit ed WHERE ed.org_id = p_org_id AND ed.envelope_id = ANY (v_unsigned_ids) ORDER BY ed.id FOR UPDATE;
 
       FOR v_env IN
         SELECT e.id, e.status, e.source_sha256
@@ -652,6 +672,10 @@ BEGIN
       DELETE FROM ludy_sign.envelope_obligation eo
       WHERE eo.org_id = p_org_id
         AND eo.envelope_id = ANY (v_unsigned_ids);
+
+      DELETE FROM ludy_sign.envelope_deposit ed
+      WHERE ed.org_id = p_org_id
+        AND ed.envelope_id = ANY (v_unsigned_ids);
 
       DELETE FROM ludy_sign.field f
       WHERE f.org_id = p_org_id
