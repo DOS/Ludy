@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The key of the text a private Vy result was made from (#5922): it moves with any word, second or speaker of the lines and with the notes, and it rides in the stored body.
 import { describe, expect, it } from 'vitest';
-import { transcriptSourceKey, withSourceKey } from '../src/transcript.ts';
+import { withSourceKey } from '@ludy/kernel-contract';
+import { transcriptSourceKey } from '../src/transcript.ts';
 
 const LINE = { startSeconds: 5, endSeconds: 9, speakerLabel: 'Nam', text: 'Anh Nam hẹn gửi báo giá' };
 

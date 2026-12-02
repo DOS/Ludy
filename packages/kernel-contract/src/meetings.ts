@@ -922,6 +922,19 @@ export const zSummaryResult = z.strictObject({
 });
 export type SummaryResult = z.infer<typeof zSummaryResult>;
 
+/** The text a source key is the hash of (#5922): the recorder's lines (second, speaker, words) and, for an expansion of their notes, the notes. One definition for both sides: the route that stores a result hashes it
+ * with the body, and the copy hashes the text of the lines the recorder reads now, so an erase, a redaction or a correction in between makes the keys differ. */
+export function transcriptSourceText(segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>, notes: string | null = null): string {
+  return JSON.stringify(['transcript_source', segments.map((s) => [s.startSeconds, s.endSeconds, s.speakerLabel, s.text]), notes]);
+}
+
+/** `body` (the JSON of a checked result) with its source key set. Throws when the body is not a JSON object, so a result that cannot carry a key is never stored. */
+export function withSourceKey(body: string, sourceKey: string): string {
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('SOURCE_KEY_BODY');
+  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceKey });
+}
+
 // The suggestions of a finished summary run that still apply (#3502): the label is still on a draft line and the name is still one of the meeting's people. Read by the recorder alone.
 export const zSpeakerSuggestionsInput = z.strictObject({ meetingId: zId, runId: zId });
 export const zSpeakerSuggestions = z.strictObject({ meetingId: zId, runId: zId, suggestions: z.array(zSpeakerSuggestion).max(SPEAKER_SUGGESTIONS_MAX) });

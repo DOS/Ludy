@@ -14,8 +14,8 @@ export { itemFlags, itemIsClean } from './results.ts';
 export { matchAttendee, parseWhen, plainName } from './summary.ts';
 export { ASSIGNEE_CONNECTORS, ASSIGNEE_HONORIFICS } from './assignee-match.ts';
 export { setSummaryEnabled } from './summary-run.ts';
-// The key of the text a private summary or chapters result was made from (#5922): set by the route that stores the result, checked again by the copy.
-export { transcriptSourceKey, withSourceKey } from './transcript.ts';
+// The key of the text a private summary or chapters result was made from (#5922), as the copy computes it (the route that stores the result hashes the same `transcriptSourceText` of kernel-contract itself).
+export { transcriptSourceKey } from './transcript.ts';
 export { setMeetingVideoImport } from './import.ts';
 export { translateCommands } from './translate.ts';
 export { versionTextProblem } from './minutes-version.ts';

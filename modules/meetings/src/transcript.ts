@@ -8,6 +8,7 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  transcriptSourceText,
   zMeetingRef,
   zTranscriptCorrect,
   zTranscriptDraftStore,
@@ -218,18 +219,10 @@ export const transcriptGet = defineQuery({
   },
 });
 
-/** The key of the text a private Vy result was made from (#5922): the recorder's lines (second, speaker, words) and, for an expansion of their notes, the notes. The route that stores a result puts it in the
- * body; the copy of the result computes it again from what the recorder reads NOW and refuses a run whose key differs, so words an erase, a redaction or a correction has changed since are not copied back into a
- * draft. The same function runs on both sides, over the same four fields of a line. */
+/** The key of the text a private Vy result was made from (#5922): a hash of `transcriptSourceText` (kernel-contract). The route that stores a result puts it in the body; the copy of the result computes it again
+ * from what the recorder reads NOW and refuses a run whose key differs, so words an erase, a redaction or a correction has changed since are not copied back into a draft. */
 export function transcriptSourceKey(segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>, notes: string | null = null): string {
-  return sha256Hex(JSON.stringify(['transcript_source', segments.map((s) => [s.startSeconds, s.endSeconds, s.speakerLabel, s.text]), notes]));
-}
-
-/** `body` (the JSON of a checked result) with its source key set. Throws when the body is not a JSON object, so a result that cannot carry a key is never stored. */
-export function withSourceKey(body: string, sourceKey: string): string {
-  const parsed: unknown = JSON.parse(body);
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('SOURCE_KEY_BODY');
-  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceKey });
+  return sha256Hex(transcriptSourceText(segments, notes));
 }
 
 /** The key of the text the recorder reads now: the lines `meetings.transcript.get` gives, and with `withNotes` their notes (an empty text when there are none). The caller holds the meeting row. */
