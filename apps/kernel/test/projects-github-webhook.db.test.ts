@@ -3862,7 +3862,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       get(target, prop, receiver) {
         if (prop === 'executeQuery') {
           return async (compiledQuery: Parameters<Db['executeQuery']>[0]) => {
-            if (compiledQuery.sql.includes('github_outbound_delivery_is_active')) {
+            if ('sql' in compiledQuery && compiledQuery.sql.includes('github_outbound_delivery_is_active')) {
               throw new Error('transient isOutboundDeliveryActive db error');
             }
             return target.executeQuery(compiledQuery);
