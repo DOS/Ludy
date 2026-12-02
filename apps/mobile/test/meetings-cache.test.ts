@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { createMeetingsCache } from '../src/screens/meetings/cache.ts';
+import { createMeetingsCache, MAX_DETAIL_AGE_MS } from '../src/screens/meetings/cache.ts';
 import type { MeetingDetail, MeetingListItem, MeetingResults } from '../src/screens/meetings/model.ts';
+import { MEETINGS_PAGE_LIMIT } from '../src/screens/meetings/model.ts';
 import { memoryStore, SERVER } from './helpers.ts';
+
+// The clock of the cache in these tests: a little after the fixed save times below, so no copy is old.
+const NOW = 1_764_500_100_000;
+const scope = { serverUrl: SERVER, orgSlug: 'org-alpha', userId: 'user-1' } as const;
 
 function makeMeetingListItem(index: number): MeetingListItem {
   return {
@@ -89,7 +94,7 @@ function makeResults(meetingId: string): MeetingResults {
 describe('meetings persisted tenant-scoped read cache', () => {
   it('isolates cached meetings and minutes strictly by (serverUrl, orgSlug, userId)', async () => {
     const store = memoryStore();
-    const cache = createMeetingsCache(store);
+    const cache = createMeetingsCache(store, { now: () => NOW });
     const m1 = makeMeetingListItem(1);
 
     await cache.upsertList({
@@ -120,7 +125,7 @@ describe('meetings persisted tenant-scoped read cache', () => {
 
   it('clears all keys on sign-out/org-switch and rejects stale writes across clearEpoch', async () => {
     const store = memoryStore();
-    const cache = createMeetingsCache(store);
+    const cache = createMeetingsCache(store, { now: () => NOW });
     const m1 = makeMeetingListItem(1);
     const startEpoch = cache.epoch();
 
@@ -152,7 +157,7 @@ describe('meetings persisted tenant-scoped read cache', () => {
 
   it('updates cached action item status when accepted and supports evicting a single meeting', async () => {
     const store = memoryStore();
-    const cache = createMeetingsCache(store);
+    const cache = createMeetingsCache(store, { now: () => NOW });
     const m1 = makeMeetingListItem(1);
     const m2 = makeMeetingListItem(2);
 
@@ -194,5 +199,81 @@ describe('meetings persisted tenant-scoped read cache', () => {
     const afterEvict = await cache.load(SERVER, 'org-alpha', 'user-1');
     expect(afterEvict?.meetings.map((m) => m.id)).toEqual([m2.id]);
     expect(afterEvict?.details[m1.id]).toBeUndefined();
+  });
+
+  it('does not load a minutes copy older than the maximum age and removes it from the store, whatever the clock does', async () => {
+    const store = memoryStore();
+    const m1 = makeMeetingListItem(1);
+    const savedAt = 1_764_500_000_000;
+    const writer = createMeetingsCache(store, { now: () => savedAt });
+    await writer.upsertList({ ...scope, savedAt, items: [m1] });
+    await writer.upsertDetail({ ...scope, savedAt, meeting: makeMeetingDetail(m1), results: makeResults(m1.id) });
+
+    // At the limit the copy is still shown.
+    const atLimit = createMeetingsCache(store, { now: () => savedAt + MAX_DETAIL_AGE_MS });
+    expect((await atLimit.load(SERVER, 'org-alpha', 'user-1'))?.details[m1.id]).toBeDefined();
+
+    // One millisecond past it, the copy is not returned, the list stays, and the time of the list refresh is kept.
+    const pastLimit = createMeetingsCache(store, { now: () => savedAt + MAX_DETAIL_AGE_MS + 1 });
+    const aged = await pastLimit.load(SERVER, 'org-alpha', 'user-1');
+    expect(aged?.details).toEqual({});
+    expect(aged?.meetings.map((m) => m.id)).toEqual([m1.id]);
+    expect(aged?.savedAt).toBe(savedAt);
+
+    // It was rewritten without the copy: a reader whose clock is back at the save time does not find it either.
+    const earlier = createMeetingsCache(store, { now: () => savedAt });
+    const again = await earlier.load(SERVER, 'org-alpha', 'user-1');
+    expect(again?.details).toEqual({});
+    expect(again?.meetings.map((m) => m.id)).toEqual([m1.id]);
+  });
+
+  it('treats a copy dated too far in the future (a clock set back) like an old one', async () => {
+    const store = memoryStore();
+    const m1 = makeMeetingListItem(1);
+    const savedAt = 1_764_500_000_000;
+    const writer = createMeetingsCache(store, { now: () => savedAt });
+    await writer.upsertList({ ...scope, savedAt, items: [m1] });
+    await writer.upsertDetail({ ...scope, savedAt, meeting: makeMeetingDetail(m1), results: makeResults(m1.id) });
+    const setBack = createMeetingsCache(store, { now: () => savedAt - MAX_DETAIL_AGE_MS - 1 });
+    expect((await setBack.load(SERVER, 'org-alpha', 'user-1'))?.details).toEqual({});
+  });
+
+  it('drops the details of meetings that left the list when the list is the whole list (fewer than a page)', async () => {
+    const store = memoryStore();
+    const cache = createMeetingsCache(store, { now: () => NOW });
+    const m1 = makeMeetingListItem(1);
+    const m2 = makeMeetingListItem(2);
+    await cache.upsertList({ ...scope, savedAt: NOW, items: [m1, m2] });
+    for (const m of [m1, m2]) await cache.upsertDetail({ ...scope, savedAt: NOW, meeting: makeMeetingDetail(m), results: makeResults(m.id) });
+    expect(Object.keys((await cache.load(SERVER, 'org-alpha', 'user-1'))?.details ?? {}).sort()).toEqual([m1.id, m2.id]);
+
+    const refreshed = await cache.upsertList({ ...scope, savedAt: NOW + 1, items: [m2] });
+    expect(Object.keys(refreshed?.details ?? {})).toEqual([m2.id]);
+    expect(Object.keys((await cache.load(SERVER, 'org-alpha', 'user-1'))?.details ?? {})).toEqual([m2.id]);
+
+    // An empty list (the member can read nothing now) leaves no detail.
+    const emptied = await cache.upsertList({ ...scope, savedAt: NOW + 2, items: [] });
+    expect(emptied?.details).toEqual({});
+  });
+
+  it('on a full first page drops only the details that would be on it: newer than its last meeting, equal to it, or of unknown time', async () => {
+    const store = memoryStore();
+    const cache = createMeetingsCache(store, { now: () => NOW });
+    const day = (n: number) => `2026-12-${String(n).padStart(2, '0')}T08:00:00.000Z`;
+    // A full page, newest first: meetings 1..20 on 20 down to 1 December.
+    const page = Array.from({ length: MEETINGS_PAGE_LIMIT }, (_, i) => ({ ...makeMeetingListItem(i + 1), startedAt: day(20 - i) }));
+    const last = page[page.length - 1] as MeetingListItem;
+    const on = page[0] as MeetingListItem;
+    const newer = { ...makeMeetingListItem(101), startedAt: day(25) };
+    const same = { ...makeMeetingListItem(102), startedAt: last.startedAt };
+    const older = { ...makeMeetingListItem(103), startedAt: '2026-11-15T08:00:00.000Z' };
+    const unknown = { ...makeMeetingListItem(104), startedAt: null, createdAt: 'not a date' };
+    await cache.upsertList({ ...scope, savedAt: NOW, items: [on] });
+    for (const m of [on, newer, same, older, unknown]) await cache.upsertDetail({ ...scope, savedAt: NOW, meeting: makeMeetingDetail(m), results: makeResults(m.id) });
+    expect(Object.keys((await cache.load(SERVER, 'org-alpha', 'user-1'))?.details ?? {}).sort()).toEqual([on.id, newer.id, same.id, older.id, unknown.id].sort());
+
+    const refreshed = await cache.upsertList({ ...scope, savedAt: NOW + 1, items: page });
+    // Kept: the one on the page and the one older than the page (it may be beyond it). Dropped: newer, equal, unknown.
+    expect(Object.keys(refreshed?.details ?? {}).sort()).toEqual([on.id, older.id].sort());
   });
 });
