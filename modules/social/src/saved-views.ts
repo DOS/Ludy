@@ -66,6 +66,24 @@ async function changeable(ctx: CommandContext, me: string, viewId: string, verb:
   return view;
 }
 
+async function nameTaken(ctx: CommandContext, owner: string, name: string, exceptId?: string): Promise<boolean> {
+  let q = ctx.trx.selectFrom('ludy_social.saved_view').select('id').where('org_id', '=', ctx.orgId).where('user_id', '=', owner).where('name', '=', name);
+  if (exceptId) q = q.where('id', '<>', exceptId);
+  return (await q.executeTakeFirst()) !== undefined;
+}
+
+const nameTakenError = (message: string, name: string) => new DomainError('SAVED_VIEW_NAME_TAKEN', 409, message, { name });
+
+// Maps unique-index collisions (including another member's private views unseen by RLS during an admin update) to the
+// same SAVED_VIEW_NAME_TAKEN error as visible collisions instead of exposing raw database constraint details.
+function rethrowNameTaken(error: unknown, message: string, name: string): never {
+  const pg = typeof error === 'object' && error !== null ? (error as { code?: string; constraint?: string }) : undefined;
+  if (pg?.code === '23505' && pg.constraint === 'saved_view_member_name_uq') {
+    throw nameTakenError(message, name);
+  }
+  throw error;
+}
+
 export const savedViewSave = defineCommand({
   name: 'social.saved_view.save',
   input: zSocialSavedViewSave,
@@ -93,13 +111,13 @@ export const savedViewSave = defineCommand({
         .where('user_id', '=', me)
         .executeTakeFirstOrThrow();
       if (Number(count.n) >= SAVED_VIEW_LIMIT) throw new DomainError('SAVED_VIEW_LIMIT', 409, `Mỗi người lưu tối đa ${SAVED_VIEW_LIMIT} chế độ xem`, { limit: String(SAVED_VIEW_LIMIT) });
-      const taken = await ctx.trx.selectFrom('ludy_social.saved_view').select('id').where('org_id', '=', ctx.orgId).where('user_id', '=', me).where('name', '=', name).executeTakeFirst();
-      if (taken) throw new DomainError('SAVED_VIEW_NAME_TAKEN', 409, 'Bạn đã có chế độ xem cùng tên', { name });
+      if (await nameTaken(ctx, me, name)) throw nameTakenError('Bạn đã có chế độ xem cùng tên', name);
       const row = await ctx.trx
         .insertInto('ludy_social.saved_view')
         .values({ org_id: ctx.orgId, user_id: me, name, filters, shared: input.shared, created_at: ctx.now, updated_at: ctx.now })
         .returning('id')
-        .executeTakeFirstOrThrow();
+        .executeTakeFirstOrThrow()
+        .catch((error: unknown) => rethrowNameTaken(error, 'Bạn đã có chế độ xem cùng tên', name));
       ctx.audit({ view_id: row.id, shared: input.shared });
       return { viewId: row.id };
     }
@@ -107,22 +125,18 @@ export const savedViewSave = defineCommand({
     // A change: the view, if the viewer may change it; another's shared view stays shared.
     const view = await changeable(ctx, me, input.viewId, 'sửa');
     if (view.user_id !== me && !input.shared) throw new DomainError('FORBIDDEN', 403, 'Chỉ người tạo mới chuyển được chế độ xem này về riêng tư');
+    // The lock a save takes for this owner, so a change racing a save or another update to the same name is answered
+    // SAVED_VIEW_NAME_TAKEN and not by the unique index.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_social.saved_view:${ctx.orgId}:${view.user_id}`}, 0))`.execute(ctx.trx);
     // One name per owner, the view's owner whoever renames it.
-    const taken = await ctx.trx
-      .selectFrom('ludy_social.saved_view')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', view.user_id)
-      .where('name', '=', name)
-      .where('id', '<>', view.id)
-      .executeTakeFirst();
-    if (taken) throw new DomainError('SAVED_VIEW_NAME_TAKEN', 409, 'Đã có chế độ xem cùng tên', { name });
+    if (await nameTaken(ctx, view.user_id, name, view.id)) throw nameTakenError('Đã có chế độ xem cùng tên', name);
     await ctx.trx
       .updateTable('ludy_social.saved_view')
       .set({ name, filters, shared: input.shared, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', view.id)
-      .execute();
+      .execute()
+      .catch((error: unknown) => rethrowNameTaken(error, 'Đã có chế độ xem cùng tên', name));
     ctx.audit({ view_id: view.id, shared: input.shared });
     return { viewId: view.id };
   },
