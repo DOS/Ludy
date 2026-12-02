@@ -17,6 +17,7 @@ import {
   type PillViewState,
 } from '../src/capture/controller.ts';
 import { createDiskRecordingStore } from '../src/capture/live-sender.ts';
+import { testBox } from './support/recording-box.ts';
 import { RECORDING_NOTICE } from '../src/capture/consent.ts';
 import { bootConsentUi, type ConsentViewState } from '../src/capture/ui/consent-ui.ts';
 import { bootPillUi, PILL_DETACHED_TEXT, PILL_DETACH_FAILED_TEXT, type PillViewPayload } from '../src/capture/ui/pill-ui.ts';
@@ -184,7 +185,7 @@ async function makeHarness(): Promise<Harness> {
       },
       pieces: (async function* () {})(),
     },
-    recordingStore: createDiskRecordingStore(root),
+    recordingStore: createDiskRecordingStore(root, testBox()),
     fetch: fetchImpl,
     listWindows: async () => [],
     getSession: () => makeSession(),
