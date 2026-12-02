@@ -483,6 +483,49 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     expect((await sessionsOf(first))[0]).toMatchObject({ ended_at: null, ended_reason: null });
   });
 
+  it('an extension and an app start of one recorder that race are serialized by the recorder\'s lock: exactly one opens, the other is told it is the recorder\'s own (#5917)', async () => {
+    await endOpen(users.m1);
+    const before = await meetingCount(users.m1);
+    // The lock is held from a second connection, so both starts are known to be waiting on it before either may look.
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let results: Array<'opened' | DomainError> = [];
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('meetings.capture_open:' || $1::text || ':' || $2::text, 0))`, [orgA, users.m1]);
+      const settle = (promise: Promise<string>) => promise.then(() => 'opened' as const, (e: unknown) => e as DomainError);
+      const starts = [settle(create(ext(users.m1, tokens.m1), orgA)), settle(create(app(users.m1), orgA, {}))];
+      expect(await waitersOnLock(users.m1, 2)).toBe(2);
+      await holder.query('COMMIT');
+      results = await Promise.all(starts);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+    }
+    expect(results.filter((r) => r === 'opened')).toHaveLength(1);
+    const refused = results.filter((r): r is DomainError => r !== 'opened');
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.code).toBe('CAPTURE_ALREADY_RUNNING');
+    expect(refused[0]!.details).toMatchObject({ own: true });
+    expect(await meetingCount(users.m1)).toBe(before + 1);
+    expect(Number((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.capture_session WHERE recorder_user_id = $1 AND ended_at IS NULL', [users.m1]))[0]!.n)).toBe(1);
+  });
+
+  it('the sweep of a start ends the recorder\'s own silent captures only: another member\'s silent capture of another call is left as it is (#5917)', async () => {
+    await endOpen(users.m1, users.m2);
+    const theirs = await create(ext(users.m2, tokens.m2), orgA);
+    await silence(theirs);
+    const mine = await create(ext(users.m1, tokens.m1), orgA);
+    await silence(mine);
+    // m1 starts again, of another call: its own silent capture is over, the other member's silent one is not touched.
+    const next = await create(app(users.m1), orgA, { joinUrl: meetUrl(meet()) });
+    expect((await sessionsOf(mine))[0]).toMatchObject({ ended_reason: 'lost' });
+    expect((await sessionsOf(theirs))[0]).toMatchObject({ ended_at: null, ended_reason: null });
+    expect((await sessionsOf(next))[0]).toMatchObject({ kind: 'app', ended_at: null });
+    // The other member's heartbeat still reaches its own capture.
+    expect(await beat(ext(users.m2, tokens.m2), orgA, theirs)).toEqual({ open: true });
+  });
+
   it('two desktop starts of one recorder that race, naming nothing, are serialized by the recorder\'s lock: exactly one opens (#5825)', async () => {
     await endOpen(users.m1);
     const m1 = desk(users.m1, tokens.m1Desktop);
