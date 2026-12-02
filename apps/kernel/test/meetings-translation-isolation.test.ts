@@ -190,6 +190,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_meetings_procedure_note_derived_erasure.sql',
       // #6004 (live_line personal-data erasure): ludy_meetings.personal_erase is restated to redact live_line.text in-place, retaining the unchanged translation DELETE; its body is never read as a source.
       'ludy_meetings_live_line_personal_erase.sql',
+      // #5893 (Projects Client Portals Slice 1): org_purge restates the full table list with ludy_projects.portal_task and ludy_projects.portal_link added.
+      'ludy_projects_client_portal.sql',
       // #5914 (ADR-0063 Slice B): org_purge restates the full table list with ludy_hr.record_minutes and ludy_meetings.minutes_hr_link added.
       'ludy_kernel_org_purge_hr_record_minutes.sql',
     ]);
