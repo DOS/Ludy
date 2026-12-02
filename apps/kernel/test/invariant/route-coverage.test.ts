@@ -133,6 +133,8 @@ const PENDING: Record<string, string> = {
     'public Projects client portal email OTP verify (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, rate limit, 2 KB body cap, constant-time SHA-256 match locked after 5 failed attempts, and mints HttpOnly HMAC-signed session cookie scoped to /api/projects/portal',
   '/api/projects/portal/feedback':
     'public Projects client portal deliverable feedback submit (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, allow_client_feedback = true, optional OTP cookie when allowed_emails is set, rate limit, 8 KB body cap, max 200 entries per link, forces tainted = true (ADR-0018), and never mutates ludy_kernel.task.status',
+  '/api/sign/comment':
+    'public eSign OTP-gated signer clause Q&A comment (#6022 Slice 7c-2): requires active non-in_person signing token + verified email OTP, enforces org_app_on + entitlement opaque 404, excludes hr_contract and meeting_minutes, rate limited, 1..1000 char body capped per signer/envelope, and forces tainted = true (ADR-0018)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
