@@ -4119,7 +4119,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           meeting_id: meeting.id,
           recorder_user_id: o.owner,
           platform: 'zoom',
-          grant_hash: '0'.repeat(64),
+          // The hash of a grant is unique (bot_session_grant_uq), and the matrix seeds several rows: each takes its own.
+          grant_hash: randomBytes(32).toString('hex'),
           status: 'waiting',
           expires_at: '2099-01-01T00:00:00Z',
         },
