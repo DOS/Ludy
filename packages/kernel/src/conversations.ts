@@ -660,6 +660,32 @@ async function ingestEvents(
       FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
     for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
     await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values()]);
+    // Pre-lock existing batch conversations in deterministic id order (matching conversationEraseContact) so chronological batch
+    // processing never deadlocks when two transactions touch the same threads in different timestamp order.
+    const threadKeys = new Set<string>();
+    const threadKinds: string[] = [];
+    const threadExternalIds: string[] = [];
+    for (const { event, eventNanos } of events) {
+      if (isEventBlocked(event, eventNanos) || event.deliveryFailed || TOMBSTONE_KEY_RE.test(event.contact.id) || event.hiddenOnly) continue;
+      const resolvedThreadId =
+        event.kind === 'email' ? await emailThreadId(ctx, connectionId, event) : await nestedThreadId(ctx, connectionId, connection.provider, event);
+      const pairKey = `${event.kind}\0${resolvedThreadId}`;
+      if (threadKeys.has(pairKey)) continue;
+      threadKeys.add(pairKey);
+      threadKinds.push(event.kind);
+      threadExternalIds.push(resolvedThreadId);
+    }
+    if (threadExternalIds.length > 0) {
+      await sql`
+        SELECT c.id
+        FROM ludy_kernel.conversation c
+        JOIN pg_catalog.unnest(${threadKinds}::text[], ${threadExternalIds}::text[]) AS t(kind, external_thread_id)
+          ON c.kind = t.kind AND c.external_thread_id = t.external_thread_id
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.channel_connection_id = ${connectionId}::uuid
+        ORDER BY c.id
+        FOR UPDATE OF c`.execute(ctx.trx);
+    }
   }
   for (const { event, eventNanos } of events) {
     if (isEventBlocked(event, eventNanos)) {
@@ -781,6 +807,22 @@ async function lockCustomerKeys(ctx: CommandContext, provider: string, keys: rea
     FROM (
       SELECT t.k
       FROM pg_catalog.unnest(${sorted}::text[]) WITH ORDINALITY AS t(k, ord)
+      ORDER BY t.ord
+      OFFSET 0
+    ) s`.execute(ctx.trx);
+}
+
+// Acquires identity-id advisory locks in deterministic sorted order before row locks so roles that cannot read conversation_identity via RLS
+// (such as desk.agent in reply_privately) still serialize cleanly with conversationEraseContact.
+async function lockIdentityIds(ctx: CommandContext, ids: readonly string[]): Promise<void> {
+  const sorted = [...new Set(ids)].sort();
+  if (sorted.length === 0) return;
+  const prefix = `ludy.conversation.identity:${ctx.orgId}:`;
+  await sql`
+    SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${prefix} || s.id, 0))
+    FROM (
+      SELECT t.id
+      FROM pg_catalog.unnest(${sorted}::text[]) WITH ORDINALITY AS t(id, ord)
       ORDER BY t.ord
       OFFSET 0
     ) s`.execute(ctx.trx);
@@ -1003,15 +1045,22 @@ async function ingestEvent(
       if (existing.author_external_user_id && TOMBSTONE_KEY_RE.test(existing.author_external_user_id)) return 'ignored';
       if (existing.author_erased_blocked) return 'ignored';
       const checkKeys = [original.contact.id];
+      const rawTomb = tombstoneKeyByContact.get(original.contact.id);
+      if (rawTomb) checkKeys.push(rawTomb);
       const authorExtId = existing.author_external_user_id;
-      const hashTargets =
-        authorExtId && authorExtId !== original.contact.id && !TOMBSTONE_KEY_RE.test(authorExtId)
-          ? [original.contact.id, authorExtId]
-          : [original.contact.id];
-      const hashes = await sql<{ h: string }>`
-        SELECT 'erased:' || ludy_kernel.conversation_identity_hash(${provider}, u) AS h
-        FROM pg_catalog.unnest(${hashTargets}::text[]) AS u`.execute(ctx.trx);
-      for (const r of hashes.rows) checkKeys.push(r.h);
+      const missingHashTargets: string[] = [];
+      if (!rawTomb) missingHashTargets.push(original.contact.id);
+      if (authorExtId && authorExtId !== original.contact.id && !TOMBSTONE_KEY_RE.test(authorExtId)) {
+        const authorTomb = tombstoneKeyByContact.get(authorExtId);
+        if (authorTomb) checkKeys.push(authorTomb);
+        else missingHashTargets.push(authorExtId);
+      }
+      if (missingHashTargets.length > 0) {
+        const hashes = await sql<{ h: string }>`
+          SELECT 'erased:' || ludy_kernel.conversation_identity_hash(${provider}, u) AS h
+          FROM pg_catalog.unnest(${missingHashTargets}::text[]) AS u`.execute(ctx.trx);
+        for (const r of hashes.rows) checkKeys.push(r.h);
+      }
       if (authorExtId) checkKeys.push(authorExtId);
       // Check both the incoming contact id and the stored author's external_user_id / k1 tombstone (covers platform edits that omit from.id
       // and late edits whose webhook delivery time is after erased_at even though m.sent_at preceded erasure) at full timestamptz precision.
@@ -1967,24 +2016,10 @@ export const conversationReplyPrivately = defineCommand({
       .where('m.id', '=', input.messageId)
       .executeTakeFirst();
     if (!initial) throw messageNotFound();
-    // Acquire customer advisory locks before locking conversation/identity rows to match ingestEvent and conversationEraseContact lock order.
+    // Acquire the identity-id advisory lock before locking conversation/identity rows so roles that cannot read conversation_identity
+    // via RLS (such as desk.agent) serialize cleanly with conversationEraseContact before any row lock or FK KEY SHARE check.
     const identityPeekId = initial.author_identity_id ?? initial.parent_identity_id;
-    if (identityPeekId) {
-      const identityPeek = await ctx.trx
-        .selectFrom('ludy_kernel.conversation_identity')
-        .select(['provider', 'external_user_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', identityPeekId)
-        .executeTakeFirst();
-      if (identityPeek) {
-        if (TOMBSTONE_KEY_RE.test(identityPeek.external_user_id)) {
-          await lockCustomerKeys(ctx, identityPeek.provider, [identityPeek.external_user_id]);
-        } else {
-          const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${identityPeek.provider}, ${identityPeek.external_user_id}) AS h`.execute(ctx.trx);
-          await lockCustomerKeys(ctx, identityPeek.provider, [`erased:${h.rows[0]?.h ?? ''}`, identityPeek.external_user_id]);
-        }
-      }
-    }
+    if (identityPeekId) await lockIdentityIds(ctx, [identityPeekId]);
     // Lock the parent conversation before locking the comment row to match conversationEraseContact's lock order and avoid 40P01 deadlocks.
     const parentConv = await lockConversation(ctx, initial.conversation_id);
     const comment = await ctx.trx
@@ -3469,6 +3504,7 @@ export const conversationEraseContact = defineCommand({
       : undefined;
     let tombstoneKey: string | undefined;
     let isPeekK1 = false;
+    const identityLockIds: string[] = subjectPeek ? [subjectPeek] : [];
     if (subjectRowPeek) {
       const lockKeys: string[] = [];
       isPeekK1 = TOMBSTONE_KEY_RE.test(subjectRowPeek.external_user_id);
@@ -3479,9 +3515,18 @@ export const conversationEraseContact = defineCommand({
         const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${subjectRowPeek.provider}, ${subjectRowPeek.external_user_id}) AS h`.execute(ctx.trx);
         tombstoneKey = `erased:${h.rows[0]?.h ?? ''}`;
         lockKeys.push(tombstoneKey, subjectRowPeek.external_user_id);
+        const k1Peek = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_identity')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('provider', '=', subjectRowPeek.provider)
+          .where('external_user_id', '=', tombstoneKey)
+          .executeTakeFirst();
+        if (k1Peek) identityLockIds.push(k1Peek.id);
       }
       await lockCustomerKeys(ctx, subjectRowPeek.provider, lockKeys);
     }
+    if (identityLockIds.length > 0) await lockIdentityIds(ctx, identityLockIds);
     // Lock matching identity rows via primary key or conversation_identity_external_uq (O(1)) before locking any conversation rows.
     const lockedIdentities =
       subjectRowPeek && tombstoneKey
@@ -3756,7 +3801,8 @@ export const conversationPersonalDataFind = defineCommand({
         SELECT
           oc.root_id AS identity_id,
           count(*)::int AS threads,
-          bool_or(oc.kind = 'comment_thread') AS in_comments
+          bool_or(oc.kind = 'comment_thread') AS in_comments,
+          bool_or(oc.identity_id = oc.root_id) AS has_root_thread
         FROM owned_convs oc
         GROUP BY oc.root_id
       ),
@@ -3816,7 +3862,8 @@ export const conversationPersonalDataFind = defineCommand({
           tp.root_id AS identity_id,
           m.conversation_id,
           m.id AS message_id,
-          ch.display_name AS channel_name
+          ch.display_name AS channel_name,
+          (m.author_identity_id = tp.root_id) AS is_root_author
         FROM target_pairs tp
         JOIN ludy_kernel.conversation_message m
           ON m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = tp.scope_id
@@ -3854,8 +3901,18 @@ export const conversationPersonalDataFind = defineCommand({
         (COALESCE(omc.messages, 0) + COALESCE(xmc.messages, 0))::int AS messages,
         COALESCE(onc.notes, 0)::int AS notes,
         COALESCE(no.channel_name, na.channel_name) AS channel_name,
-        CASE WHEN COALESCE(otc.threads, 0) > 0 THEN no.conversation_id ELSE na.conversation_id END AS target_conversation_id,
-        CASE WHEN COALESCE(otc.threads, 0) > 0 THEN NULL ELSE na.message_id END AS target_message_id,
+        CASE
+          WHEN COALESCE(otc.has_root_thread, false) THEN no.conversation_id
+          WHEN COALESCE(na.is_root_author, false) THEN na.conversation_id
+          WHEN COALESCE(otc.threads, 0) > 0 THEN no.conversation_id
+          ELSE na.conversation_id
+        END AS target_conversation_id,
+        CASE
+          WHEN COALESCE(otc.has_root_thread, false) THEN NULL
+          WHEN COALESCE(na.is_root_author, false) THEN na.message_id
+          WHEN COALESCE(otc.threads, 0) > 0 THEN NULL
+          ELSE na.message_id
+        END AS target_message_id,
         COALESCE(lpn.names, '{}'::text[]) AS linked_contact_names,
         (SELECT total_messages FROM unique_msg_count)::int AS total_messages
       FROM target_ids t
