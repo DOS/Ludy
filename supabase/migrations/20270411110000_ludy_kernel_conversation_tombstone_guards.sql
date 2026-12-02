@@ -37,6 +37,52 @@
 
 SET LOCAL lock_timeout = '2s';
 
+ALTER TABLE ludy_kernel.conversation_identity
+  ADD COLUMN IF NOT EXISTS tombstone_key text;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_identity_tombstone_key(p_org_id uuid, p_provider text, p_external_user_id text)
+RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_ipad bytea;
+  v_opad bytea;
+BEGIN
+  IF p_external_user_id IS NOT NULL AND p_external_user_id ~ '^erased:k1:[0-9a-f]{64}$' THEN
+    RETURN p_external_user_id;
+  END IF;
+  IF p_org_id IS NULL OR p_provider IS NULL OR p_external_user_id IS NULL OR pg_catalog.strpos(p_provider, pg_catalog.chr(31)) > 0 THEN
+    RAISE EXCEPTION 'IDENTITY_HASH_ARGUMENT' USING ERRCODE = '22023';
+  END IF;
+  SELECT k.k_ipad, k.k_opad INTO v_ipad, v_opad FROM ludy_kernel.mail_hash_key k WHERE k.id = 1;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'MAIL_HASH_KEY_MISSING' USING ERRCODE = '55000';
+  END IF;
+  RETURN 'erased:k1:' || pg_catalog.encode(
+    pg_catalog.sha256(
+      v_opad || pg_catalog.sha256(
+        v_ipad || pg_catalog.convert_to(
+          'crove.conversation.identity.v1' || pg_catalog.chr(31) || p_org_id::text || pg_catalog.chr(31) || p_provider || pg_catalog.chr(31) || p_external_user_id,
+          'UTF8'
+        )
+      )
+    ),
+    'hex'
+  );
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_identity_tombstone_key_fill() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  NEW.tombstone_key := ludy_kernel.conversation_identity_tombstone_key(NEW.org_id, NEW.provider, NEW.external_user_id);
+  RETURN NEW;
+END $$;
+
+UPDATE ludy_kernel.conversation_identity
+SET tombstone_key = ludy_kernel.conversation_identity_tombstone_key(org_id, provider, external_user_id)
+WHERE tombstone_key IS DISTINCT FROM ludy_kernel.conversation_identity_tombstone_key(org_id, provider, external_user_id);
+
+CREATE INDEX IF NOT EXISTS conversation_identity_tombstone_key_idx
+  ON ludy_kernel.conversation_identity (org_id, provider, tombstone_key);
+
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_identity_erased_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -228,6 +274,9 @@ BEGIN
   END IF;
 
   v_actor := v_ctx ->> 'actor';
+  IF OLD.org_id IS DISTINCT FROM (v_ctx ->> 'org')::uuid THEN
+    RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
   IF v_actor = 'system' THEN
     RETURN NULL;
   END IF;
@@ -290,6 +339,8 @@ BEGIN
    LIMIT LEAST(GREATEST(p_limit, 1), 200));
 END $$;
 
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_key(uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_key_fill() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_erased_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_delete_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) FROM PUBLIC;
@@ -301,12 +352,21 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_key(uuid, text, text) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_key_fill() FROM %I', v_role);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_erased_guard() FROM %I', v_role);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_delete_guard() FROM %I', v_role);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) FROM %I', v_role);
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) TO ludy_worker;
+
+DROP TRIGGER IF EXISTS a_conversation_identity_tombstone_key_fill ON ludy_kernel.conversation_identity;
+CREATE TRIGGER a_conversation_identity_tombstone_key_fill
+  BEFORE INSERT OR UPDATE ON ludy_kernel.conversation_identity
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_kernel.conversation_identity_tombstone_key_fill();
+ALTER TABLE ludy_kernel.conversation_identity ENABLE ALWAYS TRIGGER a_conversation_identity_tombstone_key_fill;
 
 DROP TRIGGER IF EXISTS conversation_identity_erased_guard ON ludy_kernel.conversation_identity;
 CREATE TRIGGER conversation_identity_erased_guard

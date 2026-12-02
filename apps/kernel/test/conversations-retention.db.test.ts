@@ -1071,8 +1071,8 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(keptBoth?.external_user_id).toBe(bothHash);
     expect(keptBoth?.erased_at.getTime()).toBeGreaterThan(Date.now() + 90_000);
 
-    // A redelivery edit on an existing plain-key message whose author has erased_at = NULL is still blocked if a k1 tombstone for the
-    // same contact carries a later erased_at.
+    // A redelivery edit on an existing plain-key message whose author has erased_at = NULL (even when the redelivery carries a fallback
+    // contact id such as commenter:<threadId> when from.id is missing) is blocked if a k1 tombstone for the stored author carries a later erased_at.
     const redelivConvId = await thread(o, 'redeliver-k1-conv', 'Nội dung gốc', 'u-redeliver-k1');
     const redelivMsgId = (
       await rows<{ external_message_id: string }>('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2', [o.orgId, redelivConvId])
@@ -1087,7 +1087,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       {
         connectionId: o.connectionId,
         events: [
-          { kind: 'comment_thread', threadId: 'redeliver-k1-conv', postId: 'post-1', messageId: redelivMsgId, direction: 'in', contact: { id: 'u-redeliver-k1', name: 'Khách' }, text: 'Sửa lọt khe', edited: true, at: pastIso },
+          { kind: 'comment_thread', threadId: 'redeliver-k1-conv', postId: 'post-1', messageId: redelivMsgId, direction: 'in', contact: { id: 'commenter:redeliver-k1-conv', name: 'Khách' }, text: 'Sửa lọt khe', edited: true, at: pastIso },
         ],
       },
       { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
