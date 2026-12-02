@@ -216,7 +216,7 @@ async function computeOffboardingSettlement(
     entries: leaveEntries,
   });
 
-  const rawRemaining = money(leaveSummary.remainingDays);
+  const rawRemaining = money(leaveSummary.remainingAnnualDays);
   const unusedLeave = rawRemaining.gt(0) ? rawRemaining : money('0');
   const unusedLeaveDays = unusedLeave.isInteger() ? unusedLeave.toFixed(0) : unusedLeave.toDecimalPlaces(2).toFixed();
 
@@ -1029,7 +1029,7 @@ export const offboardingPdf = defineQuery({
       legalEntityName,
       legalEntityTaxCode,
       employeeName: state.displayName,
-      employeeCode: defaultEmployeeCode(state.employeeId),
+      employeeCode: defaultEmployeeCode(state.employeeId) ?? '',
       jobTitle: state.jobTitle,
       departmentName: state.departmentName,
       hireDate: state.settlement.hireDate,

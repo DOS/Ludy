@@ -571,6 +571,7 @@ export function HrOffboardingPanel({
 
       {stepUpTarget && (
         <StepUpPrompt
+          open={stepUpTarget !== null}
           action={t(stepUpTarget === 'revoke' ? 'stepUpRevokeAction' : 'stepUpCompleteAction')}
           onVerified={() =>
             stepUpTarget === 'revoke' ? revokeAccessMut.mutate() : completeTerminationMut.mutate()
