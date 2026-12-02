@@ -3,7 +3,7 @@
 -- the text-retention purge, the replay shred):
 --   1. The feature `meetings.procedure` (the recorder's Vy writes a procedure from the transcript) starts its run with subject_type 'meeting' and the meeting's id, and its private result holds the checked proposal
 --      itself, which the save copies into a note (not text from the browser). It is added to the list of those features, in both statements, so the result of a deleted meeting is dropped and a run in flight is cancelled.
---   2. The notes made from the meeting's transcript (ludy_notes.note.source_meeting_id, 20270410180000) are deleted first.
+--   2. The notes made from the meeting's transcript (ludy_notes.note.source_meeting_id, 20270410200000) are deleted first.
 -- This is the body of 20270410170000_ludy_meetings_discard_notes_minutes.sql's function (the newest, which adds meetings.notes_minutes) with those two changes. Signature, owner and search path are as they were; the
 -- function is the trigger's and nobody's to call, so it keeps no EXECUTE for any login role. Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
