@@ -41,6 +41,8 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
   const app = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const ext = (userId: string, tokenId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', mfaAt: null, extension: { tokenId, scopes: ['meetings'], client: 'extension' } });
   const desk = (userId: string, tokenId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', mfaAt: null, extension: { tokenId, scopes: ['meetings'], client: 'desktop' } });
+  // The start window of Ludy Desktop also reads the member's near events, which takes the agenda scope.
+  const deskAgenda = (userId: string, tokenId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', mfaAt: null, extension: { tokenId, scopes: ['meetings', 'agenda'], client: 'desktop' } });
   // Each test has its own calls, so what an earlier test left open never decides a later one.
   let call = 0;
   const meet = () => `abc-${String(1000 + call++).replace(/\d/g, (d) => 'abcdefghij'[Number(d)] as string).slice(0, 4)}-xyz`;
@@ -81,7 +83,7 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
   async function insertToken(orgId: string, userId: string, id: string, client: 'extension' | 'desktop' = 'extension') {
     await rows(
       `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by, client)
-       VALUES ($1, $2, $3, $4, 'Test device', ARRAY['meetings']::text[], now(), now() + interval '30 days', $3, $5)`,
+       VALUES ($1, $2, $3, $4, 'Test device', CASE WHEN $5 = 'desktop' THEN ARRAY['meetings', 'agenda'] ELSE ARRAY['meetings'] END::text[], now(), now() + interval '30 days', $3, $5)`,
       [orgId, id, userId, createHash('sha256').update(randomBytes(32)).digest(), client],
     );
   }
@@ -480,11 +482,11 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
 
   it('the start window is offered the recorder\'s own near events with ids, and the one to ask about only when it is the only one that starts within 15 minutes (#5830)', async () => {
     // No calendar read at all: nothing to offer.
-    expect(await suggest(desk(users.m7, tokens.m7))).toEqual({ enabled: false, events: [], suggestedId: null });
+    expect(await suggest(deskAgenda(users.m7, tokens.m7))).toEqual({ enabled: false, events: [], suggestedId: null });
     // One event starting now: offered and suggested; the address is told as its host only.
     const code = meet();
     const one = await agendaEvent(orgA, users.m4, meetUrl(code));
-    const answer = await suggest(desk(users.m4, tokens.m4));
+    const answer = await suggest(deskAgenda(users.m4, tokens.m4));
     expect(answer).toMatchObject({ enabled: true, suggestedId: one });
     expect(answer.events).toHaveLength(1);
     expect(answer.events[0]).toMatchObject({ id: one, joinHost: 'meet.google.com' });
@@ -492,11 +494,11 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     // Two events near: both are offered, none is suggested. One 25 minutes ahead is offered but is not a suggestion by itself.
     const a = await agendaEvent(orgA, users.m5, meetUrl(meet()));
     const b = await agendaEvent(orgA, users.m5, meetUrl(meet()), 5);
-    const two = await suggest(desk(users.m5, tokens.m5));
+    const two = await suggest(deskAgenda(users.m5, tokens.m5));
     expect(two.events.map((e) => e.id).sort()).toEqual([a, b].sort());
     expect(two.suggestedId).toBeNull();
     const later = await agendaEvent(orgA, users.m6, meetUrl(meet()), 25);
-    const ahead = await suggest(desk(users.m6, tokens.m6));
+    const ahead = await suggest(deskAgenda(users.m6, tokens.m6));
     expect(ahead).toMatchObject({ enabled: true, suggestedId: null });
     expect(ahead.events.map((e) => e.id)).toEqual([later]);
     // Not offered: more than 30 minutes ahead, a block of more than 12 hours, one already linked to a meeting, and another member's.
@@ -504,10 +506,10 @@ suite('one meeting, one live capture (ADR-0055 slice 1, #4123)', () => {
     await agendaEvent(orgA, users.m6, meetUrl(meet()), -60, 24);
     const linked = await agendaEvent(orgA, users.m6, meetUrl(meet()));
     await rows('UPDATE ludy_meetings.calendar_agenda SET meeting_id = $2 WHERE id = $1', [linked, await create(app(users.m6), orgA)]);
-    expect((await suggest(desk(users.m6, tokens.m6))).events.map((e) => e.id)).toEqual([later]);
+    expect((await suggest(deskAgenda(users.m6, tokens.m6))).events.map((e) => e.id)).toEqual([later]);
     // The app (a member's session) may ask; a browser extension token with the agenda scope may not; a desktop token without it may not.
     expect((await suggest(app(users.m4))).suggestedId).toBe(one);
-    const browser: UserActor = { type: 'user', userId: users.m4, aal: 'aal1', mfaAt: null, extension: { tokenId: tokens.m1, scopes: ['agenda'], client: 'extension' } };
+    const browser: UserActor = { type: 'user', userId: users.m1, aal: 'aal1', mfaAt: null, extension: { tokenId: tokens.m1, scopes: ['agenda'], client: 'extension' } };
     expect((await refusal(suggest(browser))).code).toBe('FORBIDDEN');
     const noScope: UserActor = { type: 'user', userId: users.m4, aal: 'aal1', mfaAt: null, extension: { tokenId: tokens.m4, scopes: ['meetings'], client: 'desktop' } };
     expect((await refusal(suggest(noScope))).code).toBe('FORBIDDEN');
