@@ -28,6 +28,9 @@ export type HrTripExpenseStatus = (typeof HR_TRIP_EXPENSE_STATUSES)[number];
 export const HR_TRIP_EXPENSE_SETTLEMENT_MODES = ['payroll', 'voucher'] as const;
 export type HrTripExpenseSettlementMode = (typeof HR_TRIP_EXPENSE_SETTLEMENT_MODES)[number];
 
+export const HR_TRIP_EXPENSE_DUPLICATE_REASONS = ['invoice_tuple', 'receipt_sha256'] as const;
+export type HrTripExpenseDuplicateReason = (typeof HR_TRIP_EXPENSE_DUPLICATE_REASONS)[number];
+
 export const HR_RECEIPT_OCR_ALLOWED_MIMES = [
   'application/pdf',
   'image/png',
@@ -199,6 +202,9 @@ export const zHrTripExpenseView = z.object({
   canCancel: z.boolean(),
   canApprove: z.boolean(),
   canReject: z.boolean(),
+  duplicateWarning: z.boolean().default(false),
+  duplicateMatchCount: z.number().int().min(0).default(0),
+  duplicateReasons: z.array(z.enum(HR_TRIP_EXPENSE_DUPLICATE_REASONS)).default([]),
 });
 export type HrTripExpenseView = z.infer<typeof zHrTripExpenseView>;
 
@@ -259,5 +265,8 @@ export const zHrTripExpenseActionResult = z.object({
   settlementMonth: z.string().nullable().optional(),
   payrollSynced: z.boolean().optional(),
   financeProposalId: zId.nullable().optional(),
+  duplicateWarning: z.boolean().optional(),
+  duplicateMatchCount: z.number().int().min(0).optional(),
+  duplicateReasons: z.array(z.enum(HR_TRIP_EXPENSE_DUPLICATE_REASONS)).optional(),
 });
 export type HrTripExpenseActionResult = z.infer<typeof zHrTripExpenseActionResult>;

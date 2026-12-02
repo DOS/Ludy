@@ -21,6 +21,7 @@ import { createExtractApp } from '@ludy/extract';
 import { createExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  HrPayrollPreviewDiff,
   HrRunSheet,
   HrRunWritten,
   HrSelfTripExpenseListResult,
@@ -47,6 +48,7 @@ import { registerRuntimeExtractClient } from '../src/hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from '../src/hr-receipt-ocr.ts';
 import { createHttpApp } from '../src/http.ts';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
+import { deterministicDiffSummary } from '../src/payroll-coworker-ai.ts';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -689,6 +691,270 @@ suite('HR Stage 8A: Business Trip Expense Reimbursement & Sandboxed Receipt OCR 
       {},
     );
     expect(mgrList.totals.approvedTotal).toBe('6650000');
+
+    // Stage 5E What-Changed preview (#5734): non-taxable `expenseReimbursement` (`6000000` across both employees)
+    // stays separate from `otherDeductions` (`0`) and surfaces in deterministic diff narration.
+    const previewDiff = await o.query<HrPayrollPreviewDiff>(o.owner, 'hr.payroll.preview_diff', {
+      runId: openedRun.runId,
+    });
+    expect(previewDiff.totals.expenseReimbursement).toBe('6000000');
+    expect(previewDiff.totals.otherDeductions).toBe('0');
+    expect(deterministicDiffSummary(previewDiff, 'vi')).toContain(
+      'hoàn chi công tác không chịu thuế 6.000.000 đồng',
+    );
+    expect(deterministicDiffSummary(previewDiff, 'en')).toContain(
+      'non-taxable trip reimbursement 6,000,000 dong',
+    );
+  });
+
+  it('attaches soft non-blocking duplicate-receipt warnings across unrejected claims, clears on reject/cancel, and enforces tenant & PII isolation (#5734)', async () => {
+    const o1 = await seedOrg();
+    const o2 = await seedOrg();
+
+    await addLinkedEmployee(o1, { userId: o1.member1, displayName: 'Nguyễn Minh Quân' });
+    await addLinkedEmployee(o1, { userId: o1.member2, displayName: 'Lê Thu Trang' });
+    await addLinkedEmployee(o2, { userId: o2.member1, displayName: 'Nhân sự Công ty Khác' });
+
+    const trip1 = await createApprovedTrip(o1, o1.member1, o1.owner, 'Đà Nẵng');
+    const trip2 = await createApprovedTrip(o1, o1.member2, o1.owner, 'Đà Nẵng');
+    const otherOrgTrip = await createApprovedTrip(o2, o2.member1, o2.owner, 'Đà Nẵng');
+
+    const sharedSha = 'f'.repeat(64);
+    const otherSha = 'e'.repeat(64);
+
+    // 1. Other org submits identical `(invoice_number, amount, expense_on)` AND identical `receipt.sha256` first ->
+    //    must NEVER trigger a duplicate warning in o1 (strict tenant isolation).
+    await o2.exec<HrTripExpenseActionResult>(o2.member1, 'hr.self.business_trip_expense.submit', {
+      tripRequestId: otherOrgTrip,
+      category: 'lodging',
+      expenseOn: '2026-10-11',
+      amount: '850000',
+      vendorName: 'Khách sạn Biển Xanh',
+      invoiceNumber: 'DUP-INV-01',
+      receipt: {
+        filename: 'hotel.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 2048,
+        sha256: sharedSha,
+      },
+    });
+
+    // 2. First claim in o1 (`member1`) -> zero duplicates in o1 despite identical claim in o2!
+    const firstInO1 = await o1.exec<HrTripExpenseActionResult>(
+      o1.member1,
+      'hr.self.business_trip_expense.submit',
+      {
+        tripRequestId: trip1,
+        category: 'lodging',
+        expenseOn: '2026-10-11',
+        amount: '850000',
+        vendorName: 'Khách sạn Biển Xanh',
+        invoiceNumber: 'DUP-INV-01',
+        receipt: {
+          filename: 'hotel.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 2048,
+          sha256: sharedSha,
+        },
+      },
+    );
+    expect(firstInO1.duplicateWarning).toBe(false);
+    expect(firstInO1.duplicateMatchCount).toBe(0);
+    expect(firstInO1.duplicateReasons).toEqual([]);
+
+    // 3. Same employee (`member1`) saves a draft with same `(invoice_number, amount, expense_on)` (case-insensitive) ->
+    //    soft warning returned immediately, draft creation and draft submission still succeed!
+    const selfDupDraft = await o1.exec<HrTripExpenseActionResult>(
+      o1.member1,
+      'hr.self.business_trip_expense.submit',
+      {
+        tripRequestId: trip1,
+        category: 'lodging',
+        expenseOn: '2026-10-11',
+        amount: '850000.00',
+        invoiceNumber: ' dup-inv-01 ',
+        saveAsDraft: true,
+      },
+    );
+    expect(selfDupDraft).toMatchObject({
+      status: 'draft',
+      duplicateWarning: true,
+      duplicateMatchCount: 1,
+      duplicateReasons: ['invoice_tuple'],
+    });
+
+    const selfDupSubmitted = await o1.exec<HrTripExpenseActionResult>(
+      o1.member1,
+      'hr.self.business_trip_expense.submit_draft',
+      { expenseId: selfDupDraft.expenseId },
+    );
+    expect(selfDupSubmitted).toMatchObject({
+      status: 'submitted',
+      duplicateWarning: true,
+      duplicateMatchCount: 1,
+      duplicateReasons: ['invoice_tuple'],
+    });
+
+    const selfList = await o1.query<HrSelfTripExpenseListResult>(
+      o1.member1,
+      'hr.self.business_trip_expense.list',
+      {},
+    );
+    expect(selfList.items.every((it) => it.duplicateWarning && it.duplicateMatchCount === 1)).toBe(
+      true,
+    );
+    // Cancel the accidental duplicate -> remaining claim drops back to `duplicateWarning: false`!
+    await o1.exec(o1.member1, 'hr.self.business_trip_expense.cancel', {
+      expenseId: selfDupDraft.expenseId,
+    });
+    const selfAfterCancel = await o1.query<HrSelfTripExpenseListResult>(
+      o1.member1,
+      'hr.self.business_trip_expense.list',
+      {},
+    );
+    expect(
+      selfAfterCancel.items.find((it) => it.id === firstInO1.expenseId)?.duplicateWarning,
+    ).toBe(false);
+    expect(
+      selfAfterCancel.items.find((it) => it.id === selfDupDraft.expenseId)?.duplicateWarning,
+    ).toBe(false);
+
+    // 4. Second employee (`member2`) in same org submits a claim sharing identical OCR receipt digest (`sharedSha`)
+    //    even with a different invoice number -> manager approval queue flags BOTH unrejected claims across the org,
+    //    exposes zero unauthorized peer PII to `member2`, and still allows intentional approval or rejection!
+    const peerShaDup = await o1.exec<HrTripExpenseActionResult>(
+      o1.member2,
+      'hr.self.business_trip_expense.submit',
+      {
+        tripRequestId: trip2,
+        category: 'transport',
+        expenseOn: '2026-10-12',
+        amount: '320000',
+        invoiceNumber: 'TAXI-99',
+        receipt: {
+          filename: 'scan-copy.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 2048,
+          sha256: sharedSha,
+        },
+      },
+    );
+    // Regular `member2` cannot probe `member1`'s private expenses across departments via self list/submit
+    const member2SelfList = await o1.query<HrSelfTripExpenseListResult>(
+      o1.member2,
+      'hr.self.business_trip_expense.list',
+      {},
+    );
+    expect(JSON.stringify(member2SelfList)).not.toContain('Nguyễn Minh Quân');
+    expect(JSON.stringify(member2SelfList)).not.toContain('Khách sạn Biển Xanh');
+
+    // Manager queue (`owner`) sees org-wide duplicate warning on BOTH `firstInO1` and `peerShaDup`
+    const mgrQueueBefore = await o1.query<HrTripExpenseListResult>(
+      o1.owner,
+      'hr.business_trip_expense.list',
+      { status: 'submitted' },
+    );
+    const mgrFirst = mgrQueueBefore.items.find((it) => it.id === firstInO1.expenseId)!;
+    const mgrPeer = mgrQueueBefore.items.find((it) => it.id === peerShaDup.expenseId)!;
+    expect(mgrFirst).toMatchObject({
+      duplicateWarning: true,
+      duplicateMatchCount: 1,
+      duplicateReasons: ['receipt_sha256'],
+    });
+    expect(mgrPeer).toMatchObject({
+      duplicateWarning: true,
+      duplicateMatchCount: 1,
+      duplicateReasons: ['receipt_sha256'],
+    });
+
+    // Manager approves `firstInO1` intentionally despite soft warning (non-blocking!) ->
+    // `mgrPeer` (still `submitted`) STILL shows `duplicateWarning: true` against the now-`approved` `firstInO1`!
+    const intentionalApprove = await o1.exec<HrTripExpenseActionResult>(
+      o1.owner,
+      'hr.business_trip_expense.approve',
+      {
+        expenseId: firstInO1.expenseId,
+        settlementMode: 'payroll',
+        settlementMonth: '2026-10',
+      },
+    );
+    expect(intentionalApprove).toMatchObject({
+      status: 'approved',
+      duplicateWarning: true,
+      duplicateMatchCount: 1,
+      duplicateReasons: ['receipt_sha256'],
+    });
+
+    const mgrSubmittedOnly = await o1.query<HrTripExpenseListResult>(
+      o1.owner,
+      'hr.business_trip_expense.list',
+      { status: 'submitted' },
+    );
+    expect(mgrSubmittedOnly.items.find((it) => it.id === peerShaDup.expenseId)).toMatchObject({
+      duplicateWarning: true,
+      duplicateMatchCount: 1,
+      duplicateReasons: ['receipt_sha256'],
+    });
+
+    // Manager rejects `peerShaDup` -> `firstInO1` (approved) now has 0 unrejected duplicates (`duplicateWarning: false`),
+    // and if `member2` submits a fresh claim on a rejected receipt (`otherSha`), rejected claims do NOT warn!
+    await o1.exec(o1.owner, 'hr.business_trip_expense.reject', {
+      expenseId: peerShaDup.expenseId,
+      note: 'Đính kèm nhầm hóa đơn khách sạn của đồng nghiệp',
+    });
+    const mgrAfterReject = await o1.query<HrTripExpenseListResult>(
+      o1.owner,
+      'hr.business_trip_expense.list',
+      {},
+    );
+    expect(
+      mgrAfterReject.items.find((it) => it.id === firstInO1.expenseId)?.duplicateWarning,
+    ).toBe(false);
+    expect(
+      mgrAfterReject.items.find((it) => it.id === peerShaDup.expenseId)?.duplicateWarning,
+    ).toBe(false);
+
+    // Rejected claim (`otherSha` + `INV-REJ-1`) followed by re-submission -> `duplicateWarning: false`
+    const toReject = await o1.exec<HrTripExpenseActionResult>(
+      o1.member2,
+      'hr.self.business_trip_expense.submit',
+      {
+        tripRequestId: trip2,
+        category: 'meal',
+        expenseOn: '2026-10-12',
+        amount: '180000',
+        invoiceNumber: 'INV-REJ-1',
+        receipt: {
+          filename: 'meal.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1024,
+          sha256: otherSha,
+        },
+      },
+    );
+    await o1.exec(o1.owner, 'hr.business_trip_expense.reject', {
+      expenseId: toReject.expenseId,
+      note: 'Sai mục chi phí',
+    });
+    const resubmitted = await o1.exec<HrTripExpenseActionResult>(
+      o1.member2,
+      'hr.self.business_trip_expense.submit',
+      {
+        tripRequestId: trip2,
+        category: 'client_hospitality',
+        expenseOn: '2026-10-12',
+        amount: '180000',
+        invoiceNumber: 'INV-REJ-1',
+        receipt: {
+          filename: 'meal.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1024,
+          sha256: otherSha,
+        },
+      },
+    );
+    expect(resubmitted.duplicateWarning).toBe(false);
+    expect(resubmitted.duplicateMatchCount).toBe(0);
   });
 
   it('enforces cross-org, `le_scope`, and `is_self_employee` RLS isolation, PDPL employee erasure, and `org_purge`', async () => {

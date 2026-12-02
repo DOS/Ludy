@@ -282,5 +282,99 @@ describe('HR self-service portal UI (#4300)', () => {
     expect(detailEn).toContain(`<th scope="col" class="py-1.5 pr-6 text-left font-medium">${enMessages.hrMy.payslips.itemCol}</th>`);
     expect(detailEn).toContain(`<th scope="col" class="py-1.5 text-right font-medium">${enMessages.hrMy.payslips.amountCol}</th>`);
     expect(detailEn).toContain('data-testid="hr-my-payslip-explanation"');
+    expect(detailEn).not.toContain('non-taxable business trip reimbursement');
+  });
+
+  it('mentions non-taxable expenseReimbursement explicitly in deterministic payslip explanation when > 0 (#5734)', () => {
+    const makeTranslator = (bundle: typeof viMessages.hrMy) =>
+      ((key: string, params?: Record<string, unknown>) => {
+        const parts = key.split('.');
+        let cur: unknown = bundle;
+        for (const p of parts) cur = (cur as Record<string, unknown>)[p];
+        let text = String(cur);
+        if (params) {
+          for (const [k, val] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(val));
+        }
+        return text;
+      }) as never;
+
+    const payslipWithReimbursement: HrPayslip = {
+      lineId: LINE_ID,
+      runId: '00000000-0000-7000-8000-000000000009',
+      month: '2026-10',
+      status: 'approved',
+      employerName: 'Công ty Mẫu Ludy',
+      employeeName: 'Trần Thị Mai',
+      figures: {
+        gross: '20000000',
+        employeeInsurance: '2100000',
+        employerInsurance: '4300000',
+        unionFee: '200000',
+        taxableIncome: '17900000',
+        pit: '400000',
+        net: '20000000',
+        employerCost: '24500000',
+      },
+      breakdown: {
+        pay: {
+          baseWage: '18000000',
+          allowances: [{ code: 'meal', label: 'Phụ cấp ăn trưa', paid: '1000000', taxable: '0' }],
+          overtime: [],
+          nightWork: null,
+          bonus: '1000000',
+          expenseReimbursement: '3000000',
+        },
+        insurance: { base: '18000000', funds: [] },
+        deductions: { advance: '500000', damage: '0', other: '0' },
+      },
+      inputs: { expenseReimbursement: '3000000', advance: '500000' },
+    };
+
+    const viText = buildDeterministicPayslipExplanation(
+      payslipWithReimbursement,
+      (v, c) => formatMoney(v, 'vi', c),
+      makeTranslator(viMessages.hrMy),
+    );
+    expect(viText).toContain('cộng hoàn chi công tác không chịu thuế');
+    expect(viText).toContain('3.000.000');
+    expect(viText).toContain('500.000');
+
+    const enText = buildDeterministicPayslipExplanation(
+      payslipWithReimbursement,
+      (v, c) => formatMoney(v, 'en', c),
+      makeTranslator(enMessages.hrMy),
+    );
+    expect(enText).toContain('plus non-taxable business trip reimbursement');
+    expect(enText).toContain('3,000,000');
+
+    // Fallback when breakdown omits pay.expenseReimbursement and inputs.expenseReimbursement is set
+    const fallbackPayslip: HrPayslip = {
+      ...payslipWithReimbursement,
+      breakdown: {
+        ...(payslipWithReimbursement.breakdown as Record<string, unknown>),
+        pay: {
+          baseWage: '18000000',
+          allowances: [],
+          overtime: [],
+          nightWork: null,
+          bonus: '2000000',
+        },
+      },
+      inputs: { expenseReimbursement: '1250000' },
+    };
+    const fallbackEn = buildDeterministicPayslipExplanation(
+      fallbackPayslip,
+      (v, c) => formatMoney(v, 'en', c),
+      makeTranslator(enMessages.hrMy),
+    );
+    expect(fallbackEn).toContain('1,250,000');
+
+    // SSR rendering in SelfPayslipDetail works 100% deterministically with AI off
+    cache.current.setQueryData(['hr', 'self', 'payslips', 'get', { lineId: LINE_ID }], payslipWithReimbursement);
+    const ssrVi = wrap(<SelfPayslipDetail lineId={LINE_ID} onClose={() => {}} initialExplained />, 'vi');
+    expect(ssrVi).toContain('data-testid="hr-my-payslip-expense-reimbursement"');
+    expect(ssrVi).toContain('data-testid="hr-my-payslip-explanation"');
+    expect(ssrVi).toContain('cộng hoàn chi công tác không chịu thuế');
+    expect(ssrVi).toContain('3.000.000');
   });
 });
