@@ -219,8 +219,16 @@ function classifyRpcError(
   if (isLikelyNetworkError(error)) {
     return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
   }
+  // The first call with this key is still being handled: ask again, it will answer with its meeting.
+  if (status === 409 && code === 'RETRY') {
+    return { ok: false, kind: 'transient', code: 'RETRY', retryAfterSeconds: null };
+  }
   if (status !== null && (status >= 500 || status === 408)) {
     return { ok: false, kind: 'transient', code: code ?? `HTTP_${status}`, retryAfterSeconds: null };
+  }
+  // The key was used before with other details: the same call would be refused again, so it is not tried by itself. The member's own retry sends it with a new key.
+  if (status === 422 && code === 'IDEMPOTENCY_MISMATCH') {
+    return { ok: false, kind: 'permanent', code: 'IDEMPOTENCY_MISMATCH', retryAfterSeconds: null };
   }
   return { ok: false, kind: 'permanent', code: code ?? 'REFUSED', retryAfterSeconds: null };
 }
@@ -485,6 +493,8 @@ export async function uploadMeetingRecordingToServer(
     try {
       const client = deps.createClient(origin, input.scope.orgSlug, token);
       const created = await client.meetings.create({
+        // A repeat of this call (the answer was lost) returns the meeting the first one made, not a second empty one.
+        ...(input.item.createKey ? { idempotencyKey: input.item.createKey } : {}),
         title: input.item.title,
         language: input.item.language,
         visibility: input.item.visibility,
@@ -749,7 +759,10 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
             if (!target || target.status !== 'queued') {
               return { items: current, write: false, result: null };
             }
-            const nextItem: QueuedMeetingRecording = { ...target, status: 'uploading', updatedAt: deps.now() };
+            // An entry saved before the create key existed (or one that lost it) gets its key HERE, in the same write that marks it uploading, before the first create call: a lost answer
+            // then repeats the call with the same key and finds the meeting the first call made, instead of making a second one (#5866). An entry that already has a meeting needs none.
+            const mintsKey = target.serverMeetingId === null && target.createKey === null;
+            const nextItem: QueuedMeetingRecording = { ...target, ...(mintsKey ? { createKey: createIdempotencyKey(deps.crypto) } : {}), status: 'uploading', updatedAt: deps.now() };
             return {
               items: current.map((i) => (i.id === itemId ? nextItem : i)),
               write: true,
@@ -853,12 +866,17 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
             }
 
             if (outcome.kind === 'permanent') {
+              // The meeting this entry named is gone from the server (erased, for example, after a lost answer): not tried again by itself, the meeting may have been deleted on
+              // purpose. The member's own retry makes a new meeting with a new create key and sends the recording to it.
+              const meetingGone = outcome.code === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null;
+              // A create key the server saw with other details: visible, and the member's retry makes a new key.
+              const keyMismatch = outcome.code === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null;
               const updated: QueuedMeetingRecording = {
                 ...target,
                 status: 'failed',
                 attempts: target.attempts + 1,
                 nextRetryAt: null,
-                retryable: false,
+                retryable: meetingGone || keyMismatch,
                 lastErrorCode: outcome.code,
                 updatedAt: nowMs,
               };
@@ -905,7 +923,8 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           }
         } else if (applyRes.result === 'permanent') {
           failedCount += 1;
-          deps.store.deleteMemoryBytes(scope, itemId);
+          // An entry the member can retry (its meeting is gone) keeps its in-memory audio: a recording with no file behind it has nothing else to retry with.
+          if (applyRes.items.find((i) => i.id === itemId)?.retryable !== true) deps.store.deleteMemoryBytes(scope, itemId);
         } else if (applyRes.result === 'auth') {
           stoppedReason = 'auth';
           emit();
@@ -1016,9 +1035,11 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       const nowMs = deps.now();
       const itemId = createIdempotencyKey(deps.crypto);
       const idempotencyKey = createIdempotencyKey(deps.crypto);
+      const createKey = createIdempotencyKey(deps.crypto);
       const newItem: QueuedMeetingRecording = {
         id: itemId,
         idempotencyKey,
+        createKey,
         title: consent.value.title,
         language: consent.value.language,
         visibility: consent.value.visibility,
@@ -1104,8 +1125,11 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           if (!target || target.status === 'uploaded' || target.status === 'uploading') {
             return { items: current, write: false, result: undefined };
           }
+          // After "the meeting is gone", the retry starts over: no meeting id, and a new create key (the old one would return the same erased meeting for 7 days).
+          const startOver = (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) || (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
           const updated: QueuedMeetingRecording = {
             ...target,
+            ...(startOver ? { serverMeetingId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
             status: 'queued',
             attempts: 0,
             nextRetryAt: null,

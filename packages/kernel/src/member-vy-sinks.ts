@@ -6,8 +6,8 @@
 // neither list. A sink is a confirm command (a person's click), keeps what it copies tainted and carries a source_ref to the run it came from; the
 // invariant checks the command's source for both.
 
-// The sinks: Meetings' copies of a finished Vy result into the recorder's draft (#2941) into a member's own translation row (#3184) and, as one private note, the procedure a run proposed (#5888), each with taint on what it writes and a source_ref to the run.
-export const MEMBER_VY_SINKS: readonly string[] = ['meetings.live.notes_copy', 'meetings.live.tick', 'meetings.summary.copy_result', 'meetings.chapters.copy_result', 'meetings.transcript.copy_result', 'meetings.translation.copy_result', 'meetings.procedure.save'];
+// The sinks: Meetings' copies of a finished Vy result into the recorder's draft (#2941) into a member's own translation row (#3184), the minutes a notes-minutes run proposed (#5884) and, as one private note, the procedure a run proposed (#5888), each with taint on what it writes and a source_ref to the run.
+export const MEMBER_VY_SINKS: readonly string[] = ['meetings.live.notes_copy', 'meetings.live.tick', 'meetings.summary.copy_result', 'meetings.chapters.copy_result', 'meetings.transcript.copy_result', 'meetings.translation.copy_result', 'meetings.notes_minutes.apply', 'meetings.procedure.save'];
 
 // The consumers that existed before the list did, and are not yet sinks (#2941): each is on this list only until Meetings moves it to MEMBER_VY_SINKS.
 // The list can only shrink: the invariant fails for an entry the baseline in the test does not name, for one that is no longer a command, and

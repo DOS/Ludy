@@ -3752,7 +3752,7 @@ export async function notesMinutesStatusOf(
   return { ...status, estimate: notesMinutesEstimate(deps.price) };
 }
 
-/** Runs the recorder's own Vy once under meetings.notes_minutes over typed notes and stores counts only (#5129, L32). */
+/** Runs the recorder's own Vy once under meetings.notes_minutes over typed notes and stores the checked proposal in the run's private result (#5129, L32, #5884). */
 export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: string, actor: UserActor, meetingId: string): Promise<NotesMinutesAnswer> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? NOTES_MINUTES_TIMEOUT_MS;
@@ -3763,6 +3763,7 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
   if (status.reason === 'has_transcript') throw new DomainError('NOTES_MINUTES_HAS_TRANSCRIPT', 422, 'Meeting already has a transcript');
   if (status.reason === 'no_notes') throw new DomainError('NOTES_MINUTES_NO_NOTES', 422, 'Add typed notes before drafting minutes');
   if (status.reason === 'redacted') throw new DomainError('NOTES_MINUTES_REDACTED', 422, 'Meeting notes contain redacted details');
+  if (status.reason === 'published') throw new DomainError('NOTES_MINUTES_PUBLISHED', 409, 'The minutes of this meeting are already published');
   if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
   if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
   if (status.reason === 'off' || !model || !meter) throw new DomainError('NOTES_MINUTES_OFF', 422, 'Drafting minutes from notes by Vy is not turned on here');
@@ -3772,6 +3773,7 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
 
   const failed = (errorCode: string): NotesMinutesAnswer => ({
     state: 'failed',
+    runId: null,
     errorCode,
     summary: '',
     decisions: [],
@@ -3802,11 +3804,13 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
     };
 
     let noteLineCount = 0;
+    let notesHash = '';
     let result: { summary: string; decisions: NotesMinutesAnswer['decisions']; items: NotesMinutesAnswer['items']; dropped: number };
     try {
       const facts = await deps.runtime.query<NotesMinutesFacts>('meetings.notes_minutes.facts', { meetingId }, as);
       const { terms: glossary } = await deps.runtime.query<{ terms: string[] }>('meetings.glossary.for_meeting', { meetingId }, as);
       noteLineCount = facts.noteLines.length;
+      notesHash = facts.notesHash;
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       result = await withDeadline(
         withAiScope({ orgId, memberRunId: runId, meter }, () =>
@@ -3835,13 +3839,16 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
           runId,
           outcome: {
             status: 'ready',
+            // The checked proposal itself (#5884), in the run's private result (sealed to the recorder): the apply copies THIS, never text the browser sends, and refuses it when the
+            // notes it was written from (their fingerprint) changed since. The audit and the logs still hold counts only.
             body: JSON.stringify({
-              v: 1,
-              summaryChars: result.summary.length,
-              decisions: result.decisions.length,
-              items: result.items.length,
+              v: 2,
+              summary: result.summary,
+              decisions: result.decisions,
+              items: result.items,
               dropped: result.dropped,
               noteLines: noteLineCount,
+              notesHash,
             }),
           },
         },
@@ -3859,6 +3866,7 @@ export async function runMeetingNotesMinutes(deps: MeetingBriefDeps, orgId: stri
     const hasDraftContent = result.summary !== '' || result.decisions.length > 0 || result.items.length > 0;
     return {
       state: hasDraftContent ? 'drafted' : 'none',
+      runId: hasDraftContent ? runId : null,
       errorCode: null,
       summary: result.summary,
       decisions: result.decisions,

@@ -114,7 +114,7 @@ import {
   zTodoWritten,
 } from './notes.ts';
 import {
-  zMeetingCreate,
+  zMeetingCreateCall,
   zMeetingCreated,
   zMeetingImportDiscarded,
   zMeetingImportDiscardEmpty,
@@ -123,6 +123,8 @@ import {
   zMeetingOwnerList,
   zMeetingLink,
   zMeetingLinkAdd,
+  zProjectMeeting,
+  zProjectMeetingsInput,
   zMeetingLinkRemove,
   zMeetingLinkRemoved,
   zMeetingOfTarget,
@@ -456,7 +458,7 @@ export const notesContract = {
 export const meetingsContract = {
   list: oc.input(zMeetingListInput).output(z.array(zMeetingListItem)),
   get: oc.input(zMeetingRef).output(zMeetingDetail),
-  create: oc.input(zMeetingCreate).output(zMeetingCreated),
+  create: oc.input(zMeetingCreateCall).output(zMeetingCreated),
   // The click on "Nhập" for a recording a meeting platform finished (C1, #3173): makes the meeting with its consent record and starts the download. The app then claims the staged bytes through the media route.
   importStart: oc.input(zMeetingImportStart).output(zMeetingCreated),
   // The app calls it after a failed import is dismissed and before its platform connection is disconnected: the empty meeting of the failed try goes (#3587).
@@ -495,6 +497,8 @@ export const meetingsContract = {
     remove: oc.input(zMeetingLinkRemove).output(zMeetingLinkRemoved),
     list: oc.input(zMeetingRef).output(z.array(zMeetingLink)),
     byTarget: oc.input(zMeetingsOfTargetInput).output(z.array(zMeetingOfTarget)),
+    // The meetings of a project, with the counts of its published decisions and still-open action items (#5887): only the meetings the viewer reads.
+    projectCard: oc.input(zProjectMeetingsInput).output(z.array(zProjectMeeting)),
     // Vy's tainted suggestion for the recorder (L1, #2587): contacts and deals the transcript names. Nothing is linked by it.
     suggest: oc.input(zMeetingRef).output(zMeetingLinkSuggested),
   },

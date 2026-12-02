@@ -37,7 +37,7 @@ export const PROPOSAL_PREPARERS = {
   // The clearing of the waiting fees by the platform's invoice (#2516), built by finance's own command: a member asks, an owner or an admin approves.
   'finance.marketplace_fee_clearing.record': 'finance.marketplace_fee_clearing.prepare',
   // What opens the way to spend on an ad platform (ADR-0043 point 1, #2294): the org switch, an account's flag, a cap set or
-  // raised, and launches opened again after a block. Owners and admins ask, owners and admins approve.
+  // raised, and launches opened again after a block. An owner asks, an owner or an admin approves.
   'ads.write.enable': 'ads.write.prepare_enable',
   'ads.account.enable_write': 'ads.account.prepare_enable_write',
   'ads.cap.set': 'ads.cap.prepare_set',

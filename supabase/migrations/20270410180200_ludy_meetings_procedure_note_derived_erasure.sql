@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Ludy Meetings (issue #5888, plan section 9): a procedure that Vy drafted from a meeting and the recorder saved as a note (ludy_notes.note.source_meeting_id) is text copied from the transcript, so it must go
--- not only with the meeting (20270410140100) but also when the transcript text it came from is purged or redacted while the meeting stays:
+-- not only with the meeting (20270410180100) but also when the transcript text it came from is purged or redacted while the meeting stays:
 --   ludy_meetings.procedure_notes_drop(org, meeting)   the one delete (no login role may call it; the definers below do): notes with that meeting as source, their links and versions cascade.
 --   ludy_meetings.procedure_notes_erase(meeting)       the recorder's own call (the redaction command): refused unless the context is the meeting's recorder.
 --   ludy_meetings.meeting_draft_purge                  restated from 20270117160000 (its newest body, names now ludy_) with ONE addition: when draft transcript lines expire, the notes go.

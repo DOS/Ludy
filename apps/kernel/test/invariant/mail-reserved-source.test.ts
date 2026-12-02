@@ -6,6 +6,9 @@ import { queueContactMail, queueMemberMail } from '@ludy/kernel';
 
 const payload = { lang: 'vi' };
 const uuid = '0190c0de-0000-7000-8000-000000000001';
+// Spellings of the reserved source that a looser check could let through: they are all turned away today by the source pattern (lower case, dotted words, nothing around them), so a
+// change to that pattern that accepts one of them must also refuse it as reserved.
+const SPELLINGS = ['Meetings.morning', 'MEETINGS.MORNING', ' meetings.morning', 'meetings.morning ', 'meetings.morning\n', 'meetings\u200b.morning', 'meetings\u00a0.morning', 'meetings..morning', '.meetings.morning'];
 
 describe('kernel.mail.contact.queue input (#5798)', () => {
   const base = { templateKey: 'finance.missing_invoices', subject: 'Nhắc hóa đơn', payload };
@@ -13,6 +16,12 @@ describe('kernel.mail.contact.queue input (#5798)', () => {
   it('refuses the Meetings mail sources, whatever follows the prefix', () => {
     for (const source of ['meetings.morning', 'meetings.weekly', 'meetings.followup', 'meetings.tracker_alert']) {
       expect(queueContactMail.input.safeParse({ ...base, source, sourceId: uuid }).success).toBe(false);
+    }
+  });
+
+  it('refuses the spellings of the reserved source the pattern turns away today', () => {
+    for (const source of SPELLINGS) {
+      expect(queueContactMail.input.safeParse({ ...base, source, sourceId: uuid }).success, JSON.stringify(source)).toBe(false);
     }
   });
 
@@ -29,6 +38,12 @@ describe('kernel.mail.members.queue input (#5798)', () => {
   it('refuses meetings.morning with a member as the record, the forged briefing row', () => {
     expect(queueMemberMail.input.safeParse({ ...base, source: 'meetings.morning', sourceId: uuid }).success).toBe(false);
     expect(queueMemberMail.input.safeParse({ ...base, source: 'meetings.weekly' }).success).toBe(false);
+  });
+
+  it('refuses the spellings of the reserved source the pattern turns away today', () => {
+    for (const source of SPELLINGS) {
+      expect(queueMemberMail.input.safeParse({ ...base, source, sourceId: uuid }).success, JSON.stringify(source)).toBe(false);
+    }
   });
 
   it('keeps the sources of the other modules', () => {
