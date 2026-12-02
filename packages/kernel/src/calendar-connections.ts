@@ -175,9 +175,11 @@ export const calendarConnect = defineCommand({
   },
 });
 
-// Drops the non-disconnecting calendar connections of a removed or disabled member in the context's org (issue #2135).
-// Called in kernel.member.remove right after deleting the tenant_member row; the definer bypasses own_calendar_connection
-// RLS while refusing calls against still-active enabled members.
+// Retires the non-disconnecting calendar connections of a removed or disabled member in the context's org (#2135, #5839):
+// transitions non-expired credentialed connections to 'disconnecting' (wiping busy blocks, event links, and agenda
+// rows immediately so the worker revokes the OAuth grant at the provider before deleting the row), and directly deletes
+// expired or credential-less connections. Called in kernel.member.remove right after deleting the tenant_member row;
+// the definer bypasses own_calendar_connection RLS while refusing calls against still-active enabled members.
 export async function dropMemberCalendarConnections(ctx: Pick<CommandContext, 'trx'>, userId: string): Promise<number> {
   const { rows } = await sql<{ n: string | number }>`
     SELECT ludy_kernel.calendar_connections_drop_for_member(${userId}::uuid) AS n`

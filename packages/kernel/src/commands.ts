@@ -322,8 +322,9 @@ export const removeMember = defineCommand({
     const cancelledVyRuns = await cancelMemberVyRuns(ctx, { userId: input.userId }, 'MEMBER_REMOVED');
     // Removing the last chief accountant under the accountant preset is refused (#1402).
     await keepingChiefAccountant(() => ctx.trx.deleteFrom('ludy_kernel.tenant_member').where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute());
-    // Drop the removed member's non-disconnecting calendar connections in this org (cascades credentials, busy blocks,
-    // event links, and agenda cache) so no orphaned sealed tokens remain and a re-add never resumes on an old grant (#2135).
+    // Retire the removed member's non-disconnecting calendar connections in this org (#2135, #5839): deletes expired
+    // and credential-less connections directly, and moves credentialed active connections to disconnecting (clearing busy
+    // blocks, event links, and agenda cache immediately so the worker revokes the provider grant before deleting).
     const droppedCalendarConnections = await dropMemberCalendarConnections(ctx, input.userId);
     // The removed member's pending invites go with them (they already stop working at acceptance while the inviter is
     // not a member; revoking them keeps them from coming back if the person is invited again later).
