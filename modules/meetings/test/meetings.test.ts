@@ -305,6 +305,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.chat.target',
       'meetings.link.list',
       'meetings.link.by_target',
+      'meetings.link.project_card',
       'meetings.link.suggest',
       'meetings.followup.draft',
       'meetings.followup.note_status',

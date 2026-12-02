@@ -460,15 +460,22 @@ export interface HttpDeps {
   whatsappWebhookLimit?: RateLimiter;
   // The events that route has parked lately (replay guard); unset: its own, one per process.
   whatsappReplays?: WhatsAppReplayCache;
-  // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret that signs the request. Unset
+  // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret (and previous secret, #2776) that signs the request. Unset
   // (no Meta ads app configured): the route does not exist. With ads installed only.
-  adsDeletion?: { appSecret: string };
+  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined };
   // The app that runs ads (the write connection's), when it is set (#2366): the same callback also verifies a request signed by it, and a
-  // person's write grant is found by the hash keyed with its secret. With ads installed only.
-  adsWriteDeletion?: { appSecret: string };
+  // person's write grant is found by the hash keyed with its secret (and previous secret, #2776). With ads installed only.
+  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined };
   // The Pages app's secret for the conversations of the Facebook Pages and Instagram accounts, answered by the same callback (CV6, #2305).
   // The Threads app's secret rides along (#3138): a Threads-only deployment has no Pages secret, so appSecret is optional.
-  conversationsDeletion?: { appSecret?: string; instagramAppSecret?: string; threadsAppSecret?: string };
+  conversationsDeletion?: {
+    appSecret?: string | undefined;
+    appSecretPrevious?: string | undefined;
+    instagramAppSecret?: string | undefined;
+    instagramAppSecretPrevious?: string | undefined;
+    threadsAppSecret?: string | undefined;
+    threadsAppSecretPrevious?: string | undefined;
+  };
   // Requests per minute per client address for that callback and its status page.
   adsDeletionLimit?: RateLimiter;
   // Per-client budget for Supabase Auth's emails (#190). Unset: the database limiter on `pool`.
@@ -1946,7 +1953,22 @@ export function createHttpApp(deps: HttpDeps) {
       const limited = take(c);
       if (limited) return limited;
       try {
-        const outcome = await acceptMetaDeletion(runtime, { ads: adsDeletion?.appSecret, adsWrite: adsWriteDeletion?.appSecret, conversations: conversationsDeletion?.appSecret, instagram: conversationsDeletion?.instagramAppSecret, threads: conversationsDeletion?.threadsAppSecret }, await c.req.text());
+        const outcome = await acceptMetaDeletion(
+          runtime,
+          {
+            ads: adsDeletion?.appSecret,
+            adsPrevious: adsDeletion?.appSecretPrevious,
+            adsWrite: adsWriteDeletion?.appSecret,
+            adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
+            conversations: conversationsDeletion?.appSecret,
+            conversationsPrevious: conversationsDeletion?.appSecretPrevious,
+            instagram: conversationsDeletion?.instagramAppSecret,
+            instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
+            threads: conversationsDeletion?.threadsAppSecret,
+            threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
+          },
+          await c.req.text(),
+        );
         if (outcome.status !== 200) return c.json({ code: outcome.code }, outcome.status);
         // What Meta asks for: where the person can see the request's status, and the code that names it.
         return c.json({ url: `${config.PUBLIC_URL}${ADS_DELETION_PATH}?code=${outcome.code}`, confirmation_code: outcome.code });

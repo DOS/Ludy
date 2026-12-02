@@ -81,7 +81,7 @@ export const adsManifest = defineModule({
       // Meta's data deletion requests (plan section 9): a global machinery table, no org_id and nothing about an org; only the
       // definers touch it. user_hash is the keyed hash of the Meta user who asked, never the id;
       // request_hash is a keyed hash of the signed request (replay refusal, #2312), classed like it.
-      deletion_request: columns(['code', 'requested_at', 'completed_at', 'accounts', 'next_attempt_at'], { user_hash: 'pii', request_hash: 'pii' }),
+      deletion_request: columns(['code', 'requested_at', 'completed_at', 'accounts', 'sibling_codes', 'next_attempt_at'], { user_hash: 'pii', request_hash: 'pii' }),
       // Per-request deduplicated erased-account markers (salted SHA-256 of code:org_id:ad_account_id; #5508).
       deletion_request_erased: columns(['code', 'account_hash', 'erased_at']),
       // Every signed_request hash that opened or joined a Meta Ads deletion request (replay refusal, #5508).
