@@ -15,7 +15,7 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { FollowupReplies } from '@ludy/kernel-contract';
 import { Runtime, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { followupRepliesQuery, meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { processInboundEmail } from '../src/inbound.ts';
 import { inProcessExtract } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -51,6 +51,7 @@ interface MailParts {
   references?: string;
   // 'pass' (the default): the receiving server vouches for the sender; 'none': no Authentication-Results header.
   auth?: 'pass' | 'none';
+  body?: string;
 }
 const domainOf = (from: string) => /@([a-z0-9.-]+)/i.exec(from)?.[1] ?? 'mau.test';
 function raw(parts: MailParts): Uint8Array {
@@ -67,7 +68,7 @@ function raw(parts: MailParts): Uint8Array {
     'Content-Type: text/plain; charset=utf-8',
     'Content-Transfer-Encoding: 8bit',
     '',
-    REPLY_TEXT,
+    parts.body ?? REPLY_TEXT,
   ];
   return new TextEncoder().encode(lines.join('\r\n'));
 }
@@ -80,6 +81,8 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
   let inboxAddress = '';
   let runtime: Runtime;
   let worker: Runtime;
+  // The same query with a cap of three messages, to show that the references filter (not the cap) decides which messages are read.
+  let capped: Runtime;
   let extract: ExtractClient;
   const store = new MemoryStore();
   const users: Record<string, string> = {};
@@ -108,7 +111,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     return id;
   }
   // A follow-up mail that went out: the guard allows only the queue's own steps (queued, sending, sent) and a sent mail carries its send time.
-  async function seedSentMail(meetingId: string, to: string, opts: { providerId?: string; messageId?: string } = {}): Promise<{ messageId: string; providerId: string }> {
+  async function seedSentMail(meetingId: string, to: string, opts: { providerId?: string; messageId?: string; provider?: string } = {}): Promise<{ messageId: string; providerId: string }> {
     const messageId = opts.messageId ?? `<fu-${randomUUID()}@ludy.test>`;
     const providerId = opts.providerId ?? `ses-${randomUUID().replaceAll('-', '')}`;
     const id = (await sql<{ id: string }>(
@@ -117,7 +120,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
       [orgId, meetingId, to, messageId],
     ))[0]!.id;
     await sql("UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND id = $2", [orgId, id]);
-    await sql("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = 'ses', provider_message_id = $3 WHERE org_id = $1 AND id = $2", [orgId, id, providerId]);
+    await sql("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = $4, provider_message_id = $3 WHERE org_id = $1 AND id = $2", [orgId, id, providerId, opts.provider ?? 'ses']);
     return { messageId, providerId };
   }
   async function deliver(message: Uint8Array) {
@@ -148,6 +151,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: DOMAIN }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
+    capped = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: DOMAIN }), followupRepliesQuery(3)] });
     extract = inProcessExtract();
     for (const key of ['owner', 'recorder', 'other', 'plain']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'followup-replies', subject: key, email: `${key}@followup-replies.test`, name: null });
@@ -255,6 +259,50 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
       [orgId, m, messageId],
     );
     expect((await replies('recorder', m)).recipients).toEqual([]);
+  });
+
+  it('lists only mails that reached the person: a bounced, failed, suppressed or address-erased mail names no recipient, and an old mail with no address breaks nothing', async () => {
+    const m = await seedMeeting();
+    await seedSentMail(m, 'ok@mau.test');
+    const bounced = await seedSentMail(m, 'bounce@mau.test');
+    await sql("UPDATE ludy_kernel.mail_message SET status = 'bounced' WHERE org_id = $1 AND message_id_header = $2", [orgId, bounced.messageId]);
+    const erased = await seedSentMail(m, 'erased@mau.test');
+    // The retention worker nulls the address of a mail older than 13 months; the guard lets a column only be nulled.
+    await sql('UPDATE ludy_kernel.mail_message SET to_address = NULL WHERE org_id = $1 AND message_id_header = $2', [orgId, erased.messageId]);
+    for (const [to, status] of [['failed@mau.test', 'failed'], ['suppressed@mau.test', 'suppressed']] as const) {
+      const id = (await sql<{ id: string }>(
+        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+         VALUES ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', '{}'::jsonb, $4, $5) RETURNING id`,
+        [orgId, m, to, `<fu-${randomUUID()}@ludy.test>`, status === 'failed' ? 'queued' : 'suppressed'],
+      ))[0]!.id;
+      if (status === 'failed') await sql("UPDATE ludy_kernel.mail_message SET status = 'failed' WHERE org_id = $1 AND id = $2", [orgId, id]);
+    }
+    expect((await replies('recorder', m)).recipients).toEqual([{ address: 'ok@mau.test', repliedAt: null, conversationId: null }]);
+  });
+
+  it('does not match a Message-ID that appears only in the text of a mail, or the SES form of a mail another provider sent', async () => {
+    const m = await seedMeeting();
+    const a = await seedSentMail(m, 'text@mau.test');
+    // The reply carries our id in its body and nowhere in its headers: not a reply to our mail.
+    await deliver(raw({ from: 'text@mau.test', to: inboxAddress, body: `Về thư ${a.messageId} của anh` }));
+    const b = await seedSentMail(m, 'other@mau.test', { provider: 'other' });
+    const rewritten = `<${b.providerId}@eu-west-1.amazonses.com>`;
+    await deliver(raw({ from: 'other@mau.test', to: inboxAddress, inReplyTo: rewritten, references: rewritten }));
+    expect((await replies('recorder', m)).recipients).toEqual([
+      { address: 'other@mau.test', repliedAt: null, conversationId: null },
+      { address: 'text@mau.test', repliedAt: null, conversationId: null },
+    ]);
+  });
+
+  it('still lists the verified reply after other mail from the same address, because the references filter runs before the cap', async () => {
+    const m = await seedMeeting();
+    const a = await seedSentMail(m, 'flood@mau.test');
+    await deliver(raw({ from: 'flood@mau.test', to: inboxAddress, inReplyTo: a.messageId, references: a.messageId }));
+    // Five later mails of that address that name nothing of ours, more than the cap of three of the second runtime.
+    for (let i = 0; i < 5; i += 1) await deliver(raw({ from: 'flood@mau.test', to: inboxAddress }));
+    const result = await capped.query<FollowupReplies>('meetings.followup.replies', { meetingId: m }, { actor: asUser('recorder'), orgId });
+    expect(result.recipients[0]).toMatchObject({ address: 'flood@mau.test', repliedAt: expect.any(String), conversationId: expect.any(String) });
+    expect((await replies('recorder', m)).recipients[0]?.repliedAt).toEqual(expect.any(String));
   });
 
   it('says so when the recorder may not read email threads in the Inbox, and lists no one as answered then', async () => {
