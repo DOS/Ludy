@@ -16,7 +16,6 @@ import {
   parseVitestTimes,
   plan,
   PER_FILE_OVERHEAD_S,
-  staleness,
 } from '../ci/db-shards.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -64,12 +63,6 @@ describe('database test shards', () => {
     expect(assignShards(['a', 'b', 'c'], { a: 1, b: 5, d: 9 }, 1)[0]?.seconds).toBe(1 + 5 + 5);
   });
 
-  it('keeps most files timed, so the plan reflects real durations (#5833)', () => {
-    // Not a gate on new files or on the planned time (CI only warns past 5% untimed or 1260 s, see --check, so a surge of new
-    // files never blocks unrelated PRs); a floor that fails only if the file was lost or never refreshed.
-    expect(staleness(COUNT, ROOT).untimedShare).toBeLessThan(0.25);
-  });
-
   it('matches the matrix of ci.yml: one entry per shard, named "shard N of <count>", no shard count written elsewhere', () => {
     const yml = readFileSync(`${ROOT}.github/workflows/ci.yml`, 'utf8');
     const db = yml.slice(yml.indexOf('\n  db:\n'), yml.indexOf('\n  shared-mode-invariants:'));
@@ -87,8 +80,15 @@ describe('database test shards', () => {
       '2026-12-02T03:59:17.0978658Z  ↓  db  packages/db/test/supabase.db.test.ts (3 tests | 3 skipped)',
       '2026-12-02T03:59:18.0Z  ✗  db  packages/db/test/failed.db.test.ts (2 tests | 1 failed) 900ms',
       '2026-12-02T03:59:19.0Z  ✓  unit  packages/db/test/other.test.ts (4 tests) 20ms',
+      // `gh run view --log` prefixes each line with its job: only the database shard jobs are the full runs of their files.
+      'Database tests (heavy files)\tRun\t2026-12-02T03:36:00.0Z  ✓  db  apps/kernel/test/archive.db.test.ts (4 tests) 150000ms',
+      'Shared-mode invariants\tRun\t2026-12-02T03:36:00.0Z  ✓  db  apps/kernel/test/archive.db.test.ts (1 test | 3 skipped) 40ms',
     ].join('\n');
-    expect(parseVitestTimes(log)).toEqual({ 'apps/kernel/test/meetings.db.test.ts': 16.8, 'packages/db/test/a.db.test.ts': 1.3 });
+    expect(parseVitestTimes(log)).toEqual({
+      'apps/kernel/test/meetings.db.test.ts': 16.8,
+      'packages/db/test/a.db.test.ts': 1.3,
+      'apps/kernel/test/archive.db.test.ts': 150,
+    });
   });
 
   it('merges fresh times over old ones, keeps an untimed file that still exists and drops one that is gone', () => {

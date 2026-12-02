@@ -16,7 +16,7 @@
 // `count` defaults to DB_SHARD_COUNT, the one number ci.yml's matrix has to follow (tools/test/db-shards.test.ts checks it).
 //
 // Refreshing the times: take the vitest output of the database jobs of one green run (`gh run view <run> --log`, or
-// `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs` per job; the log lists `<file> (N tests) NNNms`) and pass the
+// `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs` per job, which is safer; the log lists `<file> (N tests) NNNms`) and pass the
 // files to `--refresh`. Files the logs do not time (skipped or failed ones) keep their old entry if they still exist; entries of files that are gone
 // are dropped. The plan stays valid if the times are stale, only less even, and `--check` says when to refresh.
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
@@ -94,10 +94,14 @@ export function staleness(count = DB_SHARD_COUNT, root = ROOT) {
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
 
 // The per-file times in the text of vitest's output: `✓  db  <file> (N tests) NNNms`, with any log prefix or ANSI colours
-// around it. A skipped file (`↓`) and a line with no time are not timed. A file listed twice keeps its last time.
+// around it. A skipped file (`↓`) and a line with no time are not timed. A file listed twice keeps its last time. A line of
+// `gh run view --log` starts with its job name and a tab: only the lines of the "Database tests" jobs count, because other jobs
+// run the same files filtered (shared-mode-invariants) or in another setting (supabase-stack), so their times are not a full run.
 export function parseVitestTimes(text) {
   const times = {};
   for (const line of text.replace(ANSI, '').split('\n')) {
+    const job = line.includes('\t') ? line.slice(0, line.indexOf('\t')) : '';
+    if (job !== '' && !job.startsWith('Database tests')) continue;
     const m = /\s✓\s+db\s+(\S+\.db\.test\.ts)\b.*?\s(\d+)ms\s*$/.exec(line);
     if (m) times[m[1]] = Math.round(Number(m[2]) / 100) / 10;
   }

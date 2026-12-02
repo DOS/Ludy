@@ -137,7 +137,7 @@ jobs:
   # The shards are balanced by measured file time (tools/ci/db-shards.mjs, times in tools/ci/db-test-times.json), not by
   # file name as vitest's --shard does: the two name-based halves ran 13 and 19 minutes against the 20-minute timeout
   # (#2769). Every file is in exactly one shard (tools/test/db-shards.test.ts). Each job prints its planned and actual
-  # duration in its summary, and shard 1 warns when the times are stale or the shards are too full (#5833).
+  # duration in its summary, and shard 1 warns before its tests when the times are stale or the shards are too full (#5833).
   # The shard count is DB_SHARD_COUNT in tools/ci/db-shards.mjs; a test checks the matrix below follows it.
   db:
     name: Database tests (${{ matrix.part.name }})
@@ -213,6 +213,15 @@ jobs:
             pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
           curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:9000/minio/health/live
 
+      # One shard warns when the timing file is stale or the shards are too full (#5833). It runs before the tests, so the warning
+      # is there even when a shard hits the limit, and it never fails a job.
+      - name: Shard timing check
+        if: matrix.part.shard == '1'
+        run: |
+          check=$(node tools/ci/db-shards.mjs --check)
+          echo "$check"
+          echo "$check" | { grep -v '^::' || true; } >> "$GITHUB_STEP_SUMMARY"
+
       # The staged upload tests (#109) run on MinIO too: the database decides single use, the bucket holds the bytes.
       - name: Database tests (PostgreSQL 17, S3 tests against MinIO)
         env:
@@ -245,12 +254,6 @@ jobs:
             planned=$(node tools/ci/db-shards.mjs --plan | awk -F'|' -v n="$PART_SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
           fi
           printf '%s: tests ran %dm%02ds (planned file time %s, job timeout 30m)\n' "$PART_NAME" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
-          # One shard warns when the timing file is stale or the shards are too full; the warning never fails a job (#5833).
-          if [ "$PART_SHARD" = "1" ]; then
-            check=$(node tools/ci/db-shards.mjs --check)
-            echo "$check"
-            echo "$check" | { grep -v '^::' || true; } >> "$GITHUB_STEP_SUMMARY"
-          fi
 
   # The core invariants with LUDY_SHARED_DATABASE=true (#2284): the same migrations in shared-database mode, where PUBLIC keeps
   # TEMPORARY. The cross-org RLS matrix, the EXECUTE matrix of the login roles and the definer search_path hijack test (all in
