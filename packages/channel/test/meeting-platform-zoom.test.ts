@@ -185,6 +185,35 @@ describe('ZoomMeetingPlatform.list', () => {
     expect(listed[0]?.call).toBeUndefined();
   });
 
+  it('never cuts a title inside a surrogate pair, so the row stays well formed (#5877)', async () => {
+    const files = [{ id: 'f', file_type: 'M4A', file_size: 10, recording_type: 'audio_only', status: 'completed', download_url: 'https://us02web.zoom.us/rec/download/x' }];
+    const emoji = '\u{1F600}';
+    const at = (uuid: string, topic: string) => ({ uuid, topic, start_time: '2026-11-17T01:00:00Z', duration: 10, recording_files: files });
+    const { adapter } = zoom([
+      {
+        json: {
+          meetings: [
+            // The emoji is units 199 and 200 of 205: the cut would leave its high half.
+            at('straddles', `${'a'.repeat(199)}${emoji}tail`),
+            // The emoji ends exactly at unit 200: it stays.
+            at('fits', `${'b'.repeat(198)}${emoji}tail`),
+            // A lone surrogate in the topic becomes U+FFFD, and a cut right after it is clean.
+            at('lone', `${'c'.repeat(10)}\ud83d${'c'.repeat(300)}`),
+          ],
+        },
+      },
+    ]);
+    const listed = await adapter.list(CREDENTIAL, SINCE);
+    const title = (id: string) => listed.find((r) => r.id === id)?.title ?? '';
+    expect(title('straddles')).toBe('a'.repeat(199));
+    expect(title('fits')).toBe(`${'b'.repeat(198)}${emoji}`);
+    expect(title('lone')).toBe(`${'c'.repeat(10)}\uFFFD${'c'.repeat(189)}`);
+    for (const row of listed) {
+      expect(row.title.isWellFormed()).toBe(true);
+      expect(row.title.length).toBeLessThanOrEqual(200);
+    }
+  });
+
   it('omits call when Zoom omits or returns a malformed numeric meeting id', async () => {
     const files = [{ id: 'f', file_type: 'M4A', file_size: 10, recording_type: 'audio_only', status: 'completed', download_url: 'https://us02web.zoom.us/rec/download/x' }];
     const { adapter } = zoom([

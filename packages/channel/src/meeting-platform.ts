@@ -233,6 +233,15 @@ export class MeetingPlatformConsentError extends MeetingPlatformError {
 
 export const MEETING_PLATFORM_LIST_MAX = 100;
 
+// Cuts `value` at `max` UTF-16 units (the unit the listed title and name bounds count in, as the contract's `.max()` does) and never leaves half of a
+// surrogate pair: an emoji that straddles the limit is dropped whole, so the result is one unit shorter. A cut that ends in a lone high surrogate
+// is not well formed, the contract refuses the row, and the recording would vanish from the import list (#5877).
+export function cutAtUnits(value: string, max: number): string {
+  const cut = value.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
 // 2 seconds of mono 8 kHz 16-bit PCM silence: a real, valid WAV (44-byte RIFF header, then 32000 bytes of zero samples).
 export function silentWav(seconds = 2, sampleRate = 8000): Uint8Array {
   const bytesPerSample = 2;
@@ -311,7 +320,7 @@ export class SandboxMeetingPlatform implements MeetingPlatformAdapter {
         const call = r.call ? normalizeMeetingPlatformCall(r.call) : r.joinUrl ? meetingPlatformCallOf(r.joinUrl) : null;
         return {
           id: r.id,
-          title: r.title.slice(0, 200),
+          title: cutAtUnits(r.title, 200),
           startedAt: r.startedAt.toISOString(),
           lengthSeconds: r.lengthSeconds,
           sizeBytes: (r.audio?.byteLength ?? 0) + (r.video?.byteLength ?? 0) || null,
