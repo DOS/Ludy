@@ -1103,6 +1103,7 @@ export function createRpcHandler(
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inMeetings(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
   // A command whose caller may send its own key for a repeat of the call (meetings.create from a phone whose answer was lost): the key goes to the runtime, never into the command's input.
+  // The key space is the member's (`user:<id>`), not the token's: a client that sends a key must keep one key per call, and not reuse it under a rotated token.
   const meetingsOptionalKeyCommand =
     (name: string) =>
     <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
