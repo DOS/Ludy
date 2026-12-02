@@ -882,7 +882,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         if (applyRes.result === 'uploaded') {
           uploadedCount += 1;
           deps.store.deleteMemoryBytes(scope, itemId);
-          if (uploadingItem.uri && deps.deleteLocalFile) {
+          if (uploadingItem.uri && deps.deleteLocalFile && !fileStillNamed(uploadingItem.uri, applyRes.items)) {
             await deps.deleteLocalFile(uploadingItem.uri).catch(() => undefined);
           }
         } else if (applyRes.result === 'permanent') {

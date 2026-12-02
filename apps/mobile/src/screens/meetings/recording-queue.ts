@@ -44,6 +44,8 @@ const SWEEP_STATE_KEY = 'ludy.meetings.recqueue.sweep.v1';
 export const UNREADABLE_HOLD_MS = 30 * DAY_MS;
 // An unreadable slot or manifest is not overwritten by the next save at once (a flaky read is not a lost queue): only when it has stayed unreadable this long.
 export const UNREADABLE_OVERWRITE_AFTER_MS = DAY_MS;
+// Two findings this far apart are two episodes (a flaky read that healed, then a real corruption): the day of protection starts again for the second.
+const UNREADABLE_EPISODE_GAP_MS = 3 * DAY_MS;
 
 export interface MeetingRecordingScope {
   serverUrl: string;
@@ -110,7 +112,8 @@ export function failedRecordingDaysLeft(item: QueuedMeetingRecording, nowMs: num
 // The name of a recording file, whatever the path in front of it: the app container of an iOS phone changes between runs (and /var is /private/var, and a file URL may name
 // localhost), the file name does not. Two files with one name are one file here: a sweep that confuses them keeps a file, never deletes one.
 export function fileKeyOf(uri: string): string {
-  let path = uri.trim();
+  // A query or a fragment is not part of the file's name.
+  let path = (uri.trim().split(/[?#]/, 1)[0] ?? '').trim();
   try {
     path = decodeURIComponent(path);
   } catch {
@@ -543,7 +546,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     try {
       const state = await readSweepState();
       const now = nowMs();
-      const sameEpisode = state.unreadableAt !== null && state.unreadableSince !== null && now - state.unreadableAt < UNREADABLE_HOLD_MS;
+      const sameEpisode = state.unreadableAt !== null && state.unreadableSince !== null && now - state.unreadableAt < UNREADABLE_EPISODE_GAP_MS;
       await writeSweepState({ ...state, unreadableAt: now, unreadableSince: sameEpisode ? state.unreadableSince : now });
     } catch {
       // Nothing more to do.
@@ -575,8 +578,9 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
 
   // A slot that holds nothing unsent (empty, or only uploaded entries) may be dropped to make room. One that cannot be read, or holds a recording still waiting, never is.
   async function slotIsDroppable(slotId: number): Promise<boolean> {
-    const items = await readSlotItemsOrNull(slotId);
-    return items !== null && items.every((item) => item.status === 'uploaded');
+    const slot = await readSlotParsed(slotId);
+    // An entry written by another version that validation here would drop is still an entry: a slot that holds one is not dropped.
+    return slot !== null && slot.rawCount === slot.items.length && slot.items.every((item) => item.status === 'uploaded');
   }
 
   async function oldestDroppable(slots: readonly ManifestSlotEntry[], protectSlotId: number | undefined): Promise<ManifestSlotEntry | null> {
@@ -713,7 +717,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
 
   // The entries of a slot as stored (and the audio file of each as written, validation or not), or null when they cannot be read: a missing or foreign meta, a missing chunk,
   // bad JSON, a store that throws. Unreadable is not empty.
-  async function readSlotParsed(slotId: number): Promise<{ items: QueuedMeetingRecording[]; names: string[] } | null> {
+  async function readSlotParsed(slotId: number): Promise<{ items: QueuedMeetingRecording[]; names: string[]; rawCount: number } | null> {
     try {
       const meta = await readSlotMeta(slotId);
       if (!meta) return null;
@@ -730,7 +734,7 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
         const uri = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).uri : null;
         return typeof uri === 'string' && uri.trim() ? [uri.trim()] : [];
       });
-      return { items: sanitizeItems(rawItems as QueuedMeetingRecording[]), names };
+      return { items: sanitizeItems(rawItems as QueuedMeetingRecording[]), names, rawCount: rawItems.length };
     } catch {
       return null;
     }
@@ -765,6 +769,14 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     // A manifest that is there and cannot be read is not overwritten as an empty one by the first save: that would orphan every slot it listed. It is kept for a day (a flaky
     // read is not a lost queue); after that it is taken for lost, and the file sweep stays off for 30 days from the day it was found.
     if (manifest.unreadable && !(await mayOverwriteUnreadable())) return { saved: false, fitted: [] };
+    if (manifest.unreadable) {
+      // The rebuilt manifest must not hand out the id of a slot that is still on the store (it may hold another account's entries).
+      let highest = 0;
+      for (let slotId = 1; slotId <= 200; slotId += 1) {
+        if ((await readSlotMeta(slotId)) !== null) highest = slotId;
+      }
+      manifest.nextSlotId = highest + 1;
+    }
     let entry = manifest.slots.find(
       (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
     );
@@ -1105,6 +1117,10 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
         const manifest = await readManifest();
         const pending = await readCleanup();
         const manifestSlotIds = new Set(manifest.slots.map((s) => s.slotId));
+        // The manifest goes first: a wipe that is cut short then leaves slots nobody lists (swept by the next wipe), never a manifest that lists slots already gone, which would
+        // read as unreadable and hold back the next recording.
+        await store.remove(MANIFEST_KEY);
+        await store.remove(VERIFIED_ORGS_KEY);
         for (const slot of manifest.slots) {
           await deleteSlotStorage(slot.slotId);
         }

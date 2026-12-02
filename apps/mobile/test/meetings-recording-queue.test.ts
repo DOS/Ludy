@@ -449,3 +449,93 @@ describe('what the store cannot read is neither empty nor overwritten at once', 
   });
 });
 
+describe('the fail-closed rules hold in the cases a review found', () => {
+  const T0 = 1_764_700_000_000;
+  const DAY_ = 24 * 60 * 60 * 1000;
+
+  it('gives a real corruption its own day of protection after a flaky read that healed days before', async () => {
+    const kv = memoryStore();
+    const clock = { t: T0 };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    const good = kv.data.get('ludy.meetings.recqueue.manifest.v1') ?? '';
+
+    // Day 0: one unreadable read (marked), then it heals.
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{flaky');
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', good);
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
+
+    // Day 4: a real corruption. Its day of protection starts now, not at day 0.
+    clock.t = T0 + 4 * DAY_;
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+    expect(await store.save(SCOPE_A, [makeRecording(2)])).toBe(false);
+    expect(kv.data.get('ludy.meetings.recqueue.manifest.v1')).toBe('{broken');
+  });
+
+  it('does not hand a rebuilt manifest the id of a slot that is still on the store', async () => {
+    const kv = memoryStore();
+    const clock = { t: T0 };
+    const store = createMeetingRecordingQueueStore(kv, { now: () => clock.t });
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    const slotMetaBefore = kv.data.get('ludy.meetings.recqueue.slot.meta.v1.1');
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    clock.t = T0 + DAY_ + 1000;
+
+    expect(await store.save(SCOPE_B_ORG, [makeRecording(2)])).toBe(true);
+    expect(kv.data.get('ludy.meetings.recqueue.slot.meta.v1.1')).toBe(slotMetaBefore);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+  });
+
+  it('does not drop, to make room, a slot that holds an entry this version would reject (an entry another version wrote)', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const scopeOf = (n: number): MeetingRecordingScope => ({
+      serverUrl: SERVER,
+      orgId: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+      orgSlug: `org-${n}`,
+      userId: 'user-x',
+    });
+    const nowSpy = vi.spyOn(Date, 'now');
+    try {
+      for (let n = 1; n <= MAX_RECORDING_SCOPES; n += 1) {
+        nowSpy.mockReturnValue(1_764_700_000_000 + n * 1000);
+        expect(await store.save(scopeOf(n), [makeRecording(n, { status: 'uploaded' })])).toBe(true);
+      }
+      // Slot 1 (the oldest) holds an uploaded entry, but one that this version cannot read (its consent flag is not true).
+      for (const [key, value] of kv.data.entries()) {
+        if (key.startsWith('ludy.meetings.recqueue.slot.v1.1.')) {
+          const parsed = JSON.parse(value) as { items: { consentConfirmed: boolean }[] };
+          for (const item of parsed.items) item.consentConfirmed = false;
+          kv.data.set(key, JSON.stringify(parsed));
+        }
+      }
+      nowSpy.mockReturnValue(1_764_700_000_000 + 100_000);
+      expect(await store.save(scopeOf(9), [makeRecording(9)])).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    // The next oldest all-uploaded slot (2) went, not slot 1.
+    expect(kv.data.get('ludy.meetings.recqueue.slot.meta.v1.1')).toBeDefined();
+    expect(await store.load(scopeOf(2))).toEqual([]);
+  });
+
+  it('wipes the manifest before the slots, so a wipe cut short never leaves a manifest that lists slots already gone', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    const removed: string[] = [];
+    const remove = kv.remove.bind(kv);
+    kv.remove = async (key: string) => {
+      removed.push(key);
+      await remove(key);
+    };
+    await store.clear();
+    const manifestAt = removed.indexOf('ludy.meetings.recqueue.manifest.v1');
+    const firstSlotAt = removed.findIndex((key) => key.startsWith('ludy.meetings.recqueue.slot.'));
+    expect(manifestAt).toBeGreaterThanOrEqual(0);
+    expect(firstSlotAt).toBeGreaterThan(manifestAt);
+  });
+});
+

@@ -317,6 +317,70 @@ describe('the sweep of audio files no entry names', () => {
   });
 });
 
+describe('the sweep does not judge files on the first run of this version, or after a jump of the clock', () => {
+  it('deletes no file before seven days after the first run of this version, whatever the age of the file', async () => {
+    const { port, deleted } = fakePort([
+      { uri: uriOf(1), modifiedMs: NOW - 40 * DAY },
+      { uri: uriOf(90), modifiedMs: NOW - 40 * DAY },
+    ]);
+    const { store, sweeper, clock } = await rig(memoryStore(), port, { epoch: null });
+    await store.save(SCOPE, [entry(1)]);
+
+    expect((await sweeper.run()).orphansDeleted).toBe(0);
+    clock.t = NOW + 6 * DAY;
+    expect((await sweeper.run()).orphansDeleted).toBe(0);
+    expect(deleted).toEqual([]);
+    clock.t = NOW + 8 * DAY;
+    expect((await sweeper.run()).orphansDeleted).toBe(1);
+    expect(deleted).toEqual([uriOf(90)]);
+  });
+
+  it('judges no file on a run that follows a gap longer than the retention, and judges again on the next', async () => {
+    const { port, deleted } = fakePort([
+      { uri: uriOf(1), modifiedMs: NOW - 90 * DAY },
+      { uri: uriOf(90), modifiedMs: NOW - 90 * DAY },
+    ]);
+    const { store, sweeper, clock } = await rig(memoryStore(), port);
+    await store.save(SCOPE, [entry(1)]);
+    expect((await sweeper.run()).orphansDeleted).toBe(1);
+    await store.save(SCOPE, [entry(1)]);
+
+    clock.t = NOW + 20 * DAY;
+    // Another unnamed file turns up; the jump run leaves it.
+    const second = fakePort([
+      { uri: uriOf(1), modifiedMs: NOW - 90 * DAY },
+      { uri: uriOf(91), modifiedMs: NOW - 90 * DAY },
+    ]);
+    const jumped = createRecordingSweeper({ store, port: second.port, isBusy: () => false, heldUris: () => [], now: () => clock.t });
+    expect((await jumped.run()).orphansDeleted).toBe(0);
+    expect(second.deleted).toEqual([]);
+    clock.t = NOW + 20 * DAY + 3_600_000;
+    expect((await jumped.run()).orphansDeleted).toBe(1);
+    expect(second.deleted).toEqual([uriOf(91)]);
+    expect(deleted).toEqual([uriOf(90)]);
+  });
+
+  it('keeps the file of an expired entry that an entry of another account still names', async () => {
+    const other: MeetingRecordingScope = { ...SCOPE, orgId: '22222222-2222-4222-8222-222222222222', orgSlug: 'other-org' };
+    const { port, deleted } = fakePort([]);
+    const { store, sweeper } = await rig(memoryStore(), port);
+    await store.save(SCOPE, [entry(1, { status: 'failed', updatedAt: NOW - 8 * DAY })]);
+    await store.save(other, [entry(2, { uri: 'file:///another/container/meeting-1.m4a' })]);
+    expect((await sweeper.run()).expired).toBe(1);
+    expect(deleted).toEqual([]);
+  });
+
+  it('does not take a query or a fragment for part of a file name', async () => {
+    expect(fileKeyOf('file:///x/a.m4a?v=1')).toBe('a.m4a');
+    expect(fileKeyOf('file:///x/a.m4a#t=5')).toBe('a.m4a');
+    const { port, deleted } = fakePort([{ uri: 'file:///var/mobile/meeting-1.m4a', modifiedMs: OLD }, { uri: uriOf(90), modifiedMs: OLD }]);
+    const { store, sweeper } = await rig(memoryStore(), port);
+    await store.save(SCOPE, [entry(1, { uri: 'file:///var/mobile/meeting-1.m4a?cache=1' })]);
+    expect((await sweeper.run()).orphansDeleted).toBe(1);
+    expect(deleted).toEqual([uriOf(90)]);
+  });
+});
+
 describe('the sweep never judges a file it cannot be sure about', () => {
   it('judges no file when a queue slot cannot be read, even if the queue itself answers', async () => {
     const kv = memoryStore();

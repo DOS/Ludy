@@ -74,12 +74,15 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
       },
       { expectedEpoch: deps.store.epoch() },
     );
-    // The entry goes first, then its file: a failed delete leaves a file the orphan sweep finds, never an entry without a file. A file another entry still names stays.
+    // The entry goes first, then its file: a failed delete leaves a file the orphan sweep finds, never an entry without a file. A file any entry of any account still names
+    // stays; so does one when the queue cannot be read to tell.
     if (!res.saved) return 0;
-    const stillNamed = new Set(res.items.flatMap((item) => (item.uri ? [fileKeyOf(item.uri)] : [])));
+    const snapshot = await deps.store.snapshot();
+    const stillNamed = new Set(snapshot.names.map(fileKeyOf));
+    for (const { items } of snapshot.scopes) for (const item of items) if (item.uri) stillNamed.add(fileKeyOf(item.uri));
     for (const item of expired) {
       deps.store.deleteMemoryBytes(scope, item.id);
-      if (item.uri && !stillNamed.has(fileKeyOf(item.uri))) await removeFile(item.uri);
+      if (item.uri && snapshot.readable && !stillNamed.has(fileKeyOf(item.uri))) await removeFile(item.uri);
     }
     return expired.length;
   }
@@ -95,7 +98,8 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         const state = await deps.store.sweepState(now());
         // A gap longer than the retention since the last sweep is a phone that was off for long, or a clock that jumped ahead: this run expires nothing, and the next one counts again.
         const gap = state.lastSweepAt === null ? 0 : now() - state.lastSweepAt;
-        if (gap <= FAILED_RECORDING_MAX_AGE_MS) {
+        const longGap = gap > FAILED_RECORDING_MAX_AGE_MS;
+        if (!longGap) {
           for (const scope of scopes) {
             if (deps.isBusy()) return { ...result, skipped: true };
             result.expired += await expireScope(scope, state.expiryEpoch);
@@ -108,6 +112,8 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
 
         const port = deps.port;
         if (!port?.listFiles || !port.deleteFile) return result;
+        // The same gap makes every file look old: no file is judged on that run either.
+        if (longGap) return result;
         // The files are listed FIRST, then the queue and the held recording are read: an entry saved while the sweep runs (a held recording saved again, a recording just made)
         // is then always seen as named, never as an orphan.
         const files = (await port.listFiles()).filter((file) => RECORDER_FILE.test(fileKeyOf(file.uri)));
@@ -141,7 +147,8 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
           const at = file.modifiedMs;
           // Unknown, or ahead of the clock (the clock is wrong now): never judged. Inside the grace period: kept.
           if (at === null || !Number.isFinite(at) || at - now() > FUTURE_SLACK_MS) continue;
-          if (now() - at <= ORPHAN_RECORDING_GRACE_MS) continue;
+          // The grace counts from the file's own time or from the day this version first ran, whichever is later: no file is deleted before seven days after the first run.
+          if (now() - Math.max(at, state.expiryEpoch) <= ORPHAN_RECORDING_GRACE_MS) continue;
           if (named.has(fileKeyOf(file.uri))) continue;
           if (await removeFile(file.uri)) result.orphansDeleted += 1;
         }
