@@ -2,12 +2,13 @@
 // Tenant-scoped persisted read cache for mobile Meetings: atomic generation-isolated KeyValue storage cleared on sign-out or org switch (issue #4889, Slice 3a).
 
 import type { KeyValue } from '../../auth/vault.ts';
-import type {
-  MeetingActionItem,
-  MeetingDetail,
-  MeetingListItem,
-  MeetingResults,
-  MeetingResultView,
+import {
+  MEETINGS_PAGE_LIMIT,
+  type MeetingActionItem,
+  type MeetingDetail,
+  type MeetingListItem,
+  type MeetingResults,
+  type MeetingResultView,
 } from './model.ts';
 
 const META_KEY = 'ludy.meetings.cache.meta.v1';
@@ -19,6 +20,9 @@ const MAX_CHUNKS = 24;
 const MAX_CHUNK_BYTES = 1600;
 const MAX_LIST_ITEMS = 25;
 const MAX_CACHED_DETAILS = 10;
+// A cached minutes copy older than this is not loaded and is removed from the keystore: the server may have withdrawn the meeting since (reader removed, visibility narrowed, deleted), and
+// this copy is only a read aid for a short offline spell (#5828).
+export const MAX_DETAIL_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_SUMMARY_LEN = 2000;
 const MAX_DECISIONS = 20;
 const MAX_ACTION_ITEMS = 30;
@@ -290,8 +294,40 @@ function sanitizeDetail(detail: CachedMeetingDetail): CachedMeetingDetail {
   };
 }
 
-function sanitizeSnapshot(input: Omit<CachedMeetingsSnapshot, 'v'>): CachedMeetingsSnapshot {
-  const orderedDetails = Object.values(input.details)
+// The details young enough to keep. A time that is more than the limit in the future (a clock set back) is as untrustworthy as an old one.
+function withinMaxAge(details: Record<string, CachedMeetingDetail>, now: number): Record<string, CachedMeetingDetail> {
+  const kept: Record<string, CachedMeetingDetail> = {};
+  for (const [id, detail] of Object.entries(details)) {
+    if (Number.isFinite(detail.cachedAt) && Math.abs(now - detail.cachedAt) <= MAX_DETAIL_AGE_MS) kept[id] = detail;
+  }
+  return kept;
+}
+
+function listedInstant(meeting: Pick<MeetingListItem, 'startedAt' | 'createdAt'>): number {
+  return Date.parse(meeting.startedAt ?? meeting.createdAt);
+}
+
+// The details to keep after a refresh of the first page of the list. A detail whose meeting is on the page stays. One that is not is dropped when the page is the whole list (it is shorter than a
+// page), and when the page is full only if the meeting is as new as the page's last meeting, since it would be on the page if the member could still read it; one that is provably older than the page
+// could be beyond it, so it stays, and one whose time cannot be compared is dropped.
+function afterListRefresh(details: Record<string, CachedMeetingDetail>, items: readonly MeetingListItem[]): Record<string, CachedMeetingDetail> {
+  const listed = new Set(items.map((item) => item.id));
+  const last = items.at(-1);
+  const floor = items.length >= MEETINGS_PAGE_LIMIT && last ? listedInstant(last) : Number.NaN;
+  const kept: Record<string, CachedMeetingDetail> = {};
+  for (const [id, detail] of Object.entries(details)) {
+    if (listed.has(detail.meetingId)) {
+      kept[id] = detail;
+      continue;
+    }
+    const at = listedInstant(detail.meeting);
+    if (Number.isFinite(floor) && Number.isFinite(at) && at < floor) kept[id] = detail;
+  }
+  return kept;
+}
+
+function sanitizeSnapshot(input: Omit<CachedMeetingsSnapshot, 'v'>, now: number): CachedMeetingsSnapshot {
+  const orderedDetails = Object.values(withinMaxAge(input.details, now))
     .sort((a, b) => b.cachedAt - a.cachedAt)
     .slice(0, MAX_CACHED_DETAILS);
   const details: Record<string, CachedMeetingDetail> = {};
@@ -365,7 +401,8 @@ function chunkKey(gen: number, index: number): string {
   return `${GEN_CHUNK_PREFIX}${gen}.${index}`;
 }
 
-export function createMeetingsCache(store: KeyValue): MeetingsCache {
+export function createMeetingsCache(store: KeyValue, options: { now?: () => number } = {}): MeetingsCache {
+  const now = options.now ?? Date.now;
   let clearEpoch = 0;
   let highestGen = 0;
   let lock = Promise.resolve();
@@ -480,7 +517,7 @@ export function createMeetingsCache(store: KeyValue): MeetingsCache {
     const nextGen = (Math.max(highestGen, previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
     highestGen = nextGen;
 
-    const sanitized = sanitizeSnapshot(snapshot);
+    const sanitized = sanitizeSnapshot(snapshot, now());
     const { chunks, fitted } = fitSnapshotChunks(sanitized);
 
     if (staged && staged.gen !== previous?.gen) {
@@ -574,7 +611,20 @@ export function createMeetingsCache(store: KeyValue): MeetingsCache {
 
     load(serverUrl, orgSlug, userId) {
       if (!userId) return Promise.resolve(null);
-      return serialize(() => loadUnlocked(serverUrl, orgSlug, userId));
+      return serialize(async () => {
+        const snapshot = await loadUnlocked(serverUrl, orgSlug, userId);
+        if (!snapshot) return null;
+        const details = withinMaxAge(snapshot.details, now());
+        if (Object.keys(details).length === Object.keys(snapshot.details).length) return snapshot;
+        // Too old to show: not returned, and rewritten without them so they do not stay in the keystore. The time of the last list refresh is kept as it was.
+        const pruned = { ...snapshot, details };
+        try {
+          const saved = await saveUnlocked({ serverUrl: snapshot.serverUrl, orgSlug: snapshot.orgSlug, userId: snapshot.userId, savedAt: snapshot.savedAt, meetings: snapshot.meetings, details });
+          return saved ?? pruned;
+        } catch {
+          return pruned;
+        }
+      });
     },
 
     upsertList(params) {
@@ -590,7 +640,7 @@ export function createMeetingsCache(store: KeyValue): MeetingsCache {
             userId,
             savedAt: params.savedAt,
             meetings: params.items,
-            details: existing?.details ?? {},
+            details: afterListRefresh(existing?.details ?? {}, params.items),
           },
           params,
         );
