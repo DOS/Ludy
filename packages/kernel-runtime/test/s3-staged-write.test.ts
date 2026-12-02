@@ -401,14 +401,17 @@ describe('S3BlobStore streamed write', () => {
     expect(heads.at(-1)).toMatchObject({ Key: stored.key, VersionId: 'v-copy-1' });
   });
 
-  it('omits ?versionId= in CopySource on GCS and versioning=off, and omits ChecksumAlgorithm on GCS (#2843 N2)', async () => {
+  it('omits ?versionId= in CopySource on GCS and versioning=off, and asks for the copy checksum only where it is taken: not on GCS and not on versioning=off, R2 (#2843 N2, #5814)', async () => {
     const off = fakeS3({ store: { versioning: 'off' }, stagingEtag: '"etag-s"', stagingVersionId: 'v-ignored' });
     const wOff = await off.store.beginStagedWrite(directory);
     await wOff.write(randomBytes(2048));
     await wOff.commit(place, 'video/webm');
     expect(off.creates[0]).toMatchObject({ ChecksumAlgorithm: 'SHA256' });
     expect((off.copies[0] as { CopySource: string }).CopySource).not.toContain('?versionId=');
-    expect(off.copies[0]).toMatchObject({ CopySourceIfMatch: '"etag-s"', ChecksumAlgorithm: 'SHA256' });
+    // Versioning off (Cloudflare R2): no copy checksum is asked for (R2 lists the header as not implemented), so none comes back and the object is read back and hashed.
+    expect(off.copies[0]).toMatchObject({ CopySourceIfMatch: '"etag-s"' });
+    expect(off.copies[0]).not.toHaveProperty('ChecksumAlgorithm');
+    expect(off.gets).toHaveLength(1);
 
     const gcs = fakeS3({ store: { flavor: 'gcs' }, stagingEtag: '"etag-g"', stagingVersionId: 'v-ignored' });
     const wGcs = await gcs.store.beginStagedWrite(directory);
@@ -608,6 +611,39 @@ describe('S3BlobStore streamed write', () => {
     expect(s3.creates[0]).toMatchObject({ ChecksumAlgorithm: 'SHA256' });
     expect(s3.partInputs[0]).toHaveProperty('ChecksumSHA256');
     expect((s3.completeInputs[0] as { MultipartUpload: { Parts: Array<Record<string, unknown>> } }).MultipartUpload.Parts[0]).toHaveProperty('ChecksumSHA256');
+  });
+
+  it('ends a read-back that keeps trickling at the total deadline, though no chunk stalls past the idle timeout (#5815)', async () => {
+    const bytes = randomBytes(4096);
+    // 8 chunks * 40ms = 320ms in all: every chunk comes within the 200ms idle timeout, but the whole read outlasts its 120ms total deadline.
+    const trickle = fakeS3({
+      omitCopyChecksum: true,
+      store: { verifyIdleTimeoutMs: 200, verifyTotalTimeoutMs: 120 },
+      getStream: { chunkBytes: 512, delayMs: 40 },
+    });
+    const key = place({ sha256: sha256Hex(bytes) });
+    const w = await trickle.store.beginStagedWrite(directory);
+    await w.write(bytes);
+    await expect(w.commit(place, 'audio/webm')).rejects.toHaveProperty('name', 'TimeoutError');
+    // Unverified, not proven bad: the content-addressed key is kept (a concurrent writer may hold it), as for a stall.
+    expect(trickle.deletes.filter((k) => k === key)).toEqual([]);
+
+    // The same stream within the total deadline is verified.
+    const ok = fakeS3({
+      omitCopyChecksum: true,
+      store: { verifyIdleTimeoutMs: 200, verifyTotalTimeoutMs: 2000 },
+      getStream: { chunkBytes: 512, delayMs: 10 },
+    });
+    const wOk = await ok.store.beginStagedWrite(directory);
+    await wOk.write(bytes);
+    await expect(wOk.commit(place, 'audio/webm')).resolves.toMatchObject({ sha256: sha256Hex(bytes), created: true });
+  });
+
+  it('rejects non-positive, non-finite or timer-overflowing verifyTotalTimeoutMs values (#5815)', () => {
+    const client = { send: async () => ({}) } as unknown as S3Sender;
+    for (const invalid of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+      expect(() => new S3BlobStore(client, 'ludy-files', { verifyTotalTimeoutMs: invalid })).toThrow(RangeError);
+    }
   });
 
   it('rejects non-positive or non-finite verifyIdleTimeoutMs values (#2843)', () => {

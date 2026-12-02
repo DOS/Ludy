@@ -19,6 +19,26 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const NOTES_MAX = 6000;
 
+/**
+ * The input of a save: the text as the recorder wrote it and the `updatedAt` of the notes it was loaded from, so notes that changed since (a brief put into them, another tab) are refused with NOTES_STALE
+ * instead of being overwritten by the older text (#5786).
+ */
+export function notesSaveInput(meetingId: string, text: string, loadedAt: string | null) {
+  return { meetingId, body: text.trim(), basedOn: loadedAt };
+}
+
+/** A draft keeps the stamp of the notes it started from: a refetch that brings newer notes under an open draft must not move it, or the save would pass with the older text over the newer notes. */
+export type NotesDraft = { text: string; basedOn: string | null };
+/** What the draft is after a save that sent `sent`: gone when nothing was typed since, else the newer text kept and based on the stamp the save returned, so keystrokes made while it was in flight are not thrown away (and are not stale against it). */
+export function draftAfterSave(draft: NotesDraft | null, sent: string, savedAt: string | null): NotesDraft | null {
+  return draft !== null && draft.text !== sent ? { text: draft.text, basedOn: savedAt } : null;
+}
+/** The box limit is in code points like the server's; `maxLength` (UTF-16 units) is only the outer bound, twice the limit, since an astral character is two units. */
+export const withinNotesLimit = (text: string): boolean => Array.from(text).length <= NOTES_MAX;
+export function editNotes(draft: NotesDraft | null, text: string, loadedAt: string | null): NotesDraft {
+  return { text, basedOn: draft ? draft.basedOn : loadedAt };
+}
+
 // `minutesTemplate` is the meeting's own copy of an organization's template (#3578): a custom run's section keys (s1, s2, ...) are headed by the titles in it, as text.
 export function NotesPreviewPanel({ meetingId, runId, onCopied, minutesTemplate = null }: { meetingId: string; runId: string; onCopied: () => void; minutesTemplate?: MinutesTemplateCopy | null }) {
   const t = useTranslations('meetings');
@@ -79,20 +99,23 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
   const tr = useTranslations('meetings.results');
   const notes = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const status = useQuery(orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }));
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<NotesDraft | null>(null);
+  const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const saved = notes.data?.body ?? '';
-  const text = draft ?? saved;
-  const dirty = draft !== null && draft.trim() !== saved.trim();
+  const text = draft?.text ?? saved;
+  const dirty = draft !== null && draft.text.trim() !== saved.trim();
   const save = useMutation({
-    mutationFn: () => orpc.meetings.results.notesSave.call({ meetingId, body: text.trim() }),
+    mutationFn: () => orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, text, draft ? draft.basedOn : (notes.data?.updatedAt ?? null))),
     onSuccess: (done) => {
       // The saved text goes into the cache before the draft is let go, so a keystroke right after the save starts from what was saved, not from the text before it.
-      queryClient.setQueryData(orpc.meetings.results.notesGet.key(), { meetingId, body: done.saved ? text.trim() : '', updatedAt: done.saved ? new Date().toISOString() : null });
-      setDraft(null);
+      queryClient.setQueryData(orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }), { meetingId, body: done.saved ? text.trim() : '', updatedAt: done.updatedAt });
+      setDraft((d) => draftAfterSave(d, text, done.updatedAt));
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
     },
   });
+  // Notes that changed since they were opened (a brief put into them): the save was refused, and the box offers the latest text instead of a silent overwrite (#5786).
+  const stale = (save.error as { code?: string } | null)?.code === 'NOTES_STALE';
   const enhance = useMutation({ mutationFn: () => orpc.meetings.results.enhance.call({ meetingId }) });
   const lastEpochRef = useRef(redactedEpoch);
   const enhanceResetRef = useRef(enhance.reset);
@@ -113,8 +136,23 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
         <CardDescription className="text-xs text-muted-foreground">{t('notes.private')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Textarea aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX} rows={6} onChange={(e) => setDraft(e.target.value)} />
+        <Textarea ref={areaRef} aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX * 2} rows={6} onChange={(e) => withinNotesLimit(e.target.value) && setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null))} />
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        {stale && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setDraft(null);
+              save.reset();
+              void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+              // The button goes away with the error: focus goes to the box, not to the page.
+              areaRef.current?.focus();
+            }}
+          >
+            {t('notes.reloadLatest')}
+          </Button>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" loading={save.isPending} disabled={!dirty} onClick={() => save.mutate()}>
             {t('notes.save')}

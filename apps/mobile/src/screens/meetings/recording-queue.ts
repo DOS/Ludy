@@ -355,7 +355,28 @@ function sanitizeItems(items: readonly QueuedMeetingRecording[]): QueuedMeetingR
     seen.add(clean.id);
     deduped.push(clean);
   }
-  return deduped.slice(-MAX_RECORDING_QUEUE_ITEMS);
+  return trimToLimit(deduped);
+}
+
+// Over the limit (only a store written by something else gets here: enqueue keeps the count at the limit): an entry already uploaded goes first, oldest first,
+// and an entry still waiting for its upload goes only when nothing else is left.
+function trimToLimit(items: QueuedMeetingRecording[]): QueuedMeetingRecording[] {
+  const kept = [...items];
+  while (kept.length > MAX_RECORDING_QUEUE_ITEMS) {
+    const uploaded = kept.findIndex((item) => item.status === 'uploaded');
+    kept.splice(uploaded >= 0 ? uploaded : 0, 1);
+  }
+  return kept;
+}
+
+// The entries that still hold a recording nobody has uploaded yet. Only these count against the limit: an uploaded entry is history, and it makes room by itself.
+export function waitingRecordingCount(items: readonly Pick<QueuedMeetingRecording, 'status'>[]): number {
+  return items.filter((item) => item.status !== 'uploaded').length;
+}
+
+// True when one more recording fits: the member is told before recording, not after.
+export function queueHasRoomForRecording(items: readonly Pick<QueuedMeetingRecording, 'status'>[]): boolean {
+  return waitingRecordingCount(items) < MAX_RECORDING_QUEUE_ITEMS;
 }
 
 function fitSlotChunks(items: readonly QueuedMeetingRecording[]): {

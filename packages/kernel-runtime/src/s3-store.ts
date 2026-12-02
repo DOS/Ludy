@@ -111,6 +111,9 @@ const SWEEP_DELETES_IN_FLIGHT = 10;
 // read has to end well inside a publish call's default timeout (60 s), so a slow or stalled store ends it, not the job.
 const FETCH_VERIFY_MAX_BYTES = 100 * 1024 * 1024;
 const FETCH_VERIFY_TIMEOUT_MS = 45_000;
+// The slowest read-back the staged commit tolerates when it hashes an object it just copied (GCS and R2 confirm no part checksums, so every upload is read back in full): the total deadline of that read
+// is the size over this rate, never less than FETCH_VERIFY_TIMEOUT_MS (a 2 GB video: 2048 s). The per-chunk idle timer still ends a stall at once; this ends a stream that keeps trickling (#5815).
+const VERIFY_MIN_BYTES_PER_SECOND = 1024 * 1024;
 
 function isGoogle(endpoint: string | undefined): boolean {
   return Boolean(endpoint) && new URL(endpoint as string).hostname === GOOGLE_HOST;
@@ -297,6 +300,9 @@ export interface S3BlobStoreOptions {
   log?: ((message: string) => void) | undefined;
   // Per-chunk idle timeout when digestCurrent streams an object for verification (defaults to FETCH_VERIFY_TIMEOUT_MS).
   verifyIdleTimeoutMs?: number | undefined;
+  // Total deadline of the read-back of a staged object (defaults to its size at VERIFY_MIN_BYTES_PER_SECOND, at least FETCH_VERIFY_TIMEOUT_MS): the idle timeout alone lets a stream that trickles one chunk
+  // per interval run for as long as it likes.
+  verifyTotalTimeoutMs?: number | undefined;
 }
 
 // S3-compatible object storage (AWS S3, MinIO, Cloudflare R2, GCS interoperability). Shared by the API and the
@@ -326,6 +332,7 @@ export class S3BlobStore implements BlobStore {
   private readonly now: () => Date;
   private readonly log: (message: string) => void;
   private readonly verifyIdleTimeoutMs: number;
+  private readonly verifyTotalTimeoutMs: number | undefined;
   readonly direct: DirectTransfers | undefined;
   readonly fetchUrls: FetchUrls | undefined;
   readonly holds: EvidenceHolds;
@@ -335,6 +342,10 @@ export class S3BlobStore implements BlobStore {
     if (!Number.isFinite(verifyIdleTimeoutMs) || verifyIdleTimeoutMs <= 0) {
       throw new RangeError('verifyIdleTimeoutMs must be a positive finite number');
     }
+    // setTimeout fires at once past 2^31 - 1 ms (about 24.8 days), so a larger total would abort the read immediately.
+    if (options.verifyTotalTimeoutMs !== undefined && (!Number.isFinite(options.verifyTotalTimeoutMs) || options.verifyTotalTimeoutMs <= 0 || options.verifyTotalTimeoutMs > 2_147_483_647)) {
+      throw new RangeError('verifyTotalTimeoutMs must be a positive finite number of at most 2147483647 ms');
+    }
     this.client = client;
     this.bucket = bucket;
     this.versioning = options.versioning ?? 'required';
@@ -343,6 +354,7 @@ export class S3BlobStore implements BlobStore {
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((message) => console.warn(`[s3-store] ${message}`));
     this.verifyIdleTimeoutMs = verifyIdleTimeoutMs;
+    this.verifyTotalTimeoutMs = options.verifyTotalTimeoutMs;
     const presigner = options.presigner;
     this.direct = presigner
       ? {
@@ -523,7 +535,7 @@ export class S3BlobStore implements BlobStore {
           if (hasExisting) {
             let current: { sha256: string; versionId: string | undefined } | null = null;
             try {
-              current = await this.digestCurrent(key, size);
+              current = await this.digestCurrent(key, size, undefined, undefined, this.stagedVerifyDeadlineMs(size));
             } catch (error) {
               if (!(error instanceof BlobNotFoundError)) throw error;
             }
@@ -546,8 +558,10 @@ export class S3BlobStore implements BlobStore {
               Key: key,
               CopySource: sourceVersion ? `${this.bucket}/${staging}?versionId=${encodeURIComponent(sourceVersion)}` : `${this.bucket}/${staging}`,
               ...(sourceETag ? { CopySourceIfMatch: sourceETag } : {}),
-              // GCS interoperability relies on digestCurrent() and may reject S3 checksum headers.
-              ...(this.flavor === 's3' ? { ChecksumAlgorithm: 'SHA256' as const } : {}),
+              // The copy's own checksum is asked for only where it is known to be taken: AWS S3 and compatible stores with versioning. GCS interoperability may reject the S3 checksum headers, and
+              // Cloudflare R2 (versioning off) lists x-amz-checksum-algorithm on CopyObject as not implemented, so a refusal there would fail every upload after its bytes were sent (#5814). Where
+              // it is not asked for, no copy checksum comes back and digestCurrent() below reads the object back and hashes it.
+              ...(this.flavor === 's3' && this.versioning !== 'off' ? { ChecksumAlgorithm: 'SHA256' as const } : {}),
               ContentType: contentType || 'application/octet-stream',
               MetadataDirective: 'REPLACE',
               // No tags carried over from the staging object: the retention tag is set only by delete(). Sent only where tagging exists (S3 and compatible stores with versioning):
@@ -598,7 +612,7 @@ export class S3BlobStore implements BlobStore {
           if (!fullCopyConfirmed) {
             let verified: { sha256: string; versionId: string | undefined };
             try {
-              verified = await this.digestCurrent(key, size, undefined, finalVersion);
+              verified = await this.digestCurrent(key, size, undefined, finalVersion, this.stagedVerifyDeadlineMs(size));
             } catch (error) {
               if (deleteOnFailure || (!existed && error instanceof BlobTooLargeError)) await this.delete(key).catch(() => undefined);
               throw error;
@@ -1046,14 +1060,22 @@ export class S3BlobStore implements BlobStore {
     );
   }
 
+  // How long the read-back of a staged object of this size may take in all.
+  private stagedVerifyDeadlineMs(size: number): number {
+    // Capped at what setTimeout can hold (2^31 - 1 ms): past it the timer fires at once and the read would be aborted before it began.
+    return this.verifyTotalTimeoutMs ?? Math.min(2_147_483_647, Math.max(FETCH_VERIFY_TIMEOUT_MS, Math.ceil(size / VERIFY_MIN_BYTES_PER_SECOND) * 1000));
+  }
+
   // The sha256 of the object now under the key, streamed so it is never held whole, refusing one over maxBytes.
-  // Aborts if the request or any read chunk stalls past `verifyIdleTimeoutMs`, or if `callerSignal` aborts, so an
-  // active multi-gigabyte stream is never cut at a fixed total deadline while a stall still fails closed.
+  // Aborts if the request or any read chunk stalls past `verifyIdleTimeoutMs`, if the whole read outlasts `totalMs` (a stream that trickles
+  // one chunk per interval never stalls, #5815; the caller sizes it to the object, a platform fetch keeps the old 45 s), or if `callerSignal`
+  // aborts, so an active multi-gigabyte stream is never cut at a fixed short deadline while a stall or a trickle still fails closed.
   private async digestCurrent(
     key: string,
     maxBytes: number,
     callerSignal?: AbortSignal,
     versionId?: string | null,
+    totalMs: number = FETCH_VERIFY_TIMEOUT_MS,
   ): Promise<{ sha256: string; versionId: string | undefined }> {
     const controller = new AbortController();
     const onCallerAbort = () => controller.abort(callerSignal?.reason);
@@ -1068,6 +1090,8 @@ export class S3BlobStore implements BlobStore {
       timer.unref?.();
     };
     resetIdle();
+    const totalTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), totalMs);
+    totalTimer.unref?.();
     try {
       let out;
       try {
@@ -1113,6 +1137,7 @@ export class S3BlobStore implements BlobStore {
       return { sha256: hash.digest('hex'), versionId: out.VersionId };
     } finally {
       clearTimeout(timer);
+      clearTimeout(totalTimer);
       callerSignal?.removeEventListener('abort', onCallerAbort);
     }
   }
