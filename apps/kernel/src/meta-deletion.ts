@@ -45,9 +45,11 @@ export interface MetaDeletionApps {
 export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApps, body: string, now: number = Date.now()): Promise<AdsDeletionOutcome> {
   const signed = new URLSearchParams(body).get('signed_request');
   if (!signed) return { status: 400, code: 'DELETION_MALFORMED' };
-  const targets: Array<{ side: 'ads' | 'conversations'; secret: string; userId: string }> = [];
+  const targets: Array<{ side: 'ads' | 'conversations'; secret: string; userId: string; verified: boolean }> = [];
   // Each app entry checks its current secret first, then its previous secret; when either verifies, both secrets (deduplicated per side)
   // are queued in fixed (current, previous) order so concurrent requests during rotation acquire advisory locks in identical order.
+  // Tracking which secret verified `signed` lets the SQL check replay on that verified secret first under the locks so a replayed
+  // pre-rotation request never opens a brand-new deletion request under the rotated current secret (#2776).
   const appEntries: Array<{ side: 'ads' | 'conversations'; current: string | undefined; previous: string | undefined }> = [
     { side: 'ads', current: apps.ads, previous: apps.adsPrevious },
     { side: 'ads', current: apps.adsWrite, previous: apps.adsWritePrevious },
@@ -56,13 +58,20 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
     { side: 'conversations', current: apps.threads, previous: apps.threadsPrevious },
   ];
   for (const { side, current, previous } of appEntries) {
-    const userId =
-      (current ? verifySignedRequest(signed, current, now) : null) ??
-      (previous ? verifySignedRequest(signed, previous, now) : null);
+    const currentId = current ? verifySignedRequest(signed, current, now) : null;
+    const previousId = currentId === null && previous ? verifySignedRequest(signed, previous, now) : null;
+    const userId = currentId ?? previousId;
     if (userId === null) continue;
+    const verifiedSecret = currentId !== null ? current : previous;
     for (const secret of [current, previous]) {
-      if (!secret || targets.some((t) => t.side === side && t.secret === secret)) continue;
-      targets.push({ side, secret, userId });
+      if (!secret) continue;
+      const isVerified = secret === verifiedSecret;
+      const existing = targets.find((t) => t.side === side && t.secret === secret);
+      if (existing) {
+        existing.verified = existing.verified || isVerified;
+        continue;
+      }
+      targets.push({ side, secret, userId, verified: isVerified });
     }
   }
   if (targets.length === 0) return { status: 401, code: 'DELETION_SIGNATURE' };
@@ -72,22 +81,58 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
   const adsFresh = adsTargets.map((_, i) => (i === 0 ? fresh : randomBytes(16).toString('hex')));
   const adsUserHashes = adsTargets.map((t) => platformUserHash(t.secret, t.userId));
   const adsReqHashes = adsTargets.map((t) => signedRequestHash(signed, t.secret));
+  const adsVerified = adsTargets.map((t) => t.verified);
   const convFresh = convTargets.map((_, i) => (i === 0 ? fresh : randomBytes(16).toString('hex')));
   const convUserHashes = convTargets.map((t) => platformUserHash(t.secret, t.userId));
   const convReqHashes = convTargets.map((t) => conversationSignedRequestHash(signed, t.secret));
+  const convVerified = convTargets.map((t) => t.verified);
   try {
-    // Enqueue every side and rotated-secret request and link all codes in one SQL statement so PostgreSQL's implicit statement
-    // transaction rolls back all replay-hash writes, requests, and notifications cleanly on link failure without opening a manual transaction (#5508, #2776).
+    // Acquire all advisory locks in fixed (ads -> conversations, current -> previous) order, check replay on verified secrets before
+    // enqueuing any unverified sibling, and link all codes in one SQL statement so PostgreSQL's implicit statement transaction rolls back
+    // cleanly on link failure without opening a manual transaction (#5508, #2776).
     const code = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ code: string | null; ads_ok: boolean; conv_ok: boolean }>`
         WITH ads_in AS (
-          SELECT i, fresh, uhash, rhash
-          FROM unnest(${adsFresh}::text[], ${adsUserHashes}::text[], ${adsReqHashes}::text[]) WITH ORDINALITY AS t(fresh, uhash, rhash, i)
+          SELECT i, fresh, uhash, rhash, verified
+          FROM unnest(${adsFresh}::text[], ${adsUserHashes}::text[], ${adsReqHashes}::text[], ${adsVerified}::boolean[]) WITH ORDINALITY AS t(fresh, uhash, rhash, verified, i)
+        ),
+        ads_locked AS MATERIALIZED (
+          SELECT s.i, ludy_ads.deletion_request_lock(s.uhash) AS ok
+          FROM (SELECT i, uhash FROM ads_in ORDER BY i) s
+        ),
+        conv_in AS (
+          SELECT i, fresh, uhash, rhash, verified
+          FROM unnest(${convFresh}::text[], ${convUserHashes}::text[], ${convReqHashes}::text[], ${convVerified}::boolean[]) WITH ORDINALITY AS t(fresh, uhash, rhash, verified, i)
+          WHERE (SELECT pg_catalog.count(*) FROM ads_locked) >= 0
+        ),
+        conv_locked AS MATERIALIZED (
+          SELECT s.i, ludy_kernel.conversation_deletion_lock(s.uhash) AS ok
+          FROM (SELECT i, uhash FROM conv_in ORDER BY i) s
+        ),
+        ads_replay AS MATERIALIZED (
+          SELECT s.i, ludy_ads.deletion_request_replay(s.uhash, s.rhash) AS code
+          FROM (SELECT i, uhash, rhash FROM ads_in WHERE verified ORDER BY i) s
+          WHERE (SELECT pg_catalog.count(*) FROM conv_locked) >= 0
+        ),
+        conv_replay AS MATERIALIZED (
+          SELECT s.i, ludy_kernel.conversation_deletion_replay(s.uhash, s.rhash) AS code
+          FROM (SELECT i, uhash, rhash FROM conv_in WHERE verified ORDER BY i) s
+          WHERE (SELECT pg_catalog.count(*) FROM ads_replay) >= 0
+        ),
+        replayed AS (
+          SELECT COALESCE(
+            (SELECT code FROM ads_replay WHERE code IS NOT NULL ORDER BY i LIMIT 1),
+            (SELECT code FROM conv_replay WHERE code IS NOT NULL ORDER BY i LIMIT 1)
+          ) AS code
         ),
         ads_enq AS MATERIALIZED (
-          SELECT i, ludy_ads.deletion_request_enqueue(fresh, uhash, rhash) AS code
-          FROM ads_in
-          ORDER BY i
+          SELECT s.i,
+                 CASE
+                   WHEN (SELECT code FROM replayed) IS NULL
+                     THEN ludy_ads.deletion_request_enqueue(s.fresh, s.uhash, s.rhash)
+                   ELSE NULL
+                 END AS code
+          FROM (SELECT i, fresh, uhash, rhash FROM ads_in WHERE (SELECT code FROM replayed) IS NULL ORDER BY i) s
         ),
         ads_primary AS (
           SELECT code FROM ads_enq WHERE i = 1
@@ -100,15 +145,14 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
                  END AS ok
           FROM ads_enq e
         ),
-        conv_in AS (
-          SELECT i, fresh, uhash, rhash
-          FROM unnest(${convFresh}::text[], ${convUserHashes}::text[], ${convReqHashes}::text[]) WITH ORDINALITY AS t(fresh, uhash, rhash, i)
-          WHERE (SELECT pg_catalog.count(*) FROM ads_linked) >= 0
-        ),
         conv_enq AS MATERIALIZED (
-          SELECT i, ludy_kernel.conversation_deletion_enqueue(fresh, uhash, rhash) AS code
-          FROM conv_in
-          ORDER BY i
+          SELECT s.i,
+                 CASE
+                   WHEN (SELECT code FROM replayed) IS NULL
+                     THEN ludy_kernel.conversation_deletion_enqueue(s.fresh, s.uhash, s.rhash)
+                   ELSE NULL
+                 END AS code
+          FROM (SELECT i, fresh, uhash, rhash FROM conv_in WHERE (SELECT code FROM replayed) IS NULL AND (SELECT pg_catalog.count(*) FROM ads_linked) >= 0 ORDER BY i) s
         ),
         conv_primary AS (
           SELECT code FROM conv_enq WHERE i = 1
@@ -128,7 +172,7 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
           FROM conv_enq e
         )
         SELECT
-          COALESCE((SELECT code FROM ads_primary), (SELECT code FROM conv_primary)) AS code,
+          COALESCE((SELECT code FROM replayed), (SELECT code FROM ads_primary), (SELECT code FROM conv_primary)) AS code,
           COALESCE((SELECT pg_catalog.bool_and(ok) FROM ads_linked), true) AS ads_ok,
           COALESCE((SELECT pg_catalog.bool_and(ok) FROM conv_linked), true) AS conv_ok`.execute(db);
       const row = rows[0];

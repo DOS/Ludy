@@ -800,13 +800,35 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       expect(await runConversationDeletions({ runtime: worker, workerDb })).toBe(0);
       expect(await threads(relinkedShared)).toEqual(['rot-shared-keep']);
 
-      // Permissions on new kernel linking and family lookup functions (#2776).
+      // Cross-rotation replay refusal (sec-5849): SR_pre accepted and completed before rotation under { conversations: OLD_SECRET }
+      // must still be refused after rotating to { conversations: NEW_SECRET, conversationsPrevious: OLD_SECRET }, opening 0 requests on NEW_SECRET.
+      const crossPreOrg = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(OLD_SECRET, '8401'), crossPreOrg.orgId]);
+      await thread(crossPreOrg, 'cross-pre-1', 'Pre-rotation thread for SR_pre', 'u-cross-1');
+      const srPre = form(signed('8401', OLD_SECRET, nowSec - 120));
+      const preAccepted = await acceptMetaDeletion(rt, { conversations: OLD_SECRET }, srPre);
+      expect(preAccepted.status).toBe(200);
+      const cPre = (preAccepted as { code: string }).code;
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await threads(crossPreOrg)).toEqual([]);
+      // Rotate secrets, reconnect under NEW_SECRET, and replay SR_pre within its 24h window.
+      const crossPostOrg = await org();
+      await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [platformUserHash(NEW_SECRET, '8401'), crossPostOrg.orgId]);
+      await thread(crossPostOrg, 'cross-post-keep', 'Post-rotation reconnected thread', 'u-cross-2');
+      expect(await acceptMetaDeletion(rt, apps, srPre)).toEqual({ status: 200, code: cPre });
+      expect(await rows('SELECT 1 FROM ludy_kernel.conversation_deletion_request WHERE user_hash = $1', [platformUserHash(NEW_SECRET, '8401')])).toEqual([]);
+      expect(await runConversationDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await threads(crossPostOrg)).toEqual(['cross-post-keep']);
+
+      // Permissions on new kernel lock, replay, linking, and family lookup functions (#2776).
       const can = async (role: string, signature: string) =>
         (await rows<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
       for (const fn of [
         'ludy_kernel.conversation_deletion_link_if_open(text, text)',
         'ludy_kernel.conversation_deletion_link_pair(text, text)',
         'ludy_kernel.conversation_deletion_family(text)',
+        'ludy_kernel.conversation_deletion_lock(text)',
+        'ludy_kernel.conversation_deletion_replay(text, text)',
       ]) {
         expect([await can('ludy_app', fn), await can('ludy_worker', fn), await can('ludy_tenant', fn), await can('public', fn)]).toEqual([true, false, false, false]);
       }

@@ -73,13 +73,46 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WHERE (r.code = p_code OR p_code = ANY (r.sibling_codes)) AND p_code ~ '^[0-9a-f]{32}$';
 $$;
 
+-- Acquires the per-user-hash transaction advisory lock on the Ads side in deterministic order (API login only).
+CREATE OR REPLACE FUNCTION ludy_ads.deletion_request_lock(p_user_hash text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF p_user_hash IS NULL OR p_user_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'ADS_DELETION_INVALID' USING ERRCODE = '22P02';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ludy_ads.deletion_request:' || p_user_hash, 0));
+  RETURN true;
+END $$;
+
+-- Checks whether a verified signed_request hash already opened or joined a request for p_user_hash within 24 h 5 min (API login only).
+CREATE OR REPLACE FUNCTION ludy_ads.deletion_request_replay(p_user_hash text, p_request_hash text)
+RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_code text;
+BEGIN
+  IF p_user_hash IS NULL OR p_user_hash !~ '^[0-9a-f]{64}$' OR p_request_hash IS NULL OR p_request_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'ADS_DELETION_INVALID' USING ERRCODE = '22P02';
+  END IF;
+  SELECT h.code INTO v_code
+  FROM ludy_ads.deletion_request_hash h
+  WHERE h.request_hash = p_request_hash
+    AND h.user_hash = p_user_hash
+    AND h.seen_at > pg_catalog.now() - interval '24 hours 5 minutes'
+  LIMIT 1;
+  RETURN v_code;
+END $$;
+
 REVOKE ALL ON FUNCTION
   ludy_ads.deletion_request_link(text, text),
   ludy_ads.deletion_request_link_pair(text, text),
-  ludy_ads.deletion_request_family(text)
+  ludy_ads.deletion_request_family(text),
+  ludy_ads.deletion_request_lock(text),
+  ludy_ads.deletion_request_replay(text, text)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION
   ludy_ads.deletion_request_link(text, text),
   ludy_ads.deletion_request_link_pair(text, text),
-  ludy_ads.deletion_request_family(text)
+  ludy_ads.deletion_request_family(text),
+  ludy_ads.deletion_request_lock(text),
+  ludy_ads.deletion_request_replay(text, text)
   TO ludy_app;

@@ -6098,13 +6098,33 @@ suite('ads on PostgreSQL (#2217)', () => {
       expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(2);
       expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, relinked.adAccountId])).toEqual([]);
 
-      // Permissions on new Ads linking and family lookup functions (#2776).
+      // Cross-rotation replay refusal (sec-5849): SR_pre accepted and completed before rotation under { ads: OLD_ADS }
+      // must still be refused after rotating to { ads: NEW_ADS, adsPrevious: OLD_ADS }, opening 0 requests on NEW_ADS.
+      const crossPre = await linkedAs(orgId, asOwner(), 'Ads pre-rotation SR_pre', '7781');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, crossPre.adAccountId, platformUserHash(OLD_ADS, '7781')]);
+      const srPre = form(signed('7781', OLD_ADS, { algorithm: 'HMAC-SHA256', issued_at: nowSec - 120, user_id: '7781' }));
+      const preAccepted = await acceptMetaDeletion(api, { ads: OLD_ADS }, srPre);
+      expect(preAccepted.status).toBe(200);
+      const cPre = (preAccepted as { code: string }).code;
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, crossPre.adAccountId])).toEqual([]);
+      // Rotate secrets, reconnect under NEW_ADS, and replay SR_pre within its 24h window.
+      const crossPost = await linkedAs(orgId, asOwner(), 'Ads post-rotation keep', '7781');
+      await row(`UPDATE ludy_ads.ad_account SET granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, crossPost.adAccountId, platformUserHash(NEW_ADS, '7781')]);
+      expect(await acceptMetaDeletion(api, apps, srPre)).toEqual({ status: 200, code: cPre });
+      expect(await row(`SELECT 1 FROM ludy_ads.deletion_request WHERE user_hash = $1`, [platformUserHash(NEW_ADS, '7781')])).toEqual([]);
+      expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(0);
+      expect(await row(`SELECT 1 FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, crossPost.adAccountId])).toHaveLength(1);
+
+      // Permissions on new Ads lock, replay, linking, and family lookup functions (#2776).
       const can = async (role: string, signature: string) =>
         (await row<{ ok: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`, [role, signature]))[0]?.ok;
       for (const fn of [
         'ludy_ads.deletion_request_link(text, text)',
         'ludy_ads.deletion_request_link_pair(text, text)',
         'ludy_ads.deletion_request_family(text)',
+        'ludy_ads.deletion_request_lock(text)',
+        'ludy_ads.deletion_request_replay(text, text)',
       ]) {
         expect([await can('ludy_app', fn), await can('ludy_worker', fn), await can('ludy_tenant', fn), await can('public', fn)]).toEqual([true, false, false, false]);
       }
