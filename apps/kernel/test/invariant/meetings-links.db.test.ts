@@ -227,4 +227,31 @@ suite('meeting links readers on PostgreSQL (#2587, ADR-0047)', () => {
       expect(sees, actor.name).toBe(expected);
     }
   });
+
+  it('a link to a project is a link like the others (#5887): read through its meeting, set only by the recorder, one target a link and one project a meeting', async () => {
+    const project = randomUUID();
+    const linkId = randomUUID();
+    // A project has no foreign key (the Projects module is reached by query), so the row is written as the table owner here; the policies are what is under test.
+    await admin((c) => c.query(`INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, linkId, secret.meeting, project, users.recorder]));
+    try {
+      expect(await count(recorder, 'SELECT count(*)::int AS n FROM ludy_meetings.meeting_link WHERE project_id = $1', [project])).toBe(1);
+      expect(await count(attendee, 'SELECT count(*)::int AS n FROM ludy_meetings.meeting_link WHERE project_id = $1', [project])).toBe(1);
+      for (const actor of nonReaders) {
+        expect(await count(actor, 'SELECT count(*)::int AS n FROM ludy_meetings.meeting_link WHERE project_id = $1', [project]), `${actor.name} by project`).toBe(0);
+        // The join the project page runs, as the caller: no row and no title of the attendees-only meeting.
+        const joined = await run(actor, async (c) => (await c.query<{ title: string }>('SELECT m.title FROM ludy_meetings.meeting_link l JOIN ludy_meetings.meeting m ON m.org_id = l.org_id AND m.id = l.meeting_id WHERE l.project_id = $1', [project])).rows);
+        expect(joined, `${actor.name} through the join`).toEqual([]);
+      }
+      // An attendee reads the meeting but did not record it: no insert of a project link.
+      const insert = await outcome(run(attendee, (c) => c.query(`INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, randomUUID(), secret.meeting, randomUUID(), users.recorder])));
+      expect(insert.ok).toBe(false);
+      // A link names exactly one target (a project and a deal at once is refused by the table's check), and a meeting has one project at most.
+      const two = await outcome(admin((c) => c.query(`INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, deal_id, created_by) VALUES ($1, $2, $3, $4, $5, $6)`, [orgId, randomUUID(), shared.meeting, randomUUID(), randomUUID(), users.recorder])));
+      expect(two).toMatchObject({ ok: false, code: '23514' });
+      const second = await outcome(admin((c) => c.query(`INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, randomUUID(), secret.meeting, randomUUID(), users.recorder])));
+      expect(second).toMatchObject({ ok: false, code: '23505' });
+    } finally {
+      await admin((c) => c.query('DELETE FROM ludy_meetings.meeting_link WHERE id = $1', [linkId]));
+    }
+  });
 });
