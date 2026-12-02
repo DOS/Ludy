@@ -347,14 +347,20 @@ export async function sweepStaleReplies(deps: { workerDb: Db; runtime: Runtime; 
 }
 
 // Comment hides whose worker retries ran out (or whose worker died after hide_begin): settled so the message does not
-// stay requested forever and a person can ask again. At most once a minute, and a few at a time.
+// stay requested forever and a person can ask again. At most once a minute, paginated across ticks via cursor.
+const STALE_HIDE_LIMIT = 50;
 let lastStaleHideSweep = 0;
+let staleHideCursor: { orgId: string; id: string } | null = null;
 export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; now?: () => number; force?: boolean }): Promise<number> {
   const now = (deps.now ?? Date.now)();
   if (!deps.force && now - lastStaleHideSweep < STALE_SWEEP_MS) return 0;
   lastStaleHideSweep = now;
+  const cursor = deps.force ? null : staleHideCursor;
   const { rows } = await sql<{ org_id: string; message_id: string; hide_attempt: number; dead_lettered: boolean }>`
-    SELECT org_id, message_id, hide_attempt, dead_lettered FROM ludy_kernel.conversation_stale_hides(50::int)`.execute(deps.workerDb);
+    SELECT org_id, message_id, hide_attempt, dead_lettered
+    FROM ludy_kernel.conversation_stale_hides(${STALE_HIDE_LIMIT}::int, ${cursor?.orgId ?? null}::uuid, ${cursor?.id ?? null}::uuid)`.execute(deps.workerDb);
+  const last = rows.at(-1);
+  if (!deps.force) staleHideCursor = rows.length >= STALE_HIDE_LIMIT && last ? { orgId: last.org_id, id: last.message_id } : null;
   let settled = 0;
   for (const row of rows) {
     const res = await deps.runtime.execute<{ settled: boolean }>(

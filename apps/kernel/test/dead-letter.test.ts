@@ -163,5 +163,19 @@ describe('takeDeadLetter for conversation hide (#2331 item 6)', () => {
       ),
     ).resolves.toBe('counted');
     expect(legacyExec).toHaveBeenCalledTimes(1);
+
+    // Hide jobs whose singletonKey names a different messageId (or is absent) do not trigger hide_stale.
+    const mismatchedKeyExec = vi.fn(async () => ({ raised: false, failures: 3 }));
+    await expect(
+      takeDeadLetter(
+        { execute: mismatchedKeyExec } as unknown as Runtime,
+        letter({
+          sourceName: QUEUES.conversationsReply,
+          singletonKey: jobKey(orgA, QUEUES.conversationsReply, `hide:${randomUUID()}:${randomUUID()}`),
+          data: { orgId: orgA, messageId, connectionId, action: 'hide', hideAttempt: 2 },
+        }),
+      ),
+    ).resolves.toBe('counted');
+    expect(mismatchedKeyExec).toHaveBeenCalledTimes(1);
   });
 });

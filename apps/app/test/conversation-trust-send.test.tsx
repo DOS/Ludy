@@ -114,16 +114,53 @@ describe('a failed send (IN-10)', () => {
     expect(html).not.toContain('FB_190');
   });
 
+  it('replaces the hidden badge with an uncertain status badge for viewers and editors when hideUncertain is set', () => {
+    const viewerUncertainHidden = wrap(
+      <MessageRow
+        message={failed({ sendState: 'sent', hidden: true, hideErrorCode: 'TIMEOUT', hideUncertain: true })}
+        detail={detailOf('direct')}
+        members={[]}
+        userId="u1"
+        canWrite={false}
+        contact="Lan Nguyễn"
+      />,
+      'vi',
+    );
+    expect(viewerUncertainHidden).toContain('Chưa rõ đang ẩn hay hiện');
+    expect(viewerUncertainHidden).not.toContain('Đã ẩn');
+
+    const viewerUncertainVisible = wrap(
+      <MessageRow
+        message={failed({ sendState: 'sent', hidden: false, hideErrorCode: 'TIMEOUT', hideUncertain: true })}
+        detail={detailOf('direct')}
+        members={[]}
+        userId="u1"
+        canWrite={false}
+        contact="Lan Nguyễn"
+      />,
+      'en',
+    );
+    expect(viewerUncertainVisible).toContain('Not clear if hidden');
+    expect(viewerUncertainVisible).not.toContain('>Hidden<');
+  });
+
   // The whole catalog: a sentence for a shop owner, never a provider's scope, product or API, a numeric error code, a field name or "máy chủ".
   const INTERNALS = /whatsapp_business_messaging|Cloud API|Business Suite|\bAPI\b|\btoken\b|\bID\b|\bids?\b|\b\d{5,}\b|[A-Z]{2,}_[A-Z_]{2,}|mã truy cập|mã bot|mã tin nhắn|mã bài|mã người nhận|mã trang|mã số|mã bình luận|mã trả lời|máy chủ|\bserver\b|\bMeta\b|\bGraph\b|OAuth|webhook/i;
   for (const locale of ['vi', 'en'] as const) {
     it(`words every send error of the catalog in ${locale} without provider internals`, () => {
-      const c = catalog(locale).conversations as unknown as { sendError: Record<string, string>; replyBlocked: Record<string, string>; hideFailed: string };
+      const c = catalog(locale).conversations as unknown as {
+        sendError: Record<string, string>;
+        replyBlocked: Record<string, string>;
+        hideFailed: string;
+        hideUncertain: string;
+      };
       expect(Object.keys(c.sendError).length).toBeGreaterThan(60);
       for (const [code, text] of Object.entries({ ...c.sendError, ...Object.fromEntries(Object.entries(c.replyBlocked).map(([k, v]) => [`replyBlocked.${k}`, v])) })) {
         expect(text, `${locale} ${code}`).not.toMatch(INTERNALS);
       }
       expect(c.hideFailed).not.toContain('{');
+      expect(c.hideUncertain).not.toContain('{');
+      expect(c.hideUncertain).not.toMatch(INTERNALS);
     });
   }
 });

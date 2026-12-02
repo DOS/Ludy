@@ -8671,6 +8671,7 @@ export const vi = {
     sendAgainUnknown: 'Chưa thấy trên nền tảng, gửi lại',
     wasSent: 'Đã gửi rồi',
     hidden: 'Đã ẩn',
+    hideUncertain: 'Chưa rõ đang ẩn hay hiện',
     hiding: 'Đang ẩn…',
     unhiding: 'Đang hiện lại…',
     hideFailed: 'Chưa đổi được.',

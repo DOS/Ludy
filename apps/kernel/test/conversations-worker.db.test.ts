@@ -487,6 +487,19 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide' })).toBe('done');
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: null });
+    expect((await detail(o, t1)).messages[0]?.hideUncertain).toBeUndefined();
+
+    // If an automatic retry on the same hideAttempt receives a deterministic rejection AFTER an earlier unknown outcome,
+    // external_ref='uncertain' keeps hideUncertain true so the user is still warned and given the reverse action.
+    await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    const unknownHide: ConversationAdapter = {
+      provider: 'sandbox',
+      reply: platform.reply.bind(platform),
+      hide: async () => ({ kind: 'unknown', code: 'TIMEOUT' }),
+    };
+    expect(await runConversationJob(jobDeps(unknownHide), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 5 })).toBe('unknown');
+    expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 5 })).toBe('rejected');
+    expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true });
 
     // A dead-lettered hide whose retries failed before hide_begin (no external_call row) is settled only when singleton_key org matches.
     await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });

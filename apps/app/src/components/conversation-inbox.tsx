@@ -1243,7 +1243,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               )}
             </>
           )}
-          {m.hidden && <Badge variant="outline">{t('hidden')}</Badge>}
+          {m.hideUncertain ? (
+            <Badge variant="outline" data-testid="conversation-hide-uncertain">{t('hideUncertain')}</Badge>
+          ) : (
+            m.hidden && <Badge variant="outline">{t('hidden')}</Badge>
+          )}
           {m.hideRequest && <Badge variant="outline">{t(m.hideRequest === 'hide' ? 'hiding' : 'unhiding')}</Badge>}
           {m.hideErrorCode && !m.hideRequest && <span className="text-destructive">{t('hideFailed')}</span>}
           {canHide && m.hideRequest && m.hideErrorCode && (

@@ -27,7 +27,7 @@ import type { JobWithMetadata } from 'pg-boss';
 import type { Db } from '@ludy/db';
 import { inboxPruneCutoffs } from '@ludy/kernel';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
-import { keyOrg } from './job-keys.ts';
+import { jobGroup, keyOrg } from './job-keys.ts';
 import { opsAlert } from './ops-alert.ts';
 
 // Orgs one page of the daily prune names, and pages one run takes at most (past them it logs an ALERT).
@@ -159,7 +159,13 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
                 label: 'Sign Template Document Inspect',
                 idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
               }
-            : queue === 'kernel-conversation-reply' && deadJobData?.action === 'hide' && deadMessageId && deadHideAttempt !== undefined
+            : queue === 'kernel-conversation-reply' &&
+                deadJobData?.action === 'hide' &&
+                deadMessageId &&
+                deadHideAttempt !== undefined &&
+                typeof job.singletonKey === 'string' &&
+                job.singletonKey.startsWith(`${owner.orgId}:${queue}:hide:${deadMessageId}:`) &&
+                (job.groupId == null || job.groupId === jobGroup(owner.orgId, queue).id)
               ? {
                   command: 'kernel.conversation.hide_stale',
                   input: {

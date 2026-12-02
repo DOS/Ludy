@@ -2497,48 +2497,49 @@ export interface HideWork {
   hidden?: boolean;
 }
 
-const hideCallKey = (messageId: string, attempt: number): string => `conversation.hide:${messageId}:${attempt}`;
+const HIDE_KEY_PREFIX = 'conversation.hide:';
+const hideCallKey = (messageId: string, attempt: number): string => `${HIDE_KEY_PREFIX}${messageId}:${attempt}`;
+const escapeLikePattern = (value: string): string => value.replace(/[\\%_]/g, '\\$&');
+const hideCallAttemptOf = (key: string, candidateIds: Set<string>): { messageId: string; attempt: number } | null => {
+  if (!key.startsWith(HIDE_KEY_PREFIX)) return null;
+  const colon = key.indexOf(':', HIDE_KEY_PREFIX.length);
+  if (colon <= HIDE_KEY_PREFIX.length) return null;
+  const messageId = key.slice(HIDE_KEY_PREFIX.length, colon);
+  if (!candidateIds.has(messageId)) return null;
+  const attempt = Number(key.slice(colon + 1));
+  if (!Number.isInteger(attempt) || attempt <= 0) return null;
+  return { messageId, attempt };
+};
 
 // Messages whose hide state on the platform is uncertain: an unresolved hide error exists AND an earlier hide/unhide
-// attempt ended with error_kind = 'unknown' after the most recent succeeded hide call (if any), even if an intervening
-// retry was deterministically rejected before reaching the platform.
+// attempt ended with error_kind = 'unknown' (or persisted external_ref = 'uncertain' across an automatic retry) after
+// the most recent succeeded hide call (if any), even if an intervening retry was deterministically rejected before reaching the platform.
 async function hideUncertainForMessages(
   ctx: Pick<CommandContext, 'trx' | 'orgId'>,
   messages: ReadonlyArray<{ id: string; hide_error_code: string | null; hide_request: string | null; hide_attempt: number }>,
 ): Promise<Set<string>> {
   const candidates = messages.filter((m) => m.hide_error_code !== null && m.hide_request === null && m.hide_attempt > 0);
   if (candidates.length === 0) return new Set();
-  const keys: string[] = [];
-  const keyToMessage = new Map<string, string>();
-  for (const m of candidates) {
-    const start = Math.max(1, m.hide_attempt - 19);
-    for (let attempt = start; attempt <= m.hide_attempt; attempt++) {
-      const k = hideCallKey(m.id, attempt);
-      keys.push(k);
-      keyToMessage.set(k, m.id);
-    }
-  }
+  const candidateIds = new Set(candidates.map((m) => m.id));
   const calls = await ctx.trx
     .selectFrom('ludy_kernel.external_call')
-    .select(['key', 'state', 'error_kind', 'started_at'])
+    .select(['key', 'state', 'error_kind', 'external_ref'])
     .where('org_id', '=', ctx.orgId)
-    .where('key', 'in', keys)
+    .where((eb) => eb.or(candidates.map((m) => eb('key', 'like', `${HIDE_KEY_PREFIX}${escapeLikePattern(m.id)}:%`))))
     .execute();
-  const lastSucceeded = new Map<string, number>();
-  for (const c of calls) {
-    if (c.state !== 'succeeded') continue;
-    const msgId = keyToMessage.get(c.key);
-    if (!msgId) continue;
-    const t = c.started_at.getTime();
-    if (t > (lastSucceeded.get(msgId) ?? -1)) lastSucceeded.set(msgId, t);
+  const lastSucceededAttempt = new Map<string, number>();
+  const parsed = calls
+    .map((row) => ({ row, meta: hideCallAttemptOf(row.key, candidateIds) }))
+    .filter((entry): entry is { row: (typeof calls)[number]; meta: { messageId: string; attempt: number } } => entry.meta !== null);
+  for (const { row, meta } of parsed) {
+    if (row.state !== 'succeeded') continue;
+    if (meta.attempt > (lastSucceededAttempt.get(meta.messageId) ?? 0)) lastSucceededAttempt.set(meta.messageId, meta.attempt);
   }
   const uncertain = new Set<string>();
-  for (const c of calls) {
-    if (c.error_kind !== 'unknown') continue;
-    const msgId = keyToMessage.get(c.key);
-    if (!msgId) continue;
-    const succeededAt = lastSucceeded.get(msgId);
-    if (succeededAt === undefined || c.started_at.getTime() > succeededAt) uncertain.add(msgId);
+  for (const { row, meta } of parsed) {
+    if (row.state === 'succeeded') continue;
+    if (row.error_kind !== 'unknown' && row.external_ref !== 'uncertain') continue;
+    if (meta.attempt > (lastSucceededAttempt.get(meta.messageId) ?? 0)) uncertain.add(meta.messageId);
   }
   return uncertain;
 }
@@ -2645,8 +2646,10 @@ export const conversationHideRecord = defineCommand({
     }
     if (result.kind === 'unknown') {
       // Left requested: the job asks again (the same call, which is safe); after its last try a person asks again.
+      // Tag external_ref = 'uncertain' while the call is still ambiguous so an automatic retry on the same hideAttempt
+      // that later fails deterministically still preserves that this call once returned an unknown outcome.
       await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ hide_error_code: code(result.code, 'UNKNOWN') }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-      await settle({ state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown') });
+      await settle({ state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown'), external_ref: 'uncertain' });
       return { state: 'unknown' };
     }
     const failure = code(result.code, result.error.toUpperCase());
@@ -2715,6 +2718,7 @@ export const conversationHideStale = defineCommand({
           state: 'failed',
           error_kind: 'unknown',
           error_code: call.error_code ?? errorCode,
+          external_ref: 'uncertain',
           finished_at: ctx.now,
           updated_at: ctx.now,
         })

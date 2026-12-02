@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DB invariants for the worker-only conversation core definers (#2331 items 1 & 6):
 //   - ludy_kernel.conversation_inbound_claim(integer, integer)  clamps p_limit to 1..1000 and is runnable by ludy_worker alone;
-//   - ludy_kernel.conversation_stale_hides(integer)             returns cross-org stale hide targets and is runnable by ludy_worker alone.
+//   - ludy_kernel.conversation_stale_hides(integer, uuid, uuid)  returns cross-org stale hide targets and is runnable by ludy_worker alone.
 // Part of the invariant suite: imports only package code under test and ./fixtures/.
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -20,7 +20,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 
 const CLAIM = 'ludy_kernel.conversation_inbound_claim(integer,integer)';
-const STALE_HIDES = 'ludy_kernel.conversation_stale_hides(integer)';
+const STALE_HIDES = 'ludy_kernel.conversation_stale_hides(integer,uuid,uuid)';
 const DEFINERS = [CLAIM, STALE_HIDES] as const;
 const SEARCH_PATH = 'search_path=pg_catalog, pg_temp';
 

@@ -8670,6 +8670,7 @@ export const en = {
     sendAgainUnknown: 'Not on the platform, send again',
     wasSent: 'It was sent',
     hidden: 'Hidden',
+    hideUncertain: 'Not clear if hidden',
     hiding: 'Hiding…',
     unhiding: 'Showing again…',
     hideFailed: 'Could not change it.',
