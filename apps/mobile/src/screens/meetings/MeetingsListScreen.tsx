@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mobile meetings list screen: keyset-paginated meetings list, debounced title search, tenant-scoped offline cache, and drill-down to MeetingDetailScreen (issue #4889, Slice 3a).
+
+import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { normalizeServerUrl } from '../../config.ts';
+import { externalBrowser } from '../../platform/browser.ts';
+import { clientFor, meetingsCache, SERVER_POLICY, session, t } from '../../runtime.ts';
+import { Badge, Banner, Body, LinkButton, SecondaryButton, Title } from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import { buildWebUrl, formatDateTimeShort, type Locale } from '../approvals/format.ts';
+import { createSearchDebouncer } from '../contacts/model.ts';
+import { fetchDeploymentAiEnabled, isValidUuid, type OrgRole } from '../conversations/model.ts';
+import { listMeetings, type MeetingActionFailureReason } from './actions.ts';
+import type { CachedMeetingsSnapshot } from './cache.ts';
+import { MeetingDetailScreen } from './MeetingDetailScreen.tsx';
+import {
+  buildMeetingsListWebPath,
+  formatMeetingDateTime,
+  formatMeetingDuration,
+  MEETINGS_PAGE_LIMIT,
+  meetingStatusLabelKey,
+  meetingVisibilityLabelKey,
+  mergeMeetingPages,
+  nextMeetingCursor,
+  normalizeMeetingSearchQuery,
+  type MeetingListItem,
+} from './model.ts';
+
+interface MeetingsListScreenProps {
+  serverUrl: string;
+  orgSlug: string;
+  orgName: string;
+  role: OrgRole;
+  userId: string | null;
+  locale: Locale;
+  canSwitchOrg: boolean;
+  onSwitchOrg: () => void;
+  isActiveTab?: boolean;
+  isReadOnly?: boolean;
+  initialMeetingId?: string | null;
+  onInitialMeetingConsumed?: () => void;
+}
+
+interface MeetingsCursor {
+  afterStartedAt: string;
+  afterId: string;
+}
+
+function RowSeparator() {
+  return <View style={{ height: 12 }} />;
+}
+
+export function MeetingsListScreen(props: MeetingsListScreenProps) {
+  const {
+    serverUrl,
+    orgSlug,
+    orgName,
+    role,
+    userId,
+    locale,
+    canSwitchOrg,
+    onSwitchOrg,
+    isActiveTab = true,
+    isReadOnly = false,
+    initialMeetingId,
+    onInitialMeetingConsumed,
+  } = props;
+  const palette = usePalette();
+  const qc = useQueryClient();
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+
+  const [rawQuery, setRawQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(() =>
+    isValidUuid(initialMeetingId) ? initialMeetingId : null,
+  );
+  const [selectedMeetingSummary, setSelectedMeetingSummary] = useState<MeetingListItem | null>(null);
+  const [cachedSnapshot, setCachedSnapshot] = useState<CachedMeetingsSnapshot | null>(null);
+  const [cacheLoaded, setCacheLoaded] = useState(false);
+  const [webFeedback, setWebFeedback] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
+  scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const debouncerRef = useRef(createSearchDebouncer(300));
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const debouncer = debouncerRef.current;
+    return () => {
+      mountedRef.current = false;
+      debouncer.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isValidUuid(initialMeetingId)) {
+      setSelectedMeetingId(initialMeetingId);
+      setSelectedMeetingSummary(null);
+      onInitialMeetingConsumed?.();
+    }
+  }, [initialMeetingId, onInitialMeetingConsumed]);
+
+  useEffect(() => {
+    let cancelled = false;
+    debouncerRef.current.cancel();
+    setRawQuery('');
+    setDebouncedQuery('');
+    setCachedSnapshot(null);
+    setCacheLoaded(false);
+    setWebFeedback(null);
+
+    if (!userId) {
+      setCacheLoaded(true);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void meetingsCache
+      .load(serverUrl, orgSlug, userId)
+      .then((snap) => {
+        if (!cancelled) {
+          setCachedSnapshot(snap);
+          setCacheLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCachedSnapshot(null);
+          setCacheLoaded(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [serverUrl, orgSlug, userId]);
+
+  function handleQueryChange(next: string) {
+    setRawQuery(next);
+    debouncerRef.current.schedule(next, (normalized) => {
+      setDebouncedQuery(normalizeMeetingSearchQuery(normalized));
+    });
+  }
+
+  function handleClearQuery() {
+    debouncerRef.current.cancel();
+    setRawQuery('');
+    setDebouncedQuery('');
+  }
+
+  const aiEnabledQuery = useQuery<boolean>({
+    queryKey: ['server-config-ai', serverUrl],
+    queryFn: () => fetchDeploymentAiEnabled(serverUrl, { forceRefresh: true }),
+    enabled: !isReadOnly && isActiveTab,
+    staleTime: 60_000,
+  });
+  const aiEnabled = !isReadOnly && aiEnabledQuery.data === true;
+
+  const listQueryKey = useMemo(
+    () => ['meetings', 'list', serverUrl, orgSlug, userId ?? '', debouncedQuery] as const,
+    [serverUrl, orgSlug, userId, debouncedQuery],
+  );
+
+  const meetingsQuery = useInfiniteQuery<
+    MeetingListItem[],
+    Error & { reason?: MeetingActionFailureReason },
+    InfiniteData<MeetingListItem[]>,
+    typeof listQueryKey,
+    MeetingsCursor | undefined
+  >({
+    queryKey: listQueryKey,
+    initialPageParam: undefined,
+    queryFn: async ({ pageParam, signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      const outcome = await listMeetings(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          search: debouncedQuery,
+          ...(pageParam ? { afterStartedAt: pageParam.afterStartedAt, afterId: pageParam.afterId } : {}),
+          limit: MEETINGS_PAGE_LIMIT,
+        },
+      );
+
+      const cur = session.state();
+      const stillActive =
+        !signal.aborted &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        meetingsCache.epoch() === startEpoch;
+
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        const isScopeRevocation =
+          outcome.reason === 'module-disabled' ||
+          outcome.reason === 'auth' ||
+          (!pageParam && outcome.reason === 'not-found');
+        if (isScopeRevocation) {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          qc.removeQueries({ queryKey: ['meetings', 'detail', serverUrl, orgSlug] });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+
+      if (!pageParam && debouncedQuery === '' && userId) {
+        void meetingsCache
+          .upsertList({
+            serverUrl,
+            orgSlug,
+            userId,
+            savedAt: Date.now(),
+            items: outcome.value,
+            expectedEpoch: startEpoch,
+            signal,
+            isSessionStillActive: () => {
+              const s = session.state();
+              return s.status === 'active' && !s.readOnly && s.serverUrl === serverUrl && s.orgSlug === orgSlug;
+            },
+          })
+          .then((saved) => {
+            if (saved && mountedRef.current && scopeRef.current === activeScope) {
+              setCachedSnapshot(saved);
+            }
+          })
+          .catch(() => undefined);
+      }
+
+      return outcome.value;
+    },
+    getNextPageParam: (lastPage) => {
+      if (lastPage.length < MEETINGS_PAGE_LIMIT) return undefined;
+      return nextMeetingCursor(lastPage) ?? undefined;
+    },
+    enabled: !isReadOnly && isActiveTab && cacheLoaded,
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  async function handleOpenWeb() {
+    setWebFeedback(null);
+    const url = buildWebUrl(serverUrl, orgSlug, buildMeetingsListWebPath(), SERVER_POLICY);
+    const allowedOrigin = normalizeServerUrl(serverUrl);
+    if (!url || !allowedOrigin) {
+      setWebFeedback(t('approvals.outcome.webError'));
+      return;
+    }
+    const ok = await externalBrowser.openWeb(url, allowedOrigin);
+    if (!ok) setWebFeedback(t('approvals.outcome.webError'));
+  }
+
+  if (selectedMeetingId) {
+    return (
+      <MeetingDetailScreen
+        key={`meeting-detail:${serverUrl}:${orgSlug}:${userId ?? ''}:${selectedMeetingId}`}
+        meetingId={selectedMeetingId}
+        initialMeeting={selectedMeetingSummary}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        aiEnabled={aiEnabled}
+        isReadOnly={isReadOnly}
+        onBack={() => {
+          setSelectedMeetingId(null);
+          setSelectedMeetingSummary(null);
+        }}
+      />
+    );
+  }
+
+  const errorReason = meetingsQuery.isError ? (meetingsQuery.error.reason ?? null) : null;
+  const isModuleDisabled = errorReason === 'module-disabled';
+  const isForbidden = errorReason === 'auth';
+  const isOffline = isReadOnly || errorReason === 'offline';
+
+  const liveItems = meetingsQuery.data ? mergeMeetingPages(meetingsQuery.data.pages) : [];
+  const displayedItems = isOffline
+    ? debouncedQuery
+      ? (cachedSnapshot?.meetings ?? []).filter((m) =>
+          m.title.toLowerCase().includes(debouncedQuery.toLowerCase()),
+        )
+      : (cachedSnapshot?.meetings ?? [])
+    : liveItems;
+
+  const cachedTimeLabel = cachedSnapshot ? formatDateTimeShort(cachedSnapshot.savedAt, locale) : '';
+
+  return (
+    <View style={{ flex: 1, backgroundColor: palette.background }}>
+      <FlatList
+        data={isModuleDisabled || isForbidden ? [] : displayedItems}
+        keyExtractor={(item) => item.id}
+        ItemSeparatorComponent={RowSeparator}
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={meetingsQuery.isFetching && !meetingsQuery.isPending && !meetingsQuery.isFetchingNextPage}
+            onRefresh={() => void meetingsQuery.refetch()}
+          />
+        }
+        ListHeaderComponent={
+          <View style={{ gap: 12, marginBottom: 4 }}>
+            <View style={styles.row}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Title>{t('meetings.title')}</Title>
+                <Body tone="muted">{t('meetings.subtitle')}</Body>
+              </View>
+              {canSwitchOrg ? (
+                <LinkButton label={t('approvals.orgSwitch')} onPress={onSwitchOrg} />
+              ) : null}
+            </View>
+
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('home.org', { org: orgName })}
+            </Text>
+
+            <View style={{ gap: 8 }}>
+              <TextInput
+                accessibilityLabel={t('meetings.searchLabel')}
+                value={rawQuery}
+                onChangeText={handleQueryChange}
+                placeholder={t('meetings.searchPlaceholder')}
+                placeholderTextColor={palette.muted}
+                autoCorrect={false}
+                returnKeyType="search"
+                style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.surface }]}
+              />
+              <View style={styles.actionsRow}>
+                {rawQuery.length > 0 ? (
+                  <SecondaryButton label={t('meetings.searchClear')} onPress={handleClearQuery} />
+                ) : null}
+                {!isReadOnly ? (
+                  <SecondaryButton
+                    label={t('meetings.refresh')}
+                    busy={meetingsQuery.isFetching && !meetingsQuery.isPending}
+                    onPress={() => void meetingsQuery.refetch()}
+                  />
+                ) : null}
+                <SecondaryButton label={t('meetings.openWeb')} onPress={() => void handleOpenWeb()} />
+              </View>
+            </View>
+
+            {webFeedback ? (
+              <Banner tone="danger">
+                <Body tone="danger">{webFeedback}</Body>
+              </Banner>
+            ) : null}
+
+            {isModuleDisabled ? (
+              <Banner tone="warn">
+                <Body tone="warning">{t('meetings.moduleDisabled')}</Body>
+              </Banner>
+            ) : null}
+
+            {isOffline && cachedSnapshot ? (
+              <Banner tone="warn">
+                <Body tone="warning">{t('meetings.offlineBanner', { time: cachedTimeLabel })}</Body>
+              </Banner>
+            ) : isOffline && !cachedSnapshot ? (
+              <Banner tone="warn">
+                <Body tone="warning">{t('meetings.offlineNoCache')}</Body>
+              </Banner>
+            ) : isForbidden ? (
+              <Banner tone="warn">
+                <Body tone="warning">{t('meetings.error.forbidden')}</Body>
+              </Banner>
+            ) : meetingsQuery.isError && !isModuleDisabled ? (
+              <Banner tone="danger">
+                <Body tone="danger">{t('meetings.error.generic')}</Body>
+              </Banner>
+            ) : null}
+          </View>
+        }
+        ListEmptyComponent={
+          !isModuleDisabled && !isForbidden && meetingsQuery.isPending && !isReadOnly ? (
+            <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
+              <ActivityIndicator accessibilityLabel={t('meetings.loading')} />
+              <Body tone="muted">{t('meetings.loading')}</Body>
+            </View>
+          ) : !isModuleDisabled && !isForbidden && !isOffline && !meetingsQuery.isError ? (
+            <Banner tone="info">
+              <Body tone="muted">
+                {debouncedQuery
+                  ? t('meetings.emptySearch', { query: debouncedQuery })
+                  : t('meetings.empty')}
+              </Body>
+            </Banner>
+          ) : undefined
+        }
+        ListFooterComponent={
+          !isOffline && !isModuleDisabled && !isForbidden && meetingsQuery.hasNextPage ? (
+            <View style={{ marginTop: 12 }}>
+              <SecondaryButton
+                label={meetingsQuery.isFetchingNextPage ? t('meetings.loadingMore') : t('meetings.loadMore')}
+                busy={meetingsQuery.isFetchingNextPage}
+                onPress={() => void meetingsQuery.fetchNextPage()}
+              />
+            </View>
+          ) : undefined
+        }
+        renderItem={({ item }) => {
+          const dateLabel = formatMeetingDateTime(item, locale);
+          const durationLabel = formatMeetingDuration(item.lengthSeconds, locale);
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${item.title}${dateLabel ? `, ${dateLabel}` : ''}`}
+              onPress={() => {
+                setSelectedMeetingSummary(item);
+                setSelectedMeetingId(item.id);
+              }}
+              style={[
+                styles.card,
+                {
+                  minHeight: 48,
+                  borderColor: palette.border,
+                  backgroundColor: palette.surface,
+                },
+              ]}
+            >
+              <Text style={[styles.cardTitle, { color: palette.text }]}>{item.title}</Text>
+              <View style={styles.actionsRow}>
+                <Badge label={t(meetingVisibilityLabelKey(item.visibility))} tone="info" />
+                <Badge
+                  label={t(meetingStatusLabelKey(item.status))}
+                  tone={item.status === 'error' ? 'danger' : item.status === 'completed' ? 'success' : 'info'}
+                />
+                {item.labels.map((label, idx) => (
+                  <Badge key={`${item.id}-lbl-${idx}`} label={label} tone="info" />
+                ))}
+              </View>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {durationLabel ? `${dateLabel} · ${durationLabel}` : dateLabel}
+              </Text>
+              {item.place ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>{item.place}</Text>
+              ) : null}
+            </Pressable>
+          );
+        }}
+      />
+    </View>
+  );
+}
