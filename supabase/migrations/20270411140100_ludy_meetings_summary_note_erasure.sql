@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Ludy Meetings (issue #6036): an org note saved from a meeting's summary carries the meeting it came from (ludy_notes.note.source_meeting_id with source_kind 'summary', 20270411130000), so the meeting's
+-- Ludy Meetings (issue #6036): an org note saved from a meeting's summary carries the meeting it came from (ludy_notes.note.source_meeting_id with source_kind 'summary', 20270411140000), so the meeting's
 -- erasure reaches that copy as it reaches a procedure note (#5888): the delete trigger of ludy_meetings.meeting, the recorder's redaction (procedure_notes_erase) and the owner's personal-data erasure
 -- (procedure_notes_drop) already delete the notes of a meeting whatever their kind. Two changes here:
 --   ludy_meetings.source_notes_drop(org, meeting, kind)   the same delete limited to one kind, for the one path where the kinds differ:
