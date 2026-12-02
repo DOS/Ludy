@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { describe, expect, it } from 'vitest';
+import {
+  createMeetingRecordingQueueStore,
+  type MeetingRecordingScope,
+  type QueuedMeetingRecording,
+} from '../src/screens/meetings/recording-queue.ts';
+import { CONSENT_NOTICE_VERSION } from '../src/screens/meetings/recording-model.ts';
+import { SERVER, memoryStore } from './helpers.ts';
+
+const SCOPE_A: MeetingRecordingScope = {
+  serverUrl: SERVER,
+  orgId: '11111111-1111-4111-8111-111111111111',
+  orgSlug: 'cong-ty-a',
+  userId: 'user-a',
+};
+
+const SCOPE_B_ORG: MeetingRecordingScope = {
+  serverUrl: SERVER,
+  orgId: '22222222-2222-4222-8222-222222222222',
+  orgSlug: 'cong-ty-b',
+  userId: 'user-a',
+};
+
+const SCOPE_B_USER: MeetingRecordingScope = {
+  serverUrl: SERVER,
+  orgId: SCOPE_A.orgId,
+  orgSlug: SCOPE_A.orgSlug,
+  userId: 'user-b',
+};
+
+function makeRecording(index: number, overrides: Partial<QueuedMeetingRecording> = {}): QueuedMeetingRecording {
+  return {
+    id: `rec-${index}`,
+    idempotencyKey: `idem-${index}`,
+    title: `Họp tuần ${index} có dấu tiếng Việt`,
+    language: 'vi',
+    visibility: 'attendees',
+    consentMethod: 'told_at_start',
+    consentNoticeVersion: CONSENT_NOTICE_VERSION,
+    consentConfirmed: true,
+    filename: `meeting-${index}.m4a`,
+    mimeType: 'audio/mp4',
+    sizeBytes: 512_000,
+    lengthSeconds: 120,
+    uri: `file:///var/mobile/meeting-${index}.m4a`,
+    status: 'queued',
+    attempts: 0,
+    nextRetryAt: null,
+    retryable: true,
+    lastErrorCode: null,
+    serverMeetingId: null,
+    serverFileId: null,
+    createdAt: 1_764_500_000_000 + index * 1000,
+    updatedAt: 1_764_500_000_000 + index * 1000,
+    ...overrides,
+  };
+}
+
+describe('meeting recording persistent queue store', () => {
+  it('persists recordings in Keychain-safe UTF-8 chunks and recovers interrupted uploading items on cold start', async () => {
+    const kv = memoryStore();
+    const store1 = createMeetingRecordingQueueStore(kv);
+
+    const items = [
+      makeRecording(1, { status: 'uploading' }),
+      makeRecording(2),
+      makeRecording(3),
+    ];
+    expect(await store1.save(SCOPE_A, items)).toBe(true);
+
+    const encoder = new TextEncoder();
+    for (const value of kv.data.values()) {
+      expect(encoder.encode(value).length).toBeLessThanOrEqual(1650);
+    }
+
+    // Same process preserves live 'uploading'.
+    expect((await store1.load(SCOPE_A))[0]?.status).toBe('uploading');
+
+    // Cold start recovers 'uploading' -> 'queued' and persists the recovery.
+    const store2 = createMeetingRecordingQueueStore(kv);
+    const reloaded = await store2.load(SCOPE_A);
+    expect(reloaded).toHaveLength(3);
+    expect(reloaded[0]?.status).toBe('queued');
+    expect(reloaded[1]?.title).toContain('tiếng Việt');
+    expect((await store2.load(SCOPE_A))[0]?.status).toBe('queued');
+  });
+
+  it('strictly isolates scopes by (serverUrl, orgId, userId) and drops stale writes after clear/clearScope', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const startEpoch = store.epoch();
+
+    await store.save(SCOPE_A, [makeRecording(1)], { expectedEpoch: startEpoch });
+    await store.save(SCOPE_B_ORG, [makeRecording(2)]);
+    await store.save(SCOPE_B_USER, [makeRecording(3)]);
+    store.putMemoryBytes(SCOPE_A, 'rec-1', new Uint8Array([1, 2, 3, 4]));
+    store.putMemoryBytes(SCOPE_B_ORG, 'rec-2', new Uint8Array([5, 6, 7, 8]));
+
+    expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+    expect((await store.load(SCOPE_B_USER)).map((i) => i.id)).toEqual(['rec-3']);
+    expect(store.getMemoryBytes(SCOPE_A, 'rec-1')).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(store.getMemoryBytes(SCOPE_B_ORG, 'rec-1')).toBeNull();
+
+    // Clearing Scope A keeps Scope B intact and bumps epoch.
+    await store.clearScope(SCOPE_A);
+    expect(store.epoch()).toBeGreaterThan(startEpoch);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(store.getMemoryBytes(SCOPE_A, 'rec-1')).toBeNull();
+    expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
+
+    // Stale write captured before clearEpoch must be rejected.
+    expect(await store.save(SCOPE_A, [makeRecording(4)], { expectedEpoch: startEpoch })).toBe(false);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+
+    // Full clear wipes all scopes and memory bytes.
+    await store.clear();
+    expect(kv.data.size).toBe(0);
+    expect(store.getMemoryBytes(SCOPE_B_ORG, 'rec-2')).toBeNull();
+  });
+
+  it('drops corrupted or unconfirmed consent entries on load/save', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const badConsent = { ...makeRecording(1), consentConfirmed: false } as unknown as QueuedMeetingRecording;
+    const badMethod = { ...makeRecording(2), consentMethod: 'platform_notice' } as unknown as QueuedMeetingRecording;
+    const good = makeRecording(3);
+
+    await store.save(SCOPE_A, [badConsent, badMethod, good]);
+    const loaded = await store.load(SCOPE_A);
+    expect(loaded.map((i) => i.id)).toEqual(['rec-3']);
+  });
+});

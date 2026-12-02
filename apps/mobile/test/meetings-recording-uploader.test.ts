@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { LudyClient } from '@ludy/client';
+import { describe, expect, it } from 'vitest';
+import {
+  createAudioRecorderPort,
+  type ExpoAudioModuleLike,
+} from '../src/platform/audio-recorder.ts';
+import type { ReceiptBlobPort } from '../src/platform/media.ts';
+import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
+import { DIRECT_MEETING_UPLOAD_MAX_BYTES } from '../src/screens/meetings/recording-model.ts';
+import { createMeetingRecordingQueueStore, type MeetingRecordingScope } from '../src/screens/meetings/recording-queue.ts';
+import { createMeetingRecordingController } from '../src/screens/meetings/recording-uploader.ts';
+import { SERVER, jsonResponse, memoryStore, nodeCrypto, scriptedFetch } from './helpers.ts';
+
+const SCOPE: MeetingRecordingScope = {
+  serverUrl: SERVER,
+  orgId: '11111111-1111-4111-8111-111111111111',
+  orgSlug: 'acme-vn',
+  userId: 'user-1',
+};
+
+const MEETING_ID = '00000000-0000-4000-8000-000000000701';
+const FILE_ID = '00000000-0000-4000-8000-000000000801';
+const AUDIO_BYTES = new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]);
+
+function fakeBlobPort(files: Record<string, Uint8Array> = {}): ReceiptBlobPort {
+  return {
+    async readBytes(uri) {
+      const data = files[uri];
+      if (!data) throw new Error('missing');
+      return data;
+    },
+  };
+}
+
+describe('createAudioRecorderPort', () => {
+  it('returns unavailable gracefully when native expo-audio module is not linked', async () => {
+    const port = createAudioRecorderPort({ loadModule: async () => null });
+    expect(await port.checkAvailability()).toBe(false);
+    expect(await port.requestPermission()).toBe('unavailable');
+    expect(await port.start({ enableBackgroundRecording: true })).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await port.getStatus()).toEqual({
+      state: 'unavailable',
+      durationMs: 0,
+      canPause: false,
+      backgroundEnabled: false,
+    });
+  });
+
+  it('configures background / lock-screen recording and supports start, pause, resume, stop, and dispose', async () => {
+    let nowMs = 1_000;
+    const audioModes: unknown[] = [];
+    const lockScreenCalls: unknown[] = [];
+    let stopped = false;
+
+    const fakeModule: ExpoAudioModuleLike = {
+      async requestRecordingPermissionsAsync() {
+        return { granted: true };
+      },
+      async setAudioModeAsync(mode) {
+        audioModes.push(mode);
+      },
+      createAudioRecorder() {
+        return {
+          uri: 'file:///var/mobile/rec-1.m4a',
+          async prepareToRecordAsync() {},
+          record() {},
+          pause() {},
+          async stop() {
+            stopped = true;
+          },
+          setActiveForLockScreen(active, meta) {
+            lockScreenCalls.push({ active, meta });
+          },
+        };
+      },
+    };
+
+    const port = createAudioRecorderPort({
+      loadModule: async () => fakeModule,
+      now: () => nowMs,
+      probeSizeBytes: async () => 12_345,
+    });
+
+    expect(await port.checkAvailability()).toBe(true);
+    expect(
+      await port.start({
+        enableBackgroundRecording: true,
+        lockScreenTitle: 'Họp giao ban',
+        lockScreenSubtitle: 'Acme VN',
+      }),
+    ).toEqual({ ok: true });
+
+    expect(audioModes[0]).toMatchObject({ allowsRecording: true, shouldPlayInBackground: true });
+    expect(lockScreenCalls[0]).toEqual({
+      active: true,
+      meta: { title: 'Họp giao ban', artist: 'Acme VN' },
+    });
+
+    nowMs += 10_000;
+    expect((await port.getStatus()).durationMs).toBe(10_000);
+    expect(await port.pause()).toEqual({ ok: true });
+    expect((await port.getStatus()).state).toBe('paused');
+    nowMs += 5_000; // Paused time should not accrue.
+    expect((await port.getStatus()).durationMs).toBe(10_000);
+
+    expect(await port.resume()).toEqual({ ok: true });
+    nowMs += 2_000;
+    const stopRes = await port.stop();
+    expect(stopped).toBe(true);
+    expect(stopRes).toEqual({
+      ok: true,
+      asset: {
+        uri: 'file:///var/mobile/rec-1.m4a',
+        filename: 'meeting-recording.m4a',
+        mimeType: 'audio/mp4',
+        sizeBytes: 12_345,
+        durationMs: 12_000,
+      },
+    });
+    expect(lockScreenCalls[1]).toEqual({ active: false, meta: undefined });
+  });
+});
+
+describe('meeting recording uploader & offline drain controller', () => {
+  it('queues offline with zero network calls, creates meeting once, retries media upload idempotently, and cleans up temp file', async () => {
+    clearCaptureConfigCache();
+    let nowMs = 1_764_700_000_000;
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const deletedUris: string[] = [];
+    let createCalls = 0;
+
+    const { fn: fetchFn, calls } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [
+        new TypeError('Network dropped'),
+        jsonResponse(200, { fileId: FILE_ID }),
+      ],
+    });
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => {
+              createCalls += 1;
+              return { meetingId: MEETING_ID };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async (uri) => {
+        deletedUris.push(uri);
+      },
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => nowMs,
+    });
+
+    const enqueued = await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp tổng kết',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'in_writing',
+        consentConfirmed: true,
+        consentPolicy: 'strict',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/meeting-1.m4a',
+          filename: 'meeting-1.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 65_000,
+        },
+      },
+      { isOffline: true },
+    );
+
+    expect(enqueued.ok).toBe(true);
+    expect(createCalls).toBe(0);
+    expect(calls).toHaveLength(0);
+
+    // Attempt 1 online: meetings.create succeeds (saved immediately), media upload fails transiently.
+    const drain1 = await controller.drain(SCOPE);
+    expect(drain1.uploadedCount).toBe(0);
+    expect(createCalls).toBe(1);
+    expect(drain1.items[0]?.status).toBe('queued');
+    expect(drain1.items[0]?.serverMeetingId).toBe(MEETING_ID);
+
+    // Attempt 2 after backoff: reuses serverMeetingId (no duplicate meetings.create), uploads media, deletes temp file.
+    nowMs += 6_000;
+    const drain2 = await controller.drain(SCOPE);
+    expect(drain2.uploadedCount).toBe(1);
+    expect(createCalls).toBe(1);
+    expect(drain2.items[0]?.status).toBe('uploaded');
+    expect(drain2.items[0]?.serverFileId).toBe(FILE_ID);
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-1.m4a']);
+  });
+
+  it('supports staged presigned meeting_audio upload for large files and stops permanently on CONSENT_METHOD_NOT_ALLOWED', async () => {
+    clearCaptureConfigCache();
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    const bigBytes = new Uint8Array(DIRECT_MEETING_UPLOAD_MAX_BYTES + 16);
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'presigned', aiEnabled: false })],
+      [`${SERVER}/api/files/uploads`]: [
+        jsonResponse(200, {
+          uploadId: 'upload-audio-1',
+          url: 'https://s3.example.test/bucket',
+          fields: { key: 'staging/audio-1' },
+        }),
+      ],
+      'https://s3.example.test/bucket': [new Response('', { status: 204 })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/big.m4a': bigBytes }),
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp dài',
+        language: 'vi',
+        visibility: 'org',
+        consentMethod: 'in_invite',
+        consentConfirmed: true,
+        consentPolicy: 'strict',
+        role: 'owner',
+        asset: {
+          uri: 'file:///var/mobile/big.m4a',
+          filename: 'big.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: bigBytes.byteLength,
+          durationMs: 1_800_000,
+        },
+      },
+      { autoDrain: false },
+    );
+
+    const drainRes = await controller.drain(SCOPE);
+    expect(drainRes.uploadedCount).toBe(1);
+    expect(drainRes.items[0]?.status).toBe('uploaded');
+
+    // Permanent refusal on strict policy rejection from server.
+    const kv2 = memoryStore();
+    const store2 = createMeetingRecordingQueueStore(kv2);
+    const strictController = createMeetingRecordingController({
+      store: store2,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => {
+              throw Object.assign(new Error('Strict policy'), {
+                code: 'CONSENT_METHOD_NOT_ALLOWED',
+                status: 422,
+              });
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/small.m4a': AUDIO_BYTES }),
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    await strictController.enqueue(
+      SCOPE,
+      {
+        title: 'Họp nhanh',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/small.m4a',
+          filename: 'small.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 10_000,
+        },
+      },
+      { autoDrain: false },
+    );
+
+    const failDrain = await strictController.drain(SCOPE);
+    expect(failDrain.failedCount).toBe(1);
+    expect(failDrain.items[0]?.status).toBe('failed');
+    expect(failDrain.items[0]?.retryable).toBe(false);
+    expect(failDrain.items[0]?.lastErrorCode).toBe('CONSENT_METHOD_NOT_ALLOWED');
+  });
+});

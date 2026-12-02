@@ -737,6 +737,7 @@ export function HomeScreen(props: {
             locale={locale}
             onInitialMeetingConsumed={handleInitialMeetingConsumed}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
+            orgId={activeWorkspace.orgId}
             orgName={activeWorkspace.orgName}
             orgSlug={activeWorkspace.orgSlug}
             role={activeWorkspace.role}

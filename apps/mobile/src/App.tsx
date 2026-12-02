@@ -4,7 +4,18 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { shouldAutoLock } from './auth/auto-lock.ts';
-import { approvalsCache, captureController, contactsCache, conversationsCache, meetingsCache, queryClient, session, stepUp } from './runtime.ts';
+import { deviceAudioRecorder } from './platform/audio-recorder.ts';
+import {
+  approvalsCache,
+  captureController,
+  contactsCache,
+  conversationsCache,
+  meetingRecordingController,
+  meetingsCache,
+  queryClient,
+  session,
+  stepUp,
+} from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
@@ -41,6 +52,7 @@ export default function App() {
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
+        void deviceAudioRecorder.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
         void meetingsCache.clear();
@@ -48,12 +60,14 @@ export default function App() {
       previousScope.current = activeScope;
     }
     if (state.status === 'signed-out') {
+      void deviceAudioRecorder.dispose();
       void wipeLocalMobileData({
         clearQueryCache: () => queryClient.clear(),
         clearApprovalsCache: () => approvalsCache.clear(),
         clearContactsCache: () => contactsCache.clear(),
         clearConversationsCache: () => conversationsCache.clear(),
         clearMeetingsCache: () => meetingsCache.clear(),
+        clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
         clearCaptureQueue: () => captureController.clearAll(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });
