@@ -9,6 +9,7 @@ import { createOrg, newEmail, signInNewUser, signUp } from '../lib/session.ts';
 import { tabTo } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
+import { openLedger, openMenu, openMoreItem } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -120,7 +121,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     const nav = page.getByRole('navigation');
 
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Nhà cung cấp' }).click();
+    await openMenu(page, 'Mua hàng');
     const vendor = page.getByRole('row').filter({ hasText: SELLER });
     await expect(vendor).toHaveCount(1);
     // The fifth cell is the vendor's default account (#319): for an owner, a picker on the account approving set. The
@@ -146,7 +147,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     await expect(document.getByRole('cell')).toHaveText(['15/09/2026', 'C26TAB-1234', 'Mua vào', SELLER, /^1\.800\.000/, /^180\.000/, /^1\.980\.000/, 'Đã ghi sổ', 'Xem nhanhGhi chú']);
 
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Bút toán' }).click();
+    await openMoreItem(page, 'Sổ sách');
     await expect(page.getByText(MEMO)).toBeVisible();
     const line = (account: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: new RegExp(`^${account} `) }) });
     await expect(line('1331').getByRole('cell')).toHaveText([/^1331 /, /^180\.000/, '']);
@@ -211,7 +212,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
 
   await test.step('ledger reports for September 2026 and their Excel export (#321)', async () => {
     await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Sổ sách' }).click();
+    await openLedger(page);
     await expect(page.getByRole('heading', { name: 'Sổ sách', exact: true })).toBeVisible();
     await page.getByLabel('Kỳ báo cáo', { exact: true }).selectOption('month');
     await page.getByLabel('Năm', { exact: true }).selectOption('2026');
@@ -264,7 +265,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     await expect(page.getByText('6422.VP', { exact: true })).toBeVisible();
 
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Nhà cung cấp' }).click();
+    await openMenu(page, 'Mua hàng');
     const picker = page.getByRole('combobox', { name: `Tài khoản mặc định của ${SELLER}` });
     await picker.selectOption('6422.VP');
     await expect(picker).toHaveValue('6422.VP');

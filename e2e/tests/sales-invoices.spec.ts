@@ -4,6 +4,7 @@
 // Nothing is issued: the screen says so.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
+import { openMenu } from '../lib/finance-nav.ts';
 
 test('reads the test series, drafts a sales invoice with the amounts computed by the server and the checks on the fields, edits it and deletes it', async ({ page }) => {
   await page.goto('/');
@@ -13,7 +14,7 @@ test('reads the test series, drafts a sales invoice with the amounts computed by
 
   await test.step('the screen starts with no series and no draft', async () => {
     await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
-    await nav.getByRole('link', { name: 'Hóa đơn bán ra' }).click();
+    await openMenu(page, 'Bán hàng');
     await expect(page.getByRole('heading', { name: 'Hóa đơn bán ra' })).toBeVisible();
     await expect(page.getByTestId('invoice-no-series')).toContainText('Chưa có ký hiệu hóa đơn');
     await expect(page.getByText('Chưa có bản nháp hóa đơn nào')).toBeVisible();
