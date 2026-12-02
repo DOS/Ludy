@@ -779,6 +779,7 @@ suite("Vy working for one member, stage A invariants (ADR-0049, #2754)", () => {
       member("another member", () => users.member),
       member("a viewer", () => users.viewer),
       agentActor,
+      system,
     ]) {
       const refused = await outcome(run(actor, (c) => c.query(call)));
       expect(refused, `${actor.name} calling it`).toMatchObject({
