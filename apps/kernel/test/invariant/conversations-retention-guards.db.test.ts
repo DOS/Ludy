@@ -790,40 +790,6 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
     );
     expect(await readIdentity(legacyPrefixedId)).toMatchObject({ external_user_id: legacyHash, display_name: null, party_id: null });
 
-    // A mixed ingest batch containing a k1 tombstone contact id, a pre-migration 'erased:' contact, a partial erased_at row, and a normal customer succeeds without rolling back the batch.
-    const batchPartialId = randomUUID();
-    await withAdmin((c) =>
-      c.query("INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, erased_at) VALUES ($1, $2, 'sandbox', 'u-batch-partial', 'Chưa băm', now() - interval '1 hour')", [
-        o.orgId,
-        batchPartialId,
-      ]),
-    );
-    const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands],
-      queries: [...kernelQueries({ inboundDomain: null })],
-    });
-    const nowIso = new Date().toISOString();
-    const ingestRes = await workerRt.execute<{ stored: number; duplicates: number; ignored: number }>(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.connectionId,
-        events: [
-          { kind: 'comment_thread', threadId: 't-k1', postId: 'p-1', messageId: 'm-k1', direction: 'in', contact: { id: expectedHash, name: 'Spoof' }, text: 'x', at: nowIso },
-          { kind: 'comment_thread', threadId: 't-leg', postId: 'p-1', messageId: 'm-leg', direction: 'in', contact: { id: 'erased:legacy-batch', name: 'Khách cũ' }, text: 'Chào cũ', at: nowIso },
-          { kind: 'comment_thread', threadId: 't-part', postId: 'p-1', messageId: 'm-part', direction: 'in', contact: { id: 'u-batch-partial', name: 'Tên mới' }, text: 'Tin sau', at: nowIso },
-          { kind: 'comment_thread', threadId: 't-ok', postId: 'p-1', messageId: 'm-ok', direction: 'in', contact: { id: 'u-batch-ok', name: 'Khách bình thường' }, text: 'Tin hợp lệ', at: nowIso },
-        ],
-      },
-      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
-    );
-    expect(ingestRes).toEqual({ stored: 3, duplicates: 0, ignored: 1 });
-    expect(await readIdentity(batchPartialId)).toMatchObject({ display_name: 'Chưa băm' });
-    const ingestedRows = await rows<{ external_user_id: string }>('SELECT external_user_id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND external_user_id = ANY($2::text[]) ORDER BY 1', [
-      o.orgId,
-      ['erased:legacy-batch', 'u-batch-ok'],
-    ]);
-    expect(ingestedRows.map((r) => r.external_user_id)).toEqual(['erased:legacy-batch', 'u-batch-ok']);
-
     // System actor can clear erased_at (30-day retention purge) while leaving external_user_id unchanged, then delete the orphan tombstone;
     // un-tombstoning or re-erasing that cleared erased:% row remains refused.
     await expect(

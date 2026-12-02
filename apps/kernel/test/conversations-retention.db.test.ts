@@ -890,4 +890,55 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
   it('is in the org’s export, with the customers’ messages and without the keyed hash of who granted a connection', async () => {
     expect(EXPORT_TABLE_NAMES).toEqual(expect.arrayContaining(['kernel.conversation', 'kernel.conversation_message', 'kernel.conversation_identity', 'kernel.conversation_note', 'kernel.conversation_setting', 'kernel.channel_access']));
   });
+
+  it('handles k1 tombstones, legacy erased:-prefixed contacts, partial erased_at rows, and redelivery edits safely in ingest and erase_contact (#5571)', async () => {
+    const o = await org();
+    const convExisting = await thread(o, 'existing-partial', 'Tin ban đầu', 'u-part-existing');
+    const partialIdentityId = (
+      await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, convExisting])
+    )[0]?.identity_id as string;
+    const existingMsg = (
+      await rows<{ external_message_id: string }>('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2', [
+        o.orgId,
+        convExisting,
+      ])
+    )[0]?.external_message_id as string;
+    await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '1 minute' WHERE org_id = $1 AND id = $2", [o.orgId, partialIdentityId]);
+
+    const batchPartialId = randomUUID();
+    await rows(
+      "INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, erased_at) VALUES ($1, $2, 'sandbox', 'u-batch-partial', 'Chưa băm', now() - interval '1 hour')",
+      [o.orgId, batchPartialId],
+    );
+
+    const k1Spoof = `erased:k1:${'a'.repeat(64)}`;
+    const nowIso = new Date().toISOString();
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+    const res = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [
+          { kind: 'comment_thread', threadId: 't-k1', postId: 'p-1', messageId: 'm-k1', direction: 'in', contact: { id: k1Spoof, name: 'Spoof' }, text: 'x', at: nowIso },
+          { kind: 'comment_thread', threadId: 'existing-partial', postId: 'post-1', messageId: existingMsg, direction: 'in', contact: { id: 'u-part-existing', name: 'Tên mới' }, text: 'Sửa trước mốc xóa', edited: true, at: pastIso },
+          { kind: 'comment_thread', threadId: 't-leg', postId: 'p-1', messageId: 'm-leg', direction: 'in', contact: { id: 'erased:legacy-batch', name: 'Khách cũ' }, text: 'Chào cũ', at: nowIso },
+          { kind: 'comment_thread', threadId: 't-part', postId: 'p-1', messageId: 'm-part', direction: 'in', contact: { id: 'u-batch-partial', name: 'Tên mới' }, text: 'Tin sau', at: nowIso },
+          { kind: 'comment_thread', threadId: 't-ok', postId: 'p-1', messageId: 'm-ok', direction: 'in', contact: { id: 'u-batch-ok', name: 'Khách bình thường' }, text: 'Tin hợp lệ', at: nowIso },
+        ],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(res).toEqual({ stored: 3, duplicates: 0, ignored: 2 });
+    expect((await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, existingMsg]))[0]?.body).toBe('Tin ban đầu');
+    expect((await rows<{ display_name: string | null }>('SELECT display_name FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, batchPartialId]))[0]?.display_name).toBe('Chưa băm');
+
+    // A pre-migration conversation whose identity already holds a k1 tombstone key still erases cleanly without failing the trigger.
+    const legConvId = (await rows<{ id: string }>("SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 't-leg'", [o.orgId]))[0]?.id as string;
+    const legIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, legConvId]))[0]?.identity_id as string;
+    const legHash = `erased:k1:${'b'.repeat(64)}`;
+    await rows('UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() WHERE org_id = $2 AND id = $3', [legHash, o.orgId, legIdentId]);
+    const erased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: legConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(erased).toEqual({ threads: 1, messages: 1 });
+    expect((await rows<{ external_user_id: string }>('SELECT external_user_id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, legIdentId]))[0]?.external_user_id).toBe(legHash);
+  });
 });

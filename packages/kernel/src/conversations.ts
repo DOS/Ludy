@@ -884,6 +884,8 @@ async function ingestEvent(
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
   if (original.deliveryFailed) return original.direction === 'out' ? applyDeliveryFailed(ctx, connectionId, original) : 'ignored';
+  // Keys matching the k1 tombstone format are reserved for local customer-erasure tombstones.
+  if (TOMBSTONE_KEY_RE.test(original.contact.id)) return 'ignored';
   let event: ConversationEvent =
     original.kind === 'email'
       ? { ...original, threadId: await emailThreadId(ctx, connectionId, original) }
@@ -896,6 +898,15 @@ async function ingestEvent(
     .where('external_message_id', '=', event.messageId)
     .executeTakeFirst();
   if (existing) {
+    if (existing.author_identity_id !== null) {
+      const author = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_identity')
+        .select('erased_at')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.author_identity_id)
+        .executeTakeFirst();
+      if (author?.erased_at && new Date(event.at).getTime() <= author.erased_at.getTime()) return 'ignored';
+    }
     // The platform says it was removed: the body goes (plan section 10), once.
     if (event.removed && !existing.platform_removed_at) {
       await ctx.trx
@@ -959,8 +970,6 @@ async function ingestEvent(
     return 'duplicates';
   }
   if (event.hiddenOnly) return 'ignored';
-  // Keys matching the k1 tombstone format are reserved for local customer-erasure tombstones.
-  if (TOMBSTONE_KEY_RE.test(event.contact.id)) return 'ignored';
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
   if (event.edited && provider === 'telegram') return 'ignored';
@@ -2248,7 +2257,7 @@ export const conversationReplyRecord = defineCommand({
         .where('kind', '=', 'direct')
         .where('external_thread_id', 'like', 'private:%')
         .executeTakeFirst();
-      if (candidate) {
+      if (candidate && !TOMBSTONE_KEY_RE.test(input.result.recipientId)) {
         const oldIdentity = candidate.identity_id
           ? await ctx.trx
               .selectFrom('ludy_kernel.conversation_identity')
@@ -2270,7 +2279,7 @@ export const conversationReplyRecord = defineCommand({
           })
           .onConflict((oc) =>
             oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({
-              display_name: sql<string | null>`COALESCE(ludy_kernel.conversation_identity.display_name, excluded.display_name)`,
+              display_name: sql<string | null>`CASE WHEN ludy_kernel.conversation_identity.erased_at IS NOT NULL THEN ludy_kernel.conversation_identity.display_name ELSE COALESCE(ludy_kernel.conversation_identity.display_name, excluded.display_name) END`,
               updated_at: ctx.now,
             }),
           )
@@ -3311,7 +3320,7 @@ export const conversationEraseContact = defineCommand({
       // The identity stays as a tombstone: no name, no party, and no platform id, only a keyed hash of it, so the intake still recognises
       // the customer (and refuses anything dated at or before now) while a copy of the database or the export cannot name them.
       const who = subjectRow;
-      if (who) {
+      if (who && !TOMBSTONE_KEY_RE.test(who.external_user_id)) {
         const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${who.provider}, ${who.external_user_id}) AS h`.execute(ctx.trx);
         const key = `erased:${h.rows[0]?.h ?? ''}`;
         // A customer erased before, who came back and is erased again within the tombstone's 30 days: the old tombstone is replaced by
