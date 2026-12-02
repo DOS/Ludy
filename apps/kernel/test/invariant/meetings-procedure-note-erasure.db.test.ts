@@ -220,7 +220,7 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     expect(await noteRows(kept.noteId)).toHaveLength(1);
   });
 
-  it('lets only the meeting\'s recorder call procedure_notes_erase: another member, the org owner and a user of another org get 42501 and the note stays', async () => {
+  it('lets only the meeting\'s recorder call procedure_notes_erase: another member, the org owner and a user of another org are refused (the function raises 42501, reported as FORBIDDEN) and the note stays', async () => {
     const meetingId = await seedMeeting('recorder', ['attendee']);
     const { noteId } = await saveProcedure(meetingId);
     const failure = async (run: Promise<unknown>): Promise<string> => {
@@ -232,10 +232,10 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
         return e.code ?? e.cause?.code ?? String(error);
       }
     };
-    expect(await failure(exec('attendee', 't5888.procedure_notes_erase', { meetingId }))).toBe('42501');
-    expect(await failure(exec('owner', 't5888.procedure_notes_erase', { meetingId }))).toBe('42501');
+    expect(await failure(exec('attendee', 't5888.procedure_notes_erase', { meetingId }))).toBe('FORBIDDEN');
+    expect(await failure(exec('owner', 't5888.procedure_notes_erase', { meetingId }))).toBe('FORBIDDEN');
     const otherOrg = (await createOrg(runtime, asUser('outsider'), 'Procedure Note Other Org')).orgId;
-    expect(await failure(runtime.execute('t5888.procedure_notes_erase', { meetingId }, { actor: asUser('outsider'), orgId: otherOrg }))).toBe('42501');
+    expect(await failure(runtime.execute('t5888.procedure_notes_erase', { meetingId }, { actor: asUser('outsider'), orgId: otherOrg }))).toBe('FORBIDDEN');
     expect(await noteRows(noteId)).toHaveLength(1);
     // The recorder's own call erases it (the path the redaction takes).
     await exec('recorder', 't5888.procedure_notes_erase', { meetingId });
