@@ -2403,6 +2403,15 @@ export const personalDataErase = defineCommand({
           })),
         );
     add('ludy_meetings.meeting_note.body', (noteErase ?? []).reduce((n, r) => n + r.notes, 0));
+    // The private Vy results of the meetings this erasure rewrote (#5950): a result held under the subject (meeting, id) can hold the words the rows no longer do (a summary, chapters, a transcription, the minutes of
+    // a note, a procedure), and lives 30 days; they are dropped here, whatever the feature and whichever member asked, and so are the results of the meetings recorded by a member whose rough notes were rewritten.
+    // The definer is the owner's (the results are sealed to their member, so no member-scoped command reaches them all); a failure here rolls the whole erasure back.
+    const changedMeetings = [...new Set((redaction ?? []).filter((r) => Number(r.lines) + Number(r.results) + Number(r.items) + Number(r.titles) > 0).map((r) => r.meeting_id))];
+    const changedRecorders = [...new Set((noteErase ?? []).filter((r) => r.notes > 0).map((r) => r.recorderUserId))];
+    const privateResultsDropped =
+      changedMeetings.length + changedRecorders.length === 0
+        ? 0
+        : Number((await sql<{ n: number }>`SELECT ludy_meetings.erase_drop_private_results(${sql.val(changedMeetings)}::uuid[], ${sql.val(changedRecorders)}::uuid[]) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
     // The rows the owner cannot read, counted for the answer (the finder below lists the ones they read): read only, by the same matcher, under the same timeout.
     const shortMeetingCounts = shortNumber
       ? await meetingScan(ctx.trx, async () =>
@@ -3130,7 +3139,7 @@ export const personalDataErase = defineCommand({
       kept: [...kept.values()].map((k) => ({ column: k.column, rows: k.rows, reason: k.reason })),
     };
     // Counts and ids only: the value and the text never reach the audit log.
-    ctx.audit({ kind: probe.kind, erased: Object.fromEntries(erased), kept: Object.fromEntries(keptRows), kept_parties: keptParties, follow_up_mails: followupMails, tracker_alert_mails: trackerAlertMails, project_weekly_mails: projectWeeklyMails, private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) } });
+    ctx.audit({ kind: probe.kind, erased: Object.fromEntries(erased), kept: Object.fromEntries(keptRows), kept_parties: keptParties, follow_up_mails: followupMails, private_vy_results_dropped: privateResultsDropped, tracker_alert_mails: trackerAlertMails, project_weekly_mails: projectWeeklyMails, private_deleted: { notes: privateRows.flatMap((r) => r.note_ids), todos: privateRows.flatMap((r) => r.todo_ids) } });
     return result;
   },
 });
