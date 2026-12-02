@@ -125,7 +125,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
   });
 
   it('a redaction of the draft drops the follow-up mails sent from it (the payload and the subject), and leaves those of another meeting (#5923)', async () => {
-    const phone = '0912 345 678';
+    const phone = '0933 444 555';
     const redacted = await seedSent({ fromDraft: true, summary: `Gọi ${phone} để chốt báo giá.` });
     const other = await seedSent();
     expect((await mail(redacted))[0]?.payload).not.toBeNull();
@@ -172,7 +172,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
   }
 
   it('a send waits for a redaction that has not committed, and then finds the draft changed: no mail goes out with the old text (#5923)', async () => {
-    const phone = '0912 345 678';
+    const phone = '0933 444 555';
     const m = await seedSent({ fromDraft: true, summary: `Gọi ${phone} để chốt báo giá.` });
     const before = (await mail(m)).length;
     const draft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
@@ -193,7 +193,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
   });
 
   it('a redaction waits for a send that has not committed, and drops the mail that send made (#5923)', async () => {
-    const phone = '0912 345 678';
+    const phone = '0933 444 555';
     const m = await seedSent({ fromDraft: true, summary: `Gọi ${phone} để chốt báo giá.` });
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId: m });
     expect(scan.candidates.length).toBeGreaterThanOrEqual(1);
@@ -224,7 +224,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
   });
 
   it('batches whose payload was dropped still count against the sends a day (#5923)', async () => {
-    const m = await seedSent({ fromDraft: true, summary: 'Gọi 0912 345 678 để chốt báo giá.' });
+    const m = await seedSent({ fromDraft: true, summary: 'Gọi 0933 444 555 để chốt báo giá.' });
     for (let i = 0; i < 2; i += 1) {
       const draft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
       await sendFromDraft(m, draft.factsKey);
