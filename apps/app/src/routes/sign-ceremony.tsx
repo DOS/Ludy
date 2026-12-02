@@ -1622,7 +1622,7 @@ export function SignCeremonyPage() {
                   })
                   .catch((err) => {
                     if (reqGen !== requestGenRef.current) return;
-                    if (isOtpRequiredError(err) || (err instanceof ApiError && (err.status === 404 || err.status === 409))) {
+                    if (isOtpRequiredError(err) || (err instanceof PublicSignError && (err.status === 404 || err.status === 409))) {
                       setCommentsOpen(false);
                       setCommentError(null);
                       setPdfBytes(null);

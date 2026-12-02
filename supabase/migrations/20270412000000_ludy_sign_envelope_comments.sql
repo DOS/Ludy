@@ -412,6 +412,18 @@ BEGIN
               DETAIL = 'invalid comment status transition';
     END IF;
 
+    IF OLD.status = 'resolved'
+       AND (NEW.resolved_by IS DISTINCT FROM OLD.resolved_by OR NEW.resolved_at IS DISTINCT FROM OLD.resolved_at) THEN
+      RAISE EXCEPTION 'SIGN_COMMENT_IMMUTABLE'
+        USING ERRCODE = '42501',
+              DETAIL = 'resolved metadata is immutable after resolution';
+    END IF;
+
+    IF OLD.status <> 'resolved' AND NEW.status = 'resolved' AND v_actor = 'user' THEN
+      NEW.resolved_by := ludy_kernel.ctx_user_id();
+      NEW.resolved_at := COALESCE(NEW.resolved_at, pg_catalog.now());
+    END IF;
+
     NEW.updated_at := pg_catalog.now();
     RETURN NEW;
   END IF;

@@ -3818,6 +3818,7 @@ export const zSignEnvelopeCommentRecord = z.strictObject({
   body: z.string(),
   tainted: z.boolean(),
   status: zSignCommentStatus,
+  canReply: z.boolean(),
   resolvedBy: zId.nullable(),
   resolvedAt: z.string().nullable(),
   createdAt: z.string(),

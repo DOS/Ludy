@@ -73,28 +73,138 @@ export interface SignCommentDraftSource {
   aiStopped: boolean;
 }
 
-function formatCommentRow(row: {
-  id: string;
-  envelope_id: string;
-  signer_id: string;
-  signer_name: string;
-  signer_role_label: string;
-  parent_comment_id: string | null;
-  document_id: string | null;
-  doc_index: number;
-  page_number: number;
-  quote_excerpt: string | null;
-  author_type: 'signer' | 'member';
-  author_user_id: string | null;
-  author_label: string | null;
-  body: string;
-  tainted: boolean;
-  status: 'open' | 'answered' | 'resolved';
-  resolved_by: string | null;
-  resolved_at: Date | null;
-  created_at: Date;
-  updated_at: Date;
-}): SignEnvelopeCommentRecord {
+const SIGNER_CURRENT_IDENTITY_HASH_SQL = sql<string>`pg_catalog.encode(
+  pg_catalog.sha256(
+    pg_catalog.convert_to(
+      s.org_id::text
+        || '|' || s.id::text
+        || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.name, '')))
+        || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, '')))
+        || '|' || s.delegation_count::text,
+      'UTF8'
+    )
+  ),
+  'hex'
+)`;
+
+interface ThreadReplyCheckInput {
+  envStatus: string;
+  envExpiresAt: Date | null;
+  now: Date;
+  parentCommentId: string | null;
+  authorType: 'signer' | 'member';
+  commentStatus: 'open' | 'answered' | 'resolved';
+  commentSignerIdentityHash: string | null;
+  signerStatus: string;
+  signerRequireEmailOtp: boolean;
+  signerCurrentIdentityHash: string;
+}
+
+function getThreadReplyRejection(
+  check: ThreadReplyCheckInput,
+): { code: string; status: 409 | 422; message: string } | null {
+  if (check.envStatus !== 'sent' && check.envStatus !== 'in_progress') {
+    return {
+      code: 'SIGN_ENVELOPE_NOT_ACTIVE',
+      status: 409,
+      message: 'Replies are only allowed while the envelope is active',
+    };
+  }
+  if (check.envExpiresAt && check.envExpiresAt.getTime() <= check.now.getTime()) {
+    return {
+      code: 'SIGN_ENVELOPE_EXPIRED',
+      status: 409,
+      message: 'Envelope has expired',
+    };
+  }
+  if (check.parentCommentId !== null || check.authorType !== 'signer') {
+    return {
+      code: 'SIGN_INVALID_PARENT_COMMENT',
+      status: 422,
+      message: 'Replies must target a signer question',
+    };
+  }
+  if (check.commentStatus === 'resolved') {
+    return {
+      code: 'SIGN_COMMENT_RESOLVED',
+      status: 409,
+      message: 'Cannot reply to a resolved comment thread',
+    };
+  }
+  if (!check.signerRequireEmailOtp) {
+    return {
+      code: 'SIGN_OTP_REQUIRED',
+      status: 409,
+      message: 'Signer email OTP verification was disabled; clause Q&A is unavailable',
+    };
+  }
+  if (check.signerStatus !== 'pending' && check.signerStatus !== 'viewed') {
+    return {
+      code: 'SIGN_SIGNER_ALREADY_COMPLETED',
+      status: 409,
+      message: 'Signer can no longer view replies',
+    };
+  }
+  if (check.commentSignerIdentityHash !== null && check.commentSignerIdentityHash !== check.signerCurrentIdentityHash) {
+    return {
+      code: 'SIGN_SIGNER_ALREADY_COMPLETED',
+      status: 409,
+      message: 'Signer identity changed; replies to prior recipient threads are closed',
+    };
+  }
+  return null;
+}
+
+function assertThreadCanAcceptReply(check: ThreadReplyCheckInput): void {
+  const err = getThreadReplyRejection(check);
+  if (err) {
+    throw new DomainError(err.code, err.status, err.message);
+  }
+}
+
+function formatCommentRow(
+  row: {
+    id: string;
+    envelope_id: string;
+    signer_id: string;
+    signer_name: string;
+    signer_role_label: string;
+    signer_status: string;
+    signer_require_email_otp: boolean;
+    current_identity_hash: string;
+    parent_comment_id: string | null;
+    document_id: string | null;
+    doc_index: number;
+    page_number: number;
+    quote_excerpt: string | null;
+    author_type: 'signer' | 'member';
+    author_user_id: string | null;
+    author_label: string | null;
+    body: string;
+    tainted: boolean;
+    status: 'open' | 'answered' | 'resolved';
+    signer_identity_hash: string | null;
+    resolved_by: string | null;
+    resolved_at: Date | null;
+    created_at: Date;
+    updated_at: Date;
+  },
+  env: { status: string; expires_at: Date | null },
+  now: Date,
+): SignEnvelopeCommentRecord {
+  const canReply =
+    getThreadReplyRejection({
+      envStatus: env.status,
+      envExpiresAt: env.expires_at,
+      now,
+      parentCommentId: row.parent_comment_id,
+      authorType: row.author_type,
+      commentStatus: row.status,
+      commentSignerIdentityHash: row.signer_identity_hash,
+      signerStatus: row.signer_status,
+      signerRequireEmailOtp: row.signer_require_email_otp,
+      signerCurrentIdentityHash: row.current_identity_hash,
+    }) === null;
   return {
     id: row.id,
     envelopeId: row.envelope_id,
@@ -112,6 +222,7 @@ function formatCommentRow(row: {
     body: row.body,
     tainted: row.tainted,
     status: row.status,
+    canReply,
     resolvedBy: row.resolved_by,
     resolvedAt: row.resolved_at ? row.resolved_at.toISOString() : null,
     createdAt: row.created_at.toISOString(),
@@ -182,6 +293,9 @@ export const signCommentList = defineQuery({
         'c.signer_id',
         's.name as signer_name',
         's.role_label as signer_role_label',
+        's.status as signer_status',
+        's.require_email_otp as signer_require_email_otp',
+        SIGNER_CURRENT_IDENTITY_HASH_SQL.as('current_identity_hash'),
         'c.parent_comment_id',
         'c.document_id',
         'c.doc_index',
@@ -193,6 +307,7 @@ export const signCommentList = defineQuery({
         'c.body',
         'c.tainted',
         'c.status',
+        'c.signer_identity_hash',
         'c.resolved_by',
         'c.resolved_at',
         'c.created_at',
@@ -205,7 +320,7 @@ export const signCommentList = defineQuery({
       .limit(200)
       .execute();
     return {
-      comments: rows.map(formatCommentRow),
+      comments: rows.map((row) => formatCommentRow(row, env, ctx.now)),
     };
   },
 });
@@ -234,6 +349,7 @@ export const signCommentDraftSource = defineQuery({
       )
       .select([
         'c.id',
+        'c.parent_comment_id',
         'c.document_id',
         'c.doc_index',
         'c.page_number',
@@ -241,8 +357,13 @@ export const signCommentDraftSource = defineQuery({
         'c.author_type',
         'c.author_label',
         'c.body',
+        'c.status',
+        'c.signer_identity_hash',
         's.name as signer_name',
         's.role_label as signer_role_label',
+        's.status as signer_status',
+        's.require_email_otp as signer_require_email_otp',
+        SIGNER_CURRENT_IDENTITY_HASH_SQL.as('current_identity_hash'),
       ])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.envelope_id', '=', env.id)
@@ -252,6 +373,19 @@ export const signCommentDraftSource = defineQuery({
     if (!commentRow) {
       throw new DomainError('SIGN_COMMENT_NOT_FOUND', 404, 'Comment not found');
     }
+
+    assertThreadCanAcceptReply({
+      envStatus: env.status,
+      envExpiresAt: env.expires_at,
+      now: ctx.now,
+      parentCommentId: commentRow.parent_comment_id,
+      authorType: commentRow.author_type,
+      commentStatus: commentRow.status,
+      commentSignerIdentityHash: commentRow.signer_identity_hash,
+      signerStatus: commentRow.signer_status,
+      signerRequireEmailOtp: commentRow.signer_require_email_otp,
+      signerCurrentIdentityHash: commentRow.current_identity_hash,
+    });
 
     const docRow = commentRow.document_id
       ? await ctx.trx
@@ -384,51 +518,31 @@ export const signCommentReply = defineCommand({
     }
 
     const signer = await ctx.trx
-      .selectFrom('ludy_sign.signer')
+      .selectFrom('ludy_sign.signer as s')
       .select([
-        'id',
-        'name',
-        'role_label',
-        'status',
-        'require_email_otp',
-        sql<string>`pg_catalog.encode(
-          pg_catalog.sha256(
-            pg_catalog.convert_to(
-              org_id::text
-                || '|' || id::text
-                || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(name, '')))
-                || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(email, '')))
-                || '|' || delegation_count::text,
-              'UTF8'
-            )
-          ),
-          'hex'
-        )`.as('current_identity_hash'),
+        's.id',
+        's.name',
+        's.role_label',
+        's.status',
+        's.require_email_otp',
+        SIGNER_CURRENT_IDENTITY_HASH_SQL.as('current_identity_hash'),
       ])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', parent.signer_id)
+      .where('s.org_id', '=', ctx.orgId)
+      .where('s.id', '=', parent.signer_id)
       .executeTakeFirstOrThrow();
-    if (!signer.require_email_otp) {
-      throw new DomainError(
-        'SIGN_OTP_REQUIRED',
-        409,
-        'Signer email OTP verification was disabled; clause Q&A is unavailable',
-      );
-    }
-    if (signer.status !== 'pending' && signer.status !== 'viewed') {
-      throw new DomainError(
-        'SIGN_SIGNER_ALREADY_COMPLETED',
-        409,
-        'Signer can no longer view replies',
-      );
-    }
-    if (parent.signer_identity_hash !== null && parent.signer_identity_hash !== signer.current_identity_hash) {
-      throw new DomainError(
-        'SIGN_SIGNER_ALREADY_COMPLETED',
-        409,
-        'Signer identity changed; replies to prior recipient threads are closed',
-      );
-    }
+
+    assertThreadCanAcceptReply({
+      envStatus: env.status,
+      envExpiresAt: env.expires_at,
+      now: ctx.now,
+      parentCommentId: parent.parent_comment_id,
+      authorType: parent.author_type,
+      commentStatus: parent.status,
+      commentSignerIdentityHash: parent.signer_identity_hash,
+      signerStatus: signer.status,
+      signerRequireEmailOtp: signer.require_email_otp,
+      signerCurrentIdentityHash: signer.current_identity_hash,
+    });
 
     const memberLabel = await actorLabelForCommand(ctx, userId);
 

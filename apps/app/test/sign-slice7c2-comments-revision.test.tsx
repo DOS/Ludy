@@ -191,6 +191,7 @@ describe('eSign Slice 7c-2 Clause Q&A & Revision UI (#6022)', () => {
         body: 'Thoi gian bao hanh la bao lau?',
         tainted: true,
         status: 'open',
+        canReply: true,
         resolvedBy: null,
         resolvedAt: null,
         createdAt: '2026-12-02T00:00:00Z',
@@ -211,6 +212,19 @@ describe('eSign Slice 7c-2 Clause Q&A & Revision UI (#6022)', () => {
     expect(cardHtml).toContain(`data-testid="envelope-comment-vy-draft-${rootId}"`);
     expect(cardHtml).toContain(`data-testid="envelope-comment-resolve-${rootId}"`);
     expect(cardHtml).toContain(`data-testid="envelope-comment-reply-submit-${rootId}"`);
+
+    const staleQc = new QueryClient();
+    staleQc.setQueryData(['sign', 'comments', envId], {
+      comments: records.map((r) => ({ ...r, canReply: false })),
+    });
+    const staleCardHtml = renderLocale(
+      'vi',
+      <EnvelopeCommentsCard envelopeId={envId} canWrite onJumpToPage={vi.fn()} />,
+      staleQc,
+    );
+    expect(staleCardHtml).not.toContain(`data-testid="envelope-comment-vy-draft-${rootId}"`);
+    expect(staleCardHtml).not.toContain(`data-testid="envelope-comment-reply-submit-${rootId}"`);
+    expect(staleCardHtml).toContain(`data-testid="envelope-comment-resolve-${rootId}"`);
 
     const dialogHtmlVi = renderLocale(
       'vi',

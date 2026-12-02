@@ -151,27 +151,34 @@ export function budgetPdfPagesForAi(
 
 export async function extractPdfPagesText(
   rawBytes: Uint8Array | ArrayBuffer,
-  options?: { priorityPages?: readonly number[] | undefined },
+  options?: {
+    priorityPages?: readonly number[] | undefined;
+    maxPages?: number | undefined;
+    maxChars?: number | undefined;
+  },
 ): Promise<Array<{ page: number; text: string }>> {
   const { loadingTask, doc } = await openPdfDocument(rawBytes);
   try {
     const pages: Array<{ page: number; text: string }> = [];
-    const maxPages = Math.min(doc.numPages, 200);
+    const totalAvailablePages = Math.min(doc.numPages, 200);
+    const pageBudget = options?.maxPages !== undefined ? Math.max(1, Math.min(totalAvailablePages, options.maxPages)) : totalAvailablePages;
     const orderedPages: number[] = [];
     const seen = new Set<number>();
     for (const p of options?.priorityPages ?? []) {
-      if (Number.isInteger(p) && p >= 1 && p <= maxPages && !seen.has(p)) {
+      if (Number.isInteger(p) && p >= 1 && p <= totalAvailablePages && !seen.has(p)) {
         seen.add(p);
         orderedPages.push(p);
+        if (orderedPages.length >= pageBudget) break;
       }
     }
-    for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
+    for (let pageNumber = 1; pageNumber <= totalAvailablePages && orderedPages.length < pageBudget; pageNumber += 1) {
       if (!seen.has(pageNumber)) {
         orderedPages.push(pageNumber);
       }
     }
     const encoder = new TextEncoder();
     let usedBytes = 2;
+    let totalChars = 0;
     for (const pageNumber of orderedPages) {
       const page = await doc.getPage(pageNumber);
       try {
@@ -184,8 +191,9 @@ export async function extractPdfPagesText(
           .slice(0, SIGN_AI_MAX_PAGE_CHARS);
         if (text.length > 0) {
           pages.push({ page: pageNumber, text });
+          totalChars += text.length;
           usedBytes += encoder.encode(JSON.stringify({ page: pageNumber, text })).byteLength + 1;
-          if (usedBytes >= SIGN_AI_MAX_PAGES_JSON_BYTES) {
+          if (usedBytes >= SIGN_AI_MAX_PAGES_JSON_BYTES || (options?.maxChars !== undefined && totalChars >= options.maxChars)) {
             break;
           }
         }

@@ -1108,14 +1108,18 @@ export function SignEnvelopeDetailPage() {
     },
   });
 
+  const saveUnsavedDraftChanges = async () => {
+    if (metaDirty) {
+      await updateMetaMutation.mutateAsync(buildMetadataPayload(envelope?.title ?? ''));
+    }
+    if (fieldsDirty) {
+      await saveFieldsMutation.mutateAsync(draftFields);
+    }
+  };
+
   const sendMutation = useMutation({
     mutationFn: async () => {
-      if (metaDirty) {
-        await updateMetaMutation.mutateAsync(buildMetadataPayload(envelope?.title ?? ''));
-      }
-      if (fieldsDirty) {
-        await saveFieldsMutation.mutateAsync(draftFields);
-      }
+      await saveUnsavedDraftChanges();
       return signApi.sendEnvelope(id);
     },
     onSuccess: async (res) => {
@@ -1124,6 +1128,12 @@ export function SignEnvelopeDetailPage() {
       setMintedLinks(res.links.map((item) => ({ signerId: item.signerId, url: buildSigningUrl(item.token) })));
       await invalidateAll();
     },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const prepareRevisionMutation = useMutation({
+    mutationFn: saveUnsavedDraftChanges,
+    onSuccess: () => setRevisionOpen(true),
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
@@ -1764,7 +1774,19 @@ export function SignEnvelopeDetailPage() {
                 type="button"
                 variant="outline"
                 className="max-md:min-h-11"
-                onClick={() => setRevisionOpen(true)}
+                loading={prepareRevisionMutation.isPending}
+                disabled={
+                  prepareRevisionMutation.isPending ||
+                  updateMetaMutation.isPending ||
+                  saveFieldsMutation.isPending
+                }
+                onClick={() => {
+                  if (metaDirty || fieldsDirty) {
+                    prepareRevisionMutation.mutate();
+                  } else {
+                    setRevisionOpen(true);
+                  }
+                }}
                 data-testid="sign-detail-revision-btn"
               >
                 {t('revision.openButton')}

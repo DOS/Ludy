@@ -90,7 +90,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
   );
 
   const replyMutation = useMutation({
-    mutationFn: (input: { parentCommentId: string; body: string; proposedByAi?: boolean }) =>
+    mutationFn: (input: { parentCommentId: string; body: string; submittedDraft: string; proposedByAi?: boolean }) =>
       signApi.replyEnvelopeComment({
         envelopeId: props.envelopeId,
         parentCommentId: input.parentCommentId,
@@ -99,7 +99,11 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
       }),
     onSuccess: (_res, vars) => {
       threadEpochRef.current[vars.parentCommentId] = (threadEpochRef.current[vars.parentCommentId] ?? 0) + 1;
-      setReplyDrafts((prev) => ({ ...prev, [vars.parentCommentId]: '' }));
+      setReplyDrafts((prev) =>
+        (prev[vars.parentCommentId] ?? '') === vars.submittedDraft
+          ? { ...prev, [vars.parentCommentId]: '' }
+          : prev,
+      );
       setAiProposedThreads((prev) => ({ ...prev, [vars.parentCommentId]: false }));
       setAiNotices((prev) => {
         const next = { ...prev };
@@ -142,7 +146,15 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
       if (docBytes && docBytes.byteLength > 0) {
         try {
           pages = await extractPdfPagesText(docBytes, {
-            priorityPages: [root.pageNumber, root.pageNumber - 1, root.pageNumber + 1],
+            priorityPages: [
+              root.pageNumber,
+              root.pageNumber - 1,
+              root.pageNumber + 1,
+              root.pageNumber - 2,
+              root.pageNumber + 2,
+            ],
+            maxPages: 12,
+            maxChars: 16_000,
           });
         } catch {
           pages = undefined;
@@ -214,9 +226,12 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
             const signerOtpEnabled = props.signerOtpRequiredById?.[root.signerId] !== false;
             const canReplyThread =
               canResolveThread &&
+              root.canReply &&
               signerOtpEnabled &&
               (!props.envelopeStatus || props.envelopeStatus === 'sent' || props.envelopeStatus === 'in_progress') &&
               (!signerStatus || signerStatus === 'pending' || signerStatus === 'viewed');
+            const isReplyingThisThread =
+              replyMutation.isPending && replyMutation.variables?.parentCommentId === root.id;
 
             return (
               <div
@@ -287,6 +302,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                           value={draftValue}
                           maxLength={SIGN_COMMENT_BODY_MAX}
                           rows={3}
+                          disabled={isReplyingThisThread}
                           onChange={(e) =>
                             setReplyDrafts((prev) => ({ ...prev, [root.id]: e.target.value }))
                           }
@@ -300,6 +316,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                         value={draftValue}
                         maxLength={SIGN_COMMENT_BODY_MAX}
                         rows={2}
+                        disabled={isReplyingThisThread}
                         onChange={(e) =>
                           setReplyDrafts((prev) => ({ ...prev, [root.id]: e.target.value }))
                         }
@@ -325,7 +342,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                           size="sm"
                           className="max-md:min-h-11"
                           loading={draftingCommentId === root.id}
-                          disabled={draftingCommentId !== null}
+                          disabled={draftingCommentId !== null || isReplyingThisThread}
                           onClick={() => void handleVyDraftReply(root)}
                           data-testid={`envelope-comment-vy-draft-${root.id}`}
                         >
@@ -348,11 +365,12 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                         size="sm"
                         className="max-md:min-h-11"
                         disabled={!draftValue.trim() || replyMutation.isPending}
-                        loading={replyMutation.isPending}
+                        loading={isReplyingThisThread}
                         onClick={() =>
                           replyMutation.mutate({
                             parentCommentId: root.id,
                             body: draftValue.trim(),
+                            submittedDraft: draftValue,
                             proposedByAi: isAiProposed,
                           })
                         }

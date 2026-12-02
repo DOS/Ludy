@@ -138,7 +138,9 @@ export function CeremonyCommentsDrawer(props: CeremonyCommentsDrawerProps) {
       return;
     }
     setLocalError(null);
-    const trimmedQuote = quoteExcerpt.trim();
+    const submittedQuote = quoteExcerpt;
+    const submittedBody = body;
+    const trimmedQuote = submittedQuote.trim();
     const ok = await props.onSubmitComment({
       docIndex: props.activeDocIndex,
       pageNumber: props.activePageNumber,
@@ -146,8 +148,8 @@ export function CeremonyCommentsDrawer(props: CeremonyCommentsDrawerProps) {
       body: trimmedBody,
     });
     if (ok) {
-      setBody('');
-      setQuoteExcerpt('');
+      setBody((prev) => (prev === submittedBody ? '' : prev));
+      setQuoteExcerpt((prev) => (prev === submittedQuote ? '' : prev));
     }
   };
 
@@ -177,6 +179,7 @@ export function CeremonyCommentsDrawer(props: CeremonyCommentsDrawerProps) {
                 id="ceremony-comment-quote"
                 value={quoteExcerpt}
                 maxLength={SIGN_COMMENT_QUOTE_MAX}
+                disabled={props.submitting}
                 onChange={(e) => setQuoteExcerpt(e.target.value)}
                 placeholder={t('quotePlaceholder')}
                 className="min-h-11"
@@ -192,6 +195,7 @@ export function CeremonyCommentsDrawer(props: CeremonyCommentsDrawerProps) {
                 value={body}
                 maxLength={SIGN_COMMENT_BODY_MAX}
                 rows={3}
+                disabled={props.submitting}
                 onChange={(e) => {
                   setBody(e.target.value);
                   if (localError) setLocalError(null);

@@ -593,11 +593,14 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision invariants (#6022)', () =>
     expect(replyRes.tainted).toBe(false);
 
     const listedAfterReply = await runtime.query<{
-      comments: Array<{ id: string; parentCommentId: string | null; authorType: string; tainted: boolean }>;
+      comments: Array<{ id: string; parentCommentId: string | null; authorType: string; tainted: boolean; canReply: boolean }>;
     }>('sign.comment.list', { envelopeId: env.envelopeId }, { actor: asUser(memberId), orgId });
+    const storedRoot = listedAfterReply.comments.find((c) => c.id === commentId);
+    expect(storedRoot?.canReply).toBe(true);
     const storedReply = listedAfterReply.comments.find((c) => c.id === replyRes.commentId);
     expect(storedReply?.authorType).toBe('member');
     expect(storedReply?.tainted).toBe(false);
+    expect(storedReply?.canReply).toBe(false);
 
     // Replying to a member reply (non-root) fails; resolving a member reply (non-root) also fails
     await expect(
@@ -654,6 +657,42 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision invariants (#6022)', () =>
         { actor: asUser(memberId), orgId },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_COMMENT_RESOLVED', status: 409 });
+
+    await expect(
+      runtime.query(
+        'sign.comment.draft_source',
+        { envelopeId: env.envelopeId, commentId },
+        { actor: asUser(memberId), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_COMMENT_RESOLVED', status: 409 });
+
+    const listedAfterResolve = await runtime.query<{
+      comments: Array<{ id: string; canReply: boolean }>;
+    }>('sign.comment.list', { envelopeId: env.envelopeId }, { actor: asUser(memberId), orgId });
+    expect(listedAfterResolve.comments.find((c) => c.id === commentId)?.canReply).toBe(false);
+
+    // Direct tenant SQL UPDATE cannot tamper with resolved_by or resolved_at once resolved
+    const memberToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
+      userId: memberId,
+      orgId,
+      sessionId: null,
+      aal: 'aal1',
+      mfaAt: null,
+    });
+    const appClient = await appPool!.connect();
+    try {
+      await appClient.query('BEGIN');
+      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, memberToken]);
+      await expect(
+        appClient.query(
+          'UPDATE ludy_sign.envelope_comment SET resolved_by = $1::uuid WHERE org_id = $2::uuid AND id = $3::uuid',
+          [ownerId, orgId, commentId],
+        ),
+      ).rejects.toThrow(/SIGN_COMMENT_IMMUTABLE/);
+      await appClient.query('ROLLBACK');
+    } finally {
+      appClient.release();
+    }
   });
 
   it('creates tracked revision clones with a fresh deposit memo_token and enforces void/hr_contract permissions', async () => {
