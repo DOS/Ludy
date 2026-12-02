@@ -126,6 +126,19 @@ export const calendarConnect = defineCommand({
   access: EDITORS,
   handler: async (ctx, input) => {
     const userId = requireUser(ctx);
+    // Lock the membership row FOR KEY SHARE before touching calendar_connection, matching removeMember's lock order
+    // (tenant_member -> calendar_connection), so a concurrent removal either waits for commit and drops the new row
+    // or commits first and causes this connect to fail closed (#2135).
+    const member = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('role')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .forKeyShare()
+      .executeTakeFirst();
+    if (!member || !EDITORS.includes(member.role)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới kết nối được lịch');
+    }
     // Two connects of one account at once serialize here, so the second finds the first's row and reconnects
     // instead of failing on the unique index.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.calendar:${ctx.orgId}:${userId}:${input.provider}:${input.externalAccount}`}, 0))`.execute(ctx.trx);
@@ -160,6 +173,17 @@ export const calendarConnect = defineCommand({
     return { connectionId: id, reconnected: Boolean(existing) };
   },
 });
+
+// Drops the non-disconnecting calendar connections of a removed or disabled member in the context's org (issue #2135).
+// Called in kernel.member.remove right after deleting the tenant_member row; the definer bypasses own_calendar_connection
+// RLS while refusing calls against still-active enabled members.
+export async function dropMemberCalendarConnections(ctx: Pick<CommandContext, 'trx'>, userId: string): Promise<number> {
+  const { rows } = await sql<{ n: string | number }>`
+    SELECT ludy_kernel.calendar_connections_drop_for_member(${userId}::uuid) AS n`
+    .execute(ctx.trx)
+    .catch(calendarError);
+  return Number(rows[0]?.n ?? 0);
+}
 
 export const calendarDisconnect = defineCommand({
   name: 'kernel.calendar.disconnect',

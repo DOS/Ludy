@@ -13,6 +13,7 @@ import {
   captureController,
   contactsCache,
   conversationsCache,
+  meetingsCache,
   session,
   t,
 } from '../../runtime.ts';
@@ -130,6 +131,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearApprovalsCache: () => approvalsCache.clear(),
           clearContactsCache: () => contactsCache.clear(),
           clearConversationsCache: () => conversationsCache.clear(),
+          clearMeetingsCache: () => meetingsCache.clear(),
           clearCaptureQueue: () => captureController.clearAll(),
           clearDeploymentAi: () => clearDeploymentAiCache(),
         });

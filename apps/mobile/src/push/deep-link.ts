@@ -7,6 +7,7 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]?$/i;
 export type NativePushRoute =
   | { kind: 'approval'; orgSlug: string; proposalId: string }
   | { kind: 'conversation'; orgSlug: string; conversationId: string }
+  | { kind: 'meeting'; orgSlug: string; meetingId: string }
   | { kind: 'inbox'; orgSlug: string };
 
 function validUuid(value: unknown): string | null {
@@ -72,6 +73,13 @@ function routeFromPath(rawPath: unknown): NativePushRoute | null {
   if (segments.length === 4 && segments[2] === 'social' && segments[3] === 'inbox') {
     const conversationId = validUuid(parsed.searchParams.get('c'));
     return conversationId ? { kind: 'conversation', orgSlug, conversationId } : { kind: 'inbox', orgSlug };
+  }
+  if (segments[2] === 'meetings') {
+    if (segments.length === 4) {
+      const meetingId = validUuid(segments[3]);
+      return meetingId ? { kind: 'meeting', orgSlug, meetingId } : null;
+    }
+    return null;
   }
   return null;
 }

@@ -56,6 +56,7 @@ function fakeS3(
   const objects = new Map<string, { bytes: Buffer; versionId: string; etag: string }>();
   const uploads = new Map<string, { key: string; parts: Map<number, Buffer>; aborted: boolean }>();
   const sent: string[] = [];
+  const creates: unknown[] = [];
   const copies: unknown[] = [];
   const heads: unknown[] = [];
   const gets: unknown[] = [];
@@ -64,6 +65,7 @@ function fakeS3(
     send: async (command: Cmd) => {
       sent.push(command.constructor.name);
       if (command instanceof CreateMultipartUploadCommand) {
+        creates.push(command.input);
         const id = randomUUID();
         uploads.set(id, { key: command.input.Key!, parts: new Map(), aborted: false });
         return { UploadId: id };
@@ -208,7 +210,7 @@ function fakeS3(
       return objects.size;
     },
   };
-  return { store: new S3BlobStore(client, 'ludy-files', { presigner: {} as never, ...options.store }), objects: rawObjects, uploads, sent, copies, heads, gets, deletes };
+  return { store: new S3BlobStore(client, 'ludy-files', { presigner: {} as never, ...options.store }), objects: rawObjects, uploads, sent, creates, copies, heads, gets, deletes };
 }
 
 const orgId = randomUUID();
@@ -396,6 +398,7 @@ describe('S3BlobStore streamed write', () => {
     const wOff = await off.store.beginStagedWrite(directory);
     await wOff.write(randomBytes(2048));
     await wOff.commit(place, 'video/webm');
+    expect(off.creates[0]).toMatchObject({ ChecksumAlgorithm: 'SHA256' });
     expect((off.copies[0] as { CopySource: string }).CopySource).not.toContain('?versionId=');
     expect(off.copies[0]).toMatchObject({ CopySourceIfMatch: '"etag-s"', ChecksumAlgorithm: 'SHA256' });
 
@@ -403,6 +406,7 @@ describe('S3BlobStore streamed write', () => {
     const wGcs = await gcs.store.beginStagedWrite(directory);
     await wGcs.write(randomBytes(2048));
     await wGcs.commit(place, 'video/webm');
+    expect(gcs.creates[0]).not.toHaveProperty('ChecksumAlgorithm');
     expect((gcs.copies[0] as { CopySource: string }).CopySource).not.toContain('?versionId=');
     expect(gcs.copies[0]).toMatchObject({ CopySourceIfMatch: '"etag-g"' });
     expect(gcs.copies[0]).not.toHaveProperty('ChecksumAlgorithm');
@@ -556,6 +560,30 @@ describe('S3BlobStore streamed write', () => {
     await wStalled.write(bytes);
     await expect(wStalled.commit(place, 'audio/webm')).rejects.toMatchObject({ name: 'TimeoutError' });
     expect(stalled.deletes.filter((k) => k === key)).toEqual([]);
+  });
+
+  it('omits ChecksumAlgorithm on CreateMultipartUploadCommand for GCS while keeping digestCurrent verification active (#2843)', async () => {
+    const bytes = randomBytes(2048);
+    const gcsTampered = fakeS3({
+      store: { flavor: 'gcs' },
+      omitPartChecksum: true,
+      omitCopyChecksum: true,
+      tamperCopyBytes: Buffer.alloc(2048, 0xbb),
+    });
+    const wGcs = await gcsTampered.store.beginStagedWrite(directory);
+    await wGcs.write(bytes);
+    await expect(wGcs.commit(place, 'video/webm')).rejects.toThrow(/sha256 check/);
+    expect(gcsTampered.creates[0]).not.toHaveProperty('ChecksumAlgorithm');
+    expect(gcsTampered.copies[0]).not.toHaveProperty('ChecksumAlgorithm');
+    expect(gcsTampered.gets).toHaveLength(1);
+    expect(gcsTampered.objects.size).toBe(0);
+  });
+
+  it('rejects non-positive or non-finite verifyIdleTimeoutMs values (#2843)', () => {
+    const client = { send: async () => ({}) } as unknown as S3Sender;
+    for (const invalid of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => new S3BlobStore(client, 'ludy-files', { verifyIdleTimeoutMs: invalid })).toThrow(RangeError);
+    }
   });
 });
 
