@@ -185,6 +185,12 @@ export const zMeetingCreate = z.strictObject({
 });
 export type MeetingCreate = z.infer<typeof zMeetingCreate>;
 
+// The call of the API: the same input, and the caller's own key for a repeat of the call. A phone whose answer was lost sends the call again with the same key and gets the
+// meeting the first one made, not a second empty one (the runtime keeps the answer per org and member for its retention days, and refuses the key for another input).
+// Optional: a caller that sends none makes a new meeting at each call, as before. The key is the runtime's; it is never part of the command's input.
+export const zMeetingCreateCall = zMeetingCreate.extend({ idempotencyKey: zId.optional() });
+export type MeetingCreateCall = z.infer<typeof zMeetingCreateCall>;
+
 // The click on "Nhập" for a recording a meeting platform finished (C1, #3173; strict-org written route, #3289): one command makes the meeting with its consent record and links the recording.
 // By default (`standard` policy) the consent is `platform_notice`; under `strict` (or when the importer chooses it), the importer confirms a written method (`in_invite` or `in_writing`).
 // The notice text shown is the import one; nothing else is accepted here. Audio first: no video, no live notes.
