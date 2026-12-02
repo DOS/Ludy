@@ -15,7 +15,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_SPEND_SCOPES, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdWriteProviderId, zAdsAccountLinkWrite, zId } from '@ludy/kernel-contract';
+import { ADS_SPEND_SCOPES, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdWriteProviderId, zAdsAccountLinkWrite, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { cancelQueuedLaunches, stopStartedLaunches } from './launch-ledger.ts';
 
@@ -93,8 +93,8 @@ export async function closeSpendCapableReadConnections(ctx: CommandContext, opti
     .selectFrom('ludy_kernel.channel_connection as c')
     .select('c.id')
     .where('c.org_id', '=', ctx.orgId)
-    .where('c.provider', 'like', '%\\_ads')
-    .where('c.provider', 'not in', [...AD_WRITE_PROVIDERS])
+    // Explicit ad read-provider list instead of `%\_ads`, so a Social provider ending in `_ads` is never disconnected (#2249).
+    .where('c.provider', 'in', [...AD_READ_PROVIDERS])
     .where('c.status', '<>', 'revoked')
     .where((eb) => eb.or([sql<boolean>`c.scopes && ${spend}::text[]`, ...(sharedApp.length > 0 ? [eb('c.provider', 'in', sharedApp)] : [])]))
     .orderBy('c.id')
@@ -137,15 +137,26 @@ export const adsAccountLinkWrite = defineCommand({
     // The account is the one the read connection linked, and its read connection is not closed: the write connection never makes an
     // account of its own, and an account an owner or admin disconnected is not given one again by a sign-in made for another account.
     if (!account || account.read_status === 'revoked') throw new DomainError('ADS_WRITE_NEEDS_READ', 409, 'Hãy kết nối tài khoản quảng cáo này để đọc số liệu trước, rồi mới kết nối để chạy quảng cáo');
-    // A write connection made again replaces the one before it, which is closed so no spend-capable token is left behind.
-    if (account.write_connection_id && account.write_connection_id !== connection.id) await closeWriteConnections(ctx, { adAccountId: account.id, except: connection.id });
+    // A write connection made again replaces the one before it, which is closed so no spend-capable token is left behind,
+    // and any queued or started launches of the account are cancelled or stopped and queued for pause (#2622 item 1).
+    let launchesCancelled = 0;
+    let launchesStoppedCount = 0;
+    if (account.write_connection_id !== connection.id) {
+      if (account.write_connection_id) {
+        await closeWriteConnections(ctx, { adAccountId: account.id, except: connection.id });
+      }
+      launchesCancelled = await cancelQueuedLaunches(ctx, 'account_off', account.id);
+      const launchesStopped = await stopStartedLaunches(ctx, 'connection_closed', { adAccountId: account.id });
+      for (const s of launchesStopped) await ctx.emit('ads.pause.queued', { launchId: s.id, adAccountId: s.adAccountId });
+      launchesStoppedCount = launchesStopped.length;
+    }
     await ctx.trx
       .updateTable('ludy_ads.ad_account')
       .set({ write_connection_id: connection.id, write_granted_by_hash: input.grantedByHash ?? null, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', account.id)
       .execute();
-    ctx.audit({ adAccountId: account.id, connectionId: connection.id, provider: connection.provider });
+    ctx.audit({ adAccountId: account.id, connectionId: connection.id, provider: connection.provider, ...(launchesCancelled > 0 || launchesStoppedCount > 0 ? { launchesCancelled, launchesStopped: launchesStoppedCount } : {}) });
     return { adAccountId: account.id, connectionId: connection.id };
   },
 });
@@ -208,13 +219,14 @@ export const adsAccountForgetWrite = defineCommand({
     const account = await ctx.trx.selectFrom('ludy_ads.ad_account').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.adAccountId).forUpdate().executeTakeFirst();
     if (!account) return { adAccountId: input.adAccountId, closed: 0 };
     const closed = await closeWriteConnections(ctx, { adAccountId: account.id });
+    const launchesCancelled = await cancelQueuedLaunches(ctx, 'account_off', account.id);
     await ctx.trx
       .updateTable('ludy_ads.ad_account')
       .set({ write_connection_id: null, write_granted_by_hash: null, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', account.id)
       .execute();
-    ctx.audit({ adAccountId: account.id, closed, source: 'platform_deletion' });
+    ctx.audit({ adAccountId: account.id, closed, launchesCancelled, source: 'platform_deletion' });
     return { adAccountId: account.id, closed };
   },
 });

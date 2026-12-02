@@ -103,6 +103,9 @@ const MACHINERY = new Set([
   'ludy_projects.github_sync_delivery',
   'ludy_projects.github_webhook_hook',
   'ludy_projects.github_webhook_notice',
+  // #2603 / #5892 Step 0 / #5894 Slice 2 (Projects Client Portals, ADR-0062): short-lived hashed email OTP challenges (otp_sha256, email_hash, attempts):
+  // reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_projects.portal_otp',
   // #4398 / #4399 (Projects Public Roadmap, ADR-0057): short-lived hashed email OTP challenges (otp_sha256, rate counters) and sealed subscriber emails (preserving roadmap_vote anonymity):
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_projects.roadmap_otp',
@@ -136,6 +139,12 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.sender_domain',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) adds portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
+  'ludy_projects.portal_feedback',
+  'ludy_projects.portal_link',
+  'ludy_projects.portal_otp',
+  'ludy_projects.portal_task',
+  'ludy_projects.portal_update',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -292,6 +301,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
   ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
+  ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
@@ -950,6 +963,17 @@ const projectsRoadmapItemRow = (o: { id: string; owner: string }, boardId: strin
   public_title: 'RLS matrix roadmap item',
   vote_count: 0,
   tainted: 'false',
+  created_by: o.owner,
+});
+const projectsPortalLinkRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  label: 'RLS matrix portal',
+  token_hash: hex64(),
+  allow_client_feedback: 'false',
+  show_due_date: 'true',
+  expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   created_by: o.owner,
 });
 // eSign Slice 1 (docs/plan/esign.md section 2.1, #3330 / #3323): parent rows for ludy_sign.* factories.
@@ -4570,6 +4594,113 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         updated_by: o.owner,
       },
     }),
+  },
+  // Projects Client Portals Slice 2 (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): tainted client sign-off/comment feedback bound to a portal link and project.
+  'ludy_projects.portal_feedback': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          portal_link_id: link.id,
+          project_id: project.id,
+          verdict: 'comment',
+          author_name: 'RLS matrix client',
+          body: 'RLS matrix client feedback',
+          tainted: 'true',
+        },
+      };
+    },
+  },
+  // Projects Client Portals Slice 1 (#2603 / #5892 Step 0 / #5893 Slice 1, ADR-0062): hashed 256-bit capability link scoped to one project.
+  'ludy_projects.portal_link': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsPortalLinkRow(o, project.id),
+      };
+    },
+  },
+  // Definer-only machinery (Projects Client Portals Slice 2, #2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): short-lived hashed email OTP challenges.
+  'ludy_projects.portal_otp': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          portal_link_id: link.id,
+          email: 'client@rls.test',
+          email_hash: hex64(),
+          ip_hash: hex64(),
+          otp_sha256: hex64(),
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          attempts: 0,
+        },
+      };
+    },
+  },
+  // Projects Client Portals Slice 1 (#2603 / #5892 Step 0 / #5893 Slice 1, ADR-0062): explicit per-task allowlist entry linking a portal to a project task.
+  'ludy_projects.portal_task': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix portal task', source: 'human', created_by_type: 'user' };
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_kernel.task', values: task },
+          { table: 'ludy_projects.project_task', values: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id } },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          portal_link_id: link.id,
+          project_id: project.id,
+          task_id: task.id,
+          client_title: 'RLS matrix deliverable',
+          sort_order: 0,
+          added_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Client Portals Slice 2 (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): human-published client progress updates (draft or published).
+  'ludy_projects.portal_update': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          portal_link_id: link.id,
+          project_id: project.id,
+          title: 'RLS matrix portal update',
+          body_md: 'RLS matrix portal update body',
+          status: 'draft',
+          ai_assisted: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // Projects and task board (ADR-0048, docs/plan/projects.md section 4.1 and 6, #2586): org-visible under apply_tenant_rls.
   'ludy_projects.project': {
