@@ -512,7 +512,7 @@ suite('correcting a published post on PostgreSQL (#1223)', () => {
       return runEditJob({ ...deps(editingAdapter), store }, o.orgId, id, 'sandbox', after);
     };
 
-    // Outage on first attempt stays pending and yields a retryable callKey, then succeeds once the store recovers.
+    // Outage on first attempt stays pending and yields a retryable callKey, then a pg-boss retry (same `after: null`) succeeds once the store recovers.
     const { postId, id, account } = await publishedWithImage();
     await exec(o, 'social.variant.edit_published', { variantId: id, revision: 1, body: 'Phở bò giá 45.000đ' });
     const outageErr = () => Promise.reject(Object.assign(new Error('ServiceUnavailable'), { name: 'ServiceUnavailable' }));
@@ -521,21 +521,19 @@ suite('correcting a published post on PostgreSQL (#1223)', () => {
     expect(await variant(o, postId)).toMatchObject({ revision: 1, liveEdit: { state: 'pending' } });
     expect(await events(o, 'social.variant.edit_failed')).toEqual([]);
 
-    expect(await runWith(id, async () => 'https://files.example.test/ok', first.callKey ?? null)).toEqual({ action: 'call', state: 'succeeded' });
+    expect(await runWith(id, async () => 'https://files.example.test/ok', null)).toEqual({ action: 'call', state: 'succeeded' });
     expect(sandbox.posts(account).map((p) => p.body)).toEqual(['Phở bò giá 45.000đ']);
     expect(await variant(o, postId)).toMatchObject({ revision: 2, liveEdit: null });
 
     // Exhausting all 5 attempts on a persistent store outage marks the edit as failed.
     const persistent = await publishedWithImage();
     await exec(o, 'social.variant.edit_published', { variantId: persistent.id, revision: 1, body: 'Giá mới' });
-    let nextAfter: string | null = null;
     for (let attempt = 1; attempt <= 4; attempt++) {
-      const res = await runWith(persistent.id, outageErr, nextAfter);
+      const res = await runWith(persistent.id, outageErr, null);
       expect(res.state).toBe('pending');
       expect(res.retryAfterSeconds).toBeGreaterThan(0);
-      nextAfter = res.callKey ?? null;
     }
-    expect(await runWith(persistent.id, outageErr, nextAfter)).toEqual({ action: 'call', state: 'failed' });
+    expect(await runWith(persistent.id, outageErr, null)).toEqual({ action: 'call', state: 'failed' });
     expect(await variant(o, persistent.postId)).toMatchObject({ revision: 1, liveEdit: { state: 'failed', code: 'MEDIA_URL_UNAVAILABLE' } });
 
     // Integrity mismatch is permanent and fails on the very first attempt without scheduling a retry.

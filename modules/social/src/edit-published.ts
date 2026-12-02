@@ -50,7 +50,7 @@ type EditVariant = Pick<VariantRow, 'id' | 'revision' | 'published_revision' | '
 const editPrefix = (v: EditVariant) => publishCallKey(v.id, callRevision(v), v.attempt, EDIT_STEP);
 
 // request_hash: the content hash the call sent, which names the ask it was made for.
-export type EditCall = CommentCall & { finished_at: Date | null; request_hash: string | null };
+export type EditCall = CommentCall & { finished_at: Date | null; request_hash: string | null; error_kind: string | null };
 
 // The edit calls of each variant's publish, oldest first, in one query.
 export async function editCallsOf(trx: Trx, orgId: string, variants: readonly EditVariant[]): Promise<Map<string, EditCall[]>> {
@@ -58,7 +58,7 @@ export async function editCallsOf(trx: Trx, orgId: string, variants: readonly Ed
   if (variants.length === 0) return out;
   const prefixes = variants.map(editPrefix);
   const { rows } = await sql<EditCall>`
-    SELECT key, state, external_ref, error_code, started_at, finished_at, request_hash FROM ludy_kernel.external_call
+    SELECT key, state, external_ref, error_kind, error_code, started_at, finished_at, request_hash FROM ludy_kernel.external_call
     WHERE org_id = ${orgId}::uuid
       AND (key = ANY(${prefixes}::text[]) OR key LIKE ANY(${prefixes.map((p) => `${p}\\_%`)}::text[]))
     ORDER BY started_at, key`.execute(trx);
@@ -263,7 +263,20 @@ export const editBegin = defineCommand({
     if (editRefusal(v.provider, settingsOf(v), mediaKinds(post, v))) return { action: 'none', reason: 'not_supported' };
     if (v.edit_state !== 'pending' || v.edit_body === null || v.edit_content_hash === null || v.edit_requested_at === null) return { action: 'none', reason: 'not_asked' };
     const calls = (await editCallsOf(ctx.trx, ctx.orgId, [v])).get(v.id) ?? [];
-    if ((calls.at(-1)?.key ?? null) !== input.after) return { action: 'none', reason: 'stale' };
+    const afterIndex = input.after === null ? -1 : calls.findIndex((c) => c.key === input.after);
+    if (input.after !== null && afterIndex < 0) return { action: 'none', reason: 'stale' };
+    const trailing = calls.slice(afterIndex + 1);
+    const transientRetriesOnly =
+      trailing.length > 0 &&
+      trailing.length < MAX_EDIT_AUTO_ATTEMPTS &&
+      trailing.every(
+        (c) =>
+          c.request_hash === v.edit_content_hash &&
+          c.started_at.getTime() >= (v.edit_requested_at as Date).getTime() &&
+          c.state === 'failed' &&
+          c.error_kind === 'transient',
+      );
+    if (trailing.length > 0 && !transientRetriesOnly) return { action: 'none', reason: 'stale' };
     // Checked again now, as the publish checks its approvals again: the ask fails with its reason, nothing is sent, and a
     // person asks again (unlike a scheduled post, an edit has no time to go out at after a release).
     const next = withBody(v, v.edit_body);
