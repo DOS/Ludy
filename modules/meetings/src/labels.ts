@@ -35,6 +35,8 @@ const PROBLEM_TEXT = {
   digits: 'A label is not a place for a phone number or an ID',
 } as const;
 
+// A label is the recorder's own text whatever it came from (#5925): a pick of Vy's suggestions or one typed by hand. It claims no provenance (the row names who made it, never an AI mark), the suggestions are
+// never stored, and it is checked for what a label may hold (labelProblem) rather than against a source key, so a suggestion that went out of date in a tab is the recorder's to take or leave.
 export const labelAdd = defineCommand({
   name: 'meetings.label.add',
   input: zLabelAdd,
