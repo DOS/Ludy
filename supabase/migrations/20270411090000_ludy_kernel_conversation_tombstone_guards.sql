@@ -12,9 +12,9 @@
 --      - UPDATE cannot mutate id, provider, or created_at.
 --      - UPDATE cannot change external_user_id unless transitioning an unreferenced non-tombstoned row
 --        (OLD.external_user_id NOT LIKE 'erased:%', no referencing conversation or conversation_message) to a
---        valid erase tombstone (NEW.erased_at IS NOT NULL, NEW.erased_at >= pg_catalog.now() - interval '1 hour',
---        NEW.erased_at >= COALESCE(OLD.erased_at, NEW.erased_at), NEW.display_name IS NULL, NEW.party_id IS NULL,
---        and NEW.external_user_id = 'erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id)).
+--        valid erase tombstone (NEW.erased_at IS NOT DISTINCT FROM pg_catalog.now(), NEW.erased_at >= OLD.erased_at,
+--        NEW.display_name IS NULL, NEW.party_id IS NULL, and
+--        NEW.external_user_id = 'erased:' || ludy_kernel.conversation_identity_hash(OLD.provider, OLD.external_user_id)).
 --      - UPDATE cannot clear erased_at (OLD.erased_at IS NOT NULL AND NEW.erased_at IS NULL) except as the
 --        system actor (30-day retention purge) with external_user_id, display_name, and party_id unchanged, and
 --        cannot mutate erased_at to another non-null value (except when completing tombstoning above) or re-erase
@@ -26,6 +26,9 @@
 --      by a conversation or conversation_message (preventing silent ON DELETE SET NULL orphaning), and a deferred
 --      constraint trigger prevents non-system contexts from dropping an active tombstone (OLD.erased_at IS NOT NULL)
 --      unless replaced in the same transaction by a newer tombstone for the same (org_id, provider, external_user_id).
+--   4. Restates ludy_kernel.conversation_sync_due(text[], text[], integer, integer) from
+--      20261230030000_crove_kernel_youtube_comments.sql (with ludy_* names) to also exclude erased:% keys
+--      after the 30-day purge clears erased_at.
 -- Genuine unsealed maintenance sessions (no sealed context, no legacy org/user GUC, no active context advisory
 -- lock 1280656473) remain unrestricted.
 -- Idempotent; applied files stay untouched.
@@ -118,7 +121,7 @@ BEGIN
   IF OLD.external_user_id IS DISTINCT FROM NEW.external_user_id THEN
     IF OLD.external_user_id LIKE 'erased:%'
        OR NEW.erased_at IS NULL
-       OR NEW.erased_at < pg_catalog.now() - interval '1 hour'
+       OR NEW.erased_at IS DISTINCT FROM pg_catalog.now()
        OR (OLD.erased_at IS NOT NULL AND NEW.erased_at < OLD.erased_at)
        OR NEW.display_name IS NOT NULL
        OR NEW.party_id IS NOT NULL
@@ -221,8 +224,47 @@ BEGIN
   RETURN NULL;
 END $$;
 
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_sync_due(p_history_providers text[], p_profile_providers text[], p_history_stale_minutes integer, p_limit integer)
+RETURNS TABLE (kind text, org_id uuid, connection_id uuid, identity_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'CONVERSATION_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  (SELECT 'history'::text, c.org_id, c.id, NULL::uuid
+   FROM ludy_kernel.channel_connection c
+   JOIN ludy_kernel.tenant t ON t.org_id = c.org_id AND t.status = 'active'
+   WHERE c.provider = ANY (p_history_providers) AND c.status = 'active'
+     AND (
+       (c.history_next_at IS NOT NULL AND c.history_next_at <= pg_catalog.now())
+       OR (c.history_next_at IS NULL AND (c.history_synced_at IS NULL OR c.history_synced_at < pg_catalog.now() - pg_catalog.make_interval(mins => p_history_stale_minutes)))
+     )
+     AND (
+       c.history_requested_at IS NULL
+       OR c.history_requested_at < pg_catalog.now() - interval '30 minutes'
+       OR (c.history_next_at IS NOT NULL AND c.history_synced_at IS NOT NULL AND c.history_synced_at >= c.history_requested_at)
+     )
+   ORDER BY c.history_synced_at NULLS FIRST, c.id
+   LIMIT LEAST(GREATEST(p_limit, 1), 200))
+  UNION ALL
+  (SELECT 'profile'::text, i.org_id, k.id, i.id
+   FROM ludy_kernel.conversation_identity i
+   JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active'
+   JOIN LATERAL (
+     SELECT c2.channel_connection_id AS id FROM ludy_kernel.conversation c2
+     JOIN ludy_kernel.channel_connection cc ON cc.org_id = c2.org_id AND cc.id = c2.channel_connection_id AND cc.status = 'active'
+     WHERE c2.org_id = i.org_id AND c2.identity_id = i.id ORDER BY c2.updated_at DESC LIMIT 1) k ON true
+   WHERE i.provider = ANY (p_profile_providers) AND i.display_name IS NULL AND i.profile_checked_at IS NULL AND i.erased_at IS NULL
+     AND i.external_user_id NOT LIKE 'erased:%'
+     AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
+   ORDER BY i.created_at, i.id
+   LIMIT LEAST(GREATEST(p_limit, 1), 200));
+END $$;
+
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_erased_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_delete_guard() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -233,8 +275,10 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_erased_guard() FROM %I', v_role);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_tombstone_delete_guard() FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) FROM %I', v_role);
   END LOOP;
 END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) TO ludy_worker;
 
 DROP TRIGGER IF EXISTS conversation_identity_erased_guard ON ludy_kernel.conversation_identity;
 CREATE TRIGGER conversation_identity_erased_guard

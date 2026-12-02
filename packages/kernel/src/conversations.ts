@@ -956,6 +956,8 @@ async function ingestEvent(
     return 'duplicates';
   }
   if (event.hiddenOnly) return 'ignored';
+  // Keys starting with 'erased:' are reserved for local customer-erasure tombstones.
+  if (event.contact.id.startsWith('erased:')) return 'ignored';
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
   if (event.edited && provider === 'telegram') return 'ignored';
@@ -3306,7 +3308,7 @@ export const conversationEraseContact = defineCommand({
         await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('external_user_id', '=', key).where('id', '<>', subject).execute();
         await ctx.trx
           .updateTable('ludy_kernel.conversation_identity')
-          .set({ display_name: null, party_id: null, external_user_id: key, erased_at: ctx.now, updated_at: ctx.now })
+          .set({ display_name: null, party_id: null, external_user_id: key, erased_at: sql<Date>`pg_catalog.now()`, updated_at: ctx.now })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', subject)
           .execute();

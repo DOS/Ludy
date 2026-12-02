@@ -628,6 +628,12 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
           [expectedHash, o.orgId, identityId],
         ),
       ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
+      await expect(
+        run(
+          "UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() + interval '5 days' WHERE org_id = $2 AND id = $3",
+          [expectedHash, o.orgId, identityId],
+        ),
+      ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     }
 
     // Immutable metadata (id, provider, created_at) cannot be changed even on RLS-bypassed connections by owner/admin/system.
@@ -714,7 +720,7 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
       ]);
       expect(delOld.rowCount).toBe(1);
       await reEraseClient.query(
-        'UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() + interval \'1 second\' WHERE org_id = $2 AND id = $3',
+        'UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() WHERE org_id = $2 AND id = $3',
         [expectedHash, o.orgId, returnedId],
       );
       await reEraseClient.query('COMMIT');
@@ -751,7 +757,7 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
     ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     await runAsUser(
       o.admin,
-      "UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() + interval '1 second' WHERE org_id = $2 AND id = $3",
+      'UPDATE ludy_kernel.conversation_identity SET display_name = NULL, party_id = NULL, external_user_id = $1, erased_at = now() WHERE org_id = $2 AND id = $3',
       [partialHash, o.orgId, partialId],
     );
     expect(await readIdentity(partialId)).toMatchObject({ external_user_id: partialHash, display_name: null, party_id: null });
