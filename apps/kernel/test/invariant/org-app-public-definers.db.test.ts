@@ -91,17 +91,6 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Two-step pre-registration for #5894 (Slice 2 client portal feedback submit definer gated via publicPageAllowed in projects-portal.ts)',
     expires: '2026-12-16',
   },
-  {
-    fn: 'ludy_sign.public_add_comment(text,integer,integer,text,text,text,text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #6022 (Slice 7c-2 OTP-gated public clause question definer)',
-    expires: '2026-12-31',
-  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
@@ -214,6 +203,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.public_deposit_qr_source(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_deposit_notice_preflight(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_deposit_notice(text,text,text,text,integer,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_add_comment(text,integer,integer,text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_authenticate(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_envelopes_list(text,text,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_envelope_get(text,uuid)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },

@@ -181,6 +181,7 @@ import {
   analyzeSignPacketConsistency,
   askSignVault,
   compareSignPdfVersions,
+  draftSignCommentReply,
   draftEnvelopePostSealSummary,
   evaluateEnvelopePlaybook,
   prefillSignTemplateVariables,
@@ -7044,6 +7045,7 @@ export function createRpcHandler(
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
         create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
+        create_revision: os.sign.envelope.create_revision.handler(signCommand('sign.envelope.create_revision')),
         update: os.sign.envelope.update.handler(signCommand('sign.envelope.update')),
         shared_summary_set: os.sign.envelope.shared_summary_set.handler(signCommand('sign.envelope.shared_summary_set')),
         send: os.sign.envelope.send.handler(signNoIdempotencyCommand('sign.envelope.send')),
@@ -7627,6 +7629,24 @@ export function createRpcHandler(
         ai_readiness: os.sign.dossier.ai_readiness.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             analyzeSignAuditReadiness({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      comment: {
+        list: os.sign.comment.list.handler(signQuery('sign.comment.list')),
+        reply: os.sign.comment.reply.handler(signCommand('sign.comment.reply')),
+        resolve: os.sign.comment.resolve.handler(signCommand('sign.comment.resolve')),
+        draft_reply: os.sign.comment.draft_reply.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftSignCommentReply({
               ai: signCoworker,
               runtime,
               orgId,

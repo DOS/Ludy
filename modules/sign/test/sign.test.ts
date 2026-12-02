@@ -371,6 +371,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'ca_signing_request',
       'deposit_profile',
       'envelope',
+      'envelope_comment',
       'envelope_deposit',
       'envelope_document',
       'envelope_obligation',

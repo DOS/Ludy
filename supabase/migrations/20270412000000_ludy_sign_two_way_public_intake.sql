@@ -2920,11 +2920,14 @@ DECLARE
   v_tenant record;
   v_otp_verified boolean := false;
   v_in_person boolean := false;
+  v_comments_enabled boolean := false;
+  v_signer_identity_hash text;
   v_ip_hash text;
   v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
   v_actor_label text;
   v_fields jsonb := '[]'::jsonb;
   v_documents jsonb := '[]'::jsonb;
+  v_comments jsonb := '[]'::jsonb;
   v_deposit jsonb;
   v_dep_values jsonb := '{}'::jsonb;
 BEGIN
@@ -3193,6 +3196,62 @@ BEGIN
   INTO v_dep_values
   FROM ludy_sign.public_dependency_context(v_lookup.org_id, v_env.id, v_signer.id) AS dc;
 
+  v_comments_enabled :=
+    (NOT v_in_person)
+    AND (v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes'))
+    AND v_signer.require_email_otp
+    AND v_otp_verified;
+
+  IF v_comments_enabled THEN
+    v_signer_identity_hash := pg_catalog.encode(
+      pg_catalog.sha256(
+        pg_catalog.convert_to(
+          v_lookup.org_id::text
+            || '|' || v_signer.id::text
+            || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(v_signer.name, '')))
+            || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(v_signer.email, '')))
+            || '|' || v_signer.delegation_count::text,
+          'UTF8'
+        )
+      ),
+      'hex'
+    );
+    SELECT COALESCE(
+      pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'id', sub.id,
+          'parentCommentId', sub.parent_comment_id,
+          'documentId', sub.document_id,
+          'docIndex', sub.doc_index,
+          'pageNumber', sub.page_number,
+          'quoteExcerpt', sub.quote_excerpt,
+          'authorType', sub.author_type,
+          'authorLabel', sub.author_label,
+          'body', sub.body,
+          'status', sub.status,
+          'tainted', sub.tainted,
+          'createdAt', pg_catalog.to_char(sub.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+          'resolvedAt', CASE WHEN sub.resolved_at IS NOT NULL
+            THEN pg_catalog.to_char(sub.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END
+        )
+        ORDER BY sub.created_at ASC, sub.id ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_comments
+    FROM (
+      SELECT c.*
+      FROM ludy_sign.envelope_comment c
+      WHERE c.org_id = v_lookup.org_id
+        AND c.envelope_id = v_env.id
+        AND c.signer_id = v_signer.id
+        AND c.signer_identity_hash = v_signer_identity_hash
+      ORDER BY c.created_at ASC, c.id ASC
+      LIMIT 200
+    ) sub;
+  END IF;
+
   RETURN pg_catalog.jsonb_build_object(
     'state', 'ready',
     'orgName', v_tenant.name,
@@ -3213,6 +3272,8 @@ BEGIN
     'inPerson', v_in_person,
     'fields', v_fields,
     'dependencyValues', COALESCE(v_dep_values, '{}'::jsonb),
+    'commentsEnabled', v_comments_enabled,
+    'comments', v_comments,
     'sharedSummary', CASE
       WHEN v_env.share_summary_with_signers AND v_env.shared_summary_json IS NOT NULL THEN v_env.shared_summary_json
       ELSE NULL
