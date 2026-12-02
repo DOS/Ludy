@@ -44,6 +44,10 @@ describe('the ask shapes', () => {
     const question = 'Khách này đã hỏi gì về giá?';
     expect(zAskInput.safeParse({ question, target: { kind: 'party', targetId: id } }).success).toBe(true);
     expect(zAskInput.safeParse({ question, target: { kind: 'deal', targetId: id } }).success).toBe(true);
+    // An Inbox thread (#5980 step 2): the id is the conversation's, and the server finds its customer; no party id travels with it.
+    expect(zAskInput.safeParse({ question, target: { kind: 'thread', targetId: id } }).success).toBe(true);
+    expect(zAskInput.safeParse({ question, target: { kind: 'thread', targetId: id, partyId: id } }).success).toBe(false);
+    expect(zAskMeetingLinesInput.safeParse({ question, target: { kind: 'thread', targetId: id } }).success).toBe(true);
     expect(zAskInput.safeParse({ question, target: { kind: 'project', targetId: id } }).success).toBe(false);
     expect(zAskInput.safeParse({ question, target: { kind: 'party', targetId: 'not-an-id' } }).success).toBe(false);
     expect(zAskInput.safeParse({ question, target: { kind: 'party', targetId: id, extra: 1 } }).success).toBe(false);

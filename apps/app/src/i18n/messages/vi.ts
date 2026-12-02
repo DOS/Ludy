@@ -145,6 +145,10 @@ export const vi = {
     // The names the Tài chính menu gives its jobs (lean nav F2, #4792): Bán hàng opens the sales invoices, Mua hàng the vendors; the screens keep their own names for tabs and Ctrl K.
     sellMenu: 'Bán hàng',
     buyMenu: 'Mua hàng',
+    // Cộng tác (lean nav F4, #4794): the menu item that holds the tasks and its two tabs.
+    tasksMenu: 'Việc',
+    myWorkTab: 'Của tôi',
+    tasksTab: 'Cả nhóm',
     agents: 'Đội ngũ AI',
     bookings: 'Lịch hẹn',
     deals: 'Cơ hội',
@@ -16115,7 +16119,8 @@ export const vi = {
     shortcuts: 'Phím tắt: N thêm việc, J và K chọn việc sau hoặc trước, E sửa việc đã chọn.',
     shortcutsReadOnly: 'Phím tắt: J và K chọn việc sau hoặc trước.',
     filterAll: 'Tất cả',
-    filterMine: 'Của tôi',
+    // Not "Của tôi": that is the tab of Việc that opens My work (lean nav F4, #4794); this filter keeps the team tasks assigned to the member.
+    filterMine: 'Giao cho tôi',
     filterOpen: 'Đang mở',
     empty: 'Chưa có việc nào',
     emptyHint: 'Bấm Thêm việc để ghi việc đầu tiên. Việc cũng hiện ở đây khi đồng nghiệp AI cần bạn xem lại.',
