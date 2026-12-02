@@ -340,6 +340,11 @@ export const notesMinutesApply = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<NotesMinutesApplied> => {
     await recorderMeeting(ctx, input.meetingId, 'apply minutes drafted from notes');
+    // The Vy switch and the recorder's right to work with Vy, asked again at the click as the other copies of a Vy result do (a switch turned off, or a permission taken back, since the run). Applying is no
+    // model call, so a paused module or a spent budget does not stop it (#5884 review).
+    if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the minutes by hand');
+    const vyAllowed = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS ok`.execute(ctx.trx);
+    if (vyAllowed.rows[0]?.ok !== true) throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
     // The meeting row first (the order a save, a copy and a publish take), so they serialize with this apply. action_item.create and action_item.edit do not take it,
     // and draft_review (which clears a taint) does not either, so the draft rows are locked one by one below, where they are read.
     const row = await ctx.trx

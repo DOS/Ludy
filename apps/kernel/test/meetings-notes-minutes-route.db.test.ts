@@ -847,6 +847,48 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
       expect((await draftRows(meetingId)).items).toEqual([]);
     });
 
+    it('re-checks the Vy switch and the recorder\'s right to use Vy at the click, as the other copies of a Vy result do (#5884 review)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const runId = await propose(meetingId);
+      // Vy switched off for the deployment since the run.
+      setSummaryEnabled(false);
+      try {
+        expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'SUMMARY_OFF', status: 422 });
+      } finally {
+        setSummaryEnabled(true);
+      }
+      // The recorder's permission to work with Vy taken back since the run.
+      await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });
+      try {
+        expect(await refuses(apply(meetingId, { runId }))).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
+      } finally {
+        await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null }, { actor: asMfa('owner'), orgId });
+      }
+      expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+      // Both back: the same run applies.
+      expect(await apply(meetingId, { runId })).toMatchObject({ replaced: false, alreadyApplied: false });
+    });
+
+    it('refuses the finished run of another member, and of another org, when it goes through apply itself (#5884 review)', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
+      const facts = await runtime.query<{ notesHash: string; noteLines: string[] }>('meetings.notes_minutes.facts', { meetingId }, recorder());
+      // A body that would pass every later check: the right shape, the right fingerprint of these very notes.
+      const body = JSON.stringify({ v: 2, summary: 'CANARY_OTHER_RUN_TEXT', decisions: [], items: [], dropped: 0, noteLines: facts.noteLines.length, notesHash: facts.notesHash });
+      // Another member of the org: a finished run of the same feature for this very meeting (the kernel command takes any subject), in their own sealed result.
+      const theirs = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.notes_minutes', subjectType: 'meeting', subjectId: meetingId }, { actor: asUser('reader'), orgId });
+      await runtime.execute('kernel.member_vy.result.store', { runId: theirs.runId, outcome: { status: 'ready', body } }, { actor: asUser('reader'), orgId });
+      expect(await refuses(apply(meetingId, { runId: theirs.runId }))).toMatchObject({ code: 'NOTES_MINUTES_RESULT_GONE', status: 404 });
+      // A member of another org: the same, in that org's sealed result. The recorder, in the org of the meeting, cannot read it.
+      const other = await createOrg(runtime, asUser('stranger'), 'Công ty khác');
+      const foreign = await runtime.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'meetings.notes_minutes', subjectType: 'meeting', subjectId: meetingId }, { actor: asUser('stranger'), orgId: other.orgId });
+      await runtime.execute('kernel.member_vy.result.store', { runId: foreign.runId, outcome: { status: 'ready', body } }, { actor: asUser('stranger'), orgId: other.orgId });
+      expect(await refuses(apply(meetingId, { runId: foreign.runId }))).toMatchObject({ code: 'NOTES_MINUTES_RESULT_GONE', status: 404 });
+      expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+      // The recorder's own run is what applies, and none of the others' words land.
+      await apply(meetingId);
+      expect(JSON.stringify(await draftRows(meetingId))).not.toContain('CANARY_OTHER_RUN_TEXT');
+    });
+
     it('is the recorder\'s command only and refuses an empty proposal', async () => {
       const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4' });
       const runId = await propose(meetingId);
