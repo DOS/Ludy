@@ -609,15 +609,63 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     const staleEventId = randomUUID();
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideEventId: staleEventId })).toBe('none');
     expect((await detail(o, t2)).messages[0]?.hidden).toBe(true);
-    // Simulate stale hide_event_id left over from attempt 5 while attempt 6 was queued by an older API without updating hide_event_id.
+    // Stale hide_event_id left over from attempt 5 while attempt 6 was queued by an older API: both sweepStaleHides
+    // and runConversationJob must check hide_attempt ownership cleanly.
     const priorEventRows = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.conversation.hide_queued' AND payload->>'messageId' = $2 AND (payload->>'hideAttempt')::int = 5 LIMIT 1`,
       [o.orgId, m2],
     );
     await admin(async (c) => {
-      await c.query('UPDATE ludy_kernel.conversation_message SET hide_event_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, m2, priorEventRows[0]?.id]);
+      await c.query(
+        "UPDATE ludy_kernel.conversation_message SET hide_event_id = $3, hide_requested_at = now() - interval '11 minutes' WHERE org_id = $1 AND id = $2",
+        [o.orgId, m2, priorEventRows[0]?.id],
+      );
     });
+    // Because hide_event_id belongs to attempt 5 (not attempt 6), sweepStaleHides skips it as recent via legacy audit.
+    expect(await sweepStaleHides({ workerDb, runtime: worker, force: true })).toBe(0);
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideEventId: currentEventId })).toBe('done');
     expect((await detail(o, t2)).messages[0]?.hidden).toBe(false);
+  });
+
+  it('refuses mark_sent on email replies whose mail_message failed or was suppressed, while allowing bounced (#2331 item 5)', async () => {
+    const o = await org();
+    await park(sandboxNoticeBody({ accountId: o.accountId, events: [event('c-email-1', 'Hello', { kind: 'email', messageId: 'm-email-1' })] }));
+    await intake();
+    const tEmail = await threadOf(o, 'c-email-1');
+    const thread = await detail(o, tEmail);
+    const outMsgId = randomUUID();
+    const suppressedHeader = `<suppressed-${outMsgId}@example.test>`;
+    const bouncedHeader = `<bounced-${outMsgId}@example.test>`;
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, author_user_id, body, send_state, send_attempt, send_error_code, external_message_id)
+         VALUES ($1, $2, $3, $4, 'email', 99, 'out', now(), 'member', $5, 'Reply text', 'failed', 1, 'SUPPRESSED', $6)`,
+        [o.orgId, outMsgId, thread.conversation.id, o.connectionId, o.lan, suppressedHeader],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, status, message_id_header)
+         VALUES ($1, 'transactional', 'kernel.conversation.reply', $2, 'conversation.reply', 'customer@example.test', 'hash-suppressed', 'Re: Hello', '{}'::jsonb, 'suppressed', $3)`,
+        [o.orgId, outMsgId, suppressedHeader],
+      );
+    });
+    await expect(rt.execute('kernel.conversation.reply_settle', { messageId: outMsgId, action: 'mark_sent' }, { actor: asUser(o.lan), orgId: o.orgId })).rejects.toMatchObject({
+      code: 'MESSAGE_NOT_SETTLEABLE',
+      status: 409,
+    });
+
+    const bouncedMsgId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, author_user_id, body, send_state, send_attempt, send_error_code, external_message_id)
+         VALUES ($1, $2, $3, $4, 'email', 100, 'out', now(), 'member', $5, 'Reply 2', 'failed', 1, 'BOUNCED', $6)`,
+        [o.orgId, bouncedMsgId, thread.conversation.id, o.connectionId, o.lan, bouncedHeader],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, status, message_id_header)
+         VALUES ($1, 'transactional', 'kernel.conversation.reply', $2, 'conversation.reply', 'customer@example.test', 'hash-bounced', 'Re: Hello', '{}'::jsonb, 'bounced', $3)`,
+        [o.orgId, bouncedMsgId, bouncedHeader],
+      );
+    });
+    await expect(rt.execute('kernel.conversation.reply_settle', { messageId: bouncedMsgId, action: 'mark_sent' }, { actor: asUser(o.lan), orgId: o.orgId })).resolves.toMatchObject({ state: 'sent' });
   });
 });

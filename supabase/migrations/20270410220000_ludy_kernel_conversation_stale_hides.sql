@@ -1,14 +1,17 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Tracks unresolved platform hide/unhide uncertainty (with timestamp), request timestamps, and outbox event ids on
--- conversation_message, and defines the worker-only paginated query for stale comment hides (#2331 item 6).
+-- Tracks unresolved platform hide/unhide uncertainty (with timestamp), observation ordering timestamp, request
+-- timestamps, and outbox event ids on conversation_message, and defines the worker-only paginated query for stale
+-- comment hides (#2331 item 6).
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_kernel.conversation_message
   ADD COLUMN IF NOT EXISTS hide_uncertain boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS hide_uncertain_at timestamptz,
+  ADD COLUMN IF NOT EXISTS hide_observed_at timestamptz,
   ADD COLUMN IF NOT EXISTS hide_requested_at timestamptz,
   ADD COLUMN IF NOT EXISTS hide_event_id uuid;
-GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_requested_at, hide_event_id) ON ludy_kernel.conversation_message TO ludy_tenant;
+GRANT UPDATE (hide_uncertain, hide_uncertain_at, hide_observed_at, hide_requested_at, hide_event_id)
+  ON ludy_kernel.conversation_message TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stale_hides(
   p_limit integer,
@@ -53,10 +56,17 @@ BEGIN
           m.org_id,
           m.id,
           m.hide_attempt,
-          m.hide_requested_at,
-          m.hide_event_id
+          -- Verify hide_event_id belongs to the current hide_attempt before trusting hide_event_id / hide_requested_at
+          -- so a mixed-version rolling upgrade where an old API bumped hide_attempt without updating hide_event_id
+          -- cleanly falls back to the legacy lookup path.
+          cur_ev.id AS effective_event_id,
+          CASE WHEN cur_ev.id IS NOT NULL THEN m.hide_requested_at ELSE NULL END AS effective_requested_at
         FROM ludy_kernel.conversation_message m
         JOIN ludy_kernel.tenant t ON t.org_id = m.org_id AND t.status = 'active'
+        LEFT JOIN ludy_kernel.outbox_event cur_ev
+          ON cur_ev.org_id = m.org_id
+         AND cur_ev.id = m.hide_event_id
+         AND (cur_ev.payload->>'hideAttempt') = m.hide_attempt::text
         WHERE m.hide_request IS NOT NULL
           AND (
             v_after_org IS NULL
@@ -65,7 +75,7 @@ BEGIN
         ORDER BY m.org_id, m.id
         LIMIT v_batch
       ),
-      -- Only consulted for pre-upgrade rows (hide_event_id IS NULL) actually on the current candidate page.
+      -- Only consulted for pre-upgrade or rolling-upgrade rows without a matching current hide_event_id.
       legacy_pending_outbox AS MATERIALIZED (
         SELECT
           oe.org_id,
@@ -76,7 +86,7 @@ BEGIN
           AND EXISTS (
             SELECT 1
             FROM candidates c
-            WHERE c.hide_event_id IS NULL
+            WHERE c.effective_event_id IS NULL
               AND c.org_id = oe.org_id
               AND c.id::text = (oe.payload->>'messageId')
           )
@@ -90,7 +100,7 @@ BEGIN
           AND EXISTS (
             SELECT 1
             FROM candidates c
-            WHERE c.hide_event_id IS NULL
+            WHERE c.effective_event_id IS NULL
               AND c.org_id = oe.org_id
               AND c.id::text = (oe.payload->>'messageId')
           )
@@ -131,8 +141,8 @@ BEGIN
                   OR (
                     j.data->>'hideAttempt' IS NULL
                     AND (
-                      (c.hide_event_id IS NOT NULL AND j.singleton_key = c.org_id::text || ':kernel-conversation-reply:hide:' || c.id::text || ':' || c.hide_event_id::text)
-                      OR c.hide_requested_at IS NULL
+                      (c.effective_event_id IS NOT NULL AND j.singleton_key = c.org_id::text || ':kernel-conversation-reply:hide:' || c.id::text || ':' || c.effective_event_id::text)
+                      OR c.effective_requested_at IS NULL
                     )
                   )
                 )
@@ -153,19 +163,19 @@ BEGIN
               AND ec.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10)
           ) AS has_stale_call,
           CASE
-            WHEN c.hide_event_id IS NOT NULL THEN (
+            WHEN c.effective_event_id IS NOT NULL THEN (
               EXISTS (
                 SELECT 1
                 FROM ludy_kernel.outbox_pending op
                 WHERE op.org_id = c.org_id
-                  AND op.event_id = c.hide_event_id
+                  AND op.event_id = c.effective_event_id
               )
               OR EXISTS (
                 SELECT 1
                 FROM ludy_kernel.outbox_held oh
                 WHERE oh.org_id = c.org_id
                   AND oh.module = 'kernel'
-                  AND oh.event_id = c.hide_event_id
+                  AND oh.event_id = c.effective_event_id
               )
             )
             ELSE EXISTS (
@@ -176,7 +186,7 @@ BEGIN
             )
           END AS has_pending_outbox,
           (
-            c.hide_requested_at IS NULL
+            c.effective_requested_at IS NULL
             AND EXISTS (
               SELECT 1
               FROM ludy_kernel.audit_event a
@@ -186,7 +196,7 @@ BEGIN
                 AND a.target_id = c.id
             )
           ) AS has_recent_legacy_audit,
-          c.hide_requested_at
+          c.effective_requested_at
         FROM candidates c
       ),
       classified AS (
@@ -200,8 +210,8 @@ BEGIN
               NOT e.has_any_call
               AND NOT e.has_pending_outbox
               AND (
-                (e.hide_requested_at IS NOT NULL AND e.hide_requested_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10))
-                OR (e.hide_requested_at IS NULL AND NOT e.has_recent_legacy_audit)
+                (e.effective_requested_at IS NOT NULL AND e.effective_requested_at < pg_catalog.now() - pg_catalog.make_interval(mins => 10))
+                OR (e.effective_requested_at IS NULL AND NOT e.has_recent_legacy_audit)
               )
             )
           ) AS can_force,

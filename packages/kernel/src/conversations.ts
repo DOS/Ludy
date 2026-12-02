@@ -228,13 +228,14 @@ interface MessageRow {
   hide_error_code: string | null;
   hide_uncertain: boolean;
   hide_uncertain_at: Date | null;
+  hide_observed_at: Date | null;
   hide_requested_at: Date | null;
   hide_event_id: string | null;
   platform_removed_at: Date | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_requested_at', 'hide_event_id', 'platform_removed_at',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_requested_at', 'hide_event_id', 'platform_removed_at',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -531,6 +532,8 @@ async function ingestEvents(
 ): Promise<ConversationIngested> {
   const parsedObservedAt = observedAt ? new Date(observedAt).getTime() : Number.NaN;
   const observedAtMs = Number.isFinite(parsedObservedAt) ? parsedObservedAt : null;
+  const parsedReceivedAt = receivedAt ? new Date(receivedAt).getTime() : Number.NaN;
+  const receivedAtMs = Number.isFinite(parsedReceivedAt) ? parsedReceivedAt : null;
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
   const connection = await connectionOf(ctx, connectionId, true);
@@ -623,7 +626,7 @@ async function ingestEvents(
       out.ignored++;
       continue;
     }
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedAtMs);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, observedAtMs, receivedAtMs);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -886,6 +889,7 @@ async function ingestEvent(
   original: ConversationEvent,
   reserved: MailImageSlot[],
   observedAtMs: number | null = null,
+  receivedAtMs: number | null = null,
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
@@ -896,7 +900,7 @@ async function ingestEvent(
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_uncertain', 'hide_uncertain_at', 'hide_requested_at', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
+    .select(['id', 'conversation_id', 'body', 'direction', 'hidden_at', 'hide_request', 'hide_attempt', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_requested_at', 'platform_removed_at', 'author_identity_id', 'sender_verified'])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
@@ -926,72 +930,55 @@ async function ingestEvent(
       }
       if (event.hidden !== undefined && existing.direction === 'in') {
         const hiddenChanged = event.hidden ? existing.hidden_at === null : existing.hidden_at !== null;
+        const incomingObservedMs = observedAtMs ?? receivedAtMs ?? ctx.now.getTime();
+        const storedObservedMs = existing.hide_observed_at?.getTime() ?? null;
+        const isNewerObservation = storedObservedMs === null || incomingObservedMs > storedObservedMs;
+        const applyObservedUpdate = async (
+          observedAt: Date,
+          extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: null },
+          requirePending: string | null,
+          requireUncertain: boolean | null,
+        ) => {
+          let q = ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({
+              hidden_at: event.hidden ? ctx.now : null,
+              ...(event.hidden ? {} : { hidden_by: null }),
+              hide_observed_at: observedAt,
+              ...extraSet,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.id)
+            .where('hide_attempt', '=', existing.hide_attempt)
+            .where((eb) =>
+              existing.hide_observed_at === null ? eb('hide_observed_at', 'is', null) : eb('hide_observed_at', '=', existing.hide_observed_at),
+            );
+          q = requirePending === null ? q.where('hide_request', 'is', null) : q.where('hide_request', '=', requirePending);
+          if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
+          await q.execute();
+        };
         if (existing.hide_request !== null) {
           // Record an observed platform state change without cancelling the pending hide/unhide request, ignoring
-          // history sync snapshots that predate when the request was created.
+          // snapshots that predate the request or an already-recorded newer observation.
           const requestedAtMs = existing.hide_requested_at?.getTime() ?? 0;
-          if (hiddenChanged && (observedAtMs === null || observedAtMs > requestedAtMs)) {
-            await ctx.trx
-              .updateTable('ludy_kernel.conversation_message')
-              .set({ hidden_at: event.hidden ? ctx.now : null, ...(event.hidden ? {} : { hidden_by: null }) })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', existing.id)
-              .where('hide_attempt', '=', existing.hide_attempt)
-              .execute();
+          if (hiddenChanged && isNewerObservation && (observedAtMs === null || observedAtMs > requestedAtMs)) {
+            await applyObservedUpdate(new Date(incomingObservedMs), {}, existing.hide_request, null);
           }
         } else if (!existing.hide_uncertain) {
-          if (hiddenChanged) {
-            let syncIsFresh = true;
-            if (observedAtMs !== null) {
-              const confirmedFromHiddenAt = existing.hidden_at?.getTime() ?? 0;
-              let confirmedFromCall = 0;
-              if (existing.hide_attempt > 0) {
-                const lastCall = await ctx.trx
-                  .selectFrom('ludy_kernel.external_call')
-                  .select(['finished_at', 'updated_at'])
-                  .where('org_id', '=', ctx.orgId)
-                  .where('key', '=', hideCallKey(existing.id, existing.hide_attempt))
-                  .executeTakeFirst();
-                confirmedFromCall = lastCall?.finished_at?.getTime() ?? lastCall?.updated_at?.getTime() ?? 0;
-              }
-              if (observedAtMs <= Math.max(confirmedFromHiddenAt, confirmedFromCall)) syncIsFresh = false;
-            }
-            if (syncIsFresh) {
-              await ctx.trx
-                .updateTable('ludy_kernel.conversation_message')
-                .set({
-                  hidden_at: event.hidden ? ctx.now : null,
-                  ...(event.hidden ? {} : { hidden_by: null }),
-                  hide_error_code: null,
-                })
-                .where('org_id', '=', ctx.orgId)
-                .where('id', '=', existing.id)
-                .where('hide_request', 'is', null)
-                .where('hide_uncertain', '=', false)
-                .where('hide_attempt', '=', existing.hide_attempt)
-                .execute();
-            }
+          if (hiddenChanged && isNewerObservation) {
+            await applyObservedUpdate(new Date(incomingObservedMs), { hide_error_code: null }, null, false);
           }
         } else if (observedAtMs !== null) {
-          // A fresh history sync that started strictly after the uncertain hide timestamp confirms the platform's
-          // actual state and clears hide_uncertain, even if a subsequent attempt was refused before creating an external_call
-          // or when the observed state matches the stored hidden_at.
+          // A fresh history sync strictly newer than both hide_uncertain_at and hide_observed_at confirms the
+          // platform's actual state and clears hide_uncertain, even when observed state matches stored hidden_at.
           const uncertainSinceMs = existing.hide_uncertain_at?.getTime() ?? null;
-          if (uncertainSinceMs !== null && observedAtMs > uncertainSinceMs) {
-            await ctx.trx
-              .updateTable('ludy_kernel.conversation_message')
-              .set({
-                hidden_at: event.hidden ? ctx.now : null,
-                ...(event.hidden ? {} : { hidden_by: null }),
-                hide_error_code: null,
-                hide_uncertain: false,
-                hide_uncertain_at: null,
-              })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', existing.id)
-              .where('hide_request', 'is', null)
-              .where('hide_attempt', '=', existing.hide_attempt)
-              .execute();
+          if (uncertainSinceMs !== null && observedAtMs > uncertainSinceMs && isNewerObservation) {
+            await applyObservedUpdate(
+              new Date(observedAtMs),
+              { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null },
+              null,
+              true,
+            );
           }
         }
       }
@@ -2454,15 +2441,31 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này không cần xử lý thêm');
     }
     if (input.action === 'mark_sent') {
-      if (message.send_state === 'failed' && message.kind !== 'email') {
-        const call = await ctx.trx
-          .selectFrom('ludy_kernel.external_call')
-          .select('state')
-          .where('org_id', '=', ctx.orgId)
-          .where('key', '=', replyCallKey(message.id, message.send_attempt))
-          .executeTakeFirst();
-        if (call?.state !== 'succeeded') {
-          throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này chưa được gửi đi, hãy thử gửi lại');
+      if (message.send_state === 'failed') {
+        if (message.kind === 'email') {
+          const mail = message.external_message_id
+            ? await ctx.trx
+                .selectFrom('ludy_kernel.mail_message')
+                .select('status')
+                .where('org_id', '=', ctx.orgId)
+                .where('source', '=', EMAIL_REPLY_SOURCE)
+                .where('source_id', '=', message.id)
+                .where('message_id_header', '=', message.external_message_id)
+                .executeTakeFirst()
+            : undefined;
+          if (!mail || (mail.status !== 'sent' && mail.status !== 'delivered' && mail.status !== 'bounced' && mail.status !== 'complained')) {
+            throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Thư này chưa được gửi đi, hãy thử gửi lại');
+          }
+        } else {
+          const call = await ctx.trx
+            .selectFrom('ludy_kernel.external_call')
+            .select('state')
+            .where('org_id', '=', ctx.orgId)
+            .where('key', '=', replyCallKey(message.id, message.send_attempt))
+            .executeTakeFirst();
+          if (call?.state !== 'succeeded') {
+            throw new DomainError('MESSAGE_NOT_SETTLEABLE', 409, 'Tin nhắn này chưa được gửi đi, hãy thử gửi lại');
+          }
         }
       }
       // A person looked on the platform and settled it: the platform's id of an attempt it reported failed is no longer this message's, so a repeated status of
@@ -2715,7 +2718,7 @@ export const conversationHideRecord = defineCommand({
       const hide = message.hide_request === 'hide';
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hidden_at: hide ? ctx.now : null, hidden_by: hide ? message.hidden_by : null, hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null })
+        .set({ hidden_at: hide ? ctx.now : null, hidden_by: hide ? message.hidden_by : null, hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_observed_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
