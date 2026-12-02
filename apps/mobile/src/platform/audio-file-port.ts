@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Platform port for local recorded audio file metadata, listing, and cleanup backed by Expo SDK 58 expo-file-system (issue #5869).
 
+import type { LocalAudioFileEntry, LocalAudioFilePort } from './audio-recorder.ts';
 import { isSafeLocalReceiptUri } from './media.ts';
-
-export interface LocalAudioFileEntry {
-  uri: string;
-  modifiedMs: number | null;
-}
-
-export interface LocalAudioFilePort {
-  getSizeBytes?(uri: string): Promise<number | null>;
-  deleteFile?(uri: string): Promise<void>;
-  listFiles?(): Promise<LocalAudioFileEntry[]>;
-}
 
 export interface ExpoFileInfoLike {
   exists?: boolean;
@@ -55,11 +45,10 @@ const DEFAULT_RECORDING_SUBDIRS = ['ExpoAudio', 'Audio'] as const;
 const AUDIO_FILE_EXT_RE = /\.(?:m4a|mp4|caf|aac|3gp|wav|ogg|webm)$/i;
 
 function defaultExpoFileSystemLoader(): Promise<ExpoFileSystemModuleLike | null> {
-  const pkgName: string = 'expo-file-system';
-  return import(pkgName)
+  return import('expo-file-system')
     .then((mod) => {
       if (!mod || typeof mod !== 'object') return null;
-      const candidate = mod as Partial<ExpoFileSystemModuleLike>;
+      const candidate = mod as unknown as Partial<ExpoFileSystemModuleLike>;
       if (
         typeof candidate.File !== 'function' &&
         typeof candidate.getInfoAsync !== 'function' &&

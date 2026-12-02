@@ -14,6 +14,8 @@ import {
   deviceAudioFilePort,
   deviceAudioRecorder,
   type ExpoAudioModuleLike,
+  type LocalAudioFileEntry,
+  type LocalAudioFilePort,
 } from '../src/platform/audio-recorder.ts';
 
 interface MockStoredFile {
@@ -146,14 +148,15 @@ function createFakeExpoFileSystem(initial: {
 
 describe('production audio file port wiring', () => {
   it('wires deviceAudioFilePort into deviceAudioRecorder and safely guards unsafe URIs in Node', async () => {
-    expect(typeof deviceAudioFilePort.getSizeBytes).toBe('function');
-    expect(typeof deviceAudioFilePort.deleteFile).toBe('function');
-    expect(typeof deviceAudioFilePort.listFiles).toBe('function');
+    const portRef: LocalAudioFilePort = deviceAudioFilePort;
+    expect(typeof portRef.getSizeBytes).toBe('function');
+    expect(typeof portRef.deleteFile).toBe('function');
+    expect(typeof portRef.listFiles).toBe('function');
 
-    expect(await deviceAudioFilePort.getSizeBytes?.('https://evil.example/a.m4a')).toBeNull();
-    expect(await deviceAudioFilePort.getSizeBytes?.('file:///var/mobile/../escape.m4a')).toBeNull();
-    await expect(deviceAudioFilePort.deleteFile?.('https://evil.example/a.m4a')).resolves.toBeUndefined();
-    await expect(deviceAudioFilePort.deleteFile?.('file:///var/mobile/../escape.m4a')).resolves.toBeUndefined();
+    expect(await portRef.getSizeBytes?.('https://evil.example/a.m4a')).toBeNull();
+    expect(await portRef.getSizeBytes?.('file:///var/mobile/../escape.m4a')).toBeNull();
+    await expect(portRef.deleteFile?.('https://evil.example/a.m4a')).resolves.toBeUndefined();
+    await expect(portRef.deleteFile?.('file:///var/mobile/../escape.m4a')).resolves.toBeUndefined();
     await expect(deviceAudioRecorder.deleteLocalFile('https://evil.example/a.m4a')).resolves.toBeUndefined();
     await expect(deviceAudioRecorder.deleteLocalFile('file:///var/mobile/nonexistent.m4a')).resolves.toBeUndefined();
 
@@ -308,8 +311,8 @@ describe('createExpoAudioFilePort', () => {
       },
     });
 
-    const port = createExpoAudioFilePort({ loadModule: async () => fake.mod });
-    const entries = await port.listFiles?.();
+    const port: LocalAudioFilePort = createExpoAudioFilePort({ loadModule: async () => fake.mod });
+    const entries: LocalAudioFileEntry[] | undefined = await port.listFiles?.();
 
     expect(entries).toEqual([
       { uri: `${cacheRoot}/root-clip.wav`, modifiedMs: 1_764_700_001_000 },
@@ -324,11 +327,11 @@ describe('createExpoAudioFilePort', () => {
 });
 
 describe('Expo SDK 58 AudioModule.AudioRecorder compatibility', () => {
-  it('constructs AudioModule.AudioRecorder with flattened options, sets allowsBackgroundRecording, and releases on stop', async () => {
+  it('constructs AudioModule.AudioRecorder with flattened options, sets allowsBackgroundRecording, and releases before resetting audio mode', async () => {
+    const events: string[] = [];
     const audioModes: unknown[] = [];
     const ctorOptions: unknown[] = [];
     const prepareArgs: unknown[] = [];
-    let released = false;
 
     class MockNativeRecorder {
       uri = 'file:///var/mobile/Library/Caches/ExpoAudio/sdk58.m4a';
@@ -340,9 +343,14 @@ describe('Expo SDK 58 AudioModule.AudioRecorder compatibility', () => {
       }
       record() {}
       pause() {}
-      async stop() {}
+      async stop() {
+        events.push('recorder.stop');
+      }
+      remove() {
+        events.push('recorder.remove');
+      }
       release() {
-        released = true;
+        events.push('recorder.release');
       }
     }
 
@@ -352,6 +360,7 @@ describe('Expo SDK 58 AudioModule.AudioRecorder compatibility', () => {
       },
       async setAudioModeAsync(mode) {
         audioModes.push(mode);
+        events.push(`setAudioModeAsync(allowsBackgroundRecording=${String(mode.allowsBackgroundRecording)})`);
       },
       AudioModule: {
         AudioRecorder: MockNativeRecorder,
@@ -386,8 +395,94 @@ describe('Expo SDK 58 AudioModule.AudioRecorder compatibility', () => {
         sizeBytes: 24_576,
       },
     });
-    expect(released).toBe(true);
     expect(audioModes[1]).toMatchObject({
+      allowsRecording: false,
+      allowsBackgroundRecording: false,
+      shouldPlayInBackground: false,
+    });
+
+    // Crucial Android fix: release/remove must execute strictly BEFORE setAudioModeAsync({ allowsBackgroundRecording: false }).
+    const removeIdx = events.indexOf('recorder.remove');
+    const releaseIdx = events.indexOf('recorder.release');
+    const resetModeIdx = events.indexOf('setAudioModeAsync(allowsBackgroundRecording=false)');
+    expect(removeIdx).toBeGreaterThan(-1);
+    expect(releaseIdx).toBeGreaterThan(-1);
+    expect(resetModeIdx).toBeGreaterThan(-1);
+    expect(removeIdx).toBeLessThan(resetModeIdx);
+    expect(releaseIdx).toBeLessThan(resetModeIdx);
+  });
+
+  it('handles concurrent dispose() during stop() even when reading or releasing SharedObject throws', async () => {
+    const audioModes: unknown[] = [];
+    const deletedUris: string[] = [];
+    let released = false;
+    let resolveStop!: () => void;
+    let notifyEnteredStop!: () => void;
+    const enteredStop = new Promise<void>((resolve) => {
+      notifyEnteredStop = resolve;
+    });
+
+    const port = createAudioRecorderPort({
+      loadModule: async () => ({
+        async requestRecordingPermissionsAsync() {
+          return { granted: true };
+        },
+        async setAudioModeAsync(mode) {
+          audioModes.push(mode);
+        },
+        AudioModule: {
+          AudioRecorder: class {
+            get uri(): string | null {
+              if (released) throw new Error('SharedObject already released');
+              return 'file:///var/mobile/Library/Caches/ExpoAudio/race-stop.m4a';
+            }
+            async prepareToRecordAsync() {}
+            record() {}
+            pause() {}
+            stop() {
+              if (!released) {
+                notifyEnteredStop();
+                return new Promise<void>((resolve) => {
+                  resolveStop = resolve;
+                });
+              }
+              return Promise.resolve();
+            }
+            getStatus() {
+              if (released) throw new Error('SharedObject already released');
+              return { url: 'file:///var/mobile/Library/Caches/ExpoAudio/race-stop.m4a' };
+            }
+            remove() {
+              if (released) throw new Error('SharedObject already released');
+            }
+            release() {
+              if (released) throw new Error('SharedObject already released');
+              released = true;
+            }
+          },
+        },
+      }),
+      filePort: {
+        async deleteFile(uri) {
+          deletedUris.push(uri);
+        },
+      },
+      probeSizeBytes: async () => 16_384,
+    });
+
+    expect(await port.start({ enableBackgroundRecording: true })).toEqual({ ok: true });
+
+    const stopPromise = port.stop();
+    await enteredStop;
+
+    const disposePromise = port.dispose();
+    resolveStop();
+
+    await expect(disposePromise).resolves.toBeUndefined();
+    await expect(stopPromise).resolves.toEqual({ ok: false, reason: 'error' });
+    expect(released).toBe(true);
+    expect(deletedUris).toEqual(['file:///var/mobile/Library/Caches/ExpoAudio/race-stop.m4a']);
+    expect(audioModes.at(-1)).toMatchObject({
       allowsRecording: false,
       allowsBackgroundRecording: false,
       shouldPlayInBackground: false,
