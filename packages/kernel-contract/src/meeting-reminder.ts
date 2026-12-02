@@ -83,3 +83,31 @@ export function buildMeetingReminderDraft(input: MeetingReminderInput): MeetingR
   if (hasNamePlaceholder(text)) return NONE;
   return { text, ok: true, length: text.length, fits: text.length <= max };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// The words of the reminder (#6055 step 2): the meetings coworker words the greeting and the closing only. The request holds the language and how late the work is as a coarse bucket, never a count of days,
+// a title, a name or any text of the business; the answer is two lines or a fixed state. The checks that keep a figure, a link, an address, a name, a brace or a line break out of the lines are code in
+// packages/agent (meeting-reminder-words.ts); here are the shapes, so the screen and the route agree on them. The title and the due day stay the builder's, and with AI off the screen keeps its fixed words.
+
+// How late the item is, as the model is told: a few days, about a week, several weeks.
+export const zReminderLate = z.enum(['days', 'week', 'weeks']);
+export type ReminderLate = z.infer<typeof zReminderLate>;
+
+export function reminderLateOf(daysOverdue: number): ReminderLate {
+  return daysOverdue <= 3 ? 'days' : daysOverdue <= 10 ? 'week' : 'weeks';
+}
+
+export const REMINDER_GREETING_MAX = 100;
+export const REMINDER_CLOSING_MAX = 200;
+
+export const zReminderWordsAsk = z.strictObject({ late: zReminderLate, language: z.enum(['vi', 'en']) });
+export type ReminderWordsAsk = z.infer<typeof zReminderWordsAsk>;
+
+// `used`: the two lines passed the checks. `off`: the deployment has no model. `busy`: the member asked too often. `budget`: a budget or a kill switch stopped the call. `failed`: the call failed or its text
+// was refused. Every state but `used` has no words, and the screen keeps its fixed ones.
+export const REMINDER_WORDS_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed'] as const;
+export const zReminderWording = z.strictObject({
+  ai: z.enum(REMINDER_WORDS_AI_STATES),
+  words: z.strictObject({ greeting: z.string().min(1).max(REMINDER_GREETING_MAX), closing: z.string().min(1).max(REMINDER_CLOSING_MAX) }).nullable(),
+});
+export type ReminderWording = z.infer<typeof zReminderWording>;

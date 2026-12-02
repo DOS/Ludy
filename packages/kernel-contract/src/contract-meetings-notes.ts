@@ -27,7 +27,7 @@ import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
-import { zReminderOverdueItems } from './meeting-reminder.ts';
+import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
@@ -507,6 +507,9 @@ export const meetingsContract = {
   // the text is built on the screen by code from one item's title and due day and handed to the customer's reply box in Hộp thư.
   reminder: {
     overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
+    // The meetings coworker words the greeting and the closing (#6055 step 2): asked outside any transaction from the language and a coarse bucket of lateness, nothing else. Every state but `used` has no
+    // words and the screen keeps its fixed ones; nothing is stored or sent.
+    words: oc.input(zReminderWordsAsk).output(zReminderWording),
   },
   // The follow-up email after a meeting (L3, #2590, #4292): the recorder drafts it from the published summary (or, for the recorder alone, an unpublished draft), picks either structured
   // minutes or a personal note (optionally drafted by their own member-scoped Vy), edits it and sends it, one mail per address, checked recipients. Nothing is sent without `send`.

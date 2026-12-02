@@ -4,10 +4,16 @@ import { describe, expect, it } from 'vitest';
 import {
   CONVERSATION_PROVIDER_RULES,
   MEETING_REMINDER_DRAFT_MAX,
+  REMINDER_CLOSING_MAX,
+  REMINDER_GREETING_MAX,
   REMINDER_ITEMS_MAX,
+  REMINDER_WORDS_AI_STATES,
   buildMeetingReminderDraft,
   hasNamePlaceholder,
+  reminderLateOf,
   zReminderOverdueItems,
+  zReminderWordsAsk,
+  zReminderWording,
   type MeetingReminderInput,
 } from '../src/index.ts';
 
@@ -76,5 +82,32 @@ describe('the overdue read shapes', () => {
     expect(zReminderOverdueItems.safeParse({ meetingId: id, items: [{ itemId: id, title: 'x', dueOn: '01/12/2026' }] }).success).toBe(false);
     expect(zReminderOverdueItems.safeParse({ meetingId: id, items: [{ itemId: id, title: 'x', dueOn: '2026-12-01', who: 'Lan' }] }).success).toBe(false);
     expect(zReminderOverdueItems.safeParse({ meetingId: id, items: Array.from({ length: REMINDER_ITEMS_MAX + 1 }, () => ({ itemId: id, title: 'x', dueOn: '2026-12-01' })) }).success).toBe(false);
+  });
+});
+
+describe('the words of the reminder (#6055 step 2)', () => {
+  it('buckets how late the work is, so the model is never given a figure', () => {
+    expect([0, 1, 3].map(reminderLateOf)).toEqual(['days', 'days', 'days']);
+    expect([4, 10].map(reminderLateOf)).toEqual(['week', 'week']);
+    expect([11, 60].map(reminderLateOf)).toEqual(['weeks', 'weeks']);
+  });
+
+  it('asks with the bucket and the language and nothing else', () => {
+    expect(zReminderWordsAsk.safeParse({ late: 'days', language: 'vi' }).success).toBe(true);
+    for (const extra of [{ days: 5 }, { title: 'Gửi báo giá' }, { name: 'Lan' }, { late: '5' }, { language: 'fr' }]) {
+      expect(zReminderWordsAsk.safeParse({ late: 'days', language: 'vi', ...extra }).success).toBe(false);
+    }
+    expect(zReminderWordsAsk.safeParse({ late: 'days' }).success).toBe(false);
+  });
+
+  it('answers with two bounded lines or a fixed state with no words', () => {
+    expect(REMINDER_WORDS_AI_STATES).toEqual(['used', 'off', 'busy', 'budget', 'failed']);
+    expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: 'Chào anh/chị.', closing: 'Cảm ơn anh/chị.' } }).success).toBe(true);
+    expect(zReminderWording.safeParse({ ai: 'off', words: null }).success).toBe(true);
+    expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: 'x'.repeat(REMINDER_GREETING_MAX + 1), closing: 'ok' } }).success).toBe(false);
+    expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: 'ok', closing: 'x'.repeat(REMINDER_CLOSING_MAX + 1) } }).success).toBe(false);
+    expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: '', closing: 'ok' } }).success).toBe(false);
+    expect(zReminderWording.safeParse({ ai: 'used', words: { greeting: 'a', closing: 'b', title: 'x' } }).success).toBe(false);
+    expect(zReminderWording.safeParse({ ai: 'maybe', words: null }).success).toBe(false);
   });
 });
