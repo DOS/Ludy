@@ -44,7 +44,7 @@ suite("the recorder's redaction drops the private Vy results of every member of 
   const exec = <O = unknown>(who: string, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
   const query = <O = unknown>(who: string, name: string, input: unknown) => runtime.query<O>(name, input, { actor: asUser(who), orgId });
   const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
-  // The words a refusal carries (code and message, whatever the runtime wraps it in): the definer's own refusal is REDACT_FORBIDDEN, SQLSTATE 42501.
+  // The words a refusal carries (code and message, whatever the runtime wraps it in): the definer's own refusal is REDACT_FORBIDDEN, SQLSTATE 42501, answered by the runtime as FORBIDDEN.
   const refusalText = (promise: Promise<unknown>) =>
     promise.then(
       () => '',
@@ -176,10 +176,10 @@ suite("the recorder's redaction drops the private Vy results of every member of 
     }
     expect(await refuses(dropAs('recorder', other)), 'the recorder of another meeting').not.toBeNull();
     expect(await refuses(dropAs('recorder', randomUUID())), 'a meeting that is not there').not.toBeNull();
-    // Every refusal is the definer's own, the same words for a meeting that is another's and for one that is not there.
-    for (const text of [await refusalText(dropAs('owner', meetingId)), await refusalText(dropAs('another', meetingId)), await refusalText(dropAs('recorder', other)), await refusalText(dropAs('recorder', randomUUID()))]) {
-      expect(text).toMatch(/REDACT_FORBIDDEN|42501/);
-    }
+    // Every refusal is the definer's own (SQLSTATE 42501, which the runtime answers as FORBIDDEN; every role may reach the test command, so no role check stands in), the same for a meeting that is another's and for one that is not there.
+    const refusals = [await refusalText(dropAs('owner', meetingId)), await refusalText(dropAs('another', meetingId)), await refusalText(dropAs('recorder', other)), await refusalText(dropAs('recorder', randomUUID()))];
+    for (const text of refusals) expect(text).toMatch(/FORBIDDEN/);
+    expect(new Set(refusals).size, 'the same words for a meeting that is another\'s and one that is not there').toBe(1);
     expect(await heldIn(meetingId), 'nothing was dropped by a refused caller').toHaveLength(1);
     expect(await heldIn(other)).toHaveLength(1);
     // Positive control: the recorder of the meeting drops the attendee's result and is told how many; a second call finds nothing.
