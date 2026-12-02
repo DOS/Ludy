@@ -254,6 +254,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.create_or_replay_org(uuid,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.credential_drop(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.credential_put(uuid,text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.ctx_verified()', 'ludy_kernel core platform/auth/context/tenancy definer (verifies sealed context HMAC; kernel is always effective per ADR-0053)'],
   ['ludy_kernel.email_exact_hash(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.emit(text,jsonb,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.engage_proposal_erase(uuid[],uuid[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
