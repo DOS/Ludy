@@ -275,7 +275,7 @@ const BATCH_COLUMNS = ['id', 'filename', 'status', 'on_duplicate', 'total_rows',
 
 interface BatchRow {
   id: string;
-  filename: string;
+  filename: string | null;
   status: string;
   on_duplicate: string;
   total_rows: number;
@@ -295,10 +295,11 @@ interface BatchRow {
 const iso = (value: Date | string): string => new Date(value).toISOString();
 
 function batchView(r: BatchRow, expired = false): ImportBatch {
+  const isExpiredStaged = expired && r.status === 'staged';
   return {
     id: r.id,
-    filename: r.filename,
-    status: (expired && r.status === 'staged' ? 'expired' : r.status) as ImportStatus,
+    filename: isExpiredStaged ? null : r.filename,
+    status: (isExpiredStaged ? 'expired' : r.status) as ImportStatus,
     onDuplicate: r.on_duplicate as ImportOnDuplicate,
     totalRows: r.total_rows,
     newRows: r.new_rows,
@@ -329,7 +330,7 @@ async function expireStale(ctx: CommandContext): Promise<void> {
   if (stale.length === 0) return;
   const ids = stale.map((s) => s.id);
   await ctx.trx.deleteFrom('ludy_crm.import_row').where('org_id', '=', ctx.orgId).where('batch_id', 'in', ids).execute();
-  await ctx.trx.updateTable('ludy_crm.import_batch').set({ status: 'expired', decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('status', '=', 'staged').where('id', 'in', ids).execute();
+  await ctx.trx.updateTable('ludy_crm.import_batch').set({ status: 'expired', filename: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('status', '=', 'staged').where('id', 'in', ids).execute();
 }
 
 // An invalid row is kept as read for the preview, minus the control characters (a NUL cannot be stored) and cut to the column.
@@ -489,7 +490,7 @@ export const importStage = defineCommand({
     if (replaced.length > 0) {
       const old = replaced.map((b) => b.id);
       await ctx.trx.deleteFrom('ludy_crm.import_row').where('org_id', '=', ctx.orgId).where('batch_id', 'in', old).execute();
-      await ctx.trx.updateTable('ludy_crm.import_batch').set({ status: 'cancelled', decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', 'in', old).execute();
+      await ctx.trx.updateTable('ludy_crm.import_batch').set({ status: 'cancelled', filename: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', 'in', old).execute();
     }
     const batch = await ctx.trx
       .insertInto('ludy_crm.import_batch')
@@ -600,7 +601,7 @@ export const importCancel = defineCommand({
     const batch = await lockBatch(ctx, input.batchId);
     if (batch.status === 'staged') {
       await ctx.trx.deleteFrom('ludy_crm.import_row').where('org_id', '=', ctx.orgId).where('batch_id', '=', batch.id).execute();
-      await ctx.trx.updateTable('ludy_crm.import_batch').set({ status: 'cancelled', decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', batch.id).execute();
+      await ctx.trx.updateTable('ludy_crm.import_batch').set({ status: 'cancelled', filename: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', batch.id).execute();
       ctx.audit({ batchId: batch.id, rows: batch.total_rows });
     } else if (batch.status === 'committed') {
       throw new DomainError('IMPORT_NOT_STAGED', 409, 'Lần nhập này đã được thực hiện');
@@ -803,7 +804,7 @@ export const importCommit = defineCommand({
     await ctx.trx.deleteFrom('ludy_crm.import_row').where('org_id', '=', ctx.orgId).where('batch_id', '=', batch.id).execute();
     await ctx.trx
       .updateTable('ludy_crm.import_batch')
-      .set({ status: 'committed', on_duplicate: input.onDuplicate, created_rows: created, updated_rows: updated, created_companies: createdCompanies, linked_rows: linked, decided_at: ctx.now })
+      .set({ status: 'committed', filename: null, on_duplicate: input.onDuplicate, created_rows: created, updated_rows: updated, created_companies: createdCompanies, linked_rows: linked, decided_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', batch.id)
       .execute();
@@ -832,7 +833,7 @@ export const importExpire = defineCommand({
     if (stale.length === 0) return { batches: 0, rows: 0 };
     const ids = stale.map((s) => s.id);
     const deleted = await ctx.trx.deleteFrom('ludy_crm.import_row').where('org_id', '=', ctx.orgId).where('batch_id', 'in', ids).executeTakeFirst();
-    await ctx.trx.updateTable('ludy_crm.import_batch').set({ status: 'expired', decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('status', '=', 'staged').where('id', 'in', ids).execute();
+    await ctx.trx.updateTable('ludy_crm.import_batch').set({ status: 'expired', filename: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('status', '=', 'staged').where('id', 'in', ids).execute();
     const rows = Number(deleted.numDeletedRows);
     ctx.audit({ batches: ids.length, rows });
     return { batches: ids.length, rows };
