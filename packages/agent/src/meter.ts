@@ -219,6 +219,10 @@ export const AI_FEATURES = {
   'hr.job_description_draft': 'hr',
   // Ly's pseudonymized multi-interviewer scorecard synthesis (#5383 Stage 7F): reads alias C1, deterministic criterion averages, recommendation counts, and optional scrubbed notes only; never auto-rejects or decides hire/offer.
   'hr.scorecard_summary': 'hr',
+  // Ly's pseudonymized 1:1 OKR check-in & action-item summary draft (#5425 Stage 8D): reads alias P1, numeric OKR progress and scrubbed 1:1 notes only; never scores, ranks, or recommends pay/disciplinary actions.
+  'hr.one_on_one_summary': 'hr',
+  // Ly's anonymous pulse eNPS theme summary (#5425 Stage 8D): strictly gated on closed surveys with >= 5 responses, reads aggregate counts and anonymized comments only; zero respondent IDs.
+  'hr.pulse_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

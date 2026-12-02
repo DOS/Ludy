@@ -571,13 +571,10 @@ suite('kernel invariants on PostgreSQL', () => {
       );
       return Object.fromEntries(functions.map((f) => [f, roles.filter((r) => rows.some((row) => row.fn === f && row.role === r && row.can))]));
     });
-    // #1822: ludy_app enters a user's context through enter_user_context; step 2 revokes enter_context from it, so
-    // either holds until then. Nobody else may call it, before or after.
-    const userContext = matrix['ludy_kernel.enter_context(uuid,uuid)'];
-    expect([[], ['ludy_app']]).toContainEqual(userContext);
     expect(matrix).toEqual({
       'ludy_kernel.enter_system_context(uuid)': ['ludy_worker'],
-      'ludy_kernel.enter_context(uuid,uuid)': userContext,
+      // #1822: no login role calls it; ludy_app enters a user's context through enter_user_context and a token.
+      'ludy_kernel.enter_context(uuid,uuid)': [],
       'ludy_kernel.org_by_inbound_token(text)': ['ludy_worker'],
       'ludy_kernel.inbound_enqueue(text,text,bigint,text)': ['ludy_app'],
       'ludy_kernel.inbound_claim(integer)': ['ludy_worker'],

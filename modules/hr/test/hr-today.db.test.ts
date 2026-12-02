@@ -22,8 +22,11 @@ import {
   type TodayItem,
   type TodayList,
 } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, mintContextToken, parseVaultKey } from '@ludy/kernel-runtime';
 import { hrCommands, hrManifest, hrQueries, hrToday, labor01PliWindowFor } from '../src/index.ts';
+
+const contextToken = (userId: string, orgId: string) =>
+  mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', { userId, orgId, sessionId: null, aal: 'aal1', mfaAt: null });
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -740,7 +743,7 @@ suite('HR Home Today alerts (#4444)', () => {
     await createDb(appPool)
       .transaction()
       .execute(async (trx) => {
-        await sql`SELECT ludy_kernel.enter_context(${o.owner}::uuid, ${o.orgId}::uuid)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${o.orgId}::uuid, ${contextToken(o.owner, o.orgId)}::text)`.execute(trx);
         await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
         const directResult = await hrToday.handler(
           {
@@ -761,7 +764,7 @@ suite('HR Home Today alerts (#4444)', () => {
     await createDb(appPool)
       .transaction()
       .execute(async (trx) => {
-        await sql`SELECT ludy_kernel.enter_context(${o.mgrLinked}::uuid, ${o.orgId}::uuid)`.execute(trx);
+        await sql`SELECT ludy_kernel.enter_user_context(${o.orgId}::uuid, ${contextToken(o.mgrLinked, o.orgId)}::text)`.execute(trx);
         await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
         const directMember = await hrToday.handler(
           {

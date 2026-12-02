@@ -14,8 +14,11 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { HrDepartmentView, HrEmployee, HrEmployeeSummary, HrWritten } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, mintContextToken, parseVaultKey } from '@ludy/kernel-runtime';
 import { hrCommands, hrManifest, hrQueries } from '../src/index.ts';
+
+const contextToken = (userId: string, orgId: string) =>
+  mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', { userId, orgId, sessionId: null, aal: 'aal1', mfaAt: null });
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -318,7 +321,7 @@ suite('HR departments & employee assignment (#3412)', () => {
     const client = await adminPool.connect();
     try {
       await client.query('BEGIN');
-      await client.query(`SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)`, [o.member, o.orgId]);
+      await client.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [o.orgId, contextToken(o.member, o.orgId)]);
       await client.query('SET LOCAL ROLE ludy_tenant');
       const memberRows = await client.query(`SELECT id FROM ludy_hr.department`);
       expect(memberRows.rowCount).toBe(0);
@@ -328,7 +331,7 @@ suite('HR departments & employee assignment (#3412)', () => {
       await client.query('ROLLBACK');
 
       await client.query('BEGIN');
-      await client.query(`SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)`, [o.admin, o.orgId]);
+      await client.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [o.orgId, contextToken(o.admin, o.orgId)]);
       await client.query('SET LOCAL ROLE ludy_tenant');
       const adminRows = await client.query<{ id: string }>(`SELECT id FROM ludy_hr.department ORDER BY id`);
       expect(adminRows.rows.map((r) => r.id).sort()).toEqual([hqDept, branchDept].sort());

@@ -1030,6 +1030,9 @@ importers:
       '@ludy/channel':
         specifier: workspace:*
         version: link:../channel
+      decimal.js:
+        specifier: 'catalog:'
+        version: 10.6.0
 
   packages/agent:
     dependencies:

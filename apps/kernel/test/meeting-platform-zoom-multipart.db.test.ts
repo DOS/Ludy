@@ -197,11 +197,11 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
     topic: 'Họp sản phẩm (3 phần âm thanh)',
     start_time: daysAgoIso(2, '10:00:00'),
     duration: 45,
-    // Intentionally out of chronological order to verify sorting by recording_start.
+    // Intentionally out of chronological order, and with file ids that sort the other way round (a-end < b-middle < c-start), so only recording_start gives the right order: a sort by id (or a join in listed order) joins the parts wrongly and fails below (#5872).
     recording_files: [
-      m4aFile('m4a-3', daysAgoIso(2, '10:30:00'), 1800, '/rec/download/m4a-p3-listed'),
-      m4aFile('m4a-1', daysAgoIso(2, '10:00:00'), 2400, '/rec/download/m4a-p1-listed'),
-      m4aFile('m4a-2', daysAgoIso(2, '10:15:00'), 3200, '/rec/download/m4a-p2-listed'),
+      m4aFile('rec-a-end', daysAgoIso(2, '10:30:00'), 1800, '/rec/download/m4a-p3-listed'),
+      m4aFile('rec-c-start', daysAgoIso(2, '10:00:00'), 2400, '/rec/download/m4a-p1-listed'),
+      m4aFile('rec-b-middle', daysAgoIso(2, '10:15:00'), 3200, '/rec/download/m4a-p2-listed'),
     ],
   });
 
@@ -212,10 +212,10 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
     topic: 'Demo màn hình (2 phần video)',
     start_time: daysAgoIso(3, '09:00:00'),
     duration: 30,
-    // Video-only multi-part recording listed out of order.
+    // Video-only multi-part recording listed out of order, its ids sorting the other way round from its times (a-end < b-start), as above (#5872).
     recording_files: [
-      mp4File('mp4-2', daysAgoIso(3, '09:15:00'), 3400, '/rec/download/mp4-p2-listed'),
-      mp4File('mp4-1', daysAgoIso(3, '09:00:00'), 2600, '/rec/download/mp4-p1-listed'),
+      mp4File('vid-a-end', daysAgoIso(3, '09:15:00'), 3400, '/rec/download/mp4-p2-listed'),
+      mp4File('vid-b-start', daysAgoIso(3, '09:00:00'), 2600, '/rec/download/mp4-p1-listed'),
     ],
   });
 
@@ -279,10 +279,10 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
       return new Response(
         JSON.stringify(
           fresh(m4aListedMeeting(), {
-            'm4a-1': '/rec/download/m4a-p1',
+            'rec-c-start': '/rec/download/m4a-p1',
             // Part 2 uses a same-provider redirect to cdn.zoom.us to verify redirectHeaders: 'same-host' strips Authorization.
-            'm4a-2': '/rec/download/m4a-p2-redir',
-            'm4a-3': '/rec/download/m4a-p3',
+            'rec-b-middle': '/rec/download/m4a-p2-redir',
+            'rec-a-end': '/rec/download/m4a-p3',
           }),
         ),
         { status: 200 },
@@ -294,8 +294,8 @@ suite('multi-part Zoom cloud recording end-to-end import (meetings integrations 
       return new Response(
         JSON.stringify(
           fresh(mp4ListedMeeting(), {
-            'mp4-1': '/rec/download/mp4-p1',
-            'mp4-2': '/rec/download/mp4-p2',
+            'vid-b-start': '/rec/download/mp4-p1',
+            'vid-a-end': '/rec/download/mp4-p2',
           }),
         ),
         { status: 200 },

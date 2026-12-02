@@ -16,6 +16,7 @@ import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import type { AuthUser } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createKernel, defaultAdapters, moduleDefinitions, type Billing, type IdentityPort } from '../src/kernel.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
 import { startExtractService } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -78,7 +79,8 @@ suite('the per-org app gate through createKernel (ADR-0053)', () => {
     const port = await freePort();
     const config = configFor(port);
     const identity: IdentityPort = {
-      sessions: { mode: 'off', liveCheckForR3: false, check: async () => {} },
+      // The real 'off' check records the session, which the database requires of a context token's session (#1822).
+      sessions: createSessionStatusSource('off'),
       revoker: null,
       authenticator: () => async () => ({ userId: owner, email: 'gatewire-owner@example.com', name: null, aal: 'aal1', sessionId: SESSION, mfaAt: null }) satisfies AuthUser,
     };
