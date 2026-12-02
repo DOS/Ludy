@@ -101,6 +101,39 @@ describe('checkCatchUp (#5130)', () => {
     expect(out.dropped).toBe(12);
   });
 
+  it('holds each line to its cited text: no invented quotation, number in words, weekday or relative date, and no dot-grouped phone number (#5793, #5794)', () => {
+    const source: CatchUpSource = {
+      ...SOURCE,
+      decisions: [
+        'Dùng mẫu báo cáo tuần mới.',
+        'Số cũ 84.901.234.567 và 090 123.456.789 đã bỏ.',
+        'Khách nói "giữ lịch giao hàng" và hẹn hai ngày nữa.',
+      ],
+    };
+    const out = checkCatchUp(
+      JSON.stringify({
+        lines: [
+          { text: 'Khách nói "giữ lịch giao hàng".', cite: { kind: 'decision', index: 3 } },
+          { text: 'Khách hẹn hai ngày nữa.', cite: { kind: 'decision', index: 3 } },
+          { text: 'Rà soát danh sách đơn gia hạn trong tuần tới.', cite: { kind: 'item', itemId: ITEM_B } },
+          { text: 'Lan nói "tôi sẽ nghỉ việc".', cite: { kind: 'decision', index: 1 } },
+          { text: 'Hoàn thành mẫu báo cáo trong hai ngày.', cite: { kind: 'decision', index: 1 } },
+          { text: 'Rà soát danh sách đơn gia hạn trước thứ năm.', cite: { kind: 'item', itemId: ITEM_B } },
+          { text: 'Rà soát danh sách đơn gia hạn vào ngày mai.', cite: { kind: 'item', itemId: ITEM_B } },
+          { text: 'Gọi 84.901.234.567 ngay.', cite: { kind: 'decision', index: 2 } },
+          { text: 'Gọi 090 123.456.789 ngay.', cite: { kind: 'decision', index: 2 } },
+        ],
+      }),
+      source,
+    );
+    expect(out.lines.map((l) => l.text)).toEqual([
+      'Khách nói "giữ lịch giao hàng".',
+      'Khách hẹn hai ngày nữa.',
+      'Rà soát danh sách đơn gia hạn trong tuần tới.',
+    ]);
+    expect(out.dropped).toBe(6);
+  });
+
   it('throws CATCH_UP_UNPARSABLE on malformed JSON or missing lines array', () => {
     expect(() => checkCatchUp('not json', SOURCE)).toThrowError(CatchUpError);
     expect(() => checkCatchUp(JSON.stringify({ ok: true }), SOURCE)).toThrowError(CatchUpError);
