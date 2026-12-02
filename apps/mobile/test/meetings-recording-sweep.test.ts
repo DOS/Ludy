@@ -8,7 +8,7 @@ import {
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from '../src/screens/meetings/recording-queue.ts';
-import { createRecordingSweeper, fileKeyOf, ORPHAN_RECORDING_GRACE_MS } from '../src/screens/meetings/recording-sweep.ts';
+import { createDroppedFileCleaner, createRecordingSweeper, fileKeyOf, ORPHAN_RECORDING_GRACE_MS } from '../src/screens/meetings/recording-sweep.ts';
 import { SERVER, memoryStore } from './helpers.ts';
 
 const NOW = 1_764_700_000_000;
@@ -125,7 +125,7 @@ describe('the sweep of failed recordings', () => {
     expect(deleted).toEqual([uriOf(1)]);
   });
 
-  it('expires nothing on a run that follows a gap longer than the seven days, and counts again on the next', async () => {
+  it('expires nothing on a run that follows a gap longer than the seven days, and restarts the seven days from that run', async () => {
     const { port, deleted } = fakePort([]);
     const { store, sweeper, clock, logs } = await rig(memoryStore(), port);
     await store.save(SCOPE, [entry(1, { status: 'failed', updatedAt: NOW - 8 * DAY })]);
@@ -137,7 +137,12 @@ describe('the sweep of failed recordings', () => {
     expect((await sweeper.run()).expired).toBe(0);
     expect(logs).toContain('recording sweep: no entry expired after a long gap');
     expect(deleted).toEqual([uriOf(1)]);
+    // The clock may still be wrong: the next runs expire nothing either, until seven days after the run that saw the gap.
     clock.t = NOW + 20 * DAY + 3_600_000;
+    expect((await sweeper.run()).expired).toBe(0);
+    clock.t = NOW + 26 * DAY;
+    expect((await sweeper.run()).expired).toBe(0);
+    clock.t = NOW + 28 * DAY + 3_600_000;
     expect((await sweeper.run()).expired).toBe(1);
     expect(deleted).toEqual([uriOf(1), uriOf(2)]);
   });
@@ -335,7 +340,7 @@ describe('the sweep does not judge files on the first run of this version, or af
     expect(deleted).toEqual([uriOf(90)]);
   });
 
-  it('judges no file on a run that follows a gap longer than the retention, and judges again on the next', async () => {
+  it('judges no file on a run that follows a gap longer than the retention, and none until seven days after it', async () => {
     const { port, deleted } = fakePort([
       { uri: uriOf(1), modifiedMs: NOW - 90 * DAY },
       { uri: uriOf(90), modifiedMs: NOW - 90 * DAY },
@@ -346,15 +351,19 @@ describe('the sweep does not judge files on the first run of this version, or af
     await store.save(SCOPE, [entry(1)]);
 
     clock.t = NOW + 20 * DAY;
-    // Another unnamed file turns up; the jump run leaves it.
+    // Another unnamed file turns up; the run that sees the gap leaves it, and so do the next ones within the seven days.
     const second = fakePort([
       { uri: uriOf(1), modifiedMs: NOW - 90 * DAY },
       { uri: uriOf(91), modifiedMs: NOW - 90 * DAY },
     ]);
     const jumped = createRecordingSweeper({ store, port: second.port, isBusy: () => false, heldUris: () => [], now: () => clock.t });
     expect((await jumped.run()).orphansDeleted).toBe(0);
-    expect(second.deleted).toEqual([]);
     clock.t = NOW + 20 * DAY + 3_600_000;
+    expect((await jumped.run()).orphansDeleted).toBe(0);
+    clock.t = NOW + 24 * DAY;
+    expect((await jumped.run()).orphansDeleted).toBe(0);
+    expect(second.deleted).toEqual([]);
+    clock.t = NOW + 28 * DAY + 3_600_000;
     expect((await jumped.run()).orphansDeleted).toBe(1);
     expect(second.deleted).toEqual([uriOf(91)]);
     expect(deleted).toEqual([uriOf(90)]);
@@ -501,3 +510,34 @@ describe('the sweep never judges a file it cannot be sure about', () => {
     expect(changed).toBe(1);
   });
 });
+
+describe('the cleaner of the files of entries the queue dropped', () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 30));
+
+  it('deletes the file of a dropped entry nobody names, and keeps one that an entry of any account names', async () => {
+    const other: MeetingRecordingScope = { ...SCOPE, orgId: '22222222-2222-4222-8222-222222222222', orgSlug: 'other-org' };
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    await store.save(SCOPE, [entry(1)]);
+    await store.save(other, [entry(2, { uri: 'file:///another/container/meeting-3.m4a' })]);
+    const deleted: string[] = [];
+    const clean = createDroppedFileCleaner({ snapshot: () => store.snapshot(), deleteFile: async (uri) => void deleted.push(uri) });
+
+    clean([entry(3, { status: 'uploaded' }), entry(9, { status: 'uploaded' })]);
+    await settle();
+    // meeting-3 is named by the other account's entry (under another path); meeting-9 by none.
+    expect(deleted).toEqual([uriOf(9)]);
+  });
+
+  it('deletes nothing when the queue cannot be read to tell', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE, [entry(1)]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+    const deleted: string[] = [];
+    const clean = createDroppedFileCleaner({ snapshot: () => store.snapshot(), deleteFile: async (uri) => void deleted.push(uri) });
+    clean([entry(9, { status: 'uploaded' })]);
+    await settle();
+    expect(deleted).toEqual([]);
+  });
+});
+
