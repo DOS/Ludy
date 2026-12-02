@@ -115,19 +115,21 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#6038 the redaction drops every member\'s private Vy results of the meeting it rewrote', expires: '2026-12-31' },
   ],
   [
+    'ludy_meetings.action_item_redact_lock(uuid,uuid[])',
+    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command; locks and returns accepted draft items only',
+    { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction locks an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_meetings.action_item_redact_write(uuid,uuid[],timestamp with time zone[],jsonb)',
+    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command; takes spans, never text: it re-detects each span, refuses a stale stamp or a span the detector does not report, and writes only the fixed redaction mark over accepted draft items',
+    { reason: 'Step 1 of 2 pre-registration for #6071 (the redaction writes the fixed mark over an accepted draft action item, which the action_item update policy hides from the tenant role)', expires: '2026-12-31' },
+  ],
+  [
     'ludy_projects.personal_erase_portal_machinery(text)',
     'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
     {
       reason: 'Two-step pre-registration for #5894 (Slice 2 PDPL erasure definer for MACHINERY table ludy_projects.portal_otp)',
       expires: '2026-12-16',
-    },
-  ],
-  [
-    'ludy_sign.search_vault_page_ids(text,text,integer)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    {
-      reason: 'Two-step pre-registration for #6023 (Slice 7c-4 Vault full-text search index helper)',
-      expires: '2026-12-31',
     },
   ],
   [
@@ -601,6 +603,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.public_mail_token_issue(uuid,uuid,uuid,timestamp with time zone,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.public_otp_issue(uuid,timestamp with time zone,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.revoke_envelope_tokens(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.search_vault_page_ids(text,text,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.template_direct_link_enabled(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.template_direct_link_revoke_for_template(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.template_direct_link_rotate(uuid,text,boolean)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],

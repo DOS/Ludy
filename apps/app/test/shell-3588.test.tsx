@@ -234,8 +234,10 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
 
   it('still shows the menu of the app a screen belongs to, and marks that app', () => {
     const html = shell('/o/acme/my-work');
-    expect(html).toContain('Việc của tôi');
-    expect(html).toContain('Việc nhóm');
+    // Việc (lean nav F4, #4794) is the one item for the tasks; Cả nhóm and Của tôi are tabs over the screens, not menu items.
+    expect(html).toContain('>Việc</span>');
+    expect(html).not.toContain('Việc của tôi');
+    expect(html).not.toContain('Việc nhóm');
     expect(html).toMatch(/aria-current="true"[^>]*class="[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span>Cộng tác<\/span>/s);
   });
 
@@ -441,7 +443,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'journal', 'salesInvoices', 'signSettings', 'signTemplates', 'signVerify', 'tax', 'vendors']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'journal', 'myWork', 'salesInvoices', 'signSettings', 'signTemplates', 'signVerify', 'tasks', 'tax', 'vendors']);
   });
 
   it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {

@@ -117,8 +117,8 @@ const SOCIAL_SCREENS = {
     { path: 'social/ideas' },
     { path: 'social/feeds' },
     { path: 'social/bio' },
-    // The updates of the posts: the second tab of Bài đăng (#3225).
-    { path: 'social/notifications' },
+    // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
+    { path: 'social/notifications', app: 'engage', find: 'socialNotifications' },
     // The Inbox (CV3, #2306): comments and private messages together, in three panes. The path `inbox` is the kernel's documents Inbox, so Social's is
     // under `social/`. The comment inbox of CV1 (#2303) keeps its address and redirects here.
     { path: 'social/inbox' },
@@ -148,8 +148,8 @@ const SOCIAL_SCREENS = {
     { app: 'engage', group: 'inbox', path: 'social/inbox', label: 'socialInbox' },
     // The post updates are a tab of Bài đăng, not an item of their own.
     { app: 'engage', group: 'marketing', path: 'social', label: 'social' },
-    { app: 'engage', group: 'marketing', path: 'social/notifications', label: 'socialNotifications' },
-    { app: 'engage', group: 'reports', path: 'reports', label: 'reports' },
+    // Báo cáo is a look-back, not a task: in "Thêm" (lean nav F5, #4795).
+    { app: 'engage', group: 'reports', path: 'reports', label: 'reports', more: true },
   ],
 } as const satisfies ModuleScreens;
 
@@ -163,7 +163,7 @@ const CRM_SCREENS = {
     { path: 'contacts' },
     { path: 'contacts/import' },
     // The companies, apart from the people (#2438): the same parties, the kind `organization`.
-    { path: 'companies' },
+    { path: 'companies', app: 'engage', find: 'companies' },
     { path: 'crm', app: 'engage' },
     { path: 'crm/bookings', app: 'engage' },
     { path: 'crm/deals', app: 'engage' },
@@ -175,22 +175,19 @@ const CRM_SCREENS = {
   nav: [
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'engage', group: 'crm', path: 'contacts', label: 'contacts' },
-    // The companies the people work at (#2438).
-    { app: 'engage', group: 'crm', path: 'companies', label: 'companies' },
+    // The companies the people work at (#2438) are the second tab of Liên hệ, not an item of their own (lean nav F5, #4795).
     // The deals of the org's one pipeline (#2225, docs/plan/crm.md).
     { app: 'engage', group: 'crm', path: 'deals', label: 'deals' },
-    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings' },
+    // Lịch hẹn: core only for appointment businesses, in "Thêm" (lean nav F5, #4795); its setup is in Settings.
+    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings', more: true },
   ],
 } as const satisfies ModuleScreens;
 
 // Members' notes (#1671, notes plan §3.10): the notes screen (?note= opens one), in Cộng tác beside the team's tasks (#3225).
-// My work (#1673): the member's own to-dos, after it.
+// My work (#1673): the member's own to-dos, the first tab of Việc beside the team's tasks (lean nav F4, #4794): not a menu item, and found with Ctrl K as "Việc của tôi".
 const NOTES_SCREENS = {
-  routes: [{ path: 'notes' }, { path: 'my-work' }],
-  nav: [
-    { app: 'teamwork', group: 'work', path: 'notes', label: 'notes' },
-    { app: 'teamwork', group: 'work', path: 'my-work', label: 'myWork' },
-  ],
+  routes: [{ path: 'notes' }, { path: 'my-work', app: 'teamwork', find: 'myWork' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'notes', label: 'notes' }],
 } as const satisfies ModuleScreens;
 
 // Ads (#2217, ads plan docs/plan/ads.md section 2 "Where Ads sits in the app"): an item of the Marketing group of the Social app on the rail,
@@ -199,7 +196,7 @@ const NOTES_SCREENS = {
 const ADS_SCREENS = {
   // The campaign builder (W1c, #2295): drafts, the AI coworker's drafts and the requests for approval; the second tab of Quảng cáo, after the figures (#3225).
   routes: [{ path: 'ads' }, { path: 'ads/campaigns', find: 'adsCampaigns' }],
-  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads' }],
+  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads', more: true }],
 } as const satisfies ModuleScreens;
 
 // HR (#2530, payroll plan 6.1): the people payroll is run for, in an app of its own (Ludy Nhân sự, owner decision 2026-11-04). Owners and admins only, which the database's policies and

@@ -20,6 +20,10 @@ import { appendSigningEvent } from './events.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import {
+  ENVELOPE_PAGE_TEXT_WRITE_COLS,
+  syncEnvelopeGlobalPageNumbers,
+} from './page-text.ts';
+import {
   assertCanAccessMeetingMinutesEnvelopeRow,
   assertCanActOnMeetingMinutesEnvelope,
 } from './meeting-visibility.ts';
@@ -85,6 +89,7 @@ export const envelopeDocumentAdd = defineCommand({
   writes: [
     ENVELOPE_DOCUMENT_WRITE,
     tableWrite(signManifest.tables, 'ludy_sign', 'field', ['document_id', 'updated_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
     ENVELOPE_VERSION_WRITE,
     SIGNING_EVENT_WRITE,
   ],
@@ -165,6 +170,15 @@ export const envelopeDocumentAdd = defineCommand({
         .set({ document_id: doc1.id, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', row.id)
+        .where('document_id', 'is', null)
+        .execute();
+
+      await ctx.trx
+        .updateTable('ludy_sign.envelope_page_text')
+        .set({ document_id: doc1.id, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('doc_index', '=', 1)
         .where('document_id', 'is', null)
         .execute();
 
@@ -267,6 +281,7 @@ export const envelopeDocumentRemove = defineCommand({
   writes: [
     tableWrite(signManifest.tables, 'ludy_sign', 'field', ['id']),
     tableWrite(signManifest.tables, 'ludy_sign', 'envelope_document', ['id', 'doc_index', 'updated_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
     ENVELOPE_VERSION_WRITE,
     SIGNING_EVENT_WRITE,
   ],
@@ -307,7 +322,9 @@ export const envelopeDocumentRemove = defineCommand({
       .execute();
 
     const remaining = existingDocs.filter((d) => d.id !== target.id);
-    await sql`SET CONSTRAINTS ludy_sign.envelope_document_envelope_index_uq DEFERRED`.execute(ctx.trx);
+    await sql`SET CONSTRAINTS ludy_sign.envelope_document_envelope_index_uq, ludy_sign.envelope_page_text_envelope_doc_page_uq DEFERRED`.execute(
+      ctx.trx,
+    );
     for (let idx = 0; idx < remaining.length; idx++) {
       const doc = remaining[idx]!;
       const desiredIndex = idx + 1;
@@ -318,9 +335,19 @@ export const envelopeDocumentRemove = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', doc.id)
           .execute();
+        await ctx.trx
+          .updateTable('ludy_sign.envelope_page_text')
+          .set({ doc_index: desiredIndex, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', row.id)
+          .where('document_id', '=', doc.id)
+          .execute();
       }
     }
-    await sql`SET CONSTRAINTS ludy_sign.envelope_document_envelope_index_uq IMMEDIATE`.execute(ctx.trx);
+    await sql`SET CONSTRAINTS ludy_sign.envelope_document_envelope_index_uq, ludy_sign.envelope_page_text_envelope_doc_page_uq IMMEDIATE`.execute(
+      ctx.trx,
+    );
+    await syncEnvelopeGlobalPageNumbers(ctx.trx, ctx.orgId, row.id, ctx.now);
 
     const nextVersion = row.version + 1;
     await ctx.trx
@@ -362,6 +389,7 @@ export const envelopeDocumentReorder = defineCommand({
   access: SIGN_WRITERS,
   writes: [
     tableWrite(signManifest.tables, 'ludy_sign', 'envelope_document', ['doc_index', 'updated_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
     ENVELOPE_VERSION_WRITE,
     SIGNING_EVENT_WRITE,
   ],
@@ -392,7 +420,9 @@ export const envelopeDocumentReorder = defineCommand({
       );
     }
 
-    await sql`SET CONSTRAINTS ludy_sign.envelope_document_envelope_index_uq DEFERRED`.execute(ctx.trx);
+    await sql`SET CONSTRAINTS ludy_sign.envelope_document_envelope_index_uq, ludy_sign.envelope_page_text_envelope_doc_page_uq DEFERRED`.execute(
+      ctx.trx,
+    );
     for (let idx = 0; idx < input.documentIds.length; idx++) {
       const docId = input.documentIds[idx]!;
       await ctx.trx
@@ -401,8 +431,18 @@ export const envelopeDocumentReorder = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', docId)
         .execute();
+      await ctx.trx
+        .updateTable('ludy_sign.envelope_page_text')
+        .set({ doc_index: idx + 1, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('document_id', '=', docId)
+        .execute();
     }
-    await sql`SET CONSTRAINTS ludy_sign.envelope_document_envelope_index_uq IMMEDIATE`.execute(ctx.trx);
+    await sql`SET CONSTRAINTS ludy_sign.envelope_document_envelope_index_uq, ludy_sign.envelope_page_text_envelope_doc_page_uq IMMEDIATE`.execute(
+      ctx.trx,
+    );
+    await syncEnvelopeGlobalPageNumbers(ctx.trx, ctx.orgId, row.id, ctx.now);
 
     const nextVersion = row.version + 1;
     await ctx.trx

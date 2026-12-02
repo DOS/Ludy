@@ -145,6 +145,12 @@ export const vi = {
     // The names the Tài chính menu gives its jobs (lean nav F2, #4792): Bán hàng opens the sales invoices, Mua hàng the vendors; the screens keep their own names for tabs and Ctrl K.
     sellMenu: 'Bán hàng',
     buyMenu: 'Mua hàng',
+    // Engage (lean nav F5, #4795): the menu item that holds the people and the companies.
+    contactsMenu: 'Liên hệ',
+    // Cộng tác (lean nav F4, #4794): the menu item that holds the tasks and its two tabs.
+    tasksMenu: 'Việc',
+    myWorkTab: 'Của tôi',
+    tasksTab: 'Cả nhóm',
     agents: 'Đội ngũ AI',
     bookings: 'Lịch hẹn',
     deals: 'Cơ hội',
@@ -16150,7 +16156,8 @@ export const vi = {
     shortcuts: 'Phím tắt: N thêm việc, J và K chọn việc sau hoặc trước, E sửa việc đã chọn.',
     shortcutsReadOnly: 'Phím tắt: J và K chọn việc sau hoặc trước.',
     filterAll: 'Tất cả',
-    filterMine: 'Của tôi',
+    // Not "Của tôi": that is the tab of Việc that opens My work (lean nav F4, #4794); this filter keeps the team tasks assigned to the member.
+    filterMine: 'Giao cho tôi',
     filterOpen: 'Đang mở',
     empty: 'Chưa có việc nào',
     emptyHint: 'Bấm Thêm việc để ghi việc đầu tiên. Việc cũng hiện ở đây khi đồng nghiệp AI cần bạn xem lại.',
@@ -19961,6 +19968,7 @@ export const vi = {
       SUMMARY_OFF: 'Hệ thống này chưa bật tính năng Vy tóm tắt. Hãy tự viết bản tóm tắt.',
       SUMMARY_RESULT_INVALID: 'Không đọc được kết quả tóm tắt. Hãy nhờ Vy tóm tắt lại.',
       SUMMARY_SOURCE_CHANGED: 'Bản ghi lời nói hoặc ghi chú đã đổi từ lúc Vy viết. Hãy nhờ Vy viết lại.',
+      LIVE_NOTES_STALE: 'Các dòng trực tiếp đã đổi từ lúc Vy viết ghi chú này (ví dụ có tên vừa bị xóa). Hãy nhờ Vy viết lại.',
       TRANSCRIPT_ALREADY_COPIED: 'Bản ghi lời nói này đã được chép vào bản nháp. Hãy nhờ Vy ghi lại lần nữa.',
       SUMMARY_RESULT_NOT_FOUND: 'Cuộc họp này chưa có kết quả tóm tắt.',
       SUMMARY_RESULT_NOT_READY: 'Vy chưa tóm tắt xong.',
@@ -23926,6 +23934,9 @@ export const vi = {
       },
       today: 'Xem hồ sơ ký kết cần bạn hôm nay',
       vault: {
+        backfill_page_text: 'Lưu văn bản theo trang để lập chỉ mục toàn văn cho hồ sơ ký (hệ thống)',
+        page_index_job_data: 'Đọc thông tin lưu trữ tệp để lập chỉ mục văn bản theo trang (hệ thống)',
+        portfolio_summary: 'Tổng hợp giá trị, hạn hợp đồng và rủi ro trong phạm vi được phân quyền',
         search: 'Tìm kiếm hợp đồng, nghĩa vụ và điều khoản trong phạm vi được phân quyền',
       },
       webhook: {
@@ -25413,6 +25424,7 @@ export const vi = {
       matchesHeading: 'Hợp đồng phù hợp ({count})',
       openEnvelopeLink: 'Mở hợp đồng',
       pageBadge: 'Trang {page}',
+      docPageBadge: 'Tài liệu {doc}, Trang {page}',
       counterpartyChip: 'Đối tác: {name}',
       expiryChip: 'Hết hạn {date}',
       autoRenewChip: 'Tự động gia hạn',
@@ -25423,6 +25435,24 @@ export const vi = {
       aiFailedNotice: 'Câu trả lời của Vy chưa đạt kiểm tra trích dẫn nguyên văn. Hãy xem các hợp đồng phù hợp bên dưới.',
       noMatchesTitle: 'Không tìm thấy hợp đồng phù hợp',
       noMatchesHint: 'Thử tìm theo tên đối tác, tiêu đề hợp đồng, nghĩa vụ thực hiện hoặc từ khóa điều khoản.',
+      portfolio: {
+        title: 'Tổng quan danh mục hợp đồng (tính đến {date})',
+        empty: 'Chưa có hợp đồng nào trong phạm vi kho của bạn.',
+        totalLabel: 'Hợp đồng ({total})',
+        statusBreakdown: '{active} đang ký / {completed} hoàn tất / {draft} nháp / {closed} đã đóng',
+        valueLabel: 'Giá trị đã xác nhận ({currency})',
+        valueBreakdown: 'Đang ký: {active} · Hoàn tất: {completed}',
+        noValues: 'Chưa có giá trị hợp đồng đã xác nhận',
+        expiringLabel: 'Sắp hết hạn',
+        expiring30: '30 ngày: {count}',
+        expiring60: '60 ngày: {count}',
+        expiring90: '90 ngày: {count}',
+        overdueLabel: 'Quá hạn: {count}',
+        riskLabel: 'Rà soát Playbook & KYC',
+        playbookRisk: 'Hồ sơ cần lưu ý: {count} ({fail} lỗi, {warn} cảnh báo)',
+        kycRisk: 'KYC: {pending} chờ, {mismatch} lệch, {review} cần xem lại',
+        allClear: 'Chưa ghi nhận cảnh báo Playbook hoặc KYC',
+      },
       snippetKind: {
         title: 'Tiêu đề',
         counterparty: 'Đối tác',
@@ -25430,6 +25460,8 @@ export const vi = {
         clause: 'Trích dẫn điều khoản',
         summary: 'Tóm tắt',
         shared_summary: 'Điều khoản chính',
+        page_text: 'Nội dung trang',
+        playbook: 'Playbook / KYC',
       },
     },
     webhooks: {

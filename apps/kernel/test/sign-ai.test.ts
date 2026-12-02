@@ -946,6 +946,7 @@ describe('kernel sign-ai orchestration', () => {
 
     let aiStopped = false;
     let vaultItems = sampleItems;
+    let vaultTotalEnvelopes = sampleItems.length;
     let forbidAiSource = false;
 
     const vaultRuntime = {
@@ -956,6 +957,38 @@ describe('kernel sign-ai orchestration', () => {
         }
         if (name === 'sign.vault.search') {
           return { items: vaultItems };
+        }
+        if (name === 'sign.vault.portfolio_summary') {
+          return {
+            asOfDate: '2026-12-01',
+            totalEnvelopes: vaultTotalEnvelopes,
+            statusCounts: { activeCount: 0, completedCount: vaultTotalEnvelopes, draftCount: 0, closedCount: 0 },
+            currencyTotals: [
+              {
+                currency: 'VND',
+                totalValue: '24000000.00',
+                activeValue: '0.00',
+                completedValue: '24000000.00',
+                totalCount: vaultTotalEnvelopes,
+                activeCount: 0,
+                completedCount: vaultTotalEnvelopes,
+              },
+            ],
+            expiring: {
+              overdueExpired: { count: 0, valuesByCurrency: [] },
+              within30Days: { count: 0, valuesByCurrency: [] },
+              within60Days: { count: 0, valuesByCurrency: [] },
+              within90Days: { count: 0, valuesByCurrency: [] },
+            },
+            risks: {
+              playbookOpenRiskEnvelopes: 0,
+              playbookFailFindings: 0,
+              playbookWarnFindings: 0,
+              kycPendingCount: 0,
+              kycMismatchCount: 0,
+              kycNeedsReviewCount: 0,
+            },
+          };
         }
         throw new Error(`Unexpected query: ${name}`);
       }),
@@ -1010,6 +1043,44 @@ describe('kernel sign-ai orchestration', () => {
     expect(noMatchOut).toEqual({ ai: 'no_matches', items: [], summary: null });
     expect(vaultCalls).toHaveLength(0);
 
+    // 2b. Portfolio rollup question ("Danh mục có bao nhiêu hợp đồng?") answers deterministically even with 0 page hits!
+    vaultTotalEnvelopes = 1;
+    const portfolioOnlyOut = await askSignVault({
+      ai: signAi(vaultReader, new DraftBudget()),
+      runtime: vaultRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: { question: 'Danh mục có bao nhiêu hợp đồng?', limit: 12 },
+      meter: noopMeter,
+    });
+    expect(portfolioOnlyOut.ai).toBe('used');
+    expect(portfolioOnlyOut.items).toEqual([]);
+    expect(portfolioOnlyOut.summary?.answer).toContain('24000000.00 VND');
+    expect(vaultCalls).toHaveLength(0);
+
+    // 2c. Portfolio rollup question with AI off or aiStopped returns ai: 'off' (never ai: 'used' / proposedByAi: true).
+    const portfolioOffOut = await askSignVault({
+      ai: signAi(null, new DraftBudget()),
+      runtime: vaultRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: { question: 'Danh mục có bao nhiêu hợp đồng?', limit: 12 },
+      meter: noopMeter,
+    });
+    expect(portfolioOffOut).toEqual({ ai: 'off', items: [], summary: null });
+
+    aiStopped = true;
+    const portfolioStoppedOut = await askSignVault({
+      ai: signAi(vaultReader, new DraftBudget()),
+      runtime: vaultRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: { question: 'Danh mục có bao nhiêu hợp đồng?', limit: 12 },
+      meter: noopMeter,
+    });
+    expect(portfolioStoppedOut).toEqual({ ai: 'off', items: [], summary: null });
+    aiStopped = false;
+
     // 3. AI on returns verified citations + proposedByAi: true.
     vaultItems = sampleItems;
     const usedOut = await askSignVault({
@@ -1035,6 +1106,8 @@ describe('kernel sign-ai orchestration', () => {
       ],
     });
     expect(vaultCalls).toHaveLength(1);
+    expect(vaultCalls[0]).toContain('Portfolio Rollup (deterministic DB aggregate as of 2026-12-01)');
+    expect(vaultCalls[0]).toContain('24000000.00 VND');
 
     // 4. Budget exhausted returns ai: 'budget' while still returning deterministic items!
     const exhaustedMeter: AiMeter = {

@@ -69,6 +69,7 @@ import {
   type SignTemplatePrefillResult,
   type SignVaultAskInput,
   type SignVaultAskResult,
+  type SignVaultPortfolioSummaryResult,
   type SignVaultSearchResult,
   type zSignTemplateDetail,
 } from '@ludy/kernel-contract';
@@ -860,6 +861,24 @@ export interface AskSignVaultParams {
   meterOptions?: MeterOptions;
 }
 
+const PORTFOLIO_SUMMARY_QUESTION_RE =
+  /(?:danh\s+m[uụ]c|t[oổ]ng\s+(?:s[oố]|gi[aá]\s+tr[iị]|h[oợ]p\s+[đd][oồ]ng)|bao\s+nhi[eê]u\s+h[oợ]p\s+[đd][oồ]ng|how\s+many\s+contracts|total\s+contract\s+value|portfolio)/iu;
+
+function formatDeterministicPortfolioAnswer(
+  summary: SignVaultPortfolioSummaryResult,
+  question: string,
+): string {
+  const isEnglish = /[a-z]/i.test(question) && !/[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]/i.test(question) && /\b(?:how|many|what|total|contracts?|portfolio|expir)/i.test(question);
+  const currencyParts = summary.currencyTotals
+    .slice(0, 4)
+    .map((c) => `${c.totalValue} ${c.currency}`)
+    .join(', ');
+  if (isEnglish) {
+    return `Portfolio summary (${summary.asOfDate}): ${summary.totalEnvelopes} contracts (${summary.statusCounts.activeCount} active, ${summary.statusCounts.completedCount} completed, ${summary.statusCounts.draftCount} draft, ${summary.statusCounts.closedCount} closed)${currencyParts ? `; confirmed values: ${currencyParts}` : ''}.`;
+  }
+  return `Tổng quan danh mục (${summary.asOfDate}): có ${summary.totalEnvelopes} hợp đồng (${summary.statusCounts.activeCount} đang ký, ${summary.statusCounts.completedCount} hoàn tất, ${summary.statusCounts.draftCount} nháp, ${summary.statusCounts.closedCount} đã đóng)${currencyParts ? `; giá trị đã xác nhận: ${currencyParts}` : ''}.`;
+}
+
 export async function askSignVault(params: AskSignVaultParams): Promise<SignVaultAskResult> {
   const { ai, runtime, orgId, actor, input } = params;
   const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
@@ -875,13 +894,40 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
   );
 
   const items = searchRes.items;
+  const reader = ai.reader;
+  const answerVaultFn = !aiSource.aiStopped ? reader?.answerVaultQuestion : undefined;
   if (items.length === 0) {
-    return { ai: 'no_matches', items: [], summary: null };
+    if (reader && answerVaultFn && input.status === undefined && PORTFOLIO_SUMMARY_QUESTION_RE.test(input.question)) {
+      const fallbackSummary = await runtime.query<SignVaultPortfolioSummaryResult>(
+        'sign.vault.portfolio_summary',
+        {},
+        { actor, orgId },
+      );
+      if (fallbackSummary.totalEnvelopes > 0) {
+        return {
+          ai: 'used',
+          items: [],
+          summary: {
+            answer: formatDeterministicPortfolioAnswer(fallbackSummary, input.question),
+            proposedByAi: true,
+            citations: [],
+          },
+        };
+      }
+    }
+    return { ai: reader && answerVaultFn ? 'no_matches' : 'off', items: [], summary: null };
   }
 
-  if (!ai.reader?.answerVaultQuestion || aiSource.aiStopped) {
+  if (!reader || !answerVaultFn) {
     return { ai: 'off', items, summary: null };
   }
+
+  // Only include org-wide portfolio rollups when the search is unfiltered by status
+  // so filtered queries (e.g. status: 'completed') never mix unfiltered totals into Vy's answer.
+  const portfolioSummary =
+    input.status === undefined
+      ? await runtime.query<SignVaultPortfolioSummaryResult>('sign.vault.portfolio_summary', {}, { actor, orgId })
+      : null;
 
   const ticket = ai.budget.take(orgId, actorRateKey(actor));
   if (!ticket.allowed) {
@@ -903,10 +949,11 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
   });
 
   try {
-    const answerVault = ai.reader.answerVaultQuestion.bind(ai.reader);
+    const answerVault = answerVaultFn.bind(reader);
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
       answerVault({
         question: input.question,
+        portfolioSummary,
         candidates: items.map((item) => ({
           envelopeId: item.envelopeId,
           title: item.title,
@@ -915,6 +962,9 @@ export async function askSignVault(params: AskSignVaultParams): Promise<SignVaul
           snippets: item.snippets.map((s) => ({
             pageNumber: s.pageNumber,
             text: s.excerpt,
+            kind: s.kind,
+            docIndex: s.docIndex ?? null,
+            docPageNumber: s.docPageNumber ?? null,
           })),
         })),
       }),

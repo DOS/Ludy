@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openCompanies, openContacts } from '../lib/engage-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -27,7 +28,7 @@ test('a member imports contacts from a CSV after reading the preview', async ({ 
   const stored = () => sql<{ name: string; kind: string; source_trust: string }>(`SELECT p.name, p.kind, p.source_trust FROM ludy_kernel.party p JOIN ludy_kernel.tenant t ON t.org_id = p.org_id WHERE t.slug = :'slug' ORDER BY p.name`, { slug });
 
   await page.getByRole('navigation').getByRole('link', { name: 'Engage', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Người liên hệ' }).click();
+  await openContacts(page);
   await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/contacts/import$`));
 
@@ -76,7 +77,7 @@ test('a member imports contacts from a CSV after reading the preview', async ({ 
     // The people list holds the people; the company, with its tax code, is on the Companies screen (#2438).
     await expect(page.getByText('Nguyễn Văn An')).toBeVisible();
     await expect(page.getByText('Công ty ABC')).toHaveCount(0);
-    await page.getByRole('navigation').getByRole('link', { name: 'Công ty', exact: true }).click();
+    await openCompanies(page);
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
     await expect(page.getByText('Công ty ABC')).toBeVisible();
   });
@@ -98,7 +99,7 @@ test('a member imports people with their companies, and a company the file names
   const file = ['Họ tên,Công ty,Email', 'An Mới,Công ty Có Sẵn,anmoi@khach.test', 'Bình Mới,Công ty Chưa Có,binhmoi@khach.test'].join('\n');
 
   await page.getByRole('navigation').getByRole('link', { name: 'Engage', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Người liên hệ' }).click();
+  await openContacts(page);
   await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
   await page.getByLabel('Tệp Excel hoặc CSV').setInputFiles({ name: 'nguoi-va-cong-ty.csv', mimeType: 'text/csv', buffer: Buffer.from(file, 'utf-8') });
   await expect(page.getByRole('combobox', { name: 'Thông tin của cột Công ty' })).toHaveValue('company');
