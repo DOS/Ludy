@@ -100,6 +100,7 @@ export const zDailyBriefItem = z.strictObject({
   meetingId: zId.nullable(),
   startsAt: z.string(),
   brief: zBriefFacts,
+  crmChecked: z.boolean(),
   sourceKey: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type DailyBriefItem = z.infer<typeof zDailyBriefItem>;

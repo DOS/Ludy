@@ -1,10 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Serialize morning_brief_lines erasure against source verification and line storage (#5924):
---   1. Add nullable source_meeting_id and party_id foreign keys + partial indexes on ludy_meetings.morning_brief_lines.
+--   1. Add nullable source_meeting_id and party_id foreign keys + partial indexes on ludy_meetings.morning_brief_lines,
+--      and clear any pre-upgrade rows that lack provenance.
 --   2. Add pure SECURITY INVOKER IMMUTABLE helper ludy_meetings.morning_brief_digest_of(...) returning sha256 bytea.
 --   3. Restate morning_brief_lines_upsert with org advisory shared lock, FOR SHARE meeting lock, and text_retention_date check.
 --   4. Add worker-only morning_brief_lines_store(...) returning boolean: verifies eligibility, readability, retention, task/LE scope,
---      and digest under shared org advisory lock + FOR SHARE meeting locks, then atomically inserts/updates or returns false.
+--      customer resolution, open CRM deals, party version, and digest under shared org advisory lock + FOR SHARE meeting locks,
+--      then atomically inserts/updates or returns false.
 --   5. Add tenant-owner morning_brief_lines_erase_for(...) acquiring the exclusive org advisory lock before deleting by party_id,
 --      meeting_id/source_meeting_id, or text mentions, and restate morning_brief_lines_erase(text, text) to delegate to it.
 -- Idempotent; applied migrations stay untouched.
@@ -13,6 +15,9 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE ludy_meetings.morning_brief_lines
   ADD COLUMN IF NOT EXISTS source_meeting_id uuid,
   ADD COLUMN IF NOT EXISTS party_id uuid;
+
+DELETE FROM ludy_meetings.morning_brief_lines
+WHERE source_meeting_id IS NULL AND party_id IS NULL;
 
 DO $$
 BEGIN
@@ -52,24 +57,30 @@ CREATE INDEX IF NOT EXISTS morning_brief_lines_party_idx
 CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_digest_of(
   p_source_meeting_id uuid,
   p_party_id uuid,
+  p_party_version integer,
+  p_check_crm boolean,
   p_decisions jsonb,
   p_items jsonb,
-  p_party_name text
+  p_party_name text,
+  p_deals jsonb
 ) RETURNS bytea LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT pg_catalog.sha256(
     pg_catalog.convert_to(
       pg_catalog.jsonb_build_array(
         p_source_meeting_id,
         p_party_id,
+        p_party_version,
+        COALESCE(p_check_crm, false),
         COALESCE(p_decisions, '[]'::jsonb),
         COALESCE(p_items, '[]'::jsonb),
-        p_party_name
+        p_party_name,
+        COALESCE(p_deals, '[]'::jsonb)
       )::text,
       'UTF8'
     )
   );
 $$;
-REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, jsonb, jsonb, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, integer, boolean, jsonb, jsonb, text, jsonb) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -78,10 +89,10 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, jsonb, jsonb, text) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, integer, boolean, jsonb, jsonb, text, jsonb) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, jsonb, jsonb, text) TO ludy_tenant, ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_digest_of(uuid, uuid, integer, boolean, jsonb, jsonb, text, jsonb) TO ludy_tenant, ludy_worker;
 
 CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_lines_erase_for(
   p_kind text,
@@ -282,6 +293,7 @@ CREATE OR REPLACE FUNCTION ludy_meetings.morning_brief_lines_store(
   p_source_meeting_id uuid,
   p_party_id uuid,
   p_item_ids uuid[],
+  p_check_crm boolean,
   p_expected_digest bytea,
   p_lines jsonb,
   p_expires_at timestamptz
@@ -295,9 +307,16 @@ DECLARE
   v_expired boolean := false;
   v_today date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
   v_item_ids uuid[] := COALESCE(p_item_ids, ARRAY[]::uuid[]);
+  v_crm_on boolean := false;
   v_decisions jsonb := '[]'::jsonb;
   v_items jsonb := '[]'::jsonb;
+  v_cand_meeting uuid;
+  v_cand_party_id uuid;
+  v_cand_deal_id uuid;
+  v_resolved_party_id uuid := NULL;
   v_party_name text := NULL;
+  v_party_version integer := NULL;
+  v_deals jsonb := '[]'::jsonb;
   v_actual bytea;
   v_mt record;
 BEGIN
@@ -411,7 +430,7 @@ BEGIN
               LIMIT 1
             )
             AND pg_catalog.jsonb_typeof(e.v) = 'string'
-            AND (e.v #>> '{}') ~ '[^[:space:]]'
+            AND pg_catalog.btrim(e.v #>> '{}', E' \t\r\n\f\v\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF') <> ''
           ORDER BY e.ord
           LIMIT 8
         ) f
@@ -444,9 +463,6 @@ BEGIN
          SELECT 1 FROM ludy_projects.project_task pt
          JOIN ludy_projects.project pr ON pr.org_id = pt.org_id AND pr.id = pt.project_id
          WHERE pt.org_id = t.org_id AND pt.task_id = t.id AND pr.visibility <> 'org'
-           AND pr.owner_user_id IS DISTINCT FROM p_user_id
-           AND NOT EXISTS (SELECT 1 FROM ludy_projects.project_member pm WHERE pm.org_id = pr.org_id AND pm.project_id = pr.id AND pm.user_id = p_user_id)
-           AND NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = t.org_id AND tm.user_id = p_user_id AND tm.role IN ('owner', 'admin'))
        )
       WHERE i.org_id = p_org_id
         AND i.meeting_id = p_source_meeting_id
@@ -455,36 +471,104 @@ BEGIN
     END IF;
   END IF;
 
-  IF p_party_id IS NOT NULL THEN
-    IF EXISTS (
-         SELECT 1
-         FROM ludy_meetings.meeting_link l
-         WHERE l.org_id = p_org_id
-           AND (l.meeting_id = p_meeting_id OR (p_source_meeting_id IS NOT NULL AND l.meeting_id = p_source_meeting_id))
-           AND (l.party_id = p_party_id OR l.deal_id IS NOT NULL)
-       )
-       AND (
-         v_whole
-         OR EXISTS (
-           SELECT 1
-           FROM ludy_kernel.record_le rl
-           WHERE rl.org_id = p_org_id
-             AND rl.record_type = 'kernel.party'
-             AND rl.record_id = p_party_id
-             AND rl.legal_entity_id = ANY (v_entities)
-         )
-       ) THEN
-      SELECT p.name INTO v_party_name
+  v_crm_on := COALESCE(p_check_crm, false) AND ludy_kernel.org_app_on(p_org_id, 'crm');
+  FOREACH v_cand_meeting IN ARRAY ARRAY[
+    p_meeting_id,
+    CASE WHEN p_source_meeting_id IS DISTINCT FROM p_meeting_id THEN p_source_meeting_id ELSE NULL END
+  ]
+  LOOP
+    IF v_cand_meeting IS NULL THEN
+      CONTINUE;
+    END IF;
+    v_cand_party_id := NULL;
+    v_cand_deal_id := NULL;
+    SELECT l.party_id INTO v_cand_party_id
+    FROM ludy_meetings.meeting_link l
+    WHERE l.org_id = p_org_id
+      AND l.meeting_id = v_cand_meeting
+      AND l.party_id IS NOT NULL
+    ORDER BY l.created_at, l.id
+    LIMIT 1;
+    IF v_cand_party_id IS NULL AND v_crm_on THEN
+      SELECT l.deal_id INTO v_cand_deal_id
+      FROM ludy_meetings.meeting_link l
+      WHERE l.org_id = p_org_id
+        AND l.meeting_id = v_cand_meeting
+        AND l.deal_id IS NOT NULL
+      ORDER BY l.created_at, l.id
+      LIMIT 1;
+      IF v_cand_deal_id IS NOT NULL THEN
+        SELECT d.party_id INTO v_cand_party_id
+        FROM ludy_crm.deal d
+        WHERE d.org_id = p_org_id
+          AND d.id = v_cand_deal_id;
+      END IF;
+    END IF;
+    IF v_cand_party_id IS NOT NULL THEN
+      SELECT p.id, p.name, p.version INTO v_resolved_party_id, v_party_name, v_party_version
       FROM ludy_kernel.party p
       WHERE p.org_id = p_org_id
-        AND p.id = p_party_id;
+        AND p.id = v_cand_party_id
+        AND (
+          v_whole
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_kernel.record_le rl
+            WHERE rl.org_id = p_org_id
+              AND rl.record_type = 'kernel.party'
+              AND rl.record_id = p.id
+              AND rl.legal_entity_id = ANY (v_entities)
+          )
+        );
+      IF FOUND THEN
+        EXIT;
+      END IF;
+      v_resolved_party_id := NULL;
+      v_party_name := NULL;
+      v_party_version := NULL;
     END IF;
-    IF v_party_name IS NULL THEN
-      RETURN false;
-    END IF;
+  END LOOP;
+
+  IF v_resolved_party_id IS DISTINCT FROM p_party_id THEN
+    RETURN false;
   END IF;
 
-  v_actual := ludy_meetings.morning_brief_digest_of(p_source_meeting_id, p_party_id, v_decisions, v_items, v_party_name);
+  IF v_resolved_party_id IS NOT NULL AND v_crm_on THEN
+    SELECT COALESCE(
+      pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_array(
+          d.id::text,
+          d.title,
+          d.stage_name,
+          CASE WHEN d.amount = 0 THEN NULL ELSE d.amount::text END,
+          COALESCE(pg_catalog.to_char(d.expected_close, 'YYYY-MM-DD'), '')
+        )
+        ORDER BY d.created_at DESC, d.id DESC
+      ),
+      '[]'::jsonb
+    ) INTO v_deals
+    FROM (
+      SELECT dl.id, dl.title, st.name AS stage_name, dl.amount, dl.expected_close, dl.created_at
+      FROM ludy_crm.deal dl
+      JOIN ludy_crm.pipeline_stage st ON st.org_id = dl.org_id AND st.id = dl.stage_id
+      WHERE dl.org_id = p_org_id
+        AND dl.party_id = v_resolved_party_id
+        AND st.kind = 'open'
+      ORDER BY dl.created_at DESC, dl.id DESC
+      LIMIT 5
+    ) d;
+  END IF;
+
+  v_actual := ludy_meetings.morning_brief_digest_of(
+    p_source_meeting_id,
+    p_party_id,
+    v_party_version,
+    COALESCE(p_check_crm, false),
+    v_decisions,
+    v_items,
+    v_party_name,
+    v_deals
+  );
   IF v_actual IS DISTINCT FROM p_expected_digest THEN
     RETURN false;
   END IF;
@@ -500,7 +584,7 @@ BEGIN
 
   RETURN true;
 END $$;
-REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], bytea, jsonb, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], boolean, bytea, jsonb, timestamptz) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -509,7 +593,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], bytea, jsonb, timestamptz) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], boolean, bytea, jsonb, timestamptz) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], bytea, jsonb, timestamptz) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_meetings.morning_brief_lines_store(uuid, uuid, uuid, uuid, uuid, uuid[], boolean, bytea, jsonb, timestamptz) TO ludy_worker;

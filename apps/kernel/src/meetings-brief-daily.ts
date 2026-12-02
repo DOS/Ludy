@@ -312,6 +312,7 @@ export async function runMeetingsBriefDailyForMember(
             sourceMeetingId: item.brief.previous?.meetingId ?? null,
             customerPartyId: item.brief.customer?.partyId ?? null,
             sourceItemIds: item.brief.items.map((it) => it.id),
+            checkCrm: item.crmChecked,
             sourceKey: item.sourceKey,
             lines,
             expiresAt,

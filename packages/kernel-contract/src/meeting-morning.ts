@@ -209,6 +209,7 @@ export const zDailyBriefStoreLinesInput = z.strictObject({
   sourceMeetingId: zId.nullable(),
   customerPartyId: zId.nullable(),
   sourceItemIds: z.array(zId).max(BRIEF_ITEMS_MAX),
+  checkCrm: z.boolean(),
   sourceKey: z.string().regex(/^[0-9a-f]{64}$/),
   lines: z.array(zBoundedText(MORNING_BRIEFING_CAPS.vyLineTextMax, 1)).min(1).max(MORNING_BRIEFING_CAPS.vyLinesPerMeetingMax),
   expiresAt: z.iso.datetime({ offset: true }).max(64),

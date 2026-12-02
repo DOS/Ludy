@@ -24,7 +24,7 @@ const suite = ADMIN ? describe : describe.skip;
 const ZONE = 'Asia/Ho_Chi_Minh';
 const UPSERT = 'ludy_meetings.morning_brief_lines_upsert(uuid,uuid,uuid,jsonb,timestamptz)';
 const WINDOW = 'ludy_meetings.morning_briefing_window(date)';
-const STORE = 'ludy_meetings.morning_brief_lines_store(uuid,uuid,uuid,uuid,uuid,uuid[],bytea,jsonb,timestamptz)';
+const STORE = 'ludy_meetings.morning_brief_lines_store(uuid,uuid,uuid,uuid,uuid,uuid[],boolean,bytea,jsonb,timestamptz)';
 const ERASE_FOR = 'ludy_meetings.morning_brief_lines_erase_for(text,text,uuid[],boolean,uuid[])';
 
 suite('morning briefing definers (#5882)', () => {
@@ -103,7 +103,11 @@ suite('morning briefing definers (#5882)', () => {
     decisions: readonly string[],
     partyName: string | null,
     lines: readonly string[] = ['Một dòng chuẩn bị'],
+    options: { checkCrm?: boolean; partyVersion?: number | null; deals?: readonly unknown[] } = {},
   ): Promise<{ error: { code?: string; message?: string } | null; stored: boolean }> {
+    const checkCrm = options.checkCrm ?? false;
+    const partyVersion = partyId ? (options.partyVersion ?? 1) : null;
+    const deals = options.deals ?? [];
     const client = createDbClient({ connectionString: workerUrl }, dbIds);
     await client.connect();
     try {
@@ -112,11 +116,25 @@ suite('morning briefing definers (#5882)', () => {
       try {
         const res = await client.query<{ stored: boolean }>(
           `SELECT ludy_meetings.morning_brief_lines_store(
-             $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, ARRAY[]::uuid[],
-             ludy_meetings.morning_brief_digest_of($4::uuid, $5::uuid, $6::jsonb, '[]'::jsonb, $7::text),
-             $8::jsonb, now() + interval '12 hours'
+             $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, ARRAY[]::uuid[], $6::boolean,
+             ludy_meetings.morning_brief_digest_of(
+               $4::uuid, $5::uuid, $7::integer, $6::boolean, $8::jsonb, '[]'::jsonb, $9::text, $10::jsonb
+             ),
+             $11::jsonb, now() + interval '12 hours'
            ) AS stored`,
-          [orgId, users[who], meetingId, sourceMeetingId, partyId, JSON.stringify(decisions), partyName, JSON.stringify(lines)],
+          [
+            orgId,
+            users[who],
+            meetingId,
+            sourceMeetingId,
+            partyId,
+            checkCrm,
+            partyVersion,
+            JSON.stringify(decisions),
+            partyName,
+            JSON.stringify(deals),
+            JSON.stringify(lines),
+          ],
         );
         await client.query('COMMIT');
         return { error: null, stored: res.rows[0]?.stored === true };
@@ -263,7 +281,7 @@ suite('morning briefing definers (#5882)', () => {
     try {
       await expect(client.query(`SELECT ludy_meetings.morning_brief_lines_upsert($1::uuid, $2::uuid, $3::uuid, '[]'::jsonb, now() + interval '1 hour')`, [orgId, users.reader, randomUUID()])).rejects.toThrow(/permission denied/i);
       await expect(client.query(`SELECT * FROM ludy_meetings.morning_briefing_window(current_date)`)).rejects.toThrow(/permission denied/i);
-      await expect(client.query(`SELECT ludy_meetings.morning_brief_lines_store($1::uuid, $2::uuid, $3::uuid, NULL::uuid, NULL::uuid, ARRAY[]::uuid[], '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea, '[]'::jsonb, now() + interval '1 hour')`, [orgId, users.reader, randomUUID()])).rejects.toThrow(/permission denied/i);
+      await expect(client.query(`SELECT ludy_meetings.morning_brief_lines_store($1::uuid, $2::uuid, $3::uuid, NULL::uuid, NULL::uuid, ARRAY[]::uuid[], false, '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea, '[]'::jsonb, now() + interval '1 hour')`, [orgId, users.reader, randomUUID()])).rejects.toThrow(/permission denied/i);
     } finally {
       await client.end();
     }
@@ -348,5 +366,51 @@ suite('morning briefing definers (#5882)', () => {
     const outOfLeRes = await storeAsWorker('limited', limitedMeeting, null, partyBId, [], 'Khách Chi Nhánh B');
     expect(outOfLeRes).toEqual({ error: null, stored: false });
     expect(await storedLines('limited', limitedMeeting)).toEqual([]);
+
+    // Forged party_id when meeting links a deal belonging to a different party returns false and stores nothing (B1, #5924).
+    const partyAId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách Cơ Hội A', 'organization') RETURNING id`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const stageOpenId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
+       VALUES ($1, $2, 'Mới mở', 'open', 1)
+       ON CONFLICT DO NOTHING`,
+      [orgId, stageOpenId],
+    );
+    const actualStageId = (
+      await sqlAdmin<{ id: string }>(
+        `SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 AND kind = 'open' ORDER BY position LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const dealAId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, amount, stage_id, sort_key, created_by)
+       VALUES ($1, $2, $3, 'Cơ hội A', 10000000, $4, 'a0', $5)`,
+      [orgId, dealAId, partyAId, actualStageId, users.owner],
+    );
+    const dealMeeting = await createMeeting('rec', 'Họp gắn cơ hội A', ['reader']);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, deal_id, created_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [orgId, randomUUID(), dealMeeting, dealAId, users.owner],
+    );
+    // Use another org-wide partyCId so the rejection proves deal_id mismatch specifically blocks even when the party is readable.
+    const partyCId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách Không Liên Quan C', 'organization') RETURNING id`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const mismatchedDealParty = await storeAsWorker('reader', dealMeeting, null, partyCId, [], 'Khách Không Liên Quan C', ['Dòng giả mạo'], {
+      checkCrm: true,
+      partyVersion: 1,
+    });
+    expect(mismatchedDealParty).toEqual({ error: null, stored: false });
+    expect(await storedLines('reader', dealMeeting)).toEqual([]);
   });
 });

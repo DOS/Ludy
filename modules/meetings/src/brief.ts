@@ -79,6 +79,15 @@ export const briefFacts = defineQuery({
  * one by one. Throws MEETING_NOT_FOUND for a meeting the caller does not read and AGENDA_NOT_FOUND for a calendar event that is not in their agenda.
  */
 export async function briefFactsOf(ctx: { trx: Trx; orgId: string; query: QueryContext['query'] }, input: { meetingId: string | null; agendaId: string | null }, stageNames: StageNames = stageNamesOnce(ctx)): Promise<BriefFacts> {
+  const { brief } = await briefFactsWithPartyVersion(ctx, input, stageNames);
+  return brief;
+}
+
+async function briefFactsWithPartyVersion(
+  ctx: { trx: Trx; orgId: string; query: QueryContext['query'] },
+  input: { meetingId: string | null; agendaId: string | null },
+  stageNames: StageNames,
+): Promise<{ brief: BriefFacts; partyVersion: number | null }> {
   const target = await targetOf(ctx.trx, ctx.orgId, input);
   const previous = target.seriesId === null ? undefined : await previousMeetingOf(ctx.trx, ctx.orgId, target.seriesId, target.at, target.meetingId);
   let decisions: string[] = [];
@@ -98,8 +107,8 @@ export async function briefFactsOf(ctx: { trx: Trx; orgId: string; query: QueryC
     decisions = normalizeSourceDecisions(result?.decisions);
     items = (await openItemsOf(ctx.trx, ctx.orgId, previous.id)).slice(0, BRIEF_ITEMS_MAX);
   }
-  const { customer, deals } = await customerOf(ctx, target.meetingId, previous?.id ?? null, stageNames);
-  return zBriefFacts.parse({
+  const { customer, partyVersion, deals } = await customerOfWithVersion(ctx, target.meetingId, previous?.id ?? null, stageNames);
+  const brief = zBriefFacts.parse({
     previous: previous ? { meetingId: previous.id, title: previous.title, startedAt: previous.at.toISOString() } : null,
     decisions,
     items,
@@ -107,12 +116,18 @@ export async function briefFactsOf(ctx: { trx: Trx; orgId: string; query: QueryC
     deals,
     empty: decisions.length === 0 && items.length === 0 && deals.length === 0,
   });
+  return { brief, partyVersion };
 }
 
 // The customer linked to the meeting, else to the previous meeting of the series (a party link, else the party of a linked deal), and that customer's open deals with their stage. A party is read under the
 // caller's own policy; the deals and the stage names come from the CRM module's queries, which answer `not_installed` where the deployment has no CRM (then the customer is shown with no deals).
-async function customerOf(ctx: { trx: Trx; orgId: string; query: QueryContext['query'] }, meetingId: string | null, previousId: string | null, stageNames: StageNames): Promise<{ customer: { partyId: string; name: string } | null; deals: BriefDeal[] }> {
-  const none = { customer: null, deals: [] };
+async function customerOfWithVersion(
+  ctx: { trx: Trx; orgId: string; query: QueryContext['query'] },
+  meetingId: string | null,
+  previousId: string | null,
+  stageNames: StageNames,
+): Promise<{ customer: { partyId: string; name: string } | null; partyVersion: number | null; deals: BriefDeal[] }> {
+  const none = { customer: null, partyVersion: null, deals: [] };
   for (const id of [meetingId, previousId]) {
     if (id === null) continue;
     const links = await ctx.trx.selectFrom('ludy_meetings.meeting_link').select(['party_id', 'deal_id']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', id).orderBy('created_at').orderBy('id').execute();
@@ -129,11 +144,11 @@ async function customerOf(ctx: { trx: Trx; orgId: string; query: QueryContext['q
       }
     }
     if (partyId === null) continue;
-    const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name']).where('org_id', '=', ctx.orgId).where('id', '=', partyId).executeTakeFirst();
+    const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'version']).where('org_id', '=', ctx.orgId).where('id', '=', partyId).executeTakeFirst();
     // A party the caller may not read is no customer for them.
     if (!party) continue;
     const deals = await openDealsOf(ctx, party.id, stageNames);
-    return { customer: { partyId: party.id, name: party.name }, deals };
+    return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals };
   }
   return none;
 }
@@ -141,17 +156,25 @@ async function customerOf(ctx: { trx: Trx; orgId: string; query: QueryContext['q
 /** The names of the CRM stages by id, read when first asked for. */
 export type StageNames = () => Promise<Map<string, string>>;
 
+function crmStagesOnce(ctx: { query: QueryContext['query'] }): () => Promise<{ ok: boolean; names: Map<string, string> }> {
+  let pending: Promise<{ ok: boolean; names: Map<string, string> }> | undefined;
+  return () =>
+    (pending ??= (async () => {
+      const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
+      return {
+        ok: stages.status === 'ok',
+        names: new Map(stages.status === 'ok' ? stages.value.map((s) => [s.id, s.name] as const) : []),
+      };
+    })());
+}
+
 /**
  * A reader of the CRM stage names that asks the CRM module at most once, however many times it is called: the Today view briefs up to 20 events in one transaction and the stages are the same for all of them.
  * Nothing is read until a brief has a deal to name (a day with no deal reads no stage). The module answers `not_installed` where the deployment has no CRM: no names then.
  */
 export function stageNamesOnce(ctx: { query: QueryContext['query'] }): StageNames {
-  let pending: Promise<Map<string, string>> | undefined;
-  return () =>
-    (pending ??= (async () => {
-      const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
-      return new Map(stages.status === 'ok' ? stages.value.map((s) => [s.id, s.name] as const) : []);
-    })());
+  const read = crmStagesOnce(ctx);
+  return () => read().then((r) => r.names);
 }
 
 async function openDealsOf(ctx: { query: QueryContext['query'] }, partyId: string, stageNames: StageNames): Promise<BriefDeal[]> {
@@ -271,16 +294,20 @@ export const briefDailyFacts = defineQuery({
     }
 
     const items: DailyBriefItem[] = [];
-    const stageNames = stageNamesOnce(ctx);
+    const readStages = crmStagesOnce(ctx);
+    const stageNames: StageNames = () => readStages().then((r) => r.names);
     for (const row of [...deduped.values()].slice(0, DAILY_BRIEF_SCAN_MAX)) {
       if (items.length >= DAILY_BRIEF_MEETINGS_MAX) break;
       let brief: BriefFacts;
+      let partyVersion: number | null;
       try {
-        brief = await briefFactsOf(
+        const res = await briefFactsWithPartyVersion(
           ctx,
           row.meeting_id !== null ? { meetingId: row.meeting_id, agendaId: null } : { meetingId: null, agendaId: row.id },
           stageNames,
         );
+        brief = res.brief;
+        partyVersion = res.partyVersion;
       } catch (error) {
         if (error instanceof DomainError && (error.code === 'MEETING_NOT_FOUND' || error.code === 'AGENDA_NOT_FOUND')) {
           continue;
@@ -289,6 +316,7 @@ export const briefDailyFacts = defineQuery({
       }
       if (brief.empty) continue;
 
+      const crmChecked = (await readStages()).ok;
       const itemIds = brief.items.map((it) => it.id);
       let sourceItems: SourceItemTuple[] = [];
       if (brief.previous !== null && itemIds.length > 0) {
@@ -326,14 +354,18 @@ export const briefDailyFacts = defineQuery({
         ]);
       }
 
+      const dealsPayload = brief.deals.map((d) => [d.id, d.title, d.stage, d.amount, d.expectedClose ?? '']);
       const { rows: digestRows } = await sql<{ digest: string }>`
         SELECT pg_catalog.encode(
           ludy_meetings.morning_brief_digest_of(
             ${brief.previous?.meetingId ?? null}::uuid,
             ${brief.customer?.partyId ?? null}::uuid,
+            ${partyVersion}::integer,
+            ${crmChecked}::boolean,
             ${JSON.stringify(brief.decisions)}::jsonb,
             ${JSON.stringify(sourceItems)}::jsonb,
-            ${brief.customer?.name ?? null}::text
+            ${brief.customer?.name ?? null}::text,
+            ${JSON.stringify(dealsPayload)}::jsonb
           ),
           'hex'
         ) AS digest`.execute(ctx.trx);
@@ -344,6 +376,7 @@ export const briefDailyFacts = defineQuery({
         meetingId: row.meeting_id,
         startsAt: row.starts_at.toISOString(),
         brief,
+        crmChecked,
         sourceKey,
       });
     }
@@ -372,6 +405,7 @@ export const briefStoreLines = defineCommand({
           ${input.sourceMeetingId}::uuid,
           ${input.customerPartyId}::uuid,
           ${uuidArraySql(input.sourceItemIds)},
+          ${input.checkCrm}::boolean,
           pg_catalog.decode(${input.sourceKey}, 'hex'),
           ${JSON.stringify(input.lines)}::jsonb,
           ${input.expiresAt}::timestamptz

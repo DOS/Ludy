@@ -2371,7 +2371,10 @@ export const personalDataErase = defineCommand({
               ).rows[0]?.erased ?? 0,
             ),
           );
-    add('ludy_meetings.morning_brief_lines.lines', briefLinesErased ?? 0);
+    if (briefLinesErased === null) {
+      throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Một bản tin buổi sáng đang được cập nhật; hãy thử lại sau ít phút');
+    }
+    add('ludy_meetings.morning_brief_lines.lines', briefLinesErased);
     const briefDraftsErased =
       shortNumber && matchedPartyIds.length === 0
         ? 0
@@ -2404,7 +2407,10 @@ export const personalDataErase = defineCommand({
           ).rows[0]?.erased ?? 0,
         ),
       );
-      add('ludy_meetings.morning_brief_lines.lines', meetingBriefLinesErased ?? 0);
+      if (meetingBriefLinesErased === null) {
+        throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Một bản tin buổi sáng đang được cập nhật; hãy thử lại sau ít phút');
+      }
+      add('ludy_meetings.morning_brief_lines.lines', meetingBriefLinesErased);
     }
     // The recorders' rough notes (A5, #3163): the value is redacted in the notes of every recorder of the org (the org is the data controller and the owner's erasure is its authority, as it is for
     // the machine translations), and the changed notes are counted per recorder. A short number is left (as above) and counted below.
