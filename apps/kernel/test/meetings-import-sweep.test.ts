@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MeetingPlatformAdapter, MeetingPlatformListed } from '@ludy/channel';
 import { MEETING_PLATFORM_LIST_SIZE_MAX_BYTES, meetingPlatformBinding } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey } from '@ludy/kernel-runtime';
-import { runMeetingsImportSweep } from '../src/meetings-import-sweep.ts';
+import { listedPageUnusable, runMeetingsImportSweep } from '../src/meetings-import-sweep.ts';
 
 function mockWorkerDb(dueRows: Array<{ org_id: string; connection_id: string; provider: string }>) {
   return {
@@ -136,24 +136,46 @@ describe('runMeetingsImportSweep row-by-row listing validation', () => {
     }
   });
 
-  it('replaces with an empty list instead of sync_failed when every row on the page is invalid', async () => {
+  it('records sync_failed and never calls the replace when every row on the page is invalid, so the suggestions stay (#5827)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const adapter = baseAdapter(async () => [validRow('only-bad', { title: 'x'.repeat(201) })]);
-      const { executed, deps } = makeDeps(adapter);
+      const adapter = baseAdapter(async () => [validRow('only-bad', { title: 'x'.repeat(201) }), validRow('also-bad', { startedAt: 'yesterday' })]);
+      const { connectionId, executed, deps } = makeDeps(adapter);
 
       const done = await runMeetingsImportSweep(deps);
 
-      expect(done.listed).toBe(1);
-      expect(done.failures).toBe(0);
-      expect(done.skippedRows).toBe(1);
-      expect(done.skippedCodes).toEqual({ invalid_title: 1 });
+      expect(done.listed).toBe(0);
+      expect(done.failures).toBe(1);
+      expect(done.skippedRows).toBe(2);
+      expect(done.skippedCodes).toEqual({ invalid_title: 1, invalid_started_at: 1 });
       expect(executed).toEqual([
         {
-          command: 'kernel.meeting_platform.recording_replace',
-          input: { connectionId: expect.any(String), rows: [] },
+          command: 'kernel.meeting_platform.sync_failed',
+          input: { connectionId, code: 'platform_unavailable', expired: false },
         },
       ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('fails a page of twelve rows of which seven are invalid, and keeps the good rows of one where exactly half are (#5827)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const page = (invalid: number): MeetingPlatformListed[] =>
+        Array.from({ length: 12 }, (_, i) => (i < invalid ? validRow(`bad-${i}`, { startedAt: 'yesterday' }) : validRow(`good-${i}`)));
+
+      const mostly = makeDeps(baseAdapter(async () => page(7)));
+      const failed = await runMeetingsImportSweep(mostly.deps);
+      expect(failed).toMatchObject({ listed: 0, failures: 1, skippedRows: 7 });
+      expect(mostly.executed.map((e) => e.command)).toEqual(['kernel.meeting_platform.sync_failed']);
+
+      const half = makeDeps(baseAdapter(async () => page(6)));
+      const kept = await runMeetingsImportSweep(half.deps);
+      expect(kept).toMatchObject({ listed: 1, failures: 0, skippedRows: 6 });
+      expect(half.executed.map((e) => e.command)).toEqual(['kernel.meeting_platform.recording_replace']);
+      const rows = (half.executed[0]?.input as { rows: Array<{ id: string }> } | undefined)?.rows ?? [];
+      expect(rows).toHaveLength(6);
     } finally {
       warn.mockRestore();
     }
@@ -178,5 +200,29 @@ describe('runMeetingsImportSweep row-by-row listing validation', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('listedPageUnusable', () => {
+  it('is false for an empty page, a page with a bad row among good ones and a small mostly bad page', () => {
+    expect(listedPageUnusable(0, 0)).toBe(false);
+    expect(listedPageUnusable(7, 0)).toBe(false);
+    expect(listedPageUnusable(7, 1)).toBe(false);
+    // Under ten rows only a page with no usable row fails (the fixture of the first test keeps two good rows of seven).
+    expect(listedPageUnusable(7, 5)).toBe(false);
+    expect(listedPageUnusable(9, 8)).toBe(false);
+  });
+
+  it('is true when no row of a non-empty page is usable, whatever its size', () => {
+    expect(listedPageUnusable(1, 1)).toBe(true);
+    expect(listedPageUnusable(3, 3)).toBe(true);
+    expect(listedPageUnusable(100, 100)).toBe(true);
+  });
+
+  it('is true when more than half of a page of ten or more is unusable, and false at exactly half', () => {
+    expect(listedPageUnusable(10, 6)).toBe(true);
+    expect(listedPageUnusable(10, 5)).toBe(false);
+    expect(listedPageUnusable(100, 51)).toBe(true);
+    expect(listedPageUnusable(100, 50)).toBe(false);
   });
 });
