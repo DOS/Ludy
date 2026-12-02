@@ -6,7 +6,7 @@ import { connect, type Socket } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Readable } from 'node:stream';
-import { BODY_DEADLINE_MS, BODY_STALL_TIMEOUT_MS, DEFAULT_MEDIA_REQUEST_TIMEOUT_S, configureUploadTimeouts, isMediaUpload } from '../src/upload-timeouts.ts';
+import { BODY_DEADLINE_MS, BODY_STALL_TIMEOUT_MS, DEFAULT_MEDIA_REQUEST_TIMEOUT_S, configureUploadTimeouts, guardBody, isMediaUpload } from '../src/upload-timeouts.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -172,5 +172,53 @@ describe('upload timeouts', () => {
     }
     expect(isMediaUpload({ method: 'GET', url: media })).toBe(false);
     expect(isMediaUpload({ method: 'PUT', url: media })).toBe(false);
+  });
+
+  it('attaches zero data listeners to the socket while guarding an active body (#2843 N7)', async () => {
+    const listenerCounts: Array<{ before: number; after: number }> = [];
+    const server = createServer((req, res) => {
+      const before = req.socket.listenerCount('data');
+      const beforeListeners = req.socket.listeners('data');
+      guardBody(req, { stallMs: 200, deadlineMs: 400 });
+      const after = req.socket.listenerCount('data');
+      expect(req.socket.listeners('data')).toEqual(beforeListeners);
+      listenerCounts.push({ before, after });
+      void readAll(req).then((n) => res.end(`got ${n}`));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+    const c = client(port);
+    c.socket.write(post(200));
+    await sleep(50);
+    c.socket.write('a'.repeat(200));
+    await sleep(100);
+    expect(listenerCounts).toHaveLength(1);
+    expect(listenerCounts[0]?.after).toBe(listenerCounts[0]?.before);
+    expect(c.answer()).toContain('got 200');
+    expect(c.closed()).toBe(false);
+  });
+
+  it('returns early without destroying the socket when req.complete is already true (#2843 N7)', async () => {
+    const server = createServer((req, res) => {
+      void (async () => {
+        const n = await readAll(req);
+        expect(req.complete).toBe(true);
+        const before = req.socket.listenerCount('data');
+        guardBody(req, { stallMs: 30, deadlineMs: 30 });
+        expect(req.socket.listenerCount('data')).toBe(before);
+        await sleep(100);
+        expect(req.socket.destroyed).toBe(false);
+        res.end(`done ${n}`);
+      })();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+    const c = client(port);
+    c.socket.write(`${post(4)}abcd`);
+    await sleep(200);
+    expect(c.answer()).toContain('done 4');
+    expect(c.closed()).toBe(false);
   });
 });

@@ -12,7 +12,7 @@
 import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
-import { sql } from 'kysely';
+import { sql, type KyselyPlugin } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -156,6 +156,9 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       if (code === 'code-install-1000') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_1000_token_test', token_type: 'bearer' }) };
       }
+      if (code === 'code-install-5442') {
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_5442_token_test', token_type: 'bearer' }) };
+      }
       if (code === 'code-empty-user') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access_token: 'ghu_user_empty_token_test', token_type: 'bearer' }) };
       }
@@ -178,6 +181,9 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       if (auth === 'Bearer ghu_user_1000_token_test') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 1, installations: [{ id: 1000, account: { login: 'octo-org-1000', type: 'Organization' } }] }) };
       }
+      if (auth === 'Bearer ghu_user_5442_token_test') {
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 1, installations: [{ id: 5442, account: { login: 'octo-org-5442', type: 'Organization' } }] }) };
+      }
       if (auth === 'Bearer ghu_user_empty_token_test') {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ total_count: 0, installations: [] }) };
       }
@@ -195,7 +201,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
         };
       }
     }
-    if (req.method === 'POST' && /^\/app\/installations\/(777|888|999|1000)\/access_tokens$/.test(parsedUrl.pathname)) {
+    if (req.method === 'POST' && /^\/app\/installations\/(777|888|999|1000|5442)\/access_tokens$/.test(parsedUrl.pathname)) {
       const instId = parsedUrl.pathname.split('/')[3];
       return {
         status: 201,
@@ -206,7 +212,7 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
         }),
       };
     }
-    if (req.method === 'GET' && /^\/app\/installations\/(777|888|999|1000)$/.test(parsedUrl.pathname)) {
+    if (req.method === 'GET' && /^\/app\/installations\/(777|888|999|1000|5442)$/.test(parsedUrl.pathname)) {
       const instId = Number(parsedUrl.pathname.split('/')[3]);
       return {
         status: 200,
@@ -3707,5 +3713,258 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
       await workerSqlClient.query('ROLLBACK').catch(() => {});
       workerSqlClient.release();
     }
+  });
+
+  it('releases RETRY_PENDING immediately on pre-PATCH lookup errors while preserving skipped rows (#5442)', async () => {
+    const retryOwner: Person = {
+      subject: `gh-5442-owner-${randomUUID()}`,
+      email: 'gh-5442-owner@ludy.test',
+      session: randomUUID(),
+      userId: '',
+    };
+    retryOwner.userId = await upsertIdentity(appDb, {
+      issuer: ISSUER,
+      subject: retryOwner.subject,
+      email: retryOwner.email,
+      name: 'GH 5442 Owner',
+    });
+    const retryOrg = await createOrg(runtime, asUser(retryOwner.userId), 'Cong ty 5442 Retry');
+
+    const { projectId: retryProjId } = await runtime.execute<{ projectId: string }>(
+      'projects.project.create',
+      { name: '5442 Pre-PATCH Retry Project', visibility: 'org' },
+      { actor: asUser(retryOwner.userId), orgId: retryOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const oauthStart = await rpc(app, 'projects/github/appOAuthStart', retryOwner, { projectId: retryProjId }, retryOrg.slug);
+    expect(oauthStart.status).toBe(200);
+    const connectedApp = await rpc(
+      app,
+      'projects/github/connectApp',
+      retryOwner,
+      {
+        projectId: retryProjId,
+        state: String(oauthStart.body?.state ?? ''),
+        code: 'code-install-5442',
+        installationId: '5442',
+        taskKeyPrefix: 'RP',
+        backfillTaskNumbers: true,
+        idempotencyKey: randomUUID(),
+      },
+      retryOrg.slug,
+    );
+    expect(connectedApp.status).toBe(200);
+    const retryConnId = String((connectedApp.body as { connectionId: string }).connectionId);
+    expect(
+      (
+        await rpc(
+          app,
+          'projects/github/repoBind',
+          retryOwner,
+          {
+            projectId: retryProjId,
+            githubRepoId: '1001',
+            repoFullName: 'octo-org/core-api',
+            defaultBranch: 'main',
+            webhookConfigured: true,
+            idempotencyKey: randomUUID(),
+          },
+          retryOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await rpc(
+          app,
+          'projects/github/bindingSave',
+          retryOwner,
+          {
+            projectId: retryProjId,
+            channelConnectionId: retryConnId,
+            githubEnabled: true,
+            outboundCloseIssueOnDone: true,
+            idempotencyKey: randomUUID(),
+          },
+          retryOrg.slug,
+        )
+      ).status,
+    ).toBe(200);
+
+    const { taskId: tRetry } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      { projectId: retryProjId, title: 'Pre-PATCH lookup error retry task', assigneePositionId: null },
+      { actor: asUser(retryOwner.userId), orgId: retryOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    remoteItems.set('/repos/octo-org/core-api/issues/503', {
+      number: 503,
+      html_url: 'https://github.com/octo-org/core-api/issues/503',
+      title: 'Pre-PATCH retry test issue',
+      state: 'open',
+      user: { login: 'octo-author' },
+      updated_at: '2027-02-02T08:30:00Z',
+    });
+    const retryLink = await rpc(
+      app,
+      'projects/github/taskLinkAdd',
+      retryOwner,
+      { projectId: retryProjId, taskId: tRetry, url: 'https://github.com/octo-org/core-api/issues/503', idempotencyKey: randomUUID() },
+      retryOrg.slug,
+    );
+    expect(retryLink.status).toBe(200);
+
+    await runtime.execute(
+      'kernel.task.set_status',
+      { id: tRetry, status: 'done' },
+      { actor: asUser(retryOwner.userId), orgId: retryOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const queuedRows = await rows<{ id: string }>(
+      `SELECT id FROM ludy_projects.github_sync_delivery
+        WHERE org_id = $1 AND project_id = $2 AND direction = 'outbound' AND status = 'queued'`,
+      [retryOrg.orgId, retryProjId],
+    );
+    expect(queuedRows).toHaveLength(1);
+    const deliveryId = queuedRows[0]!.id;
+
+    let patchCalls = 0;
+    const countedGithub: GithubClient = {
+      ...githubClient,
+      setIssueState: async (input) => {
+        patchCalls += 1;
+        return githubClient.setIssueState(input);
+      },
+    };
+
+    // 1) Transient throw during projects.github.outbound_context immediately releases RETRY_PENDING (not stuck IN_FLIGHT).
+    const throwContextRuntime = {
+      appOn: workerRuntime.appOn.bind(workerRuntime),
+      query: async (name: string, input: unknown, opts: unknown) => {
+        if (name === 'projects.github.outbound_context') {
+          throw new Error('transient outbound_context db error');
+        }
+        return workerRuntime.query(name as never, input as never, opts as never);
+      },
+      execute: workerRuntime.execute.bind(workerRuntime),
+    } as unknown as Runtime;
+
+    await expect(
+      runGithubOutboundJob(
+        { runtime: throwContextRuntime, workerDb, broker: vault, github: countedGithub },
+        { orgId: retryOrg.orgId, deliveryId },
+      ),
+    ).rejects.toThrow(/transient outbound_context db error/);
+    expect(patchCalls).toBe(0);
+
+    const afterContextError = await rows<{ status: string; error_code: string | null; attempt_count: number }>(
+      `SELECT status, error_code, attempt_count
+         FROM ludy_projects.github_sync_delivery
+        WHERE org_id = $1 AND id = $2`,
+      [retryOrg.orgId, deliveryId],
+    );
+    expect(afterContextError[0]).toEqual({ status: 'queued', error_code: 'RETRY_PENDING', attempt_count: 1 });
+
+    // 2) Because RETRY_PENDING was released immediately, the next attempt claims immediately (without waiting 5m TTL),
+    //    and a transient throw during isOutboundDeliveryActive also releases RETRY_PENDING immediately.
+    const throwActivePlugin: KyselyPlugin = {
+      transformQuery(args) {
+        if (
+          args.node.kind === 'RawNode' &&
+          args.node.sqlFragments.some((fragment) => fragment.includes('github_outbound_delivery_is_active'))
+        ) {
+          throw new Error('transient isOutboundDeliveryActive db error');
+        }
+        return args.node;
+      },
+      async transformResult(args) {
+        return args.result;
+      },
+    };
+    const throwActiveWorkerDb = createDb(workerPool).withPlugin(throwActivePlugin);
+
+    await expect(
+      runGithubOutboundJob(
+        { runtime: workerRuntime, workerDb: throwActiveWorkerDb, broker: vault, github: countedGithub },
+        { orgId: retryOrg.orgId, deliveryId },
+      ),
+    ).rejects.toThrow(/transient isOutboundDeliveryActive db error/);
+    expect(patchCalls).toBe(0);
+
+    const afterActiveError = await rows<{ status: string; error_code: string | null; attempt_count: number }>(
+      `SELECT status, error_code, attempt_count
+         FROM ludy_projects.github_sync_delivery
+        WHERE org_id = $1 AND id = $2`,
+      [retryOrg.orgId, deliveryId],
+    );
+    expect(afterActiveError[0]).toEqual({ status: 'queued', error_code: 'RETRY_PENDING', attempt_count: 2 });
+
+    // 3) If the delivery is already superseded/skipped before the pre-PATCH lookup throws, 'skipped' stays untouched.
+    const supersedeThenThrowRuntime = {
+      appOn: workerRuntime.appOn.bind(workerRuntime),
+      query: async (name: string, input: unknown, opts: unknown) => {
+        if (name === 'projects.github.outbound_context') {
+          await runtime.execute(
+            'kernel.task.set_status',
+            { id: tRetry, status: 'todo' },
+            { actor: asUser(retryOwner.userId), orgId: retryOrg.orgId, idempotencyKey: randomUUID() },
+          );
+          throw new Error('transient error after supersede');
+        }
+        return workerRuntime.query(name as never, input as never, opts as never);
+      },
+      execute: workerRuntime.execute.bind(workerRuntime),
+    } as unknown as Runtime;
+
+    const skippedOutcome = await runGithubOutboundJob(
+      { runtime: supersedeThenThrowRuntime, workerDb, broker: vault, github: countedGithub },
+      { orgId: retryOrg.orgId, deliveryId },
+    );
+    expect(skippedOutcome).toBe('skipped');
+    expect(patchCalls).toBe(0);
+
+    const afterSkippedError = await rows<{ status: string; error_code: string | null; attempt_count: number }>(
+      `SELECT status, error_code, attempt_count
+         FROM ludy_projects.github_sync_delivery
+        WHERE org_id = $1 AND id = $2`,
+      [retryOrg.orgId, deliveryId],
+    );
+    expect(afterSkippedError[0]).toEqual({ status: 'skipped', error_code: 'SUPERSEDED', attempt_count: 3 });
+
+    // 4) If the delivery row was already finalized as 'skipped' (e.g. PRECONDITION_SKIPPED) before a pre-PATCH throw,
+    //    error handling keeps both status='skipped' and its existing error_code untouched.
+    const compensating = await rows<{ id: string }>(
+      `SELECT id FROM ludy_projects.github_sync_delivery
+        WHERE org_id = $1 AND project_id = $2 AND direction = 'outbound' AND status = 'queued'`,
+      [retryOrg.orgId, retryProjId],
+    );
+    expect(compensating).toHaveLength(1);
+    const compId = compensating[0]!.id;
+    const preSkippedThenThrowRuntime = {
+      appOn: workerRuntime.appOn.bind(workerRuntime),
+      query: async (name: string, input: unknown, opts: unknown) => {
+        if (name === 'projects.github.outbound_context') {
+          await rows(
+            `UPDATE ludy_projects.github_sync_delivery
+                SET status = 'skipped', error_code = 'PRECONDITION_SKIPPED', processed_at = now()
+              WHERE org_id = $1 AND id = $2`,
+            [retryOrg.orgId, compId],
+          );
+          throw new Error('transient error after already skipped');
+        }
+        return workerRuntime.query(name as never, input as never, opts as never);
+      },
+      execute: workerRuntime.execute.bind(workerRuntime),
+    } as unknown as Runtime;
+    expect(
+      await runGithubOutboundJob(
+        { runtime: preSkippedThenThrowRuntime, workerDb, broker: vault, github: countedGithub },
+        { orgId: retryOrg.orgId, deliveryId: compId },
+      ),
+    ).toBe('skipped');
+    const afterPreSkipped = await rows<{ status: string; error_code: string | null }>(
+      `SELECT status, error_code FROM ludy_projects.github_sync_delivery WHERE org_id = $1 AND id = $2`,
+      [retryOrg.orgId, compId],
+    );
+    expect(afterPreSkipped[0]).toEqual({ status: 'skipped', error_code: 'PRECONDITION_SKIPPED' });
+    expect(patchCalls).toBe(0);
+    expect(await hasGithubOutboundWork(workerDb)).toBe(false);
   });
 });

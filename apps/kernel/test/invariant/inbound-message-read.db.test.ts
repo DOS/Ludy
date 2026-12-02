@@ -357,6 +357,105 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
       ),
     ).toEqual([]);
 
+    // Removed member (tenant_member row deleted) fails closed in ordinary user context, on entry and when sealed with le_scope ['*'].
+    await expect(inContext(appUrl, enterMember(orgA, users.orphanMember), readMails)).rejects.toThrow(/NOT_A_MEMBER/);
+    for (const claimedRole of ['member', 'owner'] as const) {
+      expect(
+        await asSealed(
+          {
+            v: 1,
+            org: orgA,
+            actor: 'user',
+            user: users.orphanMember,
+            role: claimedRole,
+            le_scope: ['*'],
+            flags: [],
+          },
+          readMails,
+        ),
+      ).toEqual([]);
+      expect(
+        await asSealed(
+          {
+            v: 1,
+            org: orgA,
+            actor: 'user',
+            user: users.orphanMember,
+            role: claimedRole,
+            le_scope: ['*'],
+            flags: [],
+          },
+          readBodies,
+        ),
+      ).toEqual([]);
+    }
+
+    // Temporary member and secondary owner read org A while in tenant_member, then fail closed once removed.
+    const removedTag = randomUUID().slice(0, 8);
+    for (const role of ['member', 'owner'] as const) {
+      const tempUserId = await upsertIdentity(db, {
+        issuer: 'inbound-read-inv',
+        subject: `removed-${role}-${removedTag}`,
+        email: `removed-${role}-${removedTag}@inbound-read.test`,
+        name: null,
+      });
+      await admin((c) =>
+        c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [
+          orgA,
+          tempUserId,
+          role,
+        ]),
+      );
+      try {
+        const sealedRemovedUser = {
+          v: 1,
+          org: orgA,
+          actor: 'user',
+          user: tempUserId,
+          role,
+          le_scope: ['*'],
+          flags: [],
+        };
+        expect((await asSealed(sealedRemovedUser, readMails)).map((r) => r.id)).toEqual([mailAId]);
+        await admin((c) =>
+          c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, tempUserId]),
+        );
+        await expect(inContext(appUrl, enterMember(orgA, tempUserId), readMails)).rejects.toThrow(/NOT_A_MEMBER/);
+        expect(await asSealed(sealedRemovedUser, readMails)).toEqual([]);
+        expect(await asSealed(sealedRemovedUser, readBodies)).toEqual([]);
+      } finally {
+        await admin((c) =>
+          c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [orgA, tempUserId]),
+        );
+      }
+    }
+
+    // Sealed user context for an active member with empty, NULL, or omitted le_scope fails closed.
+    const emptyScopeCases: Array<{ ctx: Record<string, unknown>; expectedScope: string[] | null }> = [
+      {
+        ctx: { v: 1, org: orgA, actor: 'user', user: users.member, role: 'member', le_scope: [], flags: [] },
+        expectedScope: [],
+      },
+      {
+        ctx: { v: 1, org: orgA, actor: 'user', user: users.member, role: 'member', le_scope: null, flags: [] },
+        expectedScope: null,
+      },
+      {
+        ctx: { v: 1, org: orgA, actor: 'user', user: users.member, role: 'member', flags: [] },
+        expectedScope: null,
+      },
+    ];
+    for (const { ctx, expectedScope } of emptyScopeCases) {
+      const probe = await asSealed(ctx, async (c) => ({
+        scope: (await c.query<{ scope: string[] | null }>('SELECT ludy_kernel.ctx_le_scope() AS scope')).rows[0]?.scope,
+        mails: await readMails(c),
+        bodies: await readBodies(c),
+      }));
+      expect(probe.scope).toEqual(expectedScope);
+      expect(probe.mails).toEqual([]);
+      expect(probe.bodies).toEqual([]);
+    }
+
     // Sealed MCP and member_briefing contexts read zero rows.
     expect(
       await asSealed(
@@ -542,5 +641,191 @@ suite('ludy_kernel.inbound_message read guard (#2302)', () => {
     await expect(
       rt.query('kernel.inbound.text', { id: mailAId }, { actor: asUser(users.limited), orgId: orgA }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('registers inbound_message_insert, inbound_message_update, and inbound_message_delete as restrictive policies for ludy_tenant', async () => {
+    const { rows } = await admin((c) =>
+      c.query<{ name: string; permissive: boolean; cmd: string; roles: string[] }>(
+        `SELECT p.polname AS name, p.polpermissive AS permissive, p.polcmd::text AS cmd,
+                ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_catalog.pg_get_userbyid(o) END
+                      FROM pg_catalog.unnest(p.polroles) o ORDER BY 1)::text[] AS roles
+         FROM pg_catalog.pg_policy p
+         WHERE p.polrelid = 'ludy_kernel.inbound_message'::regclass
+           AND p.polname IN ('inbound_message_insert', 'inbound_message_update', 'inbound_message_delete')
+         ORDER BY p.polname`,
+      ),
+    );
+    expect(rows).toEqual([
+      { name: 'inbound_message_delete', permissive: false, cmd: 'd', roles: ['ludy_tenant'] },
+      { name: 'inbound_message_insert', permissive: false, cmd: 'a', roles: ['ludy_tenant'] },
+      { name: 'inbound_message_update', permissive: false, cmd: 'w', roles: ['ludy_tenant'] },
+    ]);
+  });
+
+  it('blocks blind INSERT/UPDATE/DELETE for viewers, members, admins, org_chart agents, and member_vy while allowing system and owner within their own org only', async () => {
+    type WriteOutcome = { ok: true; rowCount: number } | { ok: false; code: string; message: string };
+    const runAttempt = (
+      url: string,
+      enter: (c: pg.Client) => Promise<unknown>,
+      sql: string,
+      params: unknown[] = [],
+    ): Promise<WriteOutcome> =>
+      inContext(url, enter, async (c) => {
+        try {
+          const r = await c.query(sql, params);
+          return { ok: true as const, rowCount: r.rowCount ?? 0 };
+        } catch (err) {
+          const pgErr = err as { code?: string; message?: string };
+          return { ok: false as const, code: pgErr.code ?? '', message: pgErr.message ?? '' };
+        }
+      });
+
+    const runSealedAttempt = (ctx: Record<string, unknown>, sql: string, params: unknown[] = []): Promise<WriteOutcome> =>
+      asSealed(ctx, async (c) => {
+        try {
+          const r = await c.query(sql, params);
+          return { ok: true as const, rowCount: r.rowCount ?? 0 };
+        } catch (err) {
+          const pgErr = err as { code?: string; message?: string };
+          return { ok: false as const, code: pgErr.code ?? '', message: pgErr.message ?? '' };
+        }
+      });
+
+    // Restore whole-org scope on orgChartAgent so it can read orgA inbound_message, proving the write guard blocks writes even when reads succeed.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.position SET le_scope = ARRAY['*']::text[] WHERE org_id = $1 AND id = $2`, [
+        orgA,
+        orgChartAgent.positionId,
+      ]),
+    );
+
+    const blockedActors: Array<{ label: string; url: string; enter: (c: pg.Client) => Promise<unknown> }> = [
+      { label: 'viewer', url: appUrl, enter: enterMember(orgA, users.viewer) },
+      { label: 'entity-limited member', url: appUrl, enter: enterMember(orgA, users.limited) },
+      { label: 'whole-org member', url: appUrl, enter: enterMember(orgA, users.member) },
+      { label: 'admin', url: appUrl, enter: enterMember(orgA, users.admin) },
+      { label: 'org_chart agent', url: workerUrl, enter: enterOrgAgent(orgA, orgChartAgent.agentId, orgChartAgent.runId) },
+      { label: 'member_vy', url: workerUrl, enter: enterMemberVy(orgA, vyActors.owner.agentId, vyActors.owner.runId) },
+    ];
+
+    for (const actor of blockedActors) {
+      const ins = await runAttempt(
+        actor.url,
+        actor.enter,
+        `INSERT INTO ludy_kernel.inbound_message (org_id, message_id) VALUES ($1, $2)`,
+        [orgA, `<blocked-${randomUUID()}@inbound-read.test>`],
+      );
+      expect(ins, `${actor.label}: INSERT`).toMatchObject({ ok: false, code: '42501' });
+
+      const upd = await runAttempt(actor.url, actor.enter, `UPDATE ludy_kernel.inbound_message SET body_text = NULL`);
+      expect(upd, `${actor.label}: blind UPDATE`).toEqual({ ok: true, rowCount: 0 });
+
+      const del = await runAttempt(actor.url, actor.enter, `DELETE FROM ludy_kernel.inbound_message`);
+      expect(del, `${actor.label}: blind DELETE`).toEqual({ ok: true, rowCount: 0 });
+    }
+
+    const readBody = async (id: string) =>
+      admin((c) => c.query<{ body_text: string | null }>(`SELECT body_text FROM ludy_kernel.inbound_message WHERE id = $1`, [id])).then(
+        (r) => r.rows[0]?.body_text,
+      );
+
+    expect(await readBody(mailAId)).toBe(SECRET_BODY_A);
+    expect(await readBody(mailBId)).toBe(SECRET_BODY_B);
+
+    const allowedActors: Array<{ label: string; url: string; enter: (c: pg.Client) => Promise<unknown> }> = [
+      { label: 'system', url: workerUrl, enter: enterSystem(orgA) },
+      { label: 'owner', url: appUrl, enter: enterMember(orgA, users.owner) },
+    ];
+
+    for (const actor of allowedActors) {
+      expect(
+        await runAttempt(
+          actor.url,
+          actor.enter,
+          `INSERT INTO ludy_kernel.inbound_message (org_id, message_id, body_text) VALUES ($1, $2, 'Allowed')`,
+          [orgA, `<allowed-${randomUUID()}@inbound-read.test>`],
+        ),
+        `${actor.label}: own-org INSERT`,
+      ).toEqual({ ok: true, rowCount: 1 });
+
+      expect(
+        await runAttempt(
+          actor.url,
+          actor.enter,
+          `UPDATE ludy_kernel.inbound_message SET body_text = NULL WHERE id = $1`,
+          [mailAId],
+        ),
+        `${actor.label}: own-org UPDATE`,
+      ).toEqual({ ok: true, rowCount: 1 });
+
+      expect(
+        await runAttempt(
+          actor.url,
+          actor.enter,
+          `DELETE FROM ludy_kernel.inbound_message WHERE id = $1`,
+          [mailAId],
+        ),
+        `${actor.label}: own-org DELETE`,
+      ).toEqual({ ok: true, rowCount: 1 });
+
+      expect(
+        await runAttempt(
+          actor.url,
+          actor.enter,
+          `INSERT INTO ludy_kernel.inbound_message (org_id, message_id) VALUES ($1, $2)`,
+          [orgB, `<cross-org-${randomUUID()}@inbound-read.test>`],
+        ),
+        `${actor.label}: cross-org INSERT`,
+      ).toMatchObject({ ok: false, code: '42501' });
+
+      expect(
+        await runAttempt(
+          actor.url,
+          actor.enter,
+          `UPDATE ludy_kernel.inbound_message SET body_text = NULL WHERE org_id = $1`,
+          [orgB],
+        ),
+        `${actor.label}: cross-org UPDATE`,
+      ).toEqual({ ok: true, rowCount: 0 });
+
+      expect(
+        await runAttempt(
+          actor.url,
+          actor.enter,
+          `DELETE FROM ludy_kernel.inbound_message WHERE org_id = $1`,
+          [orgB],
+        ),
+        `${actor.label}: cross-org DELETE`,
+      ).toEqual({ ok: true, rowCount: 0 });
+    }
+
+    // Even under a sealed context for orgB, orgA's owner is not a member of orgB and cannot write orgB rows.
+    const sealedOrgAOwnerOnOrgB = {
+      v: 1,
+      org: orgB,
+      actor: 'user',
+      user: users.owner,
+      role: 'owner',
+      le_scope: ['*'],
+      flags: [],
+    };
+    expect(
+      await runSealedAttempt(
+        sealedOrgAOwnerOnOrgB,
+        `INSERT INTO ludy_kernel.inbound_message (org_id, message_id) VALUES ($1, $2)`,
+        [orgB, `<sealed-cross-org-${randomUUID()}@inbound-read.test>`],
+      ),
+    ).toMatchObject({ ok: false, code: '42501' });
+    expect(
+      await runSealedAttempt(sealedOrgAOwnerOnOrgB, `UPDATE ludy_kernel.inbound_message SET body_text = NULL WHERE org_id = $1`, [
+        orgB,
+      ]),
+    ).toEqual({ ok: true, rowCount: 0 });
+    expect(
+      await runSealedAttempt(sealedOrgAOwnerOnOrgB, `DELETE FROM ludy_kernel.inbound_message WHERE org_id = $1`, [orgB]),
+    ).toEqual({ ok: true, rowCount: 0 });
+
+    expect(await readBody(mailAId)).toBe(SECRET_BODY_A);
+    expect(await readBody(mailBId)).toBe(SECRET_BODY_B);
   });
 });

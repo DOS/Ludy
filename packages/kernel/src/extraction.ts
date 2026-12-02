@@ -447,18 +447,30 @@ async function withDuplicateGuard<T extends { fileId: string; checks: Array<z.in
 }
 
 // The pending proposal an original may take the place of (#2269), locked, or undefined when it cannot any more: a decision
-// came first (it is no longer pending), a person changed it (an account, a rate or an entity they chose), it is of another
-// kind or command, it was not read from a PDF or a photo, or it belongs to another legal entity than the original's (a
-// proposal stays in its entity). The lock is taken
+// came first (it is no longer pending), a person changed it (an account, a rate, a due date or an entity they chose), it
+// is of another kind or command, it was not read from a PDF or a photo, or it belongs to another legal entity than the
+// original's (a proposal stays in its entity). The lock is taken
 // after the guard's, so a decision that went through first is seen here and one that comes later finds the new revision.
 async function lockUpgradable(ctx: CommandContext, proposalId: string, draft: z.infer<typeof zProposalDraft>, file: { created_by: string | null; upload_entity_id: string | null }) {
   const row = await ctx.trx.selectFrom('ludy_kernel.proposal').selectAll().where('org_id', '=', ctx.orgId).where('id', '=', proposalId).forUpdate().executeTakeFirst();
   if (!row || row.status !== 'pending' || row.kind !== draft.kind || row.command !== draft.command) return undefined;
-  const payload = row.payload as { extractionMethod?: unknown; legalEntityId?: unknown; lines?: Array<{ accountRule?: { source?: unknown } }>; invoice?: { foreign?: { source?: unknown } } } | null;
+  const payload = row.payload as {
+    extractionMethod?: unknown;
+    legalEntityId?: unknown;
+    lines?: Array<{ accountRule?: { source?: unknown } }>;
+    invoice?: { foreign?: { source?: unknown }; dueDateSource?: unknown };
+  } | null;
   if (!UPGRADABLE_METHODS.includes(payload?.extractionMethod)) return undefined;
-  // What a person chose on the reading (an account for a line, an exchange rate, a legal entity) is theirs: the original
-  // does not replace it silently, it is flagged for them to decide, as before.
-  if (payload?.legalEntityId !== undefined || payload?.invoice?.foreign?.source === 'entered' || payload?.lines?.some((l) => l.accountRule?.source === 'user')) return undefined;
+  // What a person chose on the reading (an account for a line, an exchange rate, a payment due date, or a legal entity)
+  // is theirs: the original does not replace it silently, it is flagged for them to decide, as before.
+  if (
+    payload?.legalEntityId !== undefined ||
+    payload?.invoice?.foreign?.source === 'entered' ||
+    payload?.invoice?.dueDateSource === 'entered' ||
+    payload?.lines?.some((l) => l.accountRule?.source === 'user')
+  ) {
+    return undefined;
+  }
   const entity =
     file.upload_entity_id ??
     (await uploaderEntity(ctx, file.created_by)) ??

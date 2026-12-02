@@ -619,7 +619,7 @@ describe('MicrosoftCalendarAdapter, write-back of bookings (C6c)', () => {
     };
     expect(await run(401, { error: { code: 'InvalidAuthenticationToken', message: 'lan@x.example' } })).toEqual({ refused: 'invalid_token' });
     expect(await run(403, { error: { code: 'ErrorAccessDenied', message: 'Access is denied.' } })).toEqual({ scope: true });
-    expect(await run(429, { error: { code: 'ApplicationThrottled' } })).toEqual({ failed: 'ApplicationThrottled', transient: true });
+    expect(await run(429, { error: { code: 'ApplicationThrottled' } })).toEqual({ failed: 'ApplicationThrottled', transient: true, limited: true });
     expect(await run(503, { error: { code: 'ServiceNotAvailable' } })).toEqual({ failed: 'ServiceNotAvailable', transient: true });
     expect(await run(400, { error: { code: 'ErrorInvalidIdMalformed' } })).toEqual({ failed: 'ErrorInvalidIdMalformed' });
     // A transport failure says nothing about the event.

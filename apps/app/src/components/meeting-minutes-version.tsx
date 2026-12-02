@@ -3,7 +3,7 @@
 //   MinutesVersionSwitch     every reader of the meeting: when the recorder has published a version, a switch between the original and that language. The original stays the record and is
 //                            what shows first.
 //   MinutesVersionPublisher  the recorder only: Vy's translation of the shared minutes (the card above, MeetingTranslation) becomes the draft they review segment by segment, edit, and
-//                            publish with one click. Nothing is published without it; a segment left empty is left out. The server holds the text to the original it was made from.
+//                            publish with one click. Nothing is published without it, and every segment needs text (the server holds a version to the whole minutes, #5784). The server holds the text to the original it was made from.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
@@ -44,6 +44,13 @@ export function publishable(original: TranslationOriginal, draft: Readonly<Recor
     const text = (draft[key] ?? '').trim();
     return text === '' ? [] : [{ key, text }];
   });
+}
+
+// The segments of the original that have no text in the draft yet. The server holds a version to the WHOLE minutes (#5784), so the publish waits until none is left.
+export function missingParts(original: TranslationOriginal, draft: Readonly<Record<string, string>>): string[] {
+  return segmentsOf(original)
+    .map(({ key }) => key)
+    .filter((key) => (draft[key] ?? '').trim() === '');
 }
 
 const refreshVersions = () => {
@@ -168,6 +175,7 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
     setOpen(true);
   };
   const nothingToPublish = publishable(original, draft).length === 0;
+  const missingCount = missingParts(original, draft).length;
   // Nothing to show to a recorder who has neither a translation to review nor a version to take down.
   if (published.length === 0 && ready.length === 0) return null;
   return (
@@ -228,7 +236,7 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
             })}
           </ol>
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" loading={publish.isPending} disabled={publish.isPending || nothingToPublish || !source.data} onClick={() => publish.mutate()}>
+            <Button size="sm" loading={publish.isPending} disabled={publish.isPending || nothingToPublish || missingCount > 0 || !source.data} onClick={() => publish.mutate()}>
               {chosenIsPublished ? t('replace') : t('publish')}
             </Button>
             <Button size="sm" variant="outline" disabled={publish.isPending} onClick={() => {
@@ -237,8 +245,10 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
             }}>
               {t('cancel')}
             </Button>
-            {nothingToPublish && (
-              <span className="text-xs text-muted-foreground">{t('empty')}</span>
+            {missingCount > 0 ? (
+              <span className="text-xs text-muted-foreground">{t('incomplete', { count: String(missingCount) })}</span>
+            ) : (
+              nothingToPublish && <span className="text-xs text-muted-foreground">{t('empty')}</span>
             )}
           </div>
         </div>

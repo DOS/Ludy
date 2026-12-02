@@ -23,7 +23,7 @@ import { MAX_BANK_FEED_WEBHOOK_FANOUT } from '../src/bank-feed-webhook.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { JOB_SCHEMA, QUEUES } from '../src/jobs-schema.ts';
-import { pruneBankFeedListings, runBankFeedSync } from '../src/bank-feed-sync.ts';
+import { bankFeedListedStaleDue, pruneBankFeedListings, runBankFeedSync, sweepStaleBankFeedListings } from '../src/bank-feed-sync.ts';
 import { SEPAY_HOSTS, SepayError, TINGEE_HOSTS, TingeeError, bankFeedProviders, parseSepaySecret, parseTingeeSecret, signSandboxWebhook, vietnamStamp, type BankFeedProvider, type BankFeedTransaction } from '@ludy/bank-feed';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -105,6 +105,7 @@ suite('bank statement import (#326)', () => {
   // The API's runtime, and the worker's, which runs feed jobs as the system.
   let api: Runtime;
   let worker: Runtime;
+  let workerDb: Db;
   const workerPools: pg.Pool[] = [];
   const owner: Account = { subject: randomUUID(), email: 'owner@bank.test', session: randomUUID(), userId: '' };
   const member: Account = { subject: randomUUID(), email: 'member@bank.test', session: randomUUID(), userId: '' };
@@ -280,7 +281,8 @@ suite('bank statement import (#326)', () => {
     workerUrl.password = 'test-worker-pw';
     const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     workerPools.push(workerPool);
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+    workerDb = createDb(workerPool);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
@@ -1255,64 +1257,114 @@ suite('bank statement import (#326)', () => {
     }
   });
 
+  const revokeConnection = async (connectionId: string, onlyActive = false) => {
+    await admin((c) =>
+      c.query(
+        onlyActive
+          ? `UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2 AND status = 'active'`
+          : `UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`,
+        [orgId, connectionId],
+      ),
+    );
+  };
+  const cleanupFeedAccountsAndConnection = async (connectionId: string, feedAccountIds: ReadonlyArray<string | undefined>) => {
+    for (const feedAccountId of feedAccountIds) {
+      if (feedAccountId) await feed('unmap', owner, { feedAccountId, idempotencyKey: randomUUID() });
+    }
+    await revokeConnection(connectionId);
+  };
+  const cleanupProviderConnections = async (provider: string) => {
+    if (!orgId) return;
+    const mappedIds = (
+      await admin(async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT a.id FROM ludy_finance.bank_feed_account a
+             JOIN ludy_kernel.channel_connection cc ON cc.org_id = a.org_id AND cc.id = a.channel_connection_id
+             WHERE a.org_id = $1 AND cc.provider = $2`,
+            [orgId, provider],
+          )
+        ).rows,
+      )
+    ).map((r) => r.id);
+    for (const feedAccountId of mappedIds) {
+      await feed('unmap', owner, { feedAccountId, idempotencyKey: randomUUID() });
+    }
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND provider = $2 AND status <> 'revoked'`, [orgId, provider]),
+    );
+  };
+
   // #4244: why the last pull stopped is a closed kind (and a line position for a page with a line it cannot store), kept
   // on the mapped account, and the next good pull clears it in the same transaction as the cursor move.
   it('records why a pull stopped per kind on the mapped account, and clears it after a good pull', async () => {
     const connectionId = String((await feed('connectSandbox', owner, { displayName: 'Ngân hàng lý do' })).body.connectionId);
-    await sync(connectionId);
-    const first = await feed('map', owner, { connectionId, externalAccountId: 'SBX-001', bankAccount: '1121', idempotencyKey: randomUUID() });
-    const second = await feed('map', owner, { connectionId, externalAccountId: 'SBX-002', bankAccount: '1121', idempotencyKey: randomUUID() });
-    expect(first.status).toBe(200);
-    expect(second.status).toBe(200);
-    const view = async (id: string) => (await feed('accounts', owner)).body.find((a: { id: string }) => a.id === id);
-    const stored = async (id: string) =>
-      admin(async (c) => (await c.query<{ cursor: string | null }>('SELECT cursor FROM ludy_finance.bank_feed_account WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0]?.cursor ?? null);
-    const system = { actor: SYSTEM, orgId };
-    expect((await view(first.body.feedAccountId)).lastPull).toBeNull();
+    let firstFeedAccountId: string | undefined;
+    let secondFeedAccountId: string | undefined;
+    try {
+      await sync(connectionId);
+      const first = await feed('map', owner, { connectionId, externalAccountId: 'SBX-001', bankAccount: '1121', idempotencyKey: randomUUID() });
+      if (first.status === 200 && first.body?.feedAccountId) firstFeedAccountId = String(first.body.feedAccountId);
+      const second = await feed('map', owner, { connectionId, externalAccountId: 'SBX-002', bankAccount: '1121', idempotencyKey: randomUUID() });
+      if (second.status === 200 && second.body?.feedAccountId) secondFeedAccountId = String(second.body.feedAccountId);
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      const view = async (id: string) => (await feed('accounts', owner)).body.find((a: { id: string }) => a.id === id);
+      const stored = async (id: string) =>
+        admin(async (c) => (await c.query<{ cursor: string | null }>('SELECT cursor FROM ludy_finance.bank_feed_account WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0]?.cursor ?? null);
+      const system = { actor: SYSTEM, orgId };
+      expect((await view(first.body.feedAccountId)).lastPull).toBeNull();
 
-    // Every kind lands on the account, as the kind alone; a line position only for bad_page.
-    for (const kind of ['credentials', 'clock', 'rate_limited', 'upstream', 'config', 'too_many_lines'] as const) {
-      await worker.execute('finance.bank_feed.record_outcome', { connectionId, feedAccountId: first.body.feedAccountId, kind }, system);
-      expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: kind, item: null });
+      // Every kind lands on the account, as the kind alone; a line position only for bad_page.
+      for (const kind of ['credentials', 'clock', 'rate_limited', 'upstream', 'config', 'too_many_lines'] as const) {
+        await worker.execute('finance.bank_feed.record_outcome', { connectionId, feedAccountId: first.body.feedAccountId, kind }, system);
+        expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: kind, item: null });
+      }
+      await worker.execute('finance.bank_feed.record_outcome', { connectionId, feedAccountId: first.body.feedAccountId, kind: 'bad_page', item: 2 }, system);
+      expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'bad_page', item: 3 });
+      // The other account of the connection is untouched by an account-scoped record.
+      expect((await view(second.body.feedAccountId)).lastPull).toBeNull();
+
+      // A connection-wide record (no account) reaches every mapped account of the connection.
+      await worker.execute('finance.bank_feed.record_outcome', { connectionId, kind: 'credentials' }, system);
+      expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'credentials' });
+      expect((await view(second.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'credentials' });
+
+      // A late record, for a cursor the account has moved past, writes nothing.
+      const cursor = await stored(first.body.feedAccountId);
+      await worker.execute('finance.bank_feed.record_outcome', { connectionId, feedAccountId: first.body.feedAccountId, fromCursor: '1999-01-01', kind: 'upstream' }, system);
+      expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'credentials' });
+
+      // The shape is closed: no free kind, no position without bad_page, no cursor without an account, no text.
+      for (const bad of [{ kind: 'ok' }, { kind: 'whatever' }, { kind: 'clock', item: 1 }, { kind: 'upstream', fromCursor: '2026-01-01' }, { kind: 'upstream', message: 'secret' }]) {
+        await expect(worker.execute('finance.bank_feed.record_outcome', { connectionId, ...bad }, system)).rejects.toMatchObject({ code: 'VALIDATION' });
+      }
+      // Only the system records it: a person cannot, whatever their role.
+      await expect(worker.execute('finance.bank_feed.record_outcome', { connectionId, kind: 'clock' }, { actor: { type: 'user', userId: owner.userId, aal: 'aal2', sessionId: owner.session, mfaAt: null }, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      // A good pull clears it, in the same step that moves the cursor.
+      await sync(connectionId);
+      expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'ok', item: null });
+      expect((await view(second.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'ok', item: null });
+      expect(await stored(first.body.feedAccountId)).not.toBe(cursor);
+    } finally {
+      await cleanupFeedAccountsAndConnection(connectionId, [firstFeedAccountId, secondFeedAccountId]);
     }
-    await worker.execute('finance.bank_feed.record_outcome', { connectionId, feedAccountId: first.body.feedAccountId, kind: 'bad_page', item: 2 }, system);
-    expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'bad_page', item: 3 });
-    // The other account of the connection is untouched by an account-scoped record.
-    expect((await view(second.body.feedAccountId)).lastPull).toBeNull();
-
-    // A connection-wide record (no account) reaches every mapped account of the connection.
-    await worker.execute('finance.bank_feed.record_outcome', { connectionId, kind: 'credentials' }, system);
-    expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'credentials' });
-    expect((await view(second.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'credentials' });
-
-    // A late record, for a cursor the account has moved past, writes nothing.
-    const cursor = await stored(first.body.feedAccountId);
-    await worker.execute('finance.bank_feed.record_outcome', { connectionId, feedAccountId: first.body.feedAccountId, fromCursor: '1999-01-01', kind: 'upstream' }, system);
-    expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'credentials' });
-
-    // The shape is closed: no free kind, no position without bad_page, no cursor without an account, no text.
-    for (const bad of [{ kind: 'ok' }, { kind: 'whatever' }, { kind: 'clock', item: 1 }, { kind: 'upstream', fromCursor: '2026-01-01' }, { kind: 'upstream', message: 'secret' }]) {
-      await expect(worker.execute('finance.bank_feed.record_outcome', { connectionId, ...bad }, system)).rejects.toMatchObject({ code: 'VALIDATION' });
-    }
-    // Only the system records it: a person cannot, whatever their role.
-    await expect(worker.execute('finance.bank_feed.record_outcome', { connectionId, kind: 'clock' }, { actor: { type: 'user', userId: owner.userId, aal: 'aal2', sessionId: owner.session, mfaAt: null }, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-
-    // A good pull clears it, in the same step that moves the cursor.
-    await sync(connectionId);
-    expect((await view(first.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'ok', item: null });
-    expect((await view(second.body.feedAccountId)).lastPull).toMatchObject({ outcome: 'ok', item: null });
-    expect(await stored(first.body.feedAccountId)).not.toBe(cursor);
   });
 
   it('stops syncing once the member who connected the feed may no longer use it', async () => {
     const connectionId = String((await feed('connectSandbox', owner, { displayName: 'Ngân hàng của chủ cũ' })).body.connectionId);
-    await sync(connectionId);
-    // The connector is no longer an owner or admin: the channel layer no longer opens the credential for the worker,
-    // and the sync marks the connection expired, so the daily sweep leaves it until it is connected again.
-    await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET connected_by = $3 WHERE org_id = $1 AND id = $2`, [orgId, connectionId, viewer.userId]));
-    expect(await sync(connectionId)).toEqual({ accounts: 0, pages: 0, stored: 0 });
-    expect(await admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, connectionId])).rows[0]?.status)).toBe('expired');
-    expect(await sync(connectionId)).toEqual({ accounts: 0, pages: 0, stored: 0 });
+    try {
+      await sync(connectionId);
+      // The connector is no longer an owner or admin: the channel layer no longer opens the credential for the worker,
+      // and the sync marks the connection expired, so the daily sweep leaves it until it is connected again.
+      await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET connected_by = $3 WHERE org_id = $1 AND id = $2`, [orgId, connectionId, viewer.userId]));
+      expect(await sync(connectionId)).toEqual({ accounts: 0, pages: 0, stored: 0 });
+      expect(await admin(async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, connectionId])).rows[0]?.status)).toBe('expired');
+      expect(await sync(connectionId)).toEqual({ accounts: 0, pages: 0, stored: 0 });
+    } finally {
+      await revokeConnection(connectionId, true);
+    }
   });
 
   it("pages the daily sweep's bank feeds by key, active ones of active orgs only, for the worker login alone", async () => {
@@ -1475,49 +1527,57 @@ suite('bank statement import (#326)', () => {
   it('turns a verified notice into one waiting row per account, and the worker into a sync of each connection that lists it', async () => {
     await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_notice_pending'));
     const connectionId = String((await feed('connectSandbox', owner, { displayName: 'Ngân hàng có thông báo' })).body.connectionId);
-    await sync(connectionId);
-    const first = await notice(['SBX-001', 'SBX-777']);
-    expect(first.status).toBe(202);
-    expect(await first.json()).toEqual({ queued: 2 });
-    // The same notice again is the same waiting rows.
-    expect(await (await notice(['SBX-001', 'SBX-777'])).json()).toEqual({ queued: 0 });
-    expect(await waiting()).toBe(2);
-    // Claimed: a row for each active connection that lists SBX-001 (the org comes from the listing), and a row of nulls
-    // for SBX-777, which nothing lists. The claimed rows are gone.
-    const claimed = await claim();
-    expect(claimed.filter((r) => r.connection_id === connectionId)).toEqual([{ org_id: orgId, connection_id: connectionId, provider: 'bank_sandbox' }]);
-    expect(claimed.filter((r) => r.connection_id === null)).toEqual([{ org_id: null, connection_id: null, provider: null }]);
-    expect(claimed.every((r) => r.org_id === orgId || r.org_id === null)).toBe(true);
-    expect(await waiting()).toBe(0);
-    // A revoked connection is not synced for a notice.
-    await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`, [orgId, connectionId]));
-    await notice(['SBX-001']);
-    expect((await claim()).map((r) => r.connection_id)).not.toContain(connectionId);
+    try {
+      await sync(connectionId);
+      const first = await notice(['SBX-001', 'SBX-777']);
+      expect(first.status).toBe(202);
+      expect(await first.json()).toEqual({ queued: 2 });
+      // The same notice again is the same waiting rows.
+      expect(await (await notice(['SBX-001', 'SBX-777'])).json()).toEqual({ queued: 0 });
+      expect(await waiting()).toBe(2);
+      // Claimed: a row for each active connection that lists SBX-001 (the org comes from the listing), and a row of nulls
+      // for SBX-777, which nothing lists. The claimed rows are gone.
+      const claimed = await claim();
+      expect(claimed.filter((r) => r.connection_id === connectionId)).toEqual([{ org_id: orgId, connection_id: connectionId, provider: 'bank_sandbox' }]);
+      expect(claimed.filter((r) => r.connection_id === null)).toEqual([{ org_id: null, connection_id: null, provider: null }]);
+      expect(claimed.every((r) => r.org_id === orgId || r.org_id === null)).toBe(true);
+      expect(await waiting()).toBe(0);
+      // A revoked connection is not synced for a notice.
+      await revokeConnection(connectionId);
+      await notice(['SBX-001']);
+      expect((await claim()).map((r) => r.connection_id)).not.toContain(connectionId);
+    } finally {
+      await revokeConnection(connectionId);
+    }
   });
 
   it('takes the notice of an org whose Finance is off off the queue and syncs nothing, then syncs again once it is on (ADR-0053, C2)', async () => {
     await admin((c) => c.query('DELETE FROM ludy_finance.bank_feed_notice_pending'));
     const connectionId = String((await feed('connectSandbox', owner, { displayName: 'Ngân hàng khi tắt Tài chính' })).body.connectionId);
-    await sync(connectionId);
-    // The choice is written as staff do in a fixture: the audited command is not what this test is about.
-    const setFinance = (off: boolean) =>
-      admin(async (c) => {
-        await c.query('SET session_replication_role = replica');
-        await c.query('UPDATE ludy_kernel.tenant SET apps_off = $2::text[] WHERE org_id = $1', [orgId, off ? ['finance'] : []]);
-        await c.query('SET session_replication_role = DEFAULT');
-      });
-    await setFinance(true);
     try {
-      // The provider is still answered 202: it must not see an error and drop its subscription. The claim then drops the row like one nothing lists.
-      expect((await notice(['SBX-001'])).status).toBe(202);
-      const claimed = await claim();
-      expect(claimed.map((r) => r.connection_id)).not.toContain(connectionId);
-      expect(await waiting()).toBe(0);
+      await sync(connectionId);
+      // The choice is written as staff do in a fixture: the audited command is not what this test is about.
+      const setFinance = (off: boolean) =>
+        admin(async (c) => {
+          await c.query('SET session_replication_role = replica');
+          await c.query('UPDATE ludy_kernel.tenant SET apps_off = $2::text[] WHERE org_id = $1', [orgId, off ? ['finance'] : []]);
+          await c.query('SET session_replication_role = DEFAULT');
+        });
+      await setFinance(true);
+      try {
+        // The provider is still answered 202: it must not see an error and drop its subscription. The claim then drops the row like one nothing lists.
+        expect((await notice(['SBX-001'])).status).toBe(202);
+        const claimed = await claim();
+        expect(claimed.map((r) => r.connection_id)).not.toContain(connectionId);
+        expect(await waiting()).toBe(0);
+      } finally {
+        await setFinance(false);
+      }
+      await notice(['SBX-001']);
+      expect((await claim()).map((r) => r.connection_id)).toContain(connectionId);
     } finally {
-      await setFinance(false);
+      await revokeConnection(connectionId);
     }
-    await notice(['SBX-001']);
-    expect((await claim()).map((r) => r.connection_id)).toContain(connectionId);
   });
 
   it('limits the notices one address may post a minute', async () => {
@@ -1690,30 +1750,39 @@ suite('bank statement import (#326)', () => {
   // answers like a visible one in another entity, not a generic conflict.
   it('answers BANK_FEED_ACCOUNT_MAPPED for an account whose mapping the caller cannot see', async () => {
     const connectionId = String((await feed('connectSandbox', owner, { displayName: 'Ngân hàng ẩn' })).body.connectionId);
-    await sync(connectionId);
-    const entity = await defaultEntity();
-    const at = (account: string) => ({ connectionId, externalAccountId: account, bankAccount: '1121', legalEntityId: entity, idempotencyKey: randomUUID() });
-    const mapped = await feed('map', owner, at('SBX-001'));
-    expect(mapped.status).toBe(200);
-    // Owners and admins always hold the whole-org scope today, so no entity-limited admin exists to hide a mapping: a
-    // restrictive SELECT policy stands in for the other entity's row security. It hides that one row by its id: the row an
-    // insert proposes must pass a SELECT policy too (RETURNING), so a policy on `external_account_id` would refuse the
-    // insert itself.
-    await admin((c) => c.query(`CREATE POLICY crove_test_hidden_2079 ON ludy_finance.bank_feed_account AS RESTRICTIVE FOR SELECT TO ludy_tenant USING (id <> '${mapped.body.feedAccountId}'::uuid)`));
+    let firstFeedAccountId: string | undefined;
+    let secondFeedAccountId: string | undefined;
     try {
-      const refused = await feed('map', owner, at('SBX-001'));
-      expect(refused).toMatchObject({ status: 409, body: { code: 'BANK_FEED_ACCOUNT_MAPPED' } });
-      // The answer names no entity.
-      expect(JSON.stringify(refused.body)).not.toContain(entity);
-      // Another account of the connection maps as usual.
-      expect((await feed('map', owner, at('SBX-002'))).status).toBe(200);
+      await sync(connectionId);
+      const entity = await defaultEntity();
+      const at = (account: string) => ({ connectionId, externalAccountId: account, bankAccount: '1121', legalEntityId: entity, idempotencyKey: randomUUID() });
+      const mapped = await feed('map', owner, at('SBX-001'));
+      if (mapped.status === 200 && mapped.body?.feedAccountId) firstFeedAccountId = String(mapped.body.feedAccountId);
+      expect(mapped.status).toBe(200);
+      // Owners and admins always hold the whole-org scope today, so no entity-limited admin exists to hide a mapping: a
+      // restrictive SELECT policy stands in for the other entity's row security. It hides that one row by its id: the row an
+      // insert proposes must pass a SELECT policy too (RETURNING), so a policy on `external_account_id` would refuse the
+      // insert itself.
+      await admin((c) => c.query(`CREATE POLICY crove_test_hidden_2079 ON ludy_finance.bank_feed_account AS RESTRICTIVE FOR SELECT TO ludy_tenant USING (id <> '${mapped.body.feedAccountId}'::uuid)`));
+      try {
+        const refused = await feed('map', owner, at('SBX-001'));
+        expect(refused).toMatchObject({ status: 409, body: { code: 'BANK_FEED_ACCOUNT_MAPPED' } });
+        // The answer names no entity.
+        expect(JSON.stringify(refused.body)).not.toContain(entity);
+        // Another account of the connection maps as usual.
+        const secondMapped = await feed('map', owner, at('SBX-002'));
+        if (secondMapped.status === 200 && secondMapped.body?.feedAccountId) secondFeedAccountId = String(secondMapped.body.feedAccountId);
+        expect(secondMapped.status).toBe(200);
+      } finally {
+        await admin((c) => c.query('DROP POLICY IF EXISTS crove_test_hidden_2079 ON ludy_finance.bank_feed_account'));
+      }
+      // Both mappings stay, and the hidden one was left as it was.
+      const accounts = (await feed('accounts', owner)).body.filter((a: { connectionId: string }) => a.connectionId === connectionId);
+      expect(accounts).toHaveLength(2);
+      expect(accounts.find((a: { externalAccountId: string }) => a.externalAccountId === 'SBX-001').id).toBe(mapped.body.feedAccountId);
     } finally {
-      await admin((c) => c.query('DROP POLICY IF EXISTS crove_test_hidden_2079 ON ludy_finance.bank_feed_account'));
+      await cleanupFeedAccountsAndConnection(connectionId, [firstFeedAccountId, secondFeedAccountId]);
     }
-    // Both mappings stay, and the hidden one was left as it was.
-    const accounts = (await feed('accounts', owner)).body.filter((a: { connectionId: string }) => a.connectionId === connectionId);
-    expect(accounts).toHaveLength(2);
-    expect(accounts.find((a: { externalAccountId: string }) => a.externalAccountId === 'SBX-001').id).toBe(mapped.body.feedAccountId);
   });
 
   // #2142: a statement that arrives as a file (forwarded by email, whose sender no one can vouch for, or dropped in the
@@ -2470,6 +2539,16 @@ suite('bank statement import (#326)', () => {
       await expect(worker.execute('kernel.extraction.statement_state', { fileId, state: 'imported' }, { actor: WORKER, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(await status(fileId)).toMatchObject({ status: 'staged' });
     });
+
+    afterAll(async () => {
+      if (!orgId || !connectionId) return;
+      const mappedIds = (
+        await admin(async (c) =>
+          (await c.query<{ id: string }>('SELECT id FROM ludy_finance.bank_feed_account WHERE org_id = $1 AND channel_connection_id = $2', [orgId, connectionId])).rows,
+        )
+      ).map((r) => r.id);
+      await cleanupFeedAccountsAndConnection(connectionId, mappedIds);
+    });
   });
 
   // The SePay bank feed (ADR-0039, S2 of #5492): the org's own API token, tested once through the adapter and sealed; the worker lists and pulls.
@@ -2677,34 +2756,46 @@ suite('bank statement import (#326)', () => {
       // The deployment: thirty tries a minute across orgs. Six orgs spend them (five each); a seventh org, which has tried nothing, is refused.
       const wide = newSepayApp(vault, connectClock);
       // Each org has its own owner: one account may create only five orgs a day.
-      const orgs: Array<{ who: Account; slug: string }> = [];
-      for (let i = 0; i < 7; i++) {
-        const who: Account = { subject: randomUUID(), email: `owner-sepay-${randomUUID().slice(0, 8)}@bank.test`, session: randomUUID(), userId: '' };
-        const me = await rpc('me/get', await tokenFor(who), undefined, null);
-        expect(me.status).toBe(200);
-        who.userId = String(me.body?.userId);
-        const created = await rpc('org/create', await tokenFor(who), { name: `Công ty SePay ${i}`, idempotencyKey: randomUUID() }, null);
-        expect(created.status).toBe(200);
-        orgs.push({ who, slug: String(created.body?.slug) });
+      type TestOrg = { who: Account; slug: string; orgId: string };
+      const orgs: TestOrg[] = [];
+      try {
+        for (let i = 0; i < 7; i++) {
+          const who: Account = { subject: randomUUID(), email: `owner-sepay-${randomUUID().slice(0, 8)}@bank.test`, session: randomUUID(), userId: '' };
+          const me = await rpc('me/get', await tokenFor(who), undefined, null);
+          expect(me.status).toBe(200);
+          who.userId = String(me.body?.userId);
+          const created = await rpc('org/create', await tokenFor(who), { name: `Công ty SePay ${i}`, idempotencyKey: randomUUID() }, null);
+          expect(created.status).toBe(200);
+          orgs.push({ who, slug: String(created.body?.slug), orgId: String(created.body?.orgId) });
+        }
+        const connectIn = async (org: TestOrg) => rpc('bankFeeds/connectSepay', await tokenFor(org.who), { apiToken: SEPAY_TOKEN }, org.slug, wide);
+        const [first, ...rest] = orgs as [TestOrg, ...TestOrg[]];
+        const callsBefore = sepayCalls.length;
+        for (let i = 0; i < 5; i++) expect((await connectIn(first)).status, `${first.slug} try ${i + 1}`).toBe(200);
+        // A refused org does not spend the deployment's tries: the first org tries three more times and is refused each time, so the other five still have all of theirs (25 of the 30 left).
+        for (let i = 0; i < 3; i++) expect(await connectIn(first), `${first.slug} refused try ${i + 1}`).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
+        for (const org of rest.slice(0, 5)) for (let i = 0; i < 5; i++) expect((await connectIn(org)).status, `${org.slug} try ${i + 1}`).toBe(200);
+        expect(sepayCalls.length - callsBefore).toBe(30);
+        // The deployment's thirty are spent: the seventh org is refused, and no call was made.
+        const seventh = rest[5] as TestOrg;
+        for (let i = 0; i < 2; i++) expect(await connectIn(seventh), `deployment spent, try ${i + 1}`).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
+        expect(sepayCalls.length - callsBefore).toBe(30);
+        // Time earns tries back (one every two seconds for the deployment): two seconds later one more goes through.
+        clock += 2_000;
+        expect((await connectIn(seventh)).status).toBe(200);
+        expect(sepayCalls.length - callsBefore).toBe(31);
+      } finally {
+        const cleanupOrgIds = orgs.map((o) => o.orgId).filter(Boolean);
+        if (cleanupOrgIds.length > 0) {
+          await admin(async (c) => {
+            await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = ANY($1::uuid[]) AND status = 'active'`, [cleanupOrgIds]);
+            await c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = ANY($1::uuid[])`, [cleanupOrgIds]);
+          });
+        }
       }
-      type TestOrg = { who: Account; slug: string };
-      const connectIn = async (org: TestOrg) => rpc('bankFeeds/connectSepay', await tokenFor(org.who), { apiToken: SEPAY_TOKEN }, org.slug, wide);
-      const [first, ...rest] = orgs as [TestOrg, ...TestOrg[]];
-      const callsBefore = sepayCalls.length;
-      for (let i = 0; i < 5; i++) expect((await connectIn(first)).status, `${first.slug} try ${i + 1}`).toBe(200);
-      // A refused org does not spend the deployment's tries: the first org tries three more times and is refused each time, so the other five still have all of theirs (25 of the 30 left).
-      for (let i = 0; i < 3; i++) expect(await connectIn(first), `${first.slug} refused try ${i + 1}`).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
-      for (const org of rest.slice(0, 5)) for (let i = 0; i < 5; i++) expect((await connectIn(org)).status, `${org.slug} try ${i + 1}`).toBe(200);
-      expect(sepayCalls.length - callsBefore).toBe(30);
-      // The deployment's thirty are spent: the seventh org is refused, and no call was made.
-      const seventh = rest[5] as TestOrg;
-      for (let i = 0; i < 2; i++) expect(await connectIn(seventh), `deployment spent, try ${i + 1}`).toMatchObject({ status: 429, body: { code: 'RATE_LIMITED' } });
-      expect(sepayCalls.length - callsBefore).toBe(30);
-      // Time earns tries back (one every two seconds for the deployment): two seconds later one more goes through.
-      clock += 2_000;
-      expect((await connectIn(seventh)).status).toBe(200);
-      expect(sepayCalls.length - callsBefore).toBe(31);
     }, 120_000);
+
+    afterAll(() => cleanupProviderConnections('bank_sepay'));
   });
 
   // The Tingee bank feed (ADR-0039, #2045 S2): the org's own Client ID and Secret Token, tested once through the adapter and sealed; the worker lists and pulls.
@@ -2828,6 +2919,8 @@ suite('bank statement import (#326)', () => {
       expect(calls.length).toBeLessThanOrEqual(5);
       expect(calls.every((c) => c === 'check')).toBe(true);
     });
+
+    afterAll(() => cleanupProviderConnections('bank_tingee'));
   });
 
   // #2086: disconnecting or expiring a bank feed connection removes its reached-account listings (which hold PII display
@@ -3250,6 +3343,176 @@ suite('bank statement import (#326)', () => {
         }
       }
     }, 60_000);
+
+    it('grants EXECUTE on ludy_finance.bank_feed_listed_stale_due only to ludy_worker and filters/paginates stale bank-feed listings cleanly', async () => {
+      const rolePrivs = (
+        await admin((c) =>
+          c.query<{ role: string; ok: boolean }>(
+            `SELECT r AS role,
+                    pg_catalog.has_function_privilege(r, 'ludy_finance.bank_feed_listed_stale_due(uuid, uuid, integer)', 'EXECUTE') AS ok
+             FROM unnest(ARRAY['ludy_worker', 'ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'public']) AS r`,
+          ),
+        )
+      ).rows;
+      expect(rolePrivs).toEqual([
+        { role: 'ludy_worker', ok: true },
+        { role: 'ludy_app', ok: false },
+        { role: 'ludy_tenant', ok: false },
+        { role: 'ludy_definer_tenant', ok: false },
+        { role: 'public', ok: false },
+      ]);
+      const nonSuperCallers = (
+        await admin((c) =>
+          c.query<{ role: string }>(
+            `SELECT r.rolname AS role FROM pg_catalog.pg_roles r
+             WHERE NOT r.rolsuper
+               AND pg_catalog.has_function_privilege(r.oid, 'ludy_finance.bank_feed_listed_stale_due(uuid, uuid, integer)', 'EXECUTE')`,
+          ),
+        )
+      ).rows;
+      expect(nonSuperCallers.map((r) => r.role)).toEqual(['ludy_worker']);
+
+      const activeOrg1 = await createTestOrg('Công ty Stale Due 1 #5364');
+      const activeOrg2 = await createTestOrg('Công ty Stale Due 2 #5364');
+      const closedOrg = await createTestOrg('Công ty Đóng Stale Due #5364');
+      const appsOffOrg = await createTestOrg('Công ty Tắt App Stale Due #5364');
+      try {
+        const insertConnection = async (targetOrgId: string, connectedBy: string, provider: string, status: string, withListed: boolean) => {
+          const id = randomUUID();
+          await admin(async (c) => {
+            await c.query(
+              `INSERT INTO ludy_kernel.channel_connection (id, org_id, provider, external_account_id, display_name, status, connected_by)
+               VALUES ($1, $2, $3, $4, 'Stale sweep probe', $5, $6)`,
+              [id, targetOrgId, provider, `probe-${id.slice(0, 8)}`, status, connectedBy],
+            );
+            if (withListed) {
+              await c.query(
+                `INSERT INTO ludy_finance.bank_feed_listed_account (org_id, channel_connection_id, external_account_id, display_name)
+                 VALUES ($1, $2, 'SBX-PROBE', 'Tài khoản probe')`,
+                [targetOrgId, id],
+              );
+            }
+          });
+          return id;
+        };
+
+        const cRevokedWithListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'bank_sandbox', 'revoked', true);
+        const cExpiredWithListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'bank_tingee', 'expired', true);
+        const cRevokedNoListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'bank_sandbox', 'revoked', false);
+        const cActiveWithListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'bank_sandbox', 'active', true);
+        const cNonBankWithListed = await insertConnection(activeOrg1.testOrgId, activeOrg1.testOwner.userId, 'telegram', 'revoked', true);
+        const cOrg2ExpiredWithListed = await insertConnection(activeOrg2.testOrgId, activeOrg2.testOwner.userId, 'bank_sepay', 'expired', true);
+        const cClosedOrg = await insertConnection(closedOrg.testOrgId, closedOrg.testOwner.userId, 'bank_sandbox', 'revoked', true);
+        const cAppsOffOrg = await insertConnection(appsOffOrg.testOrgId, appsOffOrg.testOwner.userId, 'bank_sandbox', 'revoked', true);
+
+        await admin(async (c) => {
+          await c.query(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [closedOrg.testOrgId]);
+          await c.query('SET session_replication_role = replica');
+          await c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance']::text[] WHERE org_id = $1`, [appsOffOrg.testOrgId]);
+          await c.query('SET session_replication_role = DEFAULT');
+        });
+
+        const compareUuid = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+        const comparePair = (a: { orgId: string; connectionId: string }, b: { orgId: string; connectionId: string }) =>
+          compareUuid(a.orgId, b.orgId) || compareUuid(a.connectionId, b.connectionId);
+
+        const suiteOrgs = new Set([activeOrg1.testOrgId, activeOrg2.testOrgId, closedOrg.testOrgId, appsOffOrg.testOrgId]);
+        const seenRows: Array<{ orgId: string; connectionId: string }> = [];
+        let after: { orgId: string; connectionId: string } | null = null;
+        for (let guard = 0; guard < 500; guard++) {
+          const page = await bankFeedListedStaleDue(workerDb, after, 1);
+          const row = page[0];
+          if (!row) break;
+          expect(page).toHaveLength(1);
+          if (after) expect(comparePair(row, after)).toBeGreaterThan(0);
+          after = row;
+          if (suiteOrgs.has(row.orgId)) seenRows.push(row);
+        }
+
+        const expected = [
+          { orgId: activeOrg1.testOrgId, connectionId: cRevokedWithListed },
+          { orgId: activeOrg1.testOrgId, connectionId: cExpiredWithListed },
+          { orgId: activeOrg2.testOrgId, connectionId: cOrg2ExpiredWithListed },
+        ].sort(comparePair);
+        expect(seenRows).toEqual(expected);
+
+        const seenIds = new Set(seenRows.map((r) => r.connectionId));
+        for (const excluded of [cRevokedNoListed, cActiveWithListed, cNonBankWithListed, cClosedOrg, cAppsOffOrg]) {
+          expect(seenIds.has(excluded)).toBe(false);
+        }
+      } finally {
+        await closeTestOrg(activeOrg1.testOrgId);
+        await closeTestOrg(activeOrg2.testOrgId);
+        await closeTestOrg(closedOrg.testOrgId);
+        await closeTestOrg(appsOffOrg.testOrgId);
+      }
+    });
+
+    it('sweeps stale bank_feed_listed_account rows across pages for revoked and expired connections while keeping mappings, bank_line rows, and active connections intact', async () => {
+      const orgA = await createTestOrg('Công ty Sweep Stale A #5364');
+      const orgB = await createTestOrg('Công ty Sweep Stale B #5364');
+      try {
+        const feedA = async (path: string, input?: unknown) => rpc(`bankFeeds/${path}`, await tokenFor(orgA.testOwner), input, orgA.testSlug, feedApp);
+        const feedB = async (path: string, input?: unknown) => rpc(`bankFeeds/${path}`, await tokenFor(orgB.testOwner), input, orgB.testSlug, feedApp);
+
+        const cRevoked = String((await feedA('connectSandbox', { displayName: 'Sweep revoked' })).body.connectionId);
+        const cExpired = String((await feedA('connectSandbox', { displayName: 'Sweep expired' })).body.connectionId);
+        const cActive = String((await feedA('connectSandbox', { displayName: 'Sweep active' })).body.connectionId);
+        const cOrgBExpired = String((await feedB('connectSandbox', { displayName: 'Sweep orgB expired' })).body.connectionId);
+
+        expect((await sync(cRevoked, orgA.testOrgId)).accounts).toBe(2);
+        expect((await sync(cExpired, orgA.testOrgId)).accounts).toBe(2);
+        expect((await sync(cActive, orgA.testOrgId)).accounts).toBe(2);
+        expect((await sync(cOrgBExpired, orgB.testOrgId)).accounts).toBe(2);
+
+        expect((await feedA('map', { connectionId: cRevoked, externalAccountId: 'SBX-001', bankAccount: '1121', idempotencyKey: randomUUID() })).status).toBe(200);
+        expect((await feedA('map', { connectionId: cExpired, externalAccountId: 'SBX-002', bankAccount: '1121', idempotencyKey: randomUUID() })).status).toBe(200);
+        expect((await sync(cRevoked, orgA.testOrgId)).stored).toBeGreaterThan(0);
+        expect((await sync(cExpired, orgA.testOrgId)).stored).toBeGreaterThan(0);
+
+        expect(await listedCount(orgA.testOrgId, cRevoked)).toBe(2);
+        expect(await listedCount(orgA.testOrgId, cExpired)).toBe(2);
+        expect(await listedCount(orgA.testOrgId, cActive)).toBe(2);
+        expect(await listedCount(orgB.testOrgId, cOrgBExpired)).toBe(2);
+
+        const mappingsRevoked = await mappedRows(orgA.testOrgId, cRevoked);
+        const mappingsExpired = await mappedRows(orgA.testOrgId, cExpired);
+        const linesBefore = await bankLinesSnapshot(orgA.testOrgId);
+        expect(mappingsRevoked).toHaveLength(1);
+        expect(mappingsExpired).toHaveLength(1);
+        expect(linesBefore.length).toBeGreaterThan(0);
+
+        await admin(async (c) => {
+          await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`, [orgA.testOrgId, cRevoked]);
+          await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2`, [orgA.testOrgId, cExpired]);
+          await c.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2`, [orgB.testOrgId, cOrgBExpired]);
+        });
+
+        const swept = await sweepStaleBankFeedListings({ runtime: worker, workerDb, pageSize: 1 });
+        expect(swept.connections).toBeGreaterThanOrEqual(3);
+        expect(swept.removed).toBeGreaterThanOrEqual(6);
+        expect(swept.skipped).toBe(0);
+
+        expect(await listedCount(orgA.testOrgId, cRevoked)).toBe(0);
+        expect(await listedCount(orgA.testOrgId, cExpired)).toBe(0);
+        expect(await listedCount(orgB.testOrgId, cOrgBExpired)).toBe(0);
+        expect(await listedCount(orgA.testOrgId, cActive)).toBe(2);
+
+        expect(await mappedRows(orgA.testOrgId, cRevoked)).toEqual(mappingsRevoked);
+        expect(await mappedRows(orgA.testOrgId, cExpired)).toEqual(mappingsExpired);
+        expect(await bankLinesSnapshot(orgA.testOrgId)).toEqual(linesBefore);
+
+        // A second sweep finds no stale listings remaining.
+        expect(await sweepStaleBankFeedListings({ runtime: worker, workerDb, pageSize: 1 })).toEqual({
+          connections: 0,
+          removed: 0,
+          skipped: 0,
+        });
+      } finally {
+        await closeTestOrg(orgA.testOrgId);
+        await closeTestOrg(orgB.testOrgId);
+      }
+    });
   });
 
   // #5443, #4382: finance.bank_feed.disconnect preserves the bank_feed_hook -> channel_connection lock order matching

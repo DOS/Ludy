@@ -187,10 +187,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey(`${QUEUES.mcpWakeSweep} handler`, QUEUES.mcpWake)]: '#3024',
-  [otherSendKey(`${QUEUES.misaAmisPush} handler`, QUEUES.misaAmisPush)]: '#3902',
-  // The weekly meetings notice sweep (#4967, step 0 of 2): the site and its command land in the table's own PR, which removes this entry.
-  [otherSendKey(`${QUEUES.meetingsWeekly} handler`, QUEUES.kernelPush)]: '#4967',
+  // None now: #3024, #3902, and #4967 send sites are live in apps/kernel/src/worker.ts and covered in OTHER_SENDS.
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
@@ -542,6 +539,20 @@ describe('job egress (#1653)', () => {
       ).problems,
     ).toEqual([
       `${otherSendKey('relay', QUEUES.extract)}: OTHER_SENDS entry has an empty reason`,
+      `${otherSendKey('startWorker', QUEUES.mcpWake)}: OTHER_SENDS entry has an empty commands list`,
+    ]);
+    expect(
+      otherSendCoverage(
+        found,
+        {
+          ...onlyFirst,
+          [otherSendKey('relay', QUEUES.extract)]: { command: '   ' },
+          [otherSendKey('startWorker', QUEUES.mcpWake)]: { commands: ['finance.einvoice.issue', '   '] },
+        },
+        {},
+      ).problems,
+    ).toEqual([
+      `${otherSendKey('relay', QUEUES.extract)}: OTHER_SENDS entry has an empty command`,
       `${otherSendKey('startWorker', QUEUES.mcpWake)}: OTHER_SENDS entry has an empty commands list`,
     ]);
   });

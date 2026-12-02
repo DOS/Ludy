@@ -156,11 +156,18 @@ export const updateParty = defineCommand({
     if (before.tax_code === null && taxCode !== null) {
       const other = await ctx.trx
         .selectFrom('ludy_kernel.party')
-        .select('id')
+        .select(['id', 'kind'])
         .where('org_id', '=', ctx.orgId)
         .where('tax_code', '=', taxCode)
         .executeTakeFirst();
-      if (other) throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc một đối tác khác; hãy gộp hai đối tác`, { partyId: other.id });
+      if (other) {
+        throw new DomainError(
+          'PARTY_TAX_CODE_TAKEN',
+          409,
+          `Mã số thuế ${taxCode} đã thuộc một đối tác khác; hãy gộp hai đối tác`,
+          other.kind === 'person' ? undefined : { partyId: other.id },
+        );
+      }
     }
 
     const kind = input.kind ?? before.kind;
@@ -213,9 +220,10 @@ export const updateParty = defineCommand({
 
 // A person or a company by hand (CRM plan 5, step K4, #2228): the contacts of the CRM are the org's parties, and until now
 // they came from invoices, extraction and bookings only. The fields are checked as kernel.party.update checks them; a tax
-// code another party already uses refuses with that party named, so the member opens it instead of making a second one.
-// The party starts as the member's own entry (source_trust 'user') and writes party.created on its timeline. Owners,
-// admins and members add contacts; viewers read only, and no agent adds one.
+// code another organization already uses refuses with that company named, so the member opens it instead of making a second one,
+// while a conflict with an existing person (national ID, #2255, following party_link_for_tax_code) returns a generic 409 without
+// naming or identifying that person. The party starts as the member's own entry (source_trust 'user') and writes party.created on
+// its timeline. Owners, admins and members add contacts; viewers read only, and no agent adds one.
 export const createParty = defineCommand({
   name: 'kernel.party.create',
   input: zPartyCreate,
@@ -229,8 +237,18 @@ export const createParty = defineCommand({
 export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof zPartyCreate>, trust: 'user' | 'external'): Promise<{ partyId: string; version: number }> {
   const { name, address, email, phone, taxCode } = normalizedFields(input);
   if (taxCode) {
-    const other = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name']).where('org_id', '=', ctx.orgId).where('tax_code', '=', taxCode).executeTakeFirst();
-    if (other) throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc về ${other.name}`, { partyId: other.id, name: other.name });
+    const other = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'kind', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('tax_code', '=', taxCode)
+      .executeTakeFirst();
+    if (other) {
+      if (other.kind === 'person') {
+        throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc về một liên hệ khác`);
+      }
+      throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc về ${other.name}`, { partyId: other.id, name: other.name });
+    }
   }
   // The id is given here and the row inserted without RETURNING: once party carries its legal-entity policy (#1538) a
   // RETURNING check could not see the link the party_link_new trigger adds in the same statement (#1280).

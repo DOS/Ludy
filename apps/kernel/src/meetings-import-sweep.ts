@@ -29,6 +29,18 @@ const CONNECTIONS_PER_PASS = 50;
 // How many pages of due connections one pass reads at most while it skips those of an org whose Meetings is off.
 const MAX_DUE_PAGES = 20;
 
+// A listed page that gives no usable row, or mostly unusable rows on a page of at least this many, is the platform's schema drifting, not a few odd recordings (#5827).
+const LISTED_PAGE_MOSTLY_BAD_MIN_ROWS = 10;
+
+// Whether a listed page is too broken to replace the connection's suggestions with. The replace deletes every `suggested` recording the page does not name, so a page whose rows all failed
+// validation (or more than half of a page of ten or more) would wipe the list and stamp the connection as synced: it is a failed listing instead (sync_failed, the old suggestions stay).
+// A smaller page with some bad rows keeps its good rows, so one malformed row never blocks the rest (#3290).
+export function listedPageUnusable(candidates: number, skipped: number): boolean {
+  if (candidates < 1) return false;
+  if (skipped >= candidates) return true;
+  return candidates >= LISTED_PAGE_MOSTLY_BAD_MIN_ROWS && skipped * 2 > candidates;
+}
+
 const ACTOR = { type: 'system' as const, component: 'meetings.import' };
 const codeOf = (error: unknown) => (error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
 
@@ -152,6 +164,7 @@ export async function runMeetingsImportSweep(deps: MeetingsImportSweepDeps): Pro
             codes: validated.skippedCodes,
           });
         }
+        if (listedPageUnusable(candidates.length, validated.skipped)) throw new MeetingPlatformError('platform_unavailable');
         await deps.runtime.execute('kernel.meeting_platform.recording_replace', { connectionId: row.connection_id, rows: validated.rows }, ctx);
         done.listed += 1;
       } catch (error) {

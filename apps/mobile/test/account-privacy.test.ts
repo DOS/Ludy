@@ -147,6 +147,12 @@ describe('disconnect & full local data wipe', () => {
       clearConversationsCache: vi.fn(async () => {
         order.push('conversations');
       }),
+      clearMeetingsCache: vi.fn(async () => {
+        order.push('meetings');
+      }),
+      clearMeetingRecordingQueue: vi.fn(async () => {
+        order.push('meetingRecordingQueue');
+      }),
       clearCaptureQueue: vi.fn(async () => {
         order.push('capture');
       }),
@@ -160,6 +166,8 @@ describe('disconnect & full local data wipe', () => {
     expect(deps.clearApprovalsCache).toHaveBeenCalledTimes(1);
     expect(deps.clearContactsCache).toHaveBeenCalledTimes(1);
     expect(deps.clearConversationsCache).toHaveBeenCalledTimes(1);
+    expect(deps.clearMeetingsCache).toHaveBeenCalledTimes(1);
+    expect(deps.clearMeetingRecordingQueue).toHaveBeenCalledTimes(1);
     expect(deps.clearCaptureQueue).toHaveBeenCalledTimes(1);
     expect(order[0]).toBe('signOut');
   });
@@ -178,6 +186,7 @@ describe('disconnect & full local data wipe', () => {
         clearApprovalsCache: vi.fn(async () => undefined),
         clearContactsCache,
         clearConversationsCache: vi.fn(async () => undefined),
+        clearMeetingsCache: vi.fn(async () => undefined),
         clearCaptureQueue,
       }),
     ).resolves.toBeUndefined();
@@ -197,6 +206,7 @@ describe('disconnect & full local data wipe', () => {
         clearApprovalsCache: vi.fn(async () => undefined),
         clearContactsCache: contacts2,
         clearConversationsCache: vi.fn(async () => undefined),
+        clearMeetingsCache: vi.fn(async () => undefined),
         clearCaptureQueue: vi.fn(async () => undefined),
       }),
     ).rejects.toThrow('signout failed');

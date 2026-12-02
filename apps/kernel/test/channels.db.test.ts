@@ -240,6 +240,24 @@ suite('channel connections through the API (ADR-0025)', () => {
     ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ACTIVE' });
   });
 
+  it('indexes active channel_connection rows with refresh_next_at included (#5094, #4251)', async () => {
+    const { rows } = await admin((c) =>
+      c.query<{ indexname: string; indexdef: string }>(
+        `SELECT indexname, indexdef
+         FROM pg_indexes
+         WHERE schemaname = 'ludy_kernel'
+           AND tablename = 'channel_connection'
+           AND indexname = 'channel_connection_refresh_next_at_idx'`,
+      ),
+    );
+    expect(rows).toHaveLength(1);
+    const def = (rows[0]?.indexdef ?? '').replace(/\s+/g, ' ');
+    expect(def).toContain('ON ludy_kernel.channel_connection');
+    expect(def).toContain('(provider, expires_at)');
+    expect(def).toContain('INCLUDE (refresh_next_at)');
+    expect(def).toMatch(/WHERE .*status = 'active'.* AND .*expires_at IS NOT NULL/);
+  });
+
   describe('connecting through an OAuth dialog (S6.1)', () => {
     const REDIRECT = 'https://ludy.example/channels/oauth/facebook_page/callback';
     const start = async (who: Account = owner) => {

@@ -18,6 +18,39 @@ export const EXEMPT_ALLOWANCE_RULES: readonly PayrollRule[] = [
     value: { monthly: '1200000' },
   }),
   defineRule({
+    kind: 'pit_allowance_cap',
+    key: 'phone',
+    effectiveFrom: '2026-01-01',
+    status: 'commentary',
+    source: {
+      cite: 'Fixed monthly phone allowance is PIT-exempt up to the cap set in company salary/financial regulations (Circular 111/2013/TT-BTC Art. 2.2.d and Circular 96/2015/TT-BTC Art. 4); SME reference cap 1,000,000 VND/month pending #2535 accountant confirmation',
+      confidence: 'commentary',
+    },
+    value: { monthly: '1000000' },
+  }),
+  defineRule({
+    kind: 'pit_allowance_cap',
+    key: 'transport',
+    effectiveFrom: '2026-01-01',
+    status: 'commentary',
+    source: {
+      cite: 'Fixed monthly transport/fuel allowance for work duties is PIT-exempt up to the cap set in company salary/financial regulations (Circular 111/2013/TT-BTC Art. 2.2.d); SME reference cap 1,500,000 VND/month pending #2535 accountant confirmation',
+      confidence: 'commentary',
+    },
+    value: { monthly: '1500000' },
+  }),
+  defineRule({
+    kind: 'pit_allowance_cap',
+    key: 'uniform',
+    effectiveFrom: '2026-01-01',
+    status: 'commentary',
+    source: {
+      cite: 'Cash uniform/attire allowance is PIT-exempt up to 5,000,000 VND per person per year (~416,667 VND/month; Circular 96/2015/TT-BTC Art. 4 and Circular 111/2013/TT-BTC Art. 2.2.d), pending #2535 accountant confirmation',
+      confidence: 'commentary',
+    },
+    value: { monthly: '416667' },
+  }),
+  defineRule({
     kind: 'pit_overtime_exemption',
     key: 'default',
     effectiveFrom: '2026-01-01',
