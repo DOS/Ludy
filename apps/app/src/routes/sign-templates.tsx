@@ -2479,7 +2479,7 @@ export function SignTemplatesPage() {
                   roles={rolesDraft}
                   editable={editable}
                   saving={rolesMutation.isPending}
-                  members={orgQuery.data?.members}
+                  members={orgQuery.data?.members ?? []}
                   currentUserId={meQuery.data?.userId ?? null}
                   onApplyTwoWayPreset={() => {
                     const userId = meQuery.data?.userId ?? null;

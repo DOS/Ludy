@@ -1080,6 +1080,7 @@ export const zSignEnvelopeDetail = z.strictObject({
     allowDelegation: z.boolean().optional(),
     sourceKind: zSignSourceKind,
     sourceId: zId.nullable(),
+    isDirectLink: z.boolean().optional(),
     parentEnvelopeId: zId.nullable().optional(),
     relationshipKind: zSignRelationshipKind.nullable().optional(),
     sourceFileId: zId,

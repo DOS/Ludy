@@ -672,6 +672,7 @@ export function SignCeremonyPage() {
   const [qrPollTimedOut, setQrPollTimedOut] = useState(false);
   const [qrHandoffEndedTitle, setQrHandoffEndedTitle] = useState<string | null>(null);
   const [preparingTimedOut, setPreparingTimedOut] = useState(false);
+  const [preparingRetryCount, setPreparingRetryCount] = useState(0);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentSubmitting, setCommentSubmitting] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
@@ -723,6 +724,7 @@ export function SignCeremonyPage() {
     setSavedSignatures([]);
     setSavedStamps([]);
     setPreparingTimedOut(false);
+    setPreparingRetryCount(0);
   }, []);
 
   useEffect(() => {
@@ -866,7 +868,7 @@ export function SignCeremonyPage() {
     }
     let cancelled = false;
     let attempts = 0;
-    const maxAttempts = 60;
+    const maxAttempts = 24;
     let timerId: ReturnType<typeof setTimeout> | null = null;
     const pollOnce = async () => {
       if (cancelled) return;
@@ -878,23 +880,25 @@ export function SignCeremonyPage() {
           void loadView(token);
           return;
         }
-      } catch {
+      } catch (err) {
         if (cancelled) return;
-        void loadView(token);
-        return;
+        if (!(err instanceof PublicSignError && err.status === 429)) {
+          void loadView(token);
+          return;
+        }
       }
       if (attempts >= maxAttempts) {
         if (!cancelled) setPreparingTimedOut(true);
         return;
       }
-      timerId = setTimeout(() => void pollOnce(), 500);
+      timerId = setTimeout(() => void pollOnce(), 2500);
     };
-    timerId = setTimeout(() => void pollOnce(), 500);
+    timerId = setTimeout(() => void pollOnce(), 2500);
     return () => {
       cancelled = true;
       if (timerId !== null) clearTimeout(timerId);
     };
-  }, [token, viewState?.state, loadView]);
+  }, [token, viewState?.state, preparingRetryCount, loadView]);
 
   const profileSyncRef = useRef<ReturnType<typeof bindCeremonyWorkspaceProfileSync> | null>(null);
   const readyOrgName = viewState?.state === 'ready' ? viewState.orgName : null;
@@ -1460,6 +1464,7 @@ export function SignCeremonyPage() {
                   className="min-h-11"
                   onClick={() => {
                     setPreparingTimedOut(false);
+                    setPreparingRetryCount((n) => n + 1);
                     void loadView(token);
                   }}
                 >

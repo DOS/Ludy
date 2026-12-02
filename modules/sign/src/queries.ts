@@ -616,6 +616,7 @@ export const envelopeGet = defineQuery({
         allowDelegation: env.allow_delegation,
         sourceKind: env.source_kind,
         sourceId: env.source_id,
+        isDirectLink: env.direct_link_id !== null,
         parentEnvelopeId: env.parent_envelope_id ?? null,
         relationshipKind: env.relationship_kind ?? null,
         sourceFileId: docRows[0]?.file_id ?? env.source_file_id,

@@ -2889,6 +2889,12 @@ export function createHttpApp(deps: HttpDeps) {
           if (lookup.status === 'otp_required') {
             return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
           }
+          if (lookup.status === 'preparing') {
+            return c.json({ code: 'SIGN_DOCUMENT_PREPARING', message: 'Document is still preparing; retry shortly' }, 409);
+          }
+          if (lookup.status === 'prepare_failed') {
+            return c.json({ code: 'SIGN_INSPECT_FAILED', message: 'Document preparation failed' }, 409);
+          }
           const release = tryAcquirePublicSignPdfSlot(c, 'sign-pdf');
           if (!release) {
             c.header('retry-after', '2');

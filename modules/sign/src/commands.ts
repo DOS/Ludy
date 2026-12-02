@@ -1625,13 +1625,20 @@ export const signerCreateLink = defineCommand({
 
     const signer = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'signer_role', 'status'])
+      .select(['id', 'signer_role', 'status', 'user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .where('id', '=', input.signerId)
       .forUpdate()
       .executeTakeFirst();
     if (!signer) throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
+    if (signer.user_id !== null && signer.user_id !== userId) {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Only the assigned internal countersigner can mint a link for this signer',
+      );
+    }
     if (signer.signer_role === 'cc') {
       throw new DomainError('SIGN_INVALID_SIGNER', 422, 'Signing links cannot be minted for CC recipients');
     }

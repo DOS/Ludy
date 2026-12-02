@@ -449,6 +449,7 @@ test.describe('eSign Slice 7a E2E', () => {
     await expect(directLinkCard).toBeVisible();
     await expect(page.locator('#sign-tpl-direct-enabled')).toBeVisible();
     await expect(page.locator('#sign-tpl-direct-enabled')).toBeEnabled();
+    const session = await storedSession(page);
 
     // 5. Instantiate 1-by-1 via wizard using deterministic CRM auto-fill (AI off) + adversarial zero-width braces.
     await page.getByTestId('sign-tpl-instantiate-btn').click();

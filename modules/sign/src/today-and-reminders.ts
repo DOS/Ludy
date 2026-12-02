@@ -225,12 +225,20 @@ export const signToday = defineQuery({
     const declinedCutoff = new Date(now.getTime() - SIGN_TODAY_DECLINED_DAYS * DAY_MS);
 
     const pendingCountersignRows = await ctx.trx
-      .selectFrom('ludy_sign.signer')
-      .select(['envelope_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', ctx.actor.userId)
-      .where('status', 'in', ['pending', 'viewed'])
-      .where('signer_role', 'in', ['signer', 'approver'])
+      .selectFrom('ludy_sign.signer as s')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 's.org_id').onRef('e.id', '=', 's.envelope_id'),
+      )
+      .select(['s.envelope_id'])
+      .where('s.org_id', '=', ctx.orgId)
+      .where('s.user_id', '=', ctx.actor.userId)
+      .where('s.status', 'in', ['pending', 'viewed'])
+      .where('s.signer_role', 'in', ['signer', 'approver'])
+      .where('e.status', 'in', ['sent', 'in_progress'])
+      .where('e.inspect_status', '=', 'passed')
+      .where((eb) => eb.or([eb('e.expires_at', 'is', null), eb('e.expires_at', '>', now)]))
+      .orderBy(sql`e.expires_at ASC NULLS LAST`)
+      .orderBy('e.id', 'asc')
       .limit(SIGN_TODAY_ROW_LIMIT)
       .execute();
     const countersignEnvIds = Array.from(new Set(pendingCountersignRows.map((r) => r.envelope_id)));

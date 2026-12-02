@@ -940,7 +940,9 @@ DECLARE
   v_unfixed_order integer;
   v_fixed_order integer;
   v_role record;
-  v_counter_role record;
+  v_counter_role_id uuid := NULL;
+  v_counter_role_label text := NULL;
+  v_counter_fixed_user_id uuid := NULL;
   v_fixed_member_ok boolean := false;
   v_field_count integer := 0;
   v_effective_otp boolean := false;
@@ -1037,8 +1039,8 @@ BEGIN
     IF v_row.routing_mode <> 'sequential' OR v_unfixed_order >= v_fixed_order THEN
       RETURN NULL;
     END IF;
-    SELECT r.id, r.signer_role, r.role_label, r.fixed_user_id
-    INTO v_counter_role
+    SELECT r.id, r.role_label, r.fixed_user_id
+    INTO v_counter_role_id, v_counter_role_label, v_counter_fixed_user_id
     FROM ludy_sign.template_role r
     WHERE r.org_id = v_row.org_id
       AND r.template_id = v_row.template_id
@@ -1053,7 +1055,7 @@ BEGIN
         ON u.id = m.user_id
        AND u.disabled_at IS NULL
       WHERE m.org_id = v_row.org_id
-        AND m.user_id = v_counter_role.fixed_user_id
+        AND m.user_id = v_counter_fixed_user_id
         AND m.role IN ('owner', 'admin', 'member')
     )
     INTO v_fixed_member_ok;
@@ -1132,7 +1134,7 @@ BEGIN
     'fieldCount', v_field_count,
     'mergeVariables', COALESCE(v_row.merge_variables_json, '[]'::jsonb),
     'hasCountersigner', (v_fixed_count = 1),
-    'countersignerRoleLabel', CASE WHEN v_fixed_count = 1 THEN v_counter_role.role_label ELSE NULL END,
+    'countersignerRoleLabel', CASE WHEN v_fixed_count = 1 THEN v_counter_role_label ELSE NULL END,
     'sharedSummary', CASE
       WHEN v_row.share_summary_with_signers AND v_row.shared_summary_json IS NOT NULL THEN v_row.shared_summary_json
       ELSE NULL
@@ -1850,7 +1852,14 @@ DECLARE
   v_unfixed_order integer;
   v_fixed_order integer;
   v_role record;
-  v_counter_role record;
+  v_counter_role_id uuid := NULL;
+  v_counter_role_key text := NULL;
+  v_counter_signer_role text := NULL;
+  v_counter_role_label text := NULL;
+  v_counter_routing_order integer := NULL;
+  v_counter_delivery_mode text := NULL;
+  v_counter_require_otp boolean := false;
+  v_counter_fixed_user_id uuid := NULL;
   v_counter_user record;
   v_counter_name text;
   v_counter_email text;
@@ -1981,7 +1990,8 @@ BEGIN
     END IF;
 
     SELECT r.id, r.role_key, r.signer_role, r.role_label, r.routing_order, r.delivery_mode, r.require_email_otp, r.fixed_user_id
-    INTO v_counter_role
+    INTO v_counter_role_id, v_counter_role_key, v_counter_signer_role, v_counter_role_label,
+         v_counter_routing_order, v_counter_delivery_mode, v_counter_require_otp, v_counter_fixed_user_id
     FROM ludy_sign.template_role r
     WHERE r.org_id = v_lookup.org_id
       AND r.template_id = v_lookup.template_id
@@ -1997,7 +2007,7 @@ BEGIN
       ON u.id = m.user_id
      AND u.disabled_at IS NULL
     WHERE m.org_id = v_lookup.org_id
-      AND m.user_id = v_counter_role.fixed_user_id
+      AND m.user_id = v_counter_fixed_user_id
       AND m.role IN ('owner', 'admin', 'member')
     FOR SHARE OF u;
 
@@ -2008,7 +2018,7 @@ BEGIN
     v_counter_email := NULLIF(pg_catalog.lower(pg_catalog.btrim(COALESCE(v_counter_user.email, ''))), '');
     v_counter_name := COALESCE(
       NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_counter_user.display_name, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
-      NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_counter_role.role_label, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
+      NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_counter_role_label, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
       NULLIF(pg_catalog.split_part(COALESCE(v_counter_email, ''), '@', 1), ''),
       'Signer'
     );
@@ -2048,6 +2058,63 @@ BEGIN
       'code', 'VALIDATION',
       'httpStatus', 422,
       'message', 'Invalid recipient email address'
+    );
+  END IF;
+
+  -- Effective OTP reads external unfixed role only (never r2 internal countersigner).
+  -- Verify OTP before template-content checks (merge variables) so unauthenticated callers cannot probe variable names,
+  -- while deferring claim_used_at consumption until after all input/template validations succeed.
+  v_effective_otp := COALESCE(v_link.require_email_otp, false) OR COALESCE(v_role.require_email_otp, false);
+
+  IF v_effective_otp THEN
+    IF p_claim_sha256 IS NULL OR p_claim_sha256 !~ '^[0-9a-f]{64}$' THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_OTP_REQUIRED',
+        'httpStatus', 403,
+        'message', 'Email OTP verification is required before starting signing'
+      );
+    END IF;
+
+    SELECT o.id, o.email, o.otp_sha256, o.verified_at, o.expires_at, o.invalidated_at, o.claim_used_at
+    INTO v_otp
+    FROM ludy_sign.signing_otp o
+    WHERE o.org_id = v_lookup.org_id
+      AND o.direct_link_id = v_link.id
+      AND o.claim_sha256 = p_claim_sha256
+    FOR UPDATE;
+
+    IF NOT FOUND
+       OR v_otp.verified_at IS NULL
+       OR v_otp.invalidated_at IS NOT NULL
+       OR v_otp.claim_used_at IS NOT NULL
+       OR v_otp.expires_at <= v_now THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_OTP_REQUIRED',
+        'httpStatus', 403,
+        'message', 'Email OTP verification is required or has expired'
+      );
+    END IF;
+
+    IF v_email IS NOT NULL AND v_email <> pg_catalog.lower(v_otp.email) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_OTP_EMAIL_MISMATCH',
+        'httpStatus', 403,
+        'message', 'Submitted email must match the OTP-verified email address'
+      );
+    END IF;
+
+    v_email := pg_catalog.lower(v_otp.email);
+    v_otp_verified_at := v_otp.verified_at;
+    v_delivery_mode := 'email';
+  ELSIF v_role.delivery_mode = 'email' AND v_email IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_EMAIL_REQUIRED',
+      'httpStatus', 422,
+      'message', 'Email address is required for this template'
     );
   END IF;
 
@@ -2119,61 +2186,6 @@ BEGIN
     );
   END IF;
 
-  -- Effective OTP reads external unfixed role only (never r2 internal countersigner).
-  v_effective_otp := COALESCE(v_link.require_email_otp, false) OR COALESCE(v_role.require_email_otp, false);
-
-  IF v_effective_otp THEN
-    IF p_claim_sha256 IS NULL OR p_claim_sha256 !~ '^[0-9a-f]{64}$' THEN
-      RETURN pg_catalog.jsonb_build_object(
-        'status', 'error',
-        'code', 'SIGN_OTP_REQUIRED',
-        'httpStatus', 403,
-        'message', 'Email OTP verification is required before starting signing'
-      );
-    END IF;
-
-    SELECT o.id, o.email, o.otp_sha256, o.verified_at, o.expires_at, o.invalidated_at, o.claim_used_at
-    INTO v_otp
-    FROM ludy_sign.signing_otp o
-    WHERE o.org_id = v_lookup.org_id
-      AND o.direct_link_id = v_link.id
-      AND o.claim_sha256 = p_claim_sha256
-    FOR UPDATE;
-
-    IF NOT FOUND
-       OR v_otp.verified_at IS NULL
-       OR v_otp.invalidated_at IS NOT NULL
-       OR v_otp.claim_used_at IS NOT NULL
-       OR v_otp.expires_at <= v_now THEN
-      RETURN pg_catalog.jsonb_build_object(
-        'status', 'error',
-        'code', 'SIGN_OTP_REQUIRED',
-        'httpStatus', 403,
-        'message', 'Email OTP verification is required or has expired'
-      );
-    END IF;
-
-    IF v_email IS NOT NULL AND v_email <> pg_catalog.lower(v_otp.email) THEN
-      RETURN pg_catalog.jsonb_build_object(
-        'status', 'error',
-        'code', 'SIGN_OTP_EMAIL_MISMATCH',
-        'httpStatus', 403,
-        'message', 'Submitted email must match the OTP-verified email address'
-      );
-    END IF;
-
-    v_email := pg_catalog.lower(v_otp.email);
-    v_otp_verified_at := v_otp.verified_at;
-    v_delivery_mode := 'email';
-  ELSIF v_role.delivery_mode = 'email' AND v_email IS NULL THEN
-    RETURN pg_catalog.jsonb_build_object(
-      'status', 'error',
-      'code', 'SIGN_EMAIL_REQUIRED',
-      'httpStatus', 422,
-      'message', 'Email address is required for this template'
-    );
-  END IF;
-
   SELECT pg_catalog.count(*)::integer
   INTO v_recent_link_starts
   FROM ludy_sign.envelope e
@@ -2231,7 +2243,7 @@ BEGIN
     FROM ludy_sign.template_field f
     WHERE f.org_id = v_lookup.org_id
       AND f.template_id = v_tpl.id
-      AND f.template_role_id = v_counter_role.id;
+      AND f.template_role_id = v_counter_role_id;
   END IF;
 
   IF v_oob_field_count > 0 THEN
@@ -2252,7 +2264,7 @@ BEGIN
     );
   END IF;
 
-  IF v_fixed_count = 1 AND v_counter_role.signer_role = 'signer' AND v_ctr_sig_field_count < 1 THEN
+  IF v_fixed_count = 1 AND v_counter_signer_role = 'signer' AND v_ctr_sig_field_count < 1 THEN
     RETURN pg_catalog.jsonb_build_object(
       'status', 'error',
       'code', 'SIGN_SIGNATURE_FIELD_REQUIRED',
@@ -2370,10 +2382,10 @@ BEGIN
       status, created_at, updated_at
     )
     VALUES (
-      v_lookup.org_id, v_env_id, v_counter_role.role_key, v_counter_role.routing_order,
-      v_counter_role.signer_role, v_counter_role.role_label,
-      v_counter_name, v_counter_email, NULL, v_counter_role.fixed_user_id,
-      v_counter_role.delivery_mode, false,
+      v_lookup.org_id, v_env_id, v_counter_role_key, v_counter_routing_order,
+      v_counter_signer_role, v_counter_role_label,
+      v_counter_name, v_counter_email, NULL, v_counter_fixed_user_id,
+      v_counter_delivery_mode, COALESCE(v_counter_require_otp, false),
       'waiting', v_now, v_now
     )
     RETURNING id INTO v_counter_signer_id;
@@ -2431,7 +2443,7 @@ BEGIN
     FROM ludy_sign.template_field f
     WHERE f.org_id = v_lookup.org_id
       AND f.template_id = v_tpl.id
-      AND f.template_role_id = v_counter_role.id
+      AND f.template_role_id = v_counter_role_id
     ORDER BY f.page_number ASC, f.id ASC;
   END IF;
 

@@ -1145,7 +1145,7 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
         sha256: docxSha,
         storageKey: fileKey(orgA, docxSha),
         generation: contentGeneration(docxSha),
-        source: 'sign_docx',
+        source: 'sign_template_docx',
       },
       { actor: asUser(userA), orgId: orgA },
     );
@@ -1367,12 +1367,19 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     const envId = started!.envelopeId;
 
     const pendingResolve = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ v: { state: string } }>`
+      const { rows } = await sql<{ v: { envelopeStatus: string; inspectStatus: string } }>`
         SELECT ludy_sign.public_token_resolve(${r1TokenHash}, false) AS v
       `.execute(db);
       return rows[0]?.v ?? null;
     });
-    expect(pendingResolve).toMatchObject({ state: 'preparing' });
+    expect(pendingResolve).toMatchObject({ envelopeStatus: 'draft', inspectStatus: 'pending' });
+    const pendingView = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { state: string } }>`
+        SELECT ludy_sign.public_record_view(${r1TokenHash}, ${ipHash}, 'TestUA') AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(pendingView).toMatchObject({ state: 'preparing' });
     const pendingCtx = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ v: { status: string } }>`
         SELECT ludy_sign.public_submit_context(${r1TokenHash}) AS v
@@ -1406,14 +1413,25 @@ suite('eSign Slice 2a A1 direct link & #3565 PostgreSQL security invariants (#35
     expect(oobRes).toMatchObject({ inspectStatus: 'failed', pageCount: null });
 
     const failedResolve = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ v: { state: string } }>`
+      const { rows } = await sql<{ v: { envelopeStatus: string; inspectStatus: string } }>`
         SELECT ludy_sign.public_token_resolve(${r1TokenHash}, false) AS v
       `.execute(db);
       return rows[0]?.v ?? null;
     });
-    expect(failedResolve).toMatchObject({ state: 'prepare_failed' });
+    expect(failedResolve).toMatchObject({ envelopeStatus: 'draft', inspectStatus: 'failed' });
+    const failedView = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ v: { state: string } }>`
+        SELECT ludy_sign.public_record_view(${r1TokenHash}, ${ipHash}, 'TestUA') AS v
+      `.execute(db);
+      return rows[0]?.v ?? null;
+    });
+    expect(failedView).toMatchObject({ state: 'prepare_failed' });
 
-    // Re-queue failed draft for positive test with detected tags at shifted page-1 coordinates -> succeeds and auto-sends!
+    // Reset page_number = 1 (back to original tag position) and re-queue draft -> re-anchors tag-backed fields & auto-sends!
+    await adminPool!.query(
+      `UPDATE ludy_sign.field SET page_number = 1 WHERE org_id = $1 AND envelope_id = $2`,
+      [orgA, envId],
+    );
     await adminPool!.query(
       `UPDATE ludy_sign.envelope SET inspect_status = 'pending', inspect_error = NULL WHERE org_id = $1 AND id = $2`,
       [orgA, envId],

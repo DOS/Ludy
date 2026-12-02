@@ -644,7 +644,17 @@ export const templateGet = defineQuery({
 
     const roles = await ctx.trx
       .selectFrom('ludy_sign.template_role')
-      .select(['id', 'role_key', 'signer_role', 'role_label', 'routing_order', 'delivery_mode', 'require_email_otp', 'created_at'])
+      .select([
+        'id',
+        'role_key',
+        'signer_role',
+        'role_label',
+        'routing_order',
+        'delivery_mode',
+        'require_email_otp',
+        'fixed_user_id',
+        'created_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', '=', tpl.id)
       .orderBy('routing_order', 'asc')
@@ -3218,20 +3228,92 @@ export const templateInstantiate = defineCommand({
       recipientByKey.set(rec.roleKey, rec);
     }
 
+    const fixedUserIds = Array.from(
+      new Set(roles.filter((r) => r.signer_role !== 'cc' && r.fixed_user_id).map((r) => r.fixed_user_id!)),
+    );
+    const fixedProfilesByUserId = new Map<string, { displayName: string | null; email: string | null }>();
+    if (fixedUserIds.length > 0) {
+      const activeWriters = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', 'in', fixedUserIds)
+        .where('role', 'in', ['owner', 'admin', 'member'])
+        .execute();
+      const activeSet = new Set(activeWriters.map((m) => m.user_id));
+      const { rows: profileRows } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
+        SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${fixedUserIds}::uuid[])
+      `.execute(ctx.trx);
+      for (const p of profileRows) {
+        if (activeSet.has(p.user_id)) {
+          fixedProfilesByUserId.set(p.user_id, {
+            displayName: p.display_name ? p.display_name.trim() : null,
+            email: p.email ? p.email.trim().toLowerCase() : null,
+          });
+        }
+      }
+      for (const uid of fixedUserIds) {
+        if (!fixedProfilesByUserId.has(uid)) {
+          throw new DomainError(
+            'SIGN_INVALID_SIGNER',
+            422,
+            `Assigned member ${uid} is no longer an active writer in this organization`,
+          );
+        }
+      }
+    }
+
     const resolvedRoles = roles.flatMap((role) => {
+      const fixedProfile = role.signer_role !== 'cc' && role.fixed_user_id
+        ? fixedProfilesByUserId.get(role.fixed_user_id)
+        : undefined;
       const rec = recipientByKey.get(role.role_key);
-      if (!rec) {
+      if (!rec && !fixedProfile) {
         if (role.signer_role !== 'cc') {
           throw new DomainError('SIGN_RECIPIENT_REQUIRED', 422, `Recipient is required for role ${role.role_label} (${role.role_key})`);
         }
         return [];
       }
-      const deliveryMode = rec.deliveryMode ?? role.delivery_mode;
-      const requireEmailOtp = rec.requireEmailOtp ?? role.require_email_otp;
+      const deliveryMode = rec?.deliveryMode ?? role.delivery_mode;
+      const requireEmailOtp = rec?.requireEmailOtp ?? role.require_email_otp;
       if (role.signer_role === 'cc' && requireEmailOtp) {
         throw new DomainError('SIGN_INVALID_SIGNER', 422, 'CC recipients cannot require email OTP');
       }
-      const email = rec.email ? rec.email.trim().toLowerCase() : null;
+      if (fixedProfile) {
+        const suppliedEmail = rec?.email ? rec.email.trim().toLowerCase() : null;
+        if (suppliedEmail && fixedProfile.email && suppliedEmail !== fixedProfile.email) {
+          throw new DomainError(
+            'SIGN_INVALID_SIGNER',
+            422,
+            `Recipient email does not match assigned member for role ${role.role_label}`,
+          );
+        }
+        const boundEmail = fixedProfile.email ?? null;
+        if ((deliveryMode === 'email' || requireEmailOtp) && !boundEmail) {
+          throw new DomainError('SIGN_EMAIL_REQUIRED', 422, `Email address is required for role ${role.role_label}`);
+        }
+        const boundName =
+          fixedProfile.displayName ||
+          role.role_label.trim() ||
+          (boundEmail ? boundEmail.split('@')[0] : null) ||
+          'Signer';
+        return [
+          {
+            templateRoleId: role.id,
+            roleKey: role.role_key,
+            routingOrder: role.routing_order,
+            signerRole: role.signer_role,
+            roleLabel: role.role_label,
+            name: boundName.slice(0, 200),
+            email: boundEmail,
+            phone: null,
+            deliveryMode,
+            requireEmailOtp,
+            userId: role.fixed_user_id!,
+          },
+        ];
+      }
+      const email = rec!.email ? rec!.email.trim().toLowerCase() : null;
       if ((deliveryMode === 'email' || requireEmailOtp) && !email) {
         throw new DomainError('SIGN_EMAIL_REQUIRED', 422, `Email address is required for role ${role.role_label}`);
       }
@@ -3242,12 +3324,12 @@ export const templateInstantiate = defineCommand({
           routingOrder: role.routing_order,
           signerRole: role.signer_role,
           roleLabel: role.role_label,
-          name: rec.name,
+          name: rec!.name,
           email,
-          phone: rec.phone ?? null,
+          phone: rec!.phone ?? null,
           deliveryMode,
           requireEmailOtp,
-          userId: role.signer_role === 'cc' ? null : (role.fixed_user_id ?? null),
+          userId: null,
         },
       ];
     });
@@ -3994,18 +4076,51 @@ export const docxMergeComplete = defineCommand({
         return { envelopeId: row.id, documentId: targetDoc.id, inspectStatus: 'failed' as const, pageCount: null };
       }
 
-      // Re-anchor placed fields from post-merge detected tags in (roleKey, fieldType) document order,
-      // and verify every field remains within the flattened PDF page bounds before writing passed status.
-      const sortedTags = [...input.detectedTags].sort(
-        (a, b) => a.pageNumber - b.pageNumber || a.yNorm - b.yNorm || a.xNorm - b.xNorm,
-      );
-      const tagsByBucket = new Map<string, typeof sortedTags>();
-      for (const tag of sortedTags) {
-        const key = `${tag.roleKey}:${tag.fieldType}`;
-        const bucket = tagsByBucket.get(key) ?? [];
-        bucket.push(tag);
-        tagsByBucket.set(key, bucket);
+      // Re-anchor placed fields that match the template's original detected tags in (roleKey, fieldType)
+      // document order, keeping manually placed or manually adjusted fields untouched, and verify every
+      // field remains within the flattened PDF page bounds before writing passed status.
+      const createdPayload = (createdEvt?.payload_json ?? {}) as { templateId?: unknown };
+      let preMergeTemplateTags: ReturnType<typeof parseDetectedTags> = [];
+      if (typeof createdPayload.templateId === 'string') {
+        if (targetDoc) {
+          const tplDocRow = await ctx.trx
+            .selectFrom('ludy_sign.template_document')
+            .select(['detected_tags_json'])
+            .where('org_id', '=', ctx.orgId)
+            .where('template_id', '=', createdPayload.templateId)
+            .where('doc_index', '=', targetDoc.doc_index)
+            .executeTakeFirst();
+          if (tplDocRow) {
+            preMergeTemplateTags = parseDetectedTags(tplDocRow.detected_tags_json, null);
+          }
+        }
+        if (preMergeTemplateTags.length === 0) {
+          const tplRow = await ctx.trx
+            .selectFrom('ludy_sign.template')
+            .select(['detected_tags_json'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', createdPayload.templateId)
+            .executeTakeFirst();
+          if (tplRow) {
+            preMergeTemplateTags = parseDetectedTags(tplRow.detected_tags_json, null);
+          }
+        }
       }
+
+      const sortTags = (tags: ReturnType<typeof parseDetectedTags>) =>
+        [...tags].sort((a, b) => a.pageNumber - b.pageNumber || a.yNorm - b.yNorm || a.xNorm - b.xNorm);
+      const bucketTags = (tags: ReturnType<typeof parseDetectedTags>) => {
+        const map = new Map<string, ReturnType<typeof parseDetectedTags>>();
+        for (const tag of sortTags(tags)) {
+          const key = `${tag.roleKey}:${tag.fieldType}`;
+          const bucket = map.get(key) ?? [];
+          bucket.push(tag);
+          map.set(key, bucket);
+        }
+        return map;
+      };
+      const preTagsByBucket = bucketTags(preMergeTemplateTags);
+      const tagsByBucket = bucketTags(input.detectedTags);
 
       let fieldsQ = ctx.trx
         .selectFrom('ludy_sign.field as f')
@@ -4036,26 +4151,39 @@ export const docxMergeComplete = defineCommand({
         wNorm: string;
         hNorm: string;
       }> = [];
-      const bucketIdx = new Map<string, number>();
+      const consumedPreIdx = new Map<string, Set<number>>();
       let oobFieldDetected = false;
       for (const field of docFields) {
         let effectivePage = field.page_number;
-        if (field.role_key) {
+        if (field.role_key && preMergeTemplateTags.length > 0) {
           const bucketKey = `${field.role_key}:${field.field_type}`;
-          const tags = tagsByBucket.get(bucketKey);
-          const idx = bucketIdx.get(bucketKey) ?? 0;
-          const matchedTag = tags?.[idx];
-          if (matchedTag) {
-            bucketIdx.set(bucketKey, idx + 1);
-            effectivePage = matchedTag.pageNumber;
-            plannedUpdates.push({
-              id: field.id,
-              pageNumber: matchedTag.pageNumber,
-              xNorm: formatSignMicroNorm(toSignMicroNorm(matchedTag.xNorm)),
-              yNorm: formatSignMicroNorm(toSignMicroNorm(matchedTag.yNorm)),
-              wNorm: formatSignMicroNorm(toSignMicroNorm(matchedTag.wNorm)),
-              hNorm: formatSignMicroNorm(toSignMicroNorm(matchedTag.hNorm)),
-            });
+          const preBucket = preTagsByBucket.get(bucketKey) ?? [];
+          const postBucket = tagsByBucket.get(bucketKey) ?? [];
+          const used = consumedPreIdx.get(bucketKey) ?? new Set<number>();
+          const fx = Number(field.x_norm);
+          const fy = Number(field.y_norm);
+          const matchedPreIdx = preBucket.findIndex(
+            (preTag, idx) =>
+              !used.has(idx) &&
+              preTag.pageNumber === field.page_number &&
+              Math.abs(preTag.xNorm - fx) <= 0.002 &&
+              Math.abs(preTag.yNorm - fy) <= 0.002,
+          );
+          if (matchedPreIdx >= 0) {
+            used.add(matchedPreIdx);
+            consumedPreIdx.set(bucketKey, used);
+            const matchedPostTag = postBucket[matchedPreIdx];
+            if (matchedPostTag) {
+              effectivePage = matchedPostTag.pageNumber;
+              plannedUpdates.push({
+                id: field.id,
+                pageNumber: matchedPostTag.pageNumber,
+                xNorm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.xNorm)),
+                yNorm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.yNorm)),
+                wNorm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.wNorm)),
+                hNorm: formatSignMicroNorm(toSignMicroNorm(matchedPostTag.hNorm)),
+              });
+            }
           }
         }
         if (effectivePage > input.pageCount) {
@@ -4248,9 +4376,13 @@ export const docxMergeComplete = defineCommand({
         occurredAt: ctx.now,
       });
 
-      // Auto-send self-serve direct-link / Public Hub intake envelopes once merge inspection passes
+      // Auto-send self-serve direct-link / Public Hub intake envelopes once all packet docs pass inspection,
       // without minting a second token (r1's signing token was already minted on start).
-      if (row.direct_link_id !== null && otherPendingMergeDocs.length === 0) {
+      if (
+        row.direct_link_id !== null &&
+        otherPendingMergeDocs.length === 0 &&
+        siblingDocs.every((d) => d.inspect_status === 'passed')
+      ) {
         const waitingSigners = await ctx.trx
           .selectFrom('ludy_sign.signer')
           .select(['id', 'routing_order', 'signer_role', 'status'])

@@ -352,12 +352,25 @@ suite('eSign Slice 7a-1: native .docx template merge variables and isolation (#5
     );
 
     // Direct links and Public Hub remain refused when merge_variables_json is non-empty WITHOUT source_docx_file_id (TS + SQL).
+    const pdfFileRow = await withAdmin((c) =>
+      c.query<{ storage_key: string; generation: string; sha256: string }>(
+        `SELECT storage_key, generation, sha256 FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, polled.body.fileId],
+      ),
+    );
     const noDocxTpl = await withAdmin((c) =>
       c.query<{ id: string }>(
-        `INSERT INTO ludy_sign.template (org_id, title, routing_mode, source_file_id, source_sha256, merge_variables_json, inspect_status, page_count, status, created_by)
-         VALUES ($1, 'PDF-only merge var block', 'sequential', $2, $3, '["company_name"]'::jsonb, 'passed', 1, 'active', $4)
+        `INSERT INTO ludy_sign.template (org_id, title, routing_mode, source_file_id, source_storage_key, source_generation, source_sha256, merge_variables_json, inspect_status, page_count, status, created_by)
+         VALUES ($1, 'PDF-only merge var block', 'sequential', $2, $3, $4, $5, '["company_name"]'::jsonb, 'passed', 1, 'active', $6)
          RETURNING id`,
-        [o.orgId, polled.body.fileId, createdPdfSha, o.member],
+        [
+          o.orgId,
+          polled.body.fileId,
+          pdfFileRow.rows[0]!.storage_key,
+          pdfFileRow.rows[0]!.generation,
+          pdfFileRow.rows[0]!.sha256,
+          o.member,
+        ],
       ),
     );
     const noDocxTplId = noDocxTpl.rows[0]!.id;

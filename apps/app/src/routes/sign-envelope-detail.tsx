@@ -1931,7 +1931,7 @@ export function SignEnvelopeDetailPage() {
             {...(canRemind ? { onRemindSigner: handleRemindSigner } : {})}
             {...(canCorrectRecipients ? { onCorrectSigner: openCorrectRecipientDialog } : {})}
             onStartInPerson={
-              canRemind
+              canRemind && !envelope.isDirectLink
                 ? (signerId) => {
                     selectInPersonDialogSigner(signerId);
                   }

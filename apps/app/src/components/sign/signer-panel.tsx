@@ -333,7 +333,10 @@ export function SignerPanel({
                           {t('actions.startInPerson')}
                         </Button>
                       ) : null}
-                      {canLinkOrRemind && onCopyZaloLink && signer.signerRole !== 'cc' ? (
+                      {canLinkOrRemind &&
+                      onCopyZaloLink &&
+                      signer.signerRole !== 'cc' &&
+                      !(signer.userId && signer.userId !== currentUserId) ? (
                         <Button
                           type="button"
                           size="sm"

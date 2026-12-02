@@ -754,7 +754,7 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
         sha256: docxSha,
         storageKey: fileKey(orgId, docxSha),
         generation: contentGeneration(docxSha),
-        source: 'sign_docx',
+        source: 'sign_template_docx',
       },
       { actor: asUser, orgId },
     );
