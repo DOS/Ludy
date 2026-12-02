@@ -2963,14 +2963,20 @@ suite('ads on PostgreSQL (#2217)', () => {
               // Second org (otherOrgId) has a stopped non-wound-down launch for the same grantor_hash.
               const otherAcc = randomUUID();
               const otherConn = randomUUID();
+              const otherWriteConn = randomUUID();
               const otherDraft = randomUUID();
               const otherLaunch = randomUUID();
               const otherRevoke = randomUUID();
               await admin(async (c) => {
-                await c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, status, connected_by) VALUES ($1, $2, 'sandbox_ads', 'sbx-cross-1', 'Cross', '{}', 'active', $3)`, [otherOrgId, otherConn, outsider.userId]);
+                await c.query(
+                  `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, status, connected_by)
+                   VALUES ($1, $2, 'sandbox_ads', 'sbx-cross-1', 'Cross', '{}', 'active', $4),
+                          ($1, $3, 'sandboxwrite_ads', 'sbx-cross-1', 'Cross Write', '{ads_read,ads_management}', 'active', $4)`,
+                  [otherOrgId, otherConn, otherWriteConn, outsider.userId],
+                );
                 await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
                 try {
-                  await c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, write_granted_by_hash) VALUES ($1, $2, $3, 'sandbox_ads', 'sbx-cross-1', 'Cross', '2025-10-01', 'VND', $4)`, [otherOrgId, otherAcc, otherConn, hash]);
+                  await c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, write_connection_id, provider, external_account_id, name, backfill_from, currency, write_granted_by_hash) VALUES ($1, $2, $3, $4, 'sandbox_ads', 'sbx-cross-1', 'Cross', '2025-10-01', 'VND', $5)`, [otherOrgId, otherAcc, otherConn, otherWriteConn, hash]);
                 } finally {
                   await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
                 }
@@ -3019,7 +3025,7 @@ suite('ads on PostgreSQL (#2217)', () => {
                 } finally {
                   await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_delete_guard');
                 }
-                await c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [otherOrgId, otherConn]);
+                await c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id IN ($2, $3)`, [otherOrgId, otherConn, otherWriteConn]);
               });
               for (const accId of [account, orgALaunch.account]) {
                 const conn = (await row<{ channel_connection_id: string }>(`SELECT channel_connection_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, accId]))[0]?.channel_connection_id as string;
