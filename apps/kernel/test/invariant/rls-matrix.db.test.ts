@@ -148,11 +148,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_meetings.minutes_hr_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) adds portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
+  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
   'ludy_projects.portal_feedback',
-  'ludy_projects.portal_link',
   'ludy_projects.portal_otp',
-  'ludy_projects.portal_task',
   'ludy_projects.portal_update',
   // #6023 Slice 7c-4 (eSign Wave 2): per-page extracted PDF/DOCX text for Contract Vault FTS (org_id, apply_tenant_rls).
   'ludy_sign.envelope_page_text',

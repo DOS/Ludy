@@ -121,14 +121,14 @@ const PUBLIC: Record<string, string> = {
     'public careers portal opening list (#5383, Stage 7F, opt-in): zero CAPTCHA, checks org_app_on + entitlement with identical opaque 404, per-IP rate limit, no-store headers, and zero cross-org or internal leakage (only published openings, no candidates, no internal HR data)',
   '/api/hr/careers/:orgSlug/:openingId/apply':
     'public careers portal application submit (#5383, Stage 7F, opt-in): zero CAPTCHA, checks org_app_on + entitlement with identical opaque 404, per-IP rate limit, mandatory Vietnam PDPL (91/2025/QH15) consent, body and mime caps on the CV upload, and zero cross-org or internal leakage',
+  '/api/projects/portal/view':
+    'public Projects client portal view (#2603 / #5893 Slice 1, ADR-0062): 43-char 256-bit capability token in POST JSON body (stored only as SHA-256 token_hash), enforces org_app_on + entitlement opaque 404, rate limit, no-store/no-referrer headers, and strict allowlisted portal_task projection',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/projects/portal/view':
-    'public Projects client portal view (#2603 / #5892 Step 0 / #5893 Slice 1, ADR-0062): 43-char 256-bit capability token in POST JSON body (stored only as SHA-256 token_hash), enforces org_app_on + entitlement opaque 404, optional HttpOnly signed OTP session cookie when allowed_emails is set, rate limit, no-store/no-referrer headers, and strict allowlisted portal_task projection',
   '/api/projects/portal/otp/request':
     'public Projects client portal email OTP request (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): zero CAPTCHA per #203; checks org_app_on + entitlement opaque 404, mail_suppression, edge IP/token/email rate limits, 2 KB body cap, DB hourly caps in MACHINERY portal_otp, and uniform opaque response to prevent allowed_emails enumeration',
   '/api/projects/portal/otp/verify':

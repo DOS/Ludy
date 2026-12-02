@@ -109,6 +109,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey(`${QUEUES.extract} handler`, QUEUES.extract)]: { reason: 'the same file again, once its org is back under its daily limit' },
   // The hourly sweep queues the ad accounts that are due, each linked by an owner or admin through ads.account.link.
   [otherSendKey(`${QUEUES.adsSync} handler`, QUEUES.adsSync)]: { command: 'ads.account.link' },
+  // The minute sweep that checks the sender domains that are due (#540, Step 1 of 2); the domains it reads were added by an owner or admin through email.sender_domain.add.
+  [otherSendKey('startWorker', 'email-domain-check')]: { reason: 'it reads TXT records of domains an owner or admin added (email.sender_domain.add) and sends no mail and no tenant request' },
   // The sweep queues the e-invoices whose time to ask has come, each approved by an owner or admin through finance.einvoice.issue (#2502).
   [otherSendKey(`${QUEUES.einvoiceIssue} handler`, QUEUES.einvoiceIssue)]: { command: 'finance.einvoice.issue' },
   // The cron ticks of the sweeps (boss.schedule in startWorker), each keyed by site and queue (#4210):
@@ -187,7 +189,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  // None now: #3024, #3902, and #4967 send sites are live in apps/kernel/src/worker.ts and covered in OTHER_SENDS.
+  // #540 (Email E3, Step 1 of 2): the minute sweep that checks due sender domains via DNS TXT lookups; Step 2 adds QUEUES.emailDomainCheck and boss.schedule in apps/kernel/src/worker.ts.
+  [otherSendKey('startWorker', 'email-domain-check')]: '#540',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.

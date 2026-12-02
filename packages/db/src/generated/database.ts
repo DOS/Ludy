@@ -297,6 +297,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.member_capacity': ProjectsMemberCapacityTable;
+  'ludy_projects.portal_link': ProjectsPortalLinkTable;
+  'ludy_projects.portal_task': ProjectsPortalTaskTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
@@ -4820,6 +4822,38 @@ export interface ProjectsMemberCapacityTable {
   weekly_minutes: Generated<number>;
   max_active_tasks: number | null;
   updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.portal_link */
+export interface ProjectsPortalLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  label: string;
+  token_hash: string;
+  allowed_emails: string[] | null;
+  allow_client_feedback: Generated<boolean>;
+  show_due_date: Generated<boolean>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.portal_task */
+export interface ProjectsPortalTaskTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  portal_link_id: ColumnType<string, string, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  task_id: ColumnType<string, string, NotGranted>;
+  client_title: string | null;
+  client_summary: string | null;
+  sort_order: Generated<number>;
+  added_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
