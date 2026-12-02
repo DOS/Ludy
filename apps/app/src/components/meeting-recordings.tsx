@@ -6,8 +6,8 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { IMPORT_CONSENT_NOTICE_VERSION, MEETING_SUMMARY_TEMPLATES, importConsentMethodsFor, meetingPlatformNeedsPick, type ImportConsentMethod, type MeetingLanguage, type MeetingPlatformRecordingView, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
-import { IMPORT_NOTICE, noticeLanguageFor } from '@ludy/meeting-recorder';
+import { MEETING_SUMMARY_TEMPLATES, importConsentMethodsFor, importConsentNoticeVersionFor, meetingPlatformNeedsPick, type ImportConsentMethod, type MeetingLanguage, type MeetingPlatformRecordingView, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
+import { importNoticeFor, noticeLanguageFor } from '@ludy/meeting-recorder';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -67,7 +67,7 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
         visibility,
         summaryTemplate: template,
         consentMethod: consentMethod as ImportConsentMethod,
-        consentNoticeVersion: IMPORT_CONSENT_NOTICE_VERSION,
+        consentNoticeVersion: importConsentNoticeVersionFor(consentMethod as ImportConsentMethod),
         consentConfirmed: true,
       }),
     onSuccess: async () => {
@@ -88,7 +88,8 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
   };
   // A strict org refuses `platform_notice` (CONSENT_METHOD_NOT_ALLOWED); show the dialog's own strict-policy guidance.
   const refused = start.error && (start.error as { code?: string }).code === 'CONSENT_METHOD_NOT_ALLOWED';
-  const notice = IMPORT_NOTICE.text[noticeLanguageFor(locale)];
+  // The text shown is the one of the chosen method, and its version is what the server records (#5824); before a strict org's member chooses, the written text is shown (the platform's is not accepted there).
+  const notice = importNoticeFor(consentMethod === '' ? 'in_invite' : consentMethod).text[noticeLanguageFor(locale)];
   return (
     <form onSubmit={submit} className="space-y-4" data-testid="meeting-import-form">
       <div className="space-y-1">
