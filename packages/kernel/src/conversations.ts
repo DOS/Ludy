@@ -4058,12 +4058,13 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
   const threads = Number(rows[0]?.threads ?? 0);
   const messages = Number(rows[0]?.messages ?? 0);
   if (threads > 0) {
-    // Lock YouTube connections first regardless of current JSON content so concurrent history_record commits serialize and get scrubbed.
+    // Lock YouTube connections with FOR NO KEY UPDATE (compatible with ingestEvents' FOR KEY SHARE on channel_connection,
+    // while serializing against history_begin/history_record writes to hide_uncertain_pages).
     await sql`
       SELECT id FROM ludy_kernel.channel_connection
       WHERE org_id = ${ctx.orgId}::uuid AND provider = 'youtube'
       ORDER BY id
-      FOR UPDATE`.execute(ctx.trx);
+      FOR NO KEY UPDATE`.execute(ctx.trx);
     await sql`
       UPDATE ludy_kernel.channel_connection cc
       SET hide_uncertain_pages = pg_catalog.jsonb_strip_nulls(
@@ -4830,8 +4831,17 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       let uncertainComments: Array<{ messageId: string; threadId: string; postId: string | null }> = [];
       let uncertainPages: HistoryUncertainPages = {};
       if (row.provider === 'youtube') {
-        uncertainPages = parseUncertainPages(row.hide_uncertain_pages);
         const UNC_LIMIT = 25;
+        // Re-read pagination cursor & pages under FOR NO KEY UPDATE so concurrent erase_contact/purge cannot commit between read and prune update.
+        const lockedUncertain = await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select(['hide_uncertain_cursor', 'hide_uncertain_pages'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.connectionId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        const cursorAnchor = lockedUncertain?.hide_uncertain_cursor ?? row.hide_uncertain_cursor;
+        uncertainPages = parseUncertainPages(lockedUncertain?.hide_uncertain_pages ?? row.hide_uncertain_pages);
         const selectUncertain = (afterId: string | null, uptoId: string | null, limit: number) => {
           let q = ctx.trx
             .selectFrom('ludy_kernel.conversation_message as m')
@@ -4849,13 +4859,13 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
           if (uptoId !== null) q = q.where('m.id', '<=', uptoId);
           return q.orderBy('m.org_id', 'asc').orderBy('m.channel_connection_id', 'asc').orderBy('m.id', 'asc').limit(limit).execute();
         };
-        const firstBatch = await selectUncertain(row.hide_uncertain_cursor, null, UNC_LIMIT);
+        const firstBatch = await selectUncertain(cursorAnchor, null, UNC_LIMIT);
         const wrapped =
-          firstBatch.length < UNC_LIMIT && row.hide_uncertain_cursor !== null
-            ? await selectUncertain(null, row.hide_uncertain_cursor, UNC_LIMIT - firstBatch.length)
+          firstBatch.length < UNC_LIMIT && cursorAnchor !== null
+            ? await selectUncertain(null, cursorAnchor, UNC_LIMIT - firstBatch.length)
             : [];
         const batch = [...firstBatch, ...wrapped];
-        if (batch.length === 0 && (row.hide_uncertain_cursor !== null || uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0 || uncertainPages.preferTargets === true)) {
+        if (batch.length === 0 && (cursorAnchor !== null || uncertainPages.heldPageToken !== undefined || Object.keys(uncertainPages.targets ?? {}).length > 0 || uncertainPages.preferTargets === true)) {
           const keptDeferred =
             uncertainPages.deferredThreads && uncertainPages.deferredThreads.length > 0
               ? (await pruneUncertainPages(ctx, input.connectionId, { deferredThreads: uncertainPages.deferredThreads })).pages
@@ -4965,13 +4975,13 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
         if (anchor) uncertainPatch.hide_uncertain_cursor = anchor.id;
       }
       if (input.uncertain?.pages !== undefined) {
-        // Lock connection first so concurrent erase_contact/purge cannot commit deletions after our existence/uncertainty check.
+        // Lock connection first (FOR NO KEY UPDATE) so concurrent erase_contact/purge cannot commit deletions after our check.
         await ctx.trx
           .selectFrom('ludy_kernel.channel_connection')
           .select('id')
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', input.connectionId)
-          .forUpdate()
+          .forNoKeyUpdate()
           .executeTakeFirst();
         const { pages } = await pruneUncertainPages(ctx, input.connectionId, parseUncertainPages(input.uncertain.pages));
         uncertainPatch.hide_uncertain_pages = JSON.stringify(pages);

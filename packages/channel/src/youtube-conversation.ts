@@ -378,13 +378,10 @@ export class YouTubeConversations implements ConversationAdapter {
       seenRefreshQueue.add(threadId);
       refreshQueue.push({ threadId, videoId, replySinceMs: sinceMs, replySinceIso: sinceIso });
     }
-    for (const item of refreshQueue.slice(refreshCap)) {
-      if (!nextDeferred.has(item.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
-        nextDeferred.set(item.threadId, { id: item.threadId, videoId: item.videoId, sinceIso: item.replySinceIso, sinceMs: item.replySinceMs });
-      }
-    }
     const exhaustedRefreshThreads = new Set<string>();
-    for (let idx = 0; idx < Math.min(refreshQueue.length, refreshCap); idx++) {
+    let refreshBreakIdx: number | null = null;
+    const refreshCount = Math.min(refreshQueue.length, refreshCap);
+    for (let idx = 0; idx < refreshCount; idx++) {
       const { threadId, videoId, replySinceMs } = refreshQueue[idx]!;
       try {
         const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(threadId)}&maxResults=100&textFormat=plainText`, token);
@@ -420,8 +417,7 @@ export class YouTubeConversations implements ConversationAdapter {
         units += 1;
         complete = false;
         if (c.quota) {
-          for (let rem = idx; rem < Math.min(refreshQueue.length, refreshCap); rem++) {
-            const leftItem = refreshQueue[rem]!;
+          for (const leftItem of [...refreshQueue.slice(idx, refreshCount), ...refreshQueue.slice(refreshCap)]) {
             if (!nextDeferred.has(leftItem.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
               nextDeferred.set(leftItem.threadId, { id: leftItem.threadId, videoId: leftItem.videoId, sinceIso: leftItem.replySinceIso, sinceMs: leftItem.replySinceMs });
             }
@@ -429,19 +425,35 @@ export class YouTubeConversations implements ConversationAdapter {
           const until = quotaUntilOf(c);
           return events.length > 0 ? buildOk(false, until) : { kind: 'failed', retry: false, code: c.result.code, units, quotaUntil: until };
         }
+        // Per-thread permanent refusal (e.g. 404 commentNotFound / 403 commentsDisabled): drop this thread instead of wedging the deferred queue.
+        if (c.result.kind === 'rejected' && c.result.error === 'bad_request') {
+          nextDeferred.delete(threadId);
+          continue;
+        }
+        refreshBreakIdx = idx;
         break;
+      }
+    }
+    const remainingToDefer = refreshBreakIdx !== null
+      ? [...refreshQueue.slice(refreshBreakIdx, refreshCount), ...refreshQueue.slice(refreshCap)]
+      : refreshQueue.slice(refreshCap);
+    for (const item of remainingToDefer) {
+      if (!nextDeferred.has(item.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
+        nextDeferred.set(item.threadId, { id: item.threadId, videoId: item.videoId, sinceIso: item.replySinceIso, sinceMs: item.replySinceMs });
       }
     }
     if (refreshQueue.length > refreshCap) complete = false;
 
     let heldRanThisPass = false;
-    const runHeldPage = async (): Promise<{ quotaUntil?: Date }> => {
+    const runHeldPage = async (): Promise<{ quotaUntil?: Date; retryError?: boolean }> => {
       heldRanThisPass = true;
       const heldQuery = `part=snippet,replies&allThreadsRelatedToChannelId=${input.externalAccountId}&moderationStatus=heldForReview&order=time&maxResults=100&textFormat=plainText${nextHeldPageToken ? `&pageToken=${encodeURIComponent(nextHeldPageToken)}` : ''}`;
       try {
         const answer = await this.api.call<ListAnswer<ThreadResource>>('GET', `${API}/commentThreads?${heldQuery}`, token);
         units += 1;
-        for (const thread of Array.isArray(answer.body?.items) ? answer.body.items : []) {
+        // HTTP 200 with non-JSON body: keep existing nextHeldPageToken rather than treating as end-of-list.
+        if (answer.body === null) return { retryError: true };
+        for (const thread of Array.isArray(answer.body.items) ? answer.body.items : []) {
           const threadId = typeof thread?.id === 'string' ? thread.id : '';
           const videoId = typeof thread?.snippet?.videoId === 'string' ? thread.snippet.videoId : '';
           const top = eventOf(input.externalAccountId, threadId, videoId, thread?.snippet?.topLevelComment, nowMs);
@@ -452,12 +464,13 @@ export class YouTubeConversations implements ConversationAdapter {
             if (rEvent && uncertainIds.has(rEvent.messageId)) pushConfirmed(rEvent, true);
           }
         }
-        nextHeldPageToken = validPageToken(answer.body?.nextPageToken) ?? undefined;
+        nextHeldPageToken = validPageToken(answer.body.nextPageToken) ?? undefined;
       } catch (error) {
         const c = classify(this.api, error);
         units += 1;
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
         if (!isRetryablePageError(c)) nextHeldPageToken = undefined;
+        return { retryError: isRetryablePageError(c) };
       }
       return {};
     };
@@ -466,7 +479,7 @@ export class YouTubeConversations implements ConversationAdapter {
     for (const u of uncertain) {
       if (u.postId && VIDEO_ID.test(u.postId) && !videoByThread.has(u.threadId)) videoByThread.set(u.threadId, u.postId);
     }
-    const fetchTargetPage = async (key: string): Promise<{ quotaUntil?: Date }> => {
+    const fetchTargetPage = async (key: string): Promise<{ quotaUntil?: Date; retryError?: boolean }> => {
       const tok = nextTargets.get(key) ?? null;
       const tokSuffix = tok ? `&pageToken=${encodeURIComponent(tok)}` : '';
       try {
@@ -476,8 +489,9 @@ export class YouTubeConversations implements ConversationAdapter {
           const videoId = videoByThread.get(threadId) ?? '';
           const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(threadId)}&maxResults=100&textFormat=plainText${tokSuffix}`, token);
           units += 1;
-          nextTok = validPageToken(answer.body?.nextPageToken);
-          for (const reply of Array.isArray(answer.body?.items) ? answer.body.items : []) {
+          if (answer.body === null) return { retryError: true };
+          nextTok = validPageToken(answer.body.nextPageToken);
+          for (const reply of Array.isArray(answer.body.items) ? answer.body.items : []) {
             const event = eventOf(input.externalAccountId, threadId, videoId, reply, nowMs);
             if (event && uncertainIds.has(event.messageId) && event.hidden !== undefined) {
               const { postId: _unusedPost, ...rest } = event;
@@ -489,8 +503,9 @@ export class YouTubeConversations implements ConversationAdapter {
           const vidQuery = `part=snippet&videoId=${encodeURIComponent(postId)}&moderationStatus=published&order=time&maxResults=100&textFormat=plainText${tokSuffix}`;
           const answer = await this.api.call<ListAnswer<ThreadResource>>('GET', `${API}/commentThreads?${vidQuery}`, token);
           units += 1;
-          nextTok = validPageToken(answer.body?.nextPageToken);
-          for (const thread of Array.isArray(answer.body?.items) ? answer.body.items : []) {
+          if (answer.body === null) return { retryError: true };
+          nextTok = validPageToken(answer.body.nextPageToken);
+          for (const thread of Array.isArray(answer.body.items) ? answer.body.items : []) {
             const threadId = typeof thread?.id === 'string' ? thread.id : '';
             const videoId = typeof thread?.snippet?.videoId === 'string' ? thread.snippet.videoId : postId;
             const top = eventOf(input.externalAccountId, threadId, videoId, thread?.snippet?.topLevelComment, nowMs);
@@ -508,6 +523,7 @@ export class YouTubeConversations implements ConversationAdapter {
         units += 1;
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
         if (!isRetryablePageError(c)) nextTargets.delete(key);
+        return { retryError: isRetryablePageError(c) };
       }
       return {};
     };
@@ -515,6 +531,8 @@ export class YouTubeConversations implements ConversationAdapter {
     // Check heldForReview threads only if unconfirmed uncertain comments remain (alternating with targeted video/thread lookups
     // when only 1 unit remains in pollBudget so neither lookup starves on busy channels), then run 1 round-robin page per unique target.
     if (uncertain.length > 0) {
+      let heldRetryBlocked = false;
+      const retryBlockedTargets = new Set<string>();
       const hasTargetedWork = (): boolean =>
         uncertain.some((u) => {
           if (confirmedUncertainIds.has(u.messageId)) return false;
@@ -530,6 +548,7 @@ export class YouTubeConversations implements ConversationAdapter {
             ? buildOk(complete, heldRes.quotaUntil)
             : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
         }
+        if (heldRes.retryError) heldRetryBlocked = true;
       }
 
       const checkedTargetsThisPass = new Set<string>();
@@ -562,6 +581,7 @@ export class YouTubeConversations implements ConversationAdapter {
             ? buildOk(complete, res.quotaUntil)
             : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: res.quotaUntil };
         }
+        if (res.retryError) retryBlockedTargets.add(key);
         checkedTargetsThisPass.add(key);
         lastCheckedMessageId = u.messageId;
       }
@@ -571,20 +591,21 @@ export class YouTubeConversations implements ConversationAdapter {
         nextPreferTargets = true;
       }
 
-      // Spend any remaining poll budget continuing unfinished paginated lookups (video/thread targets and heldForReview).
+      // Spend any remaining poll budget continuing unfinished paginated lookups without spinning on targets that just hit a retryable error.
       while (hasUnconfirmed() && units < pollBudget) {
         let progressed = false;
-        if (!heldRanThisPass && hasUnconfirmed() && units < pollBudget) {
+        if (!heldRanThisPass && !heldRetryBlocked && hasUnconfirmed() && units < pollBudget) {
           const heldRes = await runHeldPage();
           if (heldRes.quotaUntil) {
             return events.length > 0 || complete
               ? buildOk(complete, heldRes.quotaUntil)
               : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
           }
-          progressed = true;
+          if (heldRes.retryError) heldRetryBlocked = true;
+          else progressed = true;
         }
-        const activeTargetKeys = [...nextTargets.keys()].filter((key) =>
-          uncertain.some((u) => targetOf(u) === key && !confirmedUncertainIds.has(u.messageId)),
+        const activeTargetKeys = [...nextTargets.keys()].filter(
+          (key) => !retryBlockedTargets.has(key) && uncertain.some((u) => targetOf(u) === key && !confirmedUncertainIds.has(u.messageId)),
         );
         for (const key of activeTargetKeys) {
           if (units >= pollBudget || !hasUnconfirmed()) break;
@@ -594,16 +615,18 @@ export class YouTubeConversations implements ConversationAdapter {
               ? buildOk(complete, res.quotaUntil)
               : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: res.quotaUntil };
           }
-          progressed = true;
+          if (res.retryError) retryBlockedTargets.add(key);
+          else progressed = true;
         }
-        if (nextHeldPageToken && hasUnconfirmed() && units < pollBudget) {
+        if (nextHeldPageToken && !heldRetryBlocked && hasUnconfirmed() && units < pollBudget) {
           const heldRes = await runHeldPage();
           if (heldRes.quotaUntil) {
             return events.length > 0 || complete
               ? buildOk(complete, heldRes.quotaUntil)
               : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
           }
-          progressed = true;
+          if (heldRes.retryError) heldRetryBlocked = true;
+          else progressed = true;
         }
         if (!progressed) break;
       }

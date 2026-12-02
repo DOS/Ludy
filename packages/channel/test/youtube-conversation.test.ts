@@ -633,8 +633,9 @@ describe('YouTubeConversations.history (#3134)', () => {
     expect(p2.uncertainPages).toEqual({});
   });
 
-  it('keeps saved pageTokens on retryable 429/5xx/network errors and clears them only on invalid/gone responses (#2331)', async () => {
+  it('keeps saved pageTokens on retryable 429/5xx/network/null-body errors without spinning in Loop 2, and clears only on invalid/gone (#2331)', async () => {
     const tTarget = 'UgxRETRYTOKTTTTTTTTTTTTTTTTT';
+    // Loop 1 hits 429 on heldForReview and network error on videoId; Loop 2 MUST NOT re-call them in the same poll (total 3 units, not 8).
     const gRetry = google({
       [LIST]: [
         { body: { items: [] } },
@@ -652,8 +653,31 @@ describe('YouTubeConversations.history (#3134)', () => {
     });
     expect(retryRes.kind).toBe('ok');
     if (retryRes.kind !== 'ok') return;
+    expect(retryRes.units).toBe(3);
     expect(retryRes.uncertainPages?.heldPageToken).toBe('HELD_SAVED');
     expect(retryRes.uncertainPages?.targets?.[`video:${VIDEO}`]).toBe('VID_SAVED');
+
+    // HTTP 200 with non-JSON body (null) also preserves saved tokens and does not spin Loop 2.
+    const rawNull: Fetch = async (input) => {
+      const url = new URL(input);
+      if (url.searchParams.get('moderationStatus') || url.searchParams.get('videoId')) {
+        return new Response('<html>', { status: 200 });
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const nullRes = await adapter(rawNull).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainComments: [{ messageId: tTarget, threadId: tTarget, postId: VIDEO }],
+      uncertainPages: { heldPageToken: 'HELD_NULL', targets: { [`video:${VIDEO}`]: 'VID_NULL' } },
+    });
+    expect(nullRes.kind).toBe('ok');
+    if (nullRes.kind !== 'ok') return;
+    expect(nullRes.units).toBe(3);
+    expect(nullRes.uncertainPages?.heldPageToken).toBe('HELD_NULL');
+    expect(nullRes.uncertainPages?.targets?.[`video:${VIDEO}`]).toBe('VID_NULL');
 
     const gGone = google({
       [LIST]: [
@@ -674,6 +698,53 @@ describe('YouTubeConversations.history (#3134)', () => {
     if (goneRes.kind !== 'ok') return;
     expect(goneRes.uncertainPages?.heldPageToken).toBeUndefined();
     expect(goneRes.uncertainPages?.targets?.[`video:${VIDEO}`]).toBeUndefined();
+  });
+
+  it('drops permanently deleted deferredThreads (404) without blocking subsequent threads, and frees slots before adding newly deferred threads (#2331)', async () => {
+    const goneId = 'UgxDEFGONE404AAAAAAAAAAAAAAA';
+    const goodDeferred = 'UgxDEFGOOD200AAAAAAAAAAAAAAA';
+    const fullDeferred = Array.from({ length: 18 }, (_, i) => ({
+      id: `UgxDEFFULL${String(i).padStart(2, '0')}AAAAAAAAAAAAAA`,
+      videoId: VIDEO,
+      since: SINCE.toISOString(),
+    }));
+    const sixNew = Array.from({ length: 6 }, (_, i) =>
+      thread(`UgxNEWINC${String(i).padStart(2, '0')}AAAAAAAAAAAAAAA`, comment(`UgxNEWINC${String(i).padStart(2, '0')}AAAAAAAAAAAAAAA`, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }), [], 5),
+    );
+    // 1 main page (1 unit) -> refreshCap = 5.
+    // Refresh slots run: goneId (404 -> dropped!), goodDeferred (200 -> drained!), plus fullDeferred[0..2] (200 -> drained!).
+    // Remaining capacity in nextDeferred: 20 - 15 = 5 slots, enough to enqueue sixNew[0..4] cleanly!
+    const { fetchImpl } = google({
+      [LIST]: [{ body: { items: sixNew } }],
+      'GET /youtube/v3/comments': [
+        refusal(404, 'commentNotFound'),
+        { body: { items: [comment(`${goodDeferred}.AAAAAAAAAAA`, { parentId: goodDeferred, at: '2026-11-13T10:00:00Z' })] } },
+        { body: { items: [] } },
+        { body: { items: [] } },
+        { body: { items: [] } },
+      ],
+    });
+    const res = await adapter(fetchImpl).history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: SINCE,
+      maxChats: 25,
+      uncertainPages: {
+        deferredThreads: [
+          { id: goneId, videoId: VIDEO, since: SINCE.toISOString() },
+          { id: goodDeferred, videoId: VIDEO, since: SINCE.toISOString() },
+          ...fullDeferred,
+        ],
+      },
+    });
+    expect(res.kind).toBe('ok');
+    if (res.kind !== 'ok') return;
+    expect(res.events.map((e) => e.messageId)).toContain(`${goodDeferred}.AAAAAAAAAAA`);
+    const ids = (res.uncertainPages?.deferredThreads ?? []).map((d) => d.id);
+    expect(ids).not.toContain(goneId);
+    expect(ids).not.toContain(goodDeferred);
+    expect(ids).toHaveLength(20);
+    expect(ids).toEqual(expect.arrayContaining(sixNew.slice(0, 5).map((t) => t.id)));
   });
 });
 
