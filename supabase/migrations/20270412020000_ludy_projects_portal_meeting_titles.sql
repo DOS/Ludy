@@ -4,7 +4,7 @@
 -- ludy_projects.portal_link_view (20270411130000) showed COALESCE(portal_task.client_title, task.title). A task made from a meeting action item or from a meeting source has a meetings.* source_ref and
 -- a title written from what was said in a meeting whose audience is not the client's; a member who added it to a portal without a client title therefore showed it to the external client, and nothing
 -- re-checked the meeting's visibility or its redaction. The function is restated with two changes and nothing else:
---   * for a task whose source_ref type starts with 'meetings.' the title is the client title only, never the task's own;
+--   * for a task whose source_ref type starts with 'meetings.' (or whose `via`, kept by an occurrence of a recurring series that copied such a task, does) the title is the client title only, never the task's own;
 --   * such a task with no client title is left out of the page (no placeholder, no leak). The projects.portal.task.add and update commands now ask for a client title for such a task, so a row without one
 --     is only one added before this rule or one whose title the owner cleared through the table.
 -- The signature, the owner (definer), the search_path, the revokes and the grant are those of the original; the rest of the body is copied verbatim.
@@ -124,7 +124,8 @@ BEGIN
       pt.id,
       -- A task made from a meeting (a meetings.* source_ref) is shown only under the title the member wrote for the client; the meeting's own wording never reaches the public page (#6107).
       CASE
-        WHEN pg_catalog.jsonb_typeof(t.source_ref) = 'object' AND pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+        WHEN pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+         AND (pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.' OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.')
           THEN pt.client_title
         ELSE COALESCE(pt.client_title, t.title)
       END AS title,
@@ -152,7 +153,7 @@ BEGIN
       AND (
         pt.client_title IS NOT NULL
         OR pg_catalog.jsonb_typeof(t.source_ref) IS DISTINCT FROM 'object'
-        OR pg_catalog.left(t.source_ref ->> 'type', 9) IS DISTINCT FROM 'meetings.'
+        OR (pg_catalog.left(t.source_ref ->> 'type', 9) IS DISTINCT FROM 'meetings.' AND pg_catalog.left(t.source_ref ->> 'via', 9) IS DISTINCT FROM 'meetings.')
       )
       AND (
         t.legal_entity_id IS NULL

@@ -61,8 +61,9 @@ const portalTaskNotFound = () =>
 // view shows such a task only under the title the member wrote for the client (#6107), so adding it, or editing it later, needs one.
 const taskFromMeeting = (sourceRef: unknown): boolean => {
   if (typeof sourceRef !== 'object' || sourceRef === null) return false;
-  const type = (sourceRef as { type?: unknown }).type;
-  return typeof type === 'string' && type.startsWith('meetings.');
+  // Directly (a meetings.* type), or as an occurrence of a recurring series whose origin was one (`via`, kept by projects.recurring.advance).
+  const { type, via } = sourceRef as { type?: unknown; via?: unknown };
+  return (typeof type === 'string' && type.startsWith('meetings.')) || (typeof via === 'string' && via.startsWith('meetings.'));
 };
 const clientTitleRequired = () =>
   new DomainError('PORTAL_CLIENT_TITLE_REQUIRED', 422, 'Công việc này được tạo từ một cuộc họp: hãy viết tiêu đề dành cho khách trước khi chia sẻ');

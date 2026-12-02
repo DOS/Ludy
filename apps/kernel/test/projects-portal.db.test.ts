@@ -464,11 +464,11 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
 
   it('never shows a meeting-derived task under its own title: a client title is required to add or keep one, and a row without it stays off the public page (#6107)', async () => {
     const MEETING_TITLE = 'TIÊU ĐỀ CUỘC HỌP BÍ MẬT KHÁCH HÀNG NỢ 77000000';
-    const fromMeeting = async (type: string, number: number): Promise<string> => {
+    const fromMeeting = async (type: string, number: number, extra: Record<string, string> = {}): Promise<string> => {
       const task = await sqlAdmin<{ id: string }>(
         `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id)
          VALUES ($1, $2, 'human', $3::jsonb, 'user', $4) RETURNING id`,
-        [orgId, `${MEETING_TITLE} ${number}`, JSON.stringify({ type, id: randomUUID() }), users.member],
+        [orgId, `${MEETING_TITLE} ${number}`, JSON.stringify({ type, id: randomUUID(), ...extra }), users.member],
       );
       const id = task.rows[0]!.id;
       await sqlAdmin(
@@ -480,13 +480,16 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const itemTask = await fromMeeting('meetings.action_item', 301);
     const sourceTask = await fromMeeting('meetings.meeting', 302);
     const legacyTask = await fromMeeting('meetings.action_item', 303);
+    // An occurrence of a recurring series that copied a meeting task keeps the meeting type of its origin in `via`.
+    const recurringTask = await fromMeeting('projects.recurring', 304, { via: 'meetings.action_item' });
     const link = await createLink('member', { projectId, label: 'Cổng việc từ cuộc họp', expiresInDays: 30 });
     const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
 
-    // Adding one with no client title, or a blank one, is refused; both meeting source types count.
-    for (const [taskId, clientTitle] of [[itemTask, undefined], [itemTask, '   '], [sourceTask, undefined]] as const) {
+    // Adding one with no client title is refused; both meeting source types and a recurring occurrence of one count. A blank title never reaches the command: the input schema trims it and refuses it first.
+    for (const [taskId, clientTitle] of [[itemTask, undefined], [sourceTask, undefined], [recurringTask, undefined]] as const) {
       expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId, ...(clientTitle === undefined ? {} : { clientTitle }) }))).toBe('PORTAL_CLIENT_TITLE_REQUIRED');
     }
+    expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: itemTask, clientTitle: '   ' }))).toBe('VALIDATION');
     // With a client title it is added, and the public page shows that title only.
     const added = await exec<{ portalTask: { id: string } }>('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: itemTask, clientTitle: 'Gửi báo giá cho khách' });
     // A task that does not come from a meeting is unchanged: it shows its own title when no client title is written.
