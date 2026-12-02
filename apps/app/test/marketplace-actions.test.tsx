@@ -380,6 +380,22 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(render({ ...base, settlements: [{ ...one, months: ['2026-09', '2026-10'] }] })).toContain('data-testid="marketplace-post"');
   });
 
+  it('shows a settlement whose delivery months span a books switch with an explanation and no post button (#5443, #5337)', () => {
+    const base = FULL();
+    const one = base.settlements[0]!;
+    const spans = { ...base, settlements: [{ ...one, months: ['2026-12', '2027-01'], spansBooksSwitch: true }] };
+    const enHtml = render(spans, 'en');
+    expect(enHtml).toContain('data-testid="marketplace-post-spans-books"');
+    expect(enHtml).toContain('accounting regime');
+    expect(enHtml).toContain('chart-of-accounts version');
+    expect(enHtml).not.toContain('data-testid="marketplace-post"');
+    const viHtml = render(spans, 'vi');
+    expect(viHtml).toContain('data-testid="marketplace-post-spans-books"');
+    expect(viHtml).toContain('chế độ kế toán');
+    expect(viHtml).toContain('phiên bản hệ thống tài khoản');
+    expect(viHtml).not.toContain('data-testid="marketplace-post"');
+  });
+
   it('lists a half-reversed settlement with how many months still stand, in both languages, with no button', () => {
     const half = [{ settlementId, legalEntityId: entity, platform: 'shopee', platformName: 'Shopee', periodFrom: '2026-10-01', periodTo: '2026-10-15', standingMonths: 2, reversedMonths: 1 }];
     const en = render({ ...EMPTY, halfReversed: half }, 'en');

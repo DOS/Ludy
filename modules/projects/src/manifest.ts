@@ -117,6 +117,16 @@ export const projectsManifest = defineModule({
         ['seq', 'delivery_id', 'event_type', 'installation_id', 'received_at', 'claimed_until', 'attempts'],
         { signature_256: 'sensitive', body: 'pii' },
       ),
+      member_capacity: columns([
+        'org_id',
+        'id',
+        'user_id',
+        'weekly_minutes',
+        'max_active_tasks',
+        'updated_by',
+        'created_at',
+        'updated_at',
+      ]),
       project: columns(
         [
           'org_id',
@@ -175,6 +185,7 @@ export const projectsManifest = defineModule({
         'column_id',
         'cycle_id',
         'story_points',
+        'estimated_minutes',
         'sort_key',
         'start_on',
         'recurrence',

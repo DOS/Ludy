@@ -187,6 +187,8 @@ export const AI_FEATURES = {
   'projects.tasks_from_note': 'projects',
   // Member-scoped Vy proposing project tasks from a note, meeting, or conversation (#2608, ADR-0049): one call over caller-readable source text and project members' active seats; nothing is created until explicit human confirmation.
   'projects.tasks_from_source': 'projects',
+  // Vy's transient weekly workload rebalance proposals (#2602, #5462, ADR-0061): zero tools, <<< >>> fenced titles, allowlisted IDs only; human clicks Apply.
+  'projects.workload_rebalance_assist': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized monthly attendance anomaly narration (#4447 Stage 5C): reads E1..En aliases and deterministic anomaly counts/flags only; detection and payroll rollup stay 100% deterministic.
@@ -235,6 +237,8 @@ export const AI_FEATURES = {
   'sign.template_prefill': 'sign',
   // Vy (the general manager) suggesting tainted title, dates, and clauses for a follow-up contract (renewal, addendum, or termination) from bounded parent metadata and confirmed obligations (#5662): zero tools, <<< >>> fenced data, 100% deterministic offline PDF templates when AI is off.
   'sign.addendum_draft': 'sign',
+  // Vy (the general manager) suggesting conditional visibility rules and decimal.js pricing/VAT formulas for placed draft fields (#5695, Slice 7b-2).
+  'sign.logic_suggest': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

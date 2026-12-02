@@ -175,9 +175,11 @@ export class SubjectVault {
    */
   hash(dataKey: Buffer, orgId: string, subjectId: string, purpose: string, value: string): string {
     if (dataKey.length !== KEY) throw new SubjectKeyError('a subject data key must be 32 bytes');
-    if (!UUID.test(orgId) || !UUID.test(subjectId)) throw new SubjectKeyError('invalid subject binding');
+    const normalizedOrgId = orgId.toLowerCase();
+    const normalizedSubjectId = subjectId.toLowerCase();
+    if (!UUID.test(normalizedOrgId) || !UUID.test(normalizedSubjectId)) throw new SubjectKeyError('invalid subject binding');
     assertSubjectHashInput(purpose, value);
-    const derived = Buffer.from(hkdfSync('sha256', dataKey, Buffer.alloc(0), aad('hash', orgId, subjectId, purpose), KEY));
+    const derived = Buffer.from(hkdfSync('sha256', dataKey, Buffer.alloc(0), aad('hash', normalizedOrgId, normalizedSubjectId, purpose), KEY));
     try {
       return createHmac('sha256', derived).update(value, 'utf8').digest('hex');
     } finally {

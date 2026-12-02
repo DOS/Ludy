@@ -144,7 +144,8 @@ describe('what was sent to MISA AMIS (#3902)', () => {
   });
 
   it('lists each request by its number with the state MISA gave it, and counts the ones still open', () => {
-    const html = list([row({ state: 'accepted' }), row({ id: 'b', orgRefno: 'CRPC202600013', state: 'queued' }), row({ id: 'c', orgRefno: 'CRPC202600014', part: 2, state: 'failed', reason: 'NOT_IN_AMIS', attempts: 2 })], true);
+    const rows = [row({ state: 'accepted' }), row({ id: 'b', orgRefno: 'CRPC202600013', state: 'queued' }), row({ id: 'c', orgRefno: 'CRPC202600014', part: 2, state: 'failed', reason: 'NOT_IN_AMIS', attempts: 2 })];
+    const html = list(rows, true);
     expect(html.match(/data-testid="misa-amis-push-row"/g)).toHaveLength(3);
     expect(html).toContain('CRPC202600012');
     expect(html).toContain('Accepted by MISA');
@@ -152,6 +153,12 @@ describe('what was sent to MISA AMIS (#3902)', () => {
     expect(html).toContain('part 2');
     expect(html).toContain('attempt 2');
     expect(html).toContain('1 waiting');
+    expect(html).toContain(en.misaAmisPush.reasons.NOT_IN_AMIS);
+    expect(html).not.toContain('NOT_IN_AMIS');
+    const viHtml = list(rows, true, 'vi');
+    expect(viHtml).toContain(viMessages.misaAmisPush.reasons.NOT_IN_AMIS);
+    expect(viHtml).not.toContain('NOT_IN_AMIS');
+    expect(viHtml).not.toContain(viMessages.misaAmisPush.refusedNote);
   });
 
   it('says in a sentence why a batch was not sent when this system refused it itself, and shows any other reason as it is', () => {
@@ -161,6 +168,24 @@ describe('what was sent to MISA AMIS (#3902)', () => {
     expect(html).not.toContain('>MATCH_STALE<');
     expect(list([row({ state: 'failed', reason: 'MATCH_UNREAD' })], false)).toContain('The MISA catalogue could not be read to check it again before sending');
     expect(html).toContain('BRANCH_UNKNOWN');
+  });
+
+  it('shows localized copy without refusedNote when a member confirms the voucher is in AMIS (#5160)', () => {
+    for (const state of ['sent', 'accepted'] as const) {
+      const enHtml = list([row({ id: `en-${state}`, state, reason: 'CONFIRMED_IN_AMIS' })], false, 'en');
+      expect(enHtml).toContain('data-testid="misa-amis-push-reason"');
+      expect(enHtml).toContain(en.misaAmisPush.reasons.CONFIRMED_IN_AMIS);
+      expect(enHtml).not.toContain('CONFIRMED_IN_AMIS');
+      expect(enHtml).not.toContain('MISA&#x27;s reason:');
+
+      const viHtml = list([row({ id: `vi-${state}`, state, reason: 'CONFIRMED_IN_AMIS' })], false, 'vi');
+      expect(viHtml).toContain('data-testid="misa-amis-push-reason"');
+      expect(viHtml).toContain(viMessages.misaAmisPush.reasons.CONFIRMED_IN_AMIS);
+      expect(viHtml).not.toContain('CONFIRMED_IN_AMIS');
+      expect(viHtml).not.toContain(viMessages.misaAmisPush.refusedNote);
+    }
+    expect(list([row({ state: 'sent', reason: 'OTHER_INTERNAL' })], false, 'en')).not.toContain('data-testid="misa-amis-push-reason"');
+    expect(list([row({ state: 'accepted', reason: 'OTHER_INTERNAL' })], false, 'en')).not.toContain('data-testid="misa-amis-push-reason"');
   });
 
   it("shows MISA's own reason for a refusal as text, never as markup", () => {

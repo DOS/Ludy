@@ -189,7 +189,7 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
     runtime.query<{
       postingConfirmed: boolean;
       salesPostingConfirmed: boolean;
-      settlements: { id: string; platform: string; platformName: string; periodFrom: string; periodTo: string; months: string[]; net: string; waitingLines: number; proposalId: string | null }[];
+      settlements: { id: string; platform: string; platformName: string; periodFrom: string; periodTo: string; months: string[]; net: string; waitingLines: number; waitingVatMonths: string[]; spansBooksSwitch?: boolean; proposalId: string | null }[];
       payouts: { settlementId: string; received: string; proposalId: string | null; candidates: { id: string; date: string; amount: string; reference: string | null }[]; adjustable: { lineId: string; source: string; amount: string; suggestedCostAmount?: string }[] }[];
       invoices: { documentId: string; clearable: string; invoice: string; proposalId: string | null }[];
       halfReversed: { settlementId: string; standingMonths: number; reversedMonths: number }[];
@@ -956,5 +956,48 @@ suite("the Sàn screen's work list on PostgreSQL (#2516)", () => {
       [branch, 'shopee', '2027-01', '12000', '6417'],
     ]);
     expect(countBooksQueries()).toBe(1);
+  });
+
+  it('flags standing settlements spanning a TT133 -> TT99 switch with spansBooksSwitch: true and proposalId: null without blocking single-books settlements (#5443, #5337)', async () => {
+    const o = await org();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')`,
+        [o.orgId, o.entity],
+      ),
+    );
+    const cross = await seed(o, 'shopee', '2026-12-20', '2027-01-10', [
+      { sales: '100000', delivered: '2026-12-28' },
+      { sales: '200000', delivered: '2027-01-05' },
+    ]);
+    const singleBefore = await seed(o, 'tiktok_shop', '2026-12-01', '2026-12-31', [{ sales: '150000', delivered: '2026-12-15' }]);
+    const singleAfter = await seed(o, 'lazada', '2027-01-01', '2027-01-15', [{ sales: '180000', delivered: '2027-01-05' }]);
+
+    const initial = await worklist(o, rtShipped);
+    const crossRow = initial.settlements.find((s) => s.id === cross);
+    const beforeRow = initial.settlements.find((s) => s.id === singleBefore);
+    const afterRow = initial.settlements.find((s) => s.id === singleAfter);
+    expect(crossRow).toMatchObject({
+      id: cross,
+      months: ['2026-12', '2027-01'],
+      net: '300000',
+      waitingLines: 0,
+      waitingVatMonths: [],
+      spansBooksSwitch: true,
+      proposalId: null,
+    });
+    expect(beforeRow).toMatchObject({ id: singleBefore, months: ['2026-12'], net: '150000', waitingLines: 0, waitingVatMonths: [], proposalId: null });
+    expect(beforeRow?.spansBooksSwitch).toBeUndefined();
+    expect(afterRow).toMatchObject({ id: singleAfter, months: ['2027-01'], net: '180000', waitingLines: 0, waitingVatMonths: [], proposalId: null });
+    expect(afterRow?.spansBooksSwitch).toBeUndefined();
+
+    // Single-books settlements on either side of the switch can still be proposed normally.
+    const askedBefore = await askSettlement(o, singleBefore, o.admin, rtShipped);
+    const askedAfter = await askSettlement(o, singleAfter, o.admin, rtShipped);
+    const afterAsk = await worklist(o, rtShipped);
+    expect(afterAsk.settlements.find((s) => s.id === singleBefore)?.proposalId).toBe(askedBefore.proposalId);
+    expect(afterAsk.settlements.find((s) => s.id === singleAfter)?.proposalId).toBe(askedAfter.proposalId);
+    expect(afterAsk.settlements.find((s) => s.id === cross)).toMatchObject({ spansBooksSwitch: true, proposalId: null });
   });
 });

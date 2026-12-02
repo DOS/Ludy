@@ -48,6 +48,15 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
     }
   }
   const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => admin(async (c) => (await c.query<T>(text, params)).rows);
+  const dbDate = async () => {
+    const row = (
+      await rows<{ today: string; month: string }>(
+        "SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS today, pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS month",
+      )
+    )[0];
+    if (!row) throw new Error('the database did not answer the date');
+    return row;
+  };
   const identity = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@overview.test`, name: null }) as Promise<string>;
 
   async function org(withBranch = false, tag = 'main') {
@@ -231,19 +240,21 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
 
   it('returns the screen\'s own figures for the period and nothing else', async () => {
     const o = await org();
-    await o.post('2026-11-10', '111', '511', '5000000');
-    await o.post('2026-11-11', '131', '511', '2000000');
-    await o.post('2026-11-12', '642', '331', '800000');
+    const { today, month } = await dbDate();
+    const firstOfMonth = `${month}-01`;
+    await o.post(firstOfMonth, '111', '511', '5000000');
+    await o.post(firstOfMonth, '131', '511', '2000000');
+    await o.post(firstOfMonth, '642', '331', '800000');
     // Planted output VAT (#3912): a credit to 3331, which `outputVatUnsettled` must report as exactly this decimal string (the ledger's balance of 3331, not the VAT return's net tax).
-    await o.post('2026-11-13', '131', '3331', '700000');
-    const asOf = '2026-11-15';
-    const screen = await rt.query<Record<string, unknown>>('finance.overview', { range: 'this_month', asOf }, { actor: user(o.owner), orgId: o.orgId });
+    await o.post(firstOfMonth, '131', '3331', '700000');
+    const screen = await rt.query<Record<string, unknown>>('finance.overview', { range: 'this_month', asOf: today }, { actor: user(o.owner), orgId: o.orgId });
     const seen = await o.read(o.owner, { range: 'this_month' });
     expect(Object.keys(seen).sort()).toEqual(KEYS);
-    // The same range on the same books reads the same figures (the screen is asked with an explicit day, the tool with the database's today: compare what does not move with it).
+    // The same range on the same books reads the same figures (posted on the 1st of the DB's Vietnam month with asOf = DB's today, so screen and tool share the exact same window).
     expect(seen.range).toBe('this_month');
-    for (const key of ['cash', 'receivables', 'payables'] as const) expect((seen[key] as { amount: string }).amount, key).toBe((screen[key] as { amount: string }).amount);
-    expect(typeof (seen.profit as { amount: unknown }).amount).toBe('string');
+    for (const key of ['cash', 'profit', 'receivables', 'payables'] as const) expect((seen[key] as { amount: string }).amount, key).toBe((screen[key] as { amount: string }).amount);
+    expect(screen.profit).toMatchObject({ amount: '6200000' });
+    expect(seen.profit).toMatchObject({ amount: '6200000' });
     // 2000000 of the sale plus the planted 700000 on 131.
     expect(screen.receivables).toMatchObject({ amount: '2700000' });
     expect(seen.receivables).toMatchObject({ amount: '2700000' });
@@ -291,7 +302,8 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
 
   it('refuses an org with more than one legal entity, for the branch-scoped admin and for the owner alike, and never answers the part it sees', async () => {
     const o = await org(true);
-    await o.post('2026-11-10', '111', '511', '5000000');
+    const { month } = await dbDate();
+    await o.post(`${month}-01`, '111', '511', '5000000');
     // Both are refused by the entity count (the figures are one entity's, so with a second entity they are a part of the books); the scope check of wholeOrg is the guard for a grant that cannot see every entity.
     await expect(o.read(o.branchAdmin)).rejects.toMatchObject({ code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
     await expect(o.read(o.owner)).rejects.toMatchObject({ code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });

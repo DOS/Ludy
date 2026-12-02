@@ -264,7 +264,7 @@ export const vi = {
       {
         key: 'sign',
         name: 'Ludy eSign',
-        body: 'Ký bộ 1-5 PDF hoặc .docx qua Zalo OA, quét mã QR, gợi ý khớp cọc VietQR và niêm phong xác minh ngoại tuyến.',
+        body: 'Ký bộ 1-5 PDF hoặc .docx, ô điều kiện và công thức VAT qua Zalo OA, quét mã QR, gợi ý khớp cọc VietQR và niêm phong xác minh ngoại tuyến.',
         agent: N.gm,
         page: 'sign',
       },
@@ -617,7 +617,7 @@ export const vi = {
       body: 'Soạn hợp đồng hoặc tải PDF và Word (.docx) để chuyển sang PDF A4 ký kết, ghép bộ 1-5 tài liệu, chuyển từ Engage, Cộng tác, Dự án hoặc Nhân sự, đặt ô ký kèm rà sổ tay AI tuỳ chọn, gửi link Zalo, Zalo OA (khi đã nối) hoặc quét mã QR, gắn đặt cọc VietQR sau ký từ xa và tự xác minh bản niêm phong ngoại tuyến.',
       points: [
         'Chuyển tệp Word (.docx tối đa 10 MB) sang PDF A4 giữ thẻ ký và chuẩn dấu tiếng Việt (chặn Track Changes chưa duyệt), kiểm tra an toàn và ghép bộ 1-5 PDF (tối đa 25 MB, 200 trang), soạn từ 5 mẫu SME, dùng lại mẫu có thẻ và so sánh sửa đổi ngoại tuyến',
-        '9 loại ô gồm con dấu đỏ, ký nháy tất cả các trang một chạm và đính kèm xác minh; 12 tính năng AI tuỳ chọn gợi ý ô ký, điền biến mẫu, gợi ý điều khoản gia hạn/phụ lục, rà 6 quy tắc sổ tay SME và gợi ý phát hiện lệch trên bộ 2-5 PDF cho người duyệt',
+        '11 loại ô gồm con dấu đỏ, ký nháy tất cả các trang một chạm, đính kèm xác minh, ô hiển thị theo điều kiện và công thức tính tiền/VAT kiểm tra tại máy chủ; 13 tính năng AI tuỳ chọn gợi ý ô ký, quy tắc điều kiện/công thức, điền biến mẫu, điều khoản gia hạn/phụ lục, rà 6 quy tắc sổ tay SME và phát hiện lệch trên bộ 2-5 PDF cho người duyệt',
         'Link Zalo bảo mật (chép gửi ngay hoặc chèn vào Hộp thư Zalo OA khi đã nối để người bấm gửi), quét mã QR ký bằng điện thoại từ máy tính hoặc tại quầy, tuỳ chọn OTP email 6 số, liên kết cố định, cổng công khai, sửa người nhận và uỷ quyền',
         'Chuyển từ báo giá Engage, biên bản họp, nghiệm thu dự án và hợp đồng Nhân sự; đặt cọc VietQR sau ký từ xa gợi ý khớp sao kê để kế toán xác nhận trong Ludy Tài chính, niêm phong chứng chỉ gộp cho bộ 2-5 PDF, nối chuỗi gia hạn, phụ lục và thanh lý 1 chạm tự gỡ nhắc hạn cũ, xác minh ngoại tuyến, webhook và REST API',
       ],

@@ -591,9 +591,10 @@ export const channelRefresh = defineCommand({
   },
 });
 
-// Records a transient or unknown channel token refresh failure (#4251): increments the consecutive failure counter for
-// the same sanitized code, schedules exponential backoff (1h -> 6h -> 24h cap) once consecutiveFailures reaches 3, and
-// leaves updated_at untouched so concurrent authorize/mark_expired ifVersion checks are not disrupted.
+// Records a transient or unknown channel token refresh failure (#4251, #5094): increments the consecutive failure
+// counter across alternating sanitized codes, schedules exponential backoff (1h -> 6h -> 24h cap) once
+// consecutiveFailures reaches 3, and leaves updated_at untouched so concurrent authorize/mark_expired ifVersion checks
+// are not disrupted.
 export const channelRefreshFail = defineCommand({
   name: 'kernel.channel.refresh_fail',
   input: z.strictObject({
@@ -618,7 +619,7 @@ export const channelRefreshFail = defineCommand({
     if (row.status !== 'active' || Math.floor(row.updated_at.getTime()) !== Date.parse(input.ifVersion)) {
       return { connectionId: input.connectionId, recorded: false, failures: row.refresh_failures, backoffSeconds: 0, nextAt: null, enteredBackoff: false };
     }
-    const failures = row.refresh_last_error === input.code ? row.refresh_failures + 1 : 1;
+    const failures = row.refresh_failures + 1;
     let backoffSeconds = channelRefreshBackoffSeconds(failures);
     let nextAt: string | null = null;
     if (backoffSeconds > 0) {
