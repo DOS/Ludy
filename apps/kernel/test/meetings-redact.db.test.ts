@@ -1314,7 +1314,7 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
   it('lists the tasks of redacted accepted items that the recorder may open, and counts the others without naming them (#6090)', async () => {
     const meetingId = await seedMeeting({ title: 'Họp có việc ở nhiều nơi' });
     const otherMeeting = await seedMeeting({ title: 'Họp khác' });
-    const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án riêng', 'private', $2, $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id as string;
+    const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án riêng', 'private', $2, $2) RETURNING id`, [orgId, users.owner]))[0]?.id as string;
     const task = async (title: string, inPrivateProject: boolean) => {
       const id = randomUUID();
       await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', 'todo')`, [orgId, id, title]);
