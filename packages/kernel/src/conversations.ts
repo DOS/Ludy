@@ -231,13 +231,13 @@ interface MessageRow {
   hide_observed_at: Date | null;
   hide_requested_at: Date | null;
   hide_event_id: string | null;
-  hide_active_attempts: number[];
-  hide_overlap: boolean;
+  hide_active_calls: string[];
+  hide_overlap_attempt: number | null;
   platform_removed_at: Date | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_requested_at', 'hide_event_id', 'hide_active_attempts', 'hide_overlap', 'platform_removed_at',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'platform_removed_at',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -905,8 +905,8 @@ interface ObservedHideRow {
   hide_observed_at_iso: string | null;
   hide_requested_at: Date | null;
   hide_requested_at_iso: string | null;
-  hide_active_attempts: number[];
-  hide_overlap: boolean;
+  hide_active_calls: string[];
+  hide_overlap_attempt: number | null;
 }
 
 const OBSERVED_HIDE_COLUMNS = [
@@ -918,8 +918,8 @@ const OBSERVED_HIDE_COLUMNS = [
   'hide_uncertain_at',
   'hide_observed_at',
   'hide_requested_at',
-  'hide_active_attempts',
-  'hide_overlap',
+  'hide_active_calls',
+  'hide_overlap_attempt',
 ] as const;
 
 function utcIsoExpr(col: 'hide_observed_at' | 'hide_uncertain_at' | 'hide_requested_at') {
@@ -943,41 +943,44 @@ const OBSERVED_HIDE_SELECT = [
   utcIsoExpr('hide_requested_at').as('hide_requested_at_iso'),
 ] as const;
 
-const hideCallKey = (messageId: string, attempt: number): string => `conversation.hide:${messageId}:${attempt}`;
+const hideCallKey = (messageId: string, attempt: number, seq = 1): string =>
+  seq <= 1 ? `conversation.hide:${messageId}:${attempt}` : `conversation.hide:${messageId}:${attempt}:${seq}`;
 
-function parseHideAttemptKey(messageId: string, callKey: string): number | null {
+function callKeyAttempt(messageId: string, callKey: string): number | null {
   const prefix = `conversation.hide:${messageId}:`;
   if (!callKey.startsWith(prefix)) return null;
-  const n = Number(callKey.slice(prefix.length));
-  return Number.isInteger(n) && n >= 1 ? n : null;
+  const parts = callKey.slice(prefix.length).split(':');
+  if (parts.length !== 1 && parts.length !== 2) return null;
+  if (!parts.every((p) => /^\d+$/.test(p) && Number(p) >= 1)) return null;
+  const attempt = Number(parts[0]);
+  return Number.isSafeInteger(attempt) ? attempt : null;
 }
 
-// Reconciles the small set of tracked in-flight hide_attempt numbers against ludy_kernel.external_call via exact
+// Reconciles the small set of tracked in-flight hide invocation keys against ludy_kernel.external_call via exact
 // (org_id, key) lookups on external_call_key_uq, expiring dead 'started' calls past CONVERSATION_CALL_STALE_MS.
-async function reconcileActiveHideAttempts(
+// Must run only while the message row is locked (or after locking it) to match hide_* lock order.
+async function reconcileActiveHideCalls(
   ctx: CommandContext,
-  messageId: string,
-  tracked: readonly number[],
-  excludeAttempt?: number,
-): Promise<{ remainingActive: number[]; hadOverlap: boolean }> {
-  const candidates = [...new Set(tracked)].filter((a) => a !== excludeAttempt);
+  tracked: readonly string[],
+  excludeKey?: string,
+): Promise<{ remainingActive: string[]; hadOverlap: boolean }> {
+  const candidates = [...new Set(tracked)].filter((k) => k !== excludeKey);
   if (candidates.length === 0) return { remainingActive: [], hadOverlap: false };
-  const keys = candidates.map((a) => hideCallKey(messageId, a));
   const calls = await ctx.trx
     .selectFrom('ludy_kernel.external_call')
     .select(['id', 'key', 'state', 'updated_at', 'error_code'])
     .where('org_id', '=', ctx.orgId)
-    .where('key', 'in', keys)
+    .where('key', 'in', candidates)
     .execute();
   const byKey = new Map(calls.map((c) => [c.key, c]));
   const staleCutoffMs = ctx.now.getTime() - CONVERSATION_CALL_STALE_MS;
-  const remainingActive: number[] = [];
+  const remainingActive: string[] = [];
   const expiredIds: Array<{ id: string; errorCode: string | null }> = [];
-  for (const attempt of candidates) {
-    const call = byKey.get(hideCallKey(messageId, attempt));
+  for (const key of candidates) {
+    const call = byKey.get(key);
     if (!call || call.state !== 'started') continue;
     if (call.updated_at.getTime() > staleCutoffMs) {
-      remainingActive.push(attempt);
+      remainingActive.push(key);
     } else {
       expiredIds.push({ id: call.id, errorCode: call.error_code });
     }
@@ -1020,7 +1023,7 @@ async function syncObservedHideState(
   const incomingTs = observedTs ?? receivedTs ?? (await dbClockNowTs(ctx.trx));
   const hasTimestamp = observedTs !== null || receivedTs !== null;
 
-  const trySyncOnce = async (row: ObservedHideRow): Promise<'done' | 'retry'> => {
+  const trySyncOnce = async (row: ObservedHideRow, isLocked: boolean): Promise<'done' | 'retry'> => {
     const hiddenChanged = observedHidden ? row.hidden_at === null : row.hidden_at !== null;
     const storedObservedNanos = rowTsNanos(row.hide_observed_at_iso, row.hide_observed_at);
     const isNewerObservation =
@@ -1030,7 +1033,7 @@ async function syncObservedHideState(
 
     const attemptUpdate = async (
       setHidden: boolean,
-      extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: null; hide_overlap?: false; hide_active_attempts?: number[] },
+      extraSet: { hide_error_code?: null; hide_uncertain?: false; hide_uncertain_at?: null; hide_overlap_attempt?: null; hide_active_calls?: string[] },
       requirePending: ObservedHideRow['hide_request'],
       requireUncertain: boolean | null,
     ): Promise<'done' | 'retry'> => {
@@ -1046,7 +1049,11 @@ async function syncObservedHideState(
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.id)
         .where('hide_attempt', '=', row.hide_attempt)
-        .where('hide_overlap', '=', row.hide_overlap)
+        .where((eb) =>
+          row.hide_overlap_attempt === null
+            ? eb('hide_overlap_attempt', 'is', null)
+            : eb('hide_overlap_attempt', '=', row.hide_overlap_attempt),
+        )
         .where((eb) =>
           row.hide_observed_at_iso === null
             ? eb('hide_observed_at', 'is', null)
@@ -1087,14 +1094,16 @@ async function syncObservedHideState(
     const uncertainSinceNanos = rowTsNanos(row.hide_uncertain_at_iso, row.hide_uncertain_at);
     if (observedTs !== null) {
       // A fresh history sync strictly newer than both hide_uncertain_at and hide_observed_at confirms the
-      // platform's actual state and clears hide_uncertain (and hide_overlap), unless an active hide call is still in flight.
+      // platform's actual state and clears hide_uncertain, unless an active hide call is still in flight.
       if (uncertainSinceNanos !== null && observedTs.nanos > uncertainSinceNanos && isNewerObservation) {
-        const { remainingActive, hadOverlap } = await reconcileActiveHideAttempts(ctx, row.id, row.hide_active_attempts);
+        // Lock conversation_message before reconciling/expiring external_call rows to keep strict lock order.
+        if (row.hide_active_calls.length > 0 && !isLocked) return 'retry';
+        const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, row.hide_active_calls);
         return attemptUpdate(
           true,
           hadOverlap
-            ? { hide_active_attempts: remainingActive }
-            : { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_overlap: false, hide_active_attempts: [] },
+            ? { hide_active_calls: remainingActive }
+            : { hide_error_code: null, hide_uncertain: false, hide_uncertain_at: null, hide_overlap_attempt: null, hide_active_calls: [] },
           null,
           true,
         );
@@ -1110,7 +1119,7 @@ async function syncObservedHideState(
     return 'done';
   };
 
-  if ((await trySyncOnce(initialRow)) === 'retry') {
+  if ((await trySyncOnce(initialRow, false)) === 'retry') {
     const locked = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
       .select(OBSERVED_HIDE_SELECT)
@@ -1118,7 +1127,7 @@ async function syncObservedHideState(
       .where('id', '=', initialRow.id)
       .forUpdate()
       .executeTakeFirst();
-    if (locked) await trySyncOnce(locked);
+    if (locked) await trySyncOnce(locked, true);
   }
 }
 
@@ -2776,17 +2785,23 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
       if (already && message.hide_request === null && !message.hide_uncertain) return { messageId: message.id };
       // YouTube meters the call (50 units of the project's day): refused up front while Google has said the quota is spent or the org's daily cap is reached.
       if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'hide', orgBudget, message.hide_request !== null ? message.id : undefined);
-      // If replacing an active pending request whose external_call already started or ended ambiguously (e.g. a
-      // pre-upgrade timed-out attempt), carry hide_uncertain forward under lock so a later rejection never drops it.
+      // If replacing an active pending request whose external_call already started or ended ambiguously (including
+      // a pre-upgrade worker whose external_call is 'started' while hide_active_calls is still empty), carry
+      // hide_uncertain forward and ensure any live 'started' call key stays tracked in hide_active_calls.
       let carryUncertain = false;
-      if (message.hide_request !== null && !message.hide_uncertain && message.hide_attempt > 0) {
+      let nextActiveCalls = message.hide_active_calls;
+      if (message.hide_request !== null && message.hide_attempt > 0) {
+        const priorKey = hideCallKey(message.id, message.hide_attempt);
         const priorCall = await ctx.trx
           .selectFrom('ludy_kernel.external_call')
           .select(['state'])
           .where('org_id', '=', ctx.orgId)
-          .where('key', '=', hideCallKey(message.id, message.hide_attempt))
+          .where('key', '=', priorKey)
           .executeTakeFirst();
-        if (priorCall && (priorCall.state === 'started' || priorCall.state === 'ambiguous')) {
+        if (priorCall?.state === 'started') {
+          carryUncertain = true;
+          if (!nextActiveCalls.includes(priorKey)) nextActiveCalls = [...nextActiveCalls, priorKey];
+        } else if (priorCall?.state === 'ambiguous' && !message.hide_uncertain) {
           carryUncertain = true;
         }
       }
@@ -2800,6 +2815,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           hide_requested_at: dbClockNow(),
           hide_event_id: hideEventId,
           hide_error_code: null,
+          hide_active_calls: nextActiveCalls,
           hidden_by: input.hidden ? me : message.hidden_by,
           ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
         })
@@ -2832,7 +2848,7 @@ async function refuseHideBegin(
   errorCode: string,
 ): Promise<HideWork> {
   const priorCallUncertain = call !== undefined && (call.state === 'started' || call.state === 'ambiguous');
-  const nextActive = message.hide_active_attempts.filter((a) => a !== message.hide_attempt);
+  const nextActive = message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
   await ctx.trx
     .updateTable('ludy_kernel.conversation_message')
     .set({
@@ -2840,7 +2856,7 @@ async function refuseHideBegin(
       hide_requested_at: null,
       hide_event_id: null,
       hide_error_code: errorCode,
-      hide_active_attempts: nextActive,
+      hide_active_calls: nextActive,
       hidden_by: message.hidden_at ? message.hidden_by : null,
       ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
     })
@@ -2886,8 +2902,8 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
         const storedPayload = storedEvent?.payload && typeof storedEvent.payload === 'object' ? (storedEvent.payload as Record<string, unknown>) : null;
         if (storedPayload?.hideAttempt === message.hide_attempt) return { action: 'none' };
       }
-      const callKey = hideCallKey(message.id, message.hide_attempt);
-      const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKey).executeTakeFirst();
+      const callKeyBase = hideCallKey(message.id, message.hide_attempt);
+      const call = await ctx.trx.selectFrom('ludy_kernel.external_call').select(['id', 'state', 'calls']).where('org_id', '=', ctx.orgId).where('key', '=', callKeyBase).executeTakeFirst();
       const connection = await connectionOf(ctx, message.channel_connection_id);
       if (!connection || connection.status !== 'active') return refuseHideBegin(ctx, message, call, 'token_expired', 'CHANNEL_NOT_ACTIVE');
       // Fail fast without calling YouTube when Google's quota is already blocked or the org's daily fair-share budget cannot fit 50 units (#3149).
@@ -2896,26 +2912,36 @@ export function conversationHideBeginCommand(options: ConversationQuotaOptions =
         const check = youtubeOrgBudgetAllowed(org, ctx.now, YOUTUBE_MODERATE_UNITS, orgBudget);
         if (!check.allowed) return refuseHideBegin(ctx, message, call, 'rate_limited', 'YOUTUBE_QUOTA');
       }
-      const { remainingActive, hadOverlap } = await reconcileActiveHideAttempts(ctx, message.id, message.hide_active_attempts, message.hide_attempt);
-      const nextActive = [...remainingActive, message.hide_attempt];
-      const raiseUncertain = hadOverlap || (call !== undefined && (call.state === 'started' || call.state === 'ambiguous'));
+      let callKey = callKeyBase;
       if (!call) {
         await ctx.trx
           .insertInto('ludy_kernel.external_call')
           .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now })
           .execute();
-      } else if (call.state === 'started' || call.state === 'ambiguous') {
-        // Made again after an unknown outcome or crashed worker before hide_record: refresh hide_uncertain_at
-        // unconditionally so a sync started before this retry cannot wrongly clear uncertainty later.
+      } else if (call.state === 'ambiguous') {
         await ctx.trx.updateTable('ludy_kernel.external_call').set({ state: 'started', calls: call.calls + 1, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
+      } else if (call.state === 'started') {
+        // An earlier invocation for this same hide_attempt is still in 'started' (e.g. crashed or duplicate delivery).
+        // Allocate a distinct external_call row so both invocations are tracked independently until settled or expired.
+        const nextSeq = call.calls + 1;
+        callKey = hideCallKey(message.id, message.hide_attempt, nextSeq);
+        await ctx.trx.updateTable('ludy_kernel.external_call').set({ calls: nextSeq, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', call.id).execute();
+        await ctx.trx
+          .insertInto('ludy_kernel.external_call')
+          .values({ org_id: ctx.orgId, key: callKey, module: 'kernel', target: connection.provider, step: 'hide', retry_safety: 'idempotent', started_at: ctx.now })
+          .execute();
       } else {
         return { action: 'none' };
       }
+      const trackedWithPrior = call?.state === 'started' ? [...message.hide_active_calls, callKeyBase] : message.hide_active_calls;
+      const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, trackedWithPrior, callKey);
+      const nextActive = [...remainingActive, callKey];
+      const raiseUncertain = hadOverlap || (call !== undefined && (call.state === 'started' || call.state === 'ambiguous'));
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
         .set({
-          hide_active_attempts: nextActive,
-          ...(hadOverlap ? { hide_overlap: true } : {}),
+          hide_active_calls: nextActive,
+          ...(hadOverlap ? { hide_overlap_attempt: message.hide_attempt } : {}),
           ...(raiseUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
         })
         .where('org_id', '=', ctx.orgId)
@@ -2957,12 +2983,12 @@ export const conversationHideRecord = defineCommand({
     if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
     const message = await lockMessage(ctx, input.messageId);
     const { result } = input;
-    if (!message.hide_request || input.callKey !== hideCallKey(message.id, message.hide_attempt)) {
+    const keyAttempt = callKeyAttempt(message.id, input.callKey);
+    if (!message.hide_request || keyAttempt !== message.hide_attempt) {
       // If an earlier or revoked (external_ref = 'worker_lost') call finishes out of order after being superseded
-      // or swept, settle any still-open external_call row, prune it from hide_active_attempts, and raise
-      // hide_uncertain (plus hide_overlap when another request is active) if the call may have mutated the platform.
-      const staleAttempt = parseHideAttemptKey(message.id, input.callKey);
-      const staleCall = staleAttempt !== null
+      // or swept, settle any still-open external_call row, prune it from hide_active_calls, and raise
+      // hide_uncertain (plus hide_overlap_attempt when another request is active) if the call may have mutated the platform.
+      const staleCall = keyAttempt !== null
         ? await ctx.trx
             .selectFrom('ludy_kernel.external_call')
             .select(['id', 'state', 'external_ref'])
@@ -2986,19 +3012,19 @@ export const conversationHideRecord = defineCommand({
           .where('id', '=', staleCall.id)
           .execute();
       }
-      const nextActive = staleAttempt !== null ? message.hide_active_attempts.filter((a) => a !== staleAttempt) : message.hide_active_attempts;
-      const activeChanged = nextActive.length !== message.hide_active_attempts.length;
+      const nextActive = keyAttempt !== null ? message.hide_active_calls.filter((k) => k !== input.callKey) : message.hide_active_calls;
+      const activeChanged = nextActive.length !== message.hide_active_calls.length;
       const raiseUncertain = (wasActive || wasRevokedStarted) && result.kind !== 'rejected';
       if (activeChanged || raiseUncertain) {
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
           .set({
-            ...(activeChanged ? { hide_active_attempts: nextActive } : {}),
+            ...(activeChanged ? { hide_active_calls: nextActive } : {}),
             ...(raiseUncertain
               ? {
                   hide_uncertain: true,
                   hide_uncertain_at: dbClockNow(),
-                  ...(message.hide_request !== null || nextActive.length > 0 ? { hide_overlap: true } : {}),
+                  ...(message.hide_request !== null ? { hide_overlap_attempt: message.hide_attempt } : {}),
                 }
               : {}),
           })
@@ -3018,8 +3044,9 @@ export const conversationHideRecord = defineCommand({
         .execute();
     if (result.kind === 'done') {
       const hide = message.hide_request === 'hide';
-      const { remainingActive, hadOverlap } = await reconcileActiveHideAttempts(ctx, message.id, message.hide_active_attempts, message.hide_attempt);
-      const keepUncertain = message.hide_overlap || hadOverlap;
+      const { remainingActive, hadOverlap } = await reconcileActiveHideCalls(ctx, message.hide_active_calls, input.callKey);
+      const overlappedThisAttempt = message.hide_overlap_attempt === message.hide_attempt;
+      const keepUncertain = hadOverlap || overlappedThisAttempt;
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
         .set({
@@ -3029,10 +3056,10 @@ export const conversationHideRecord = defineCommand({
           hide_requested_at: null,
           hide_event_id: null,
           hide_error_code: null,
-          hide_active_attempts: remainingActive,
+          hide_active_calls: remainingActive,
           ...(keepUncertain
-            ? { hide_overlap: true, hide_uncertain: true, hide_uncertain_at: dbClockNow() }
-            : { hide_overlap: false, hide_uncertain: false, hide_uncertain_at: null }),
+            ? { hide_overlap_attempt: message.hide_attempt, hide_uncertain: true, hide_uncertain_at: dbClockNow() }
+            : { hide_overlap_attempt: null, hide_uncertain: false, hide_uncertain_at: null }),
           hide_observed_at: dbClockNow(),
         })
         .where('org_id', '=', ctx.orgId)
@@ -3043,12 +3070,12 @@ export const conversationHideRecord = defineCommand({
       await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
       return { state: hide ? 'hidden' : 'visible' };
     }
-    const nextActive = message.hide_active_attempts.filter((a) => a !== message.hide_attempt);
+    const nextActive = message.hide_active_calls.filter((k) => k !== input.callKey);
     if (result.kind === 'unknown') {
       // Left requested: the job asks again (the same call, which is safe); after its last try a person asks again.
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_uncertain: true, hide_uncertain_at: dbClockNow(), hide_active_attempts: nextActive })
+        .set({ hide_error_code: code(result.code, 'UNKNOWN'), hide_uncertain: true, hide_uncertain_at: dbClockNow(), hide_active_calls: nextActive })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -3058,7 +3085,7 @@ export const conversationHideRecord = defineCommand({
     const failure = code(result.code, result.error.toUpperCase());
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
-      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_active_attempts: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null })
+      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_active_calls: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
@@ -3105,7 +3132,8 @@ export const conversationHideStale = defineCommand({
     }
     const errorCode = message.hide_error_code ?? (call?.state === 'started' ? 'WORKER_LOST' : call?.state === 'ambiguous' ? 'UNKNOWN' : 'HIDE_FAILED');
     const callStartedOrAmbiguous = call !== undefined && (call.state === 'started' || call.state === 'ambiguous');
-    const nextActive = message.hide_active_attempts.filter((a) => a !== message.hide_attempt);
+    const attemptKeys = [...new Set([callKey, ...message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) === message.hide_attempt)])];
+    const nextActive = message.hide_active_calls.filter((k) => callKeyAttempt(message.id, k) !== message.hide_attempt);
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       .set({
@@ -3113,26 +3141,33 @@ export const conversationHideStale = defineCommand({
         hide_requested_at: null,
         hide_event_id: null,
         hide_error_code: errorCode,
-        hide_active_attempts: nextActive,
+        hide_active_calls: nextActive,
         hidden_by: message.hidden_at ? message.hidden_by : null,
         ...(callStartedOrAmbiguous ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
-    if (call) {
+    const attemptCalls = await ctx.trx
+      .selectFrom('ludy_kernel.external_call')
+      .select(['id', 'state', 'error_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('key', 'in', attemptKeys)
+      .where('state', 'in', ['started', 'ambiguous'])
+      .execute();
+    for (const attemptCall of attemptCalls) {
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
         .set({
           state: 'failed',
           error_kind: 'unknown',
-          error_code: call.error_code ?? errorCode,
-          ...(call.state === 'started' ? { external_ref: 'worker_lost' } : {}),
+          error_code: attemptCall.error_code ?? errorCode,
+          ...(attemptCall.state === 'started' ? { external_ref: 'worker_lost' } : {}),
           finished_at: ctx.now,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', call.id)
+        .where('id', '=', attemptCall.id)
         .where('state', 'in', ['started', 'ambiguous'])
         .execute();
     }

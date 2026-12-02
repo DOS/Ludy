@@ -503,13 +503,24 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true, hideRejected: true });
 
     // If a worker dies after hide_begin (leaving external_call in started) and an automatic retry is later rejected,
-    // hideUncertain is still marked true on the message and clears once a hide/unhide succeeds.
+    // hideUncertain remains true while that earlier call is still recent (< CONVERSATION_CALL_STALE_MS), and clears
+    // once a hide/unhide succeeds after the dead call ages past CONVERSATION_CALL_STALE_MS.
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     await worker.execute('kernel.conversation.hide_begin', { messageId: m1, hideAttempt: 6 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
     expect(await runConversationJob(jobDeps(rejectedHide), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 6 })).toBe('rejected');
     expect((await detail(o, t1)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideErrorCode: 'RATE_LIMITED', hideUncertain: true, hideRejected: true });
     await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
     expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 7 })).toBe('done');
+    expect((await detail(o, t1)).messages[0]?.hideUncertain).toBe(true);
+    await admin(async (c) => {
+      await c.query('UPDATE ludy_kernel.external_call SET updated_at = $3 WHERE org_id = $1 AND key = $2', [
+        o.orgId,
+        `conversation.hide:${m1}:6`,
+        new Date(Date.now() - CONVERSATION_CALL_STALE_MS - 60_000),
+      ]);
+    });
+    await rt.execute('kernel.conversation.hide', { messageId: m1, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m1, connectionId: o.connectionId, action: 'hide', hideAttempt: 8 })).toBe('done');
     expect((await detail(o, t1)).messages[0]?.hideUncertain).toBeUndefined();
 
     // A dead-lettered hide whose retries failed before hide_begin (no external_call row) is settled only when singleton_key org matches.
@@ -799,5 +810,28 @@ suite('conversations, the worker side, on PostgreSQL (#2303)', () => {
     expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
     expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: `conversation.hide:${m2}:${retryTimeoutAttempt}`, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
     expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+
+    // Duplicate concurrent invocations of the same hideAttempt receive distinct external_call keys; a late finish
+    // on the first invocation still raises hideUncertain across a subsequent unhide, and a fresh attempt started
+    // after all active calls have finished clears hideUncertain on 'done' without needing a history sync.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: true }, { actor: asUser(o.lan), orgId: o.orgId });
+    const dupAttempt = retryTimeoutAttempt + 1;
+    const w1 = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: dupAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    const w2 = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.hide_begin', { messageId: m2, hideAttempt: dupAttempt }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
+    expect(w1.callKey).toBe(`conversation.hide:${m2}:${dupAttempt}`);
+    expect(w2.callKey).toBe(`conversation.hide:${m2}:${dupAttempt}:2`);
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: w2.callKey, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'hidden' });
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: true, hideRequest: null, hideUncertain: true });
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: dupAttempt + 1 })).toBe('done');
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+    expect(await worker.execute('kernel.conversation.hide_record', { messageId: m2, callKey: w1.callKey, result: { kind: 'done' } }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId })).toEqual({ state: 'stale' });
+    expect(await rows<{ state: string }>('SELECT state FROM ludy_kernel.external_call WHERE org_id = $1 AND key = $2', [o.orgId, w1.callKey])).toEqual([{ state: 'succeeded' }]);
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null, hideUncertain: true });
+    // Now all prior calls have finished: a clean new attempt clears hideUncertain on 'done' without history sync.
+    await rt.execute('kernel.conversation.hide', { messageId: m2, hidden: false }, { actor: asUser(o.lan), orgId: o.orgId });
+    expect(await runConversationJob(jobDeps(platform), { orgId: o.orgId, messageId: m2, connectionId: o.connectionId, action: 'hide', hideAttempt: dupAttempt + 2 })).toBe('done');
+    expect((await detail(o, t2)).messages[0]).toMatchObject({ hidden: false, hideRequest: null });
+    expect((await detail(o, t2)).messages[0]?.hideUncertain).toBeUndefined();
   });
 });
