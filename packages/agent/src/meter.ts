@@ -155,6 +155,8 @@ export const AI_FEATURES = {
   'meetings.template_suggest': 'meetings',
   // The recorder's Vy listing what a meeting left open (#4768): one call over the transcript, the recorder waiting for it, through their own meter.
   'meetings.open_points': 'meetings',
+  // The recorder's Vy drafting a written procedure (a title and cited steps) from a meeting's transcript (#5888): one call over the transcript, the recorder waiting for it, through their own meter.
+  'meetings.procedure': 'meetings',
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130): one call over published minutes only, through their own meter.
   'meetings.catch_up': 'meetings',
   // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129): one call over typed notes only, through their own meter.
