@@ -223,7 +223,7 @@ BEGIN
           FROM ludy_kernel.external_call base_ec
           JOIN pg_catalog.generate_series(
             1,
-            pg_catalog.least(CASE WHEN c.hide_call_seq > base_ec.calls THEN c.hide_call_seq ELSE base_ec.calls END, 1000)
+            LEAST(CASE WHEN c.hide_call_seq > base_ec.calls THEN c.hide_call_seq ELSE base_ec.calls END, 1000)
           ) gs(seq) ON true
           JOIN ludy_kernel.external_call ec
             ON ec.org_id = c.org_id

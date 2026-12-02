@@ -4086,13 +4086,28 @@ async function deleteThreads(ctx: CommandContext, filter: ReturnType<typeof sql>
             WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object' THEN (
               SELECT NULLIF(pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value)), '{}'::jsonb)
               FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
-              WHERE kv.key NOT LIKE 'thread:%'
-                 OR EXISTS (
-                   SELECT 1 FROM ludy_kernel.conversation c
-                   WHERE c.org_id = cc.org_id
-                     AND c.channel_connection_id = cc.id
-                     AND c.external_thread_id = pg_catalog.substr(kv.key, 8)
-                 )
+              WHERE (
+                kv.key LIKE 'thread:%'
+                AND EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation c
+                  WHERE c.org_id = cc.org_id
+                    AND c.channel_connection_id = cc.id
+                    AND c.external_thread_id = pg_catalog.substr(kv.key, 8)
+                )
+              ) OR (
+                kv.key LIKE 'video:%'
+                AND EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation_message m
+                  JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+                  WHERE m.org_id = cc.org_id
+                    AND m.channel_connection_id = cc.id
+                    AND m.hide_uncertain = true
+                    AND m.kind = 'comment_thread'
+                    AND m.direction = 'in'
+                    AND m.external_message_id = c.external_thread_id
+                    AND c.external_post_id = pg_catalog.substr(kv.key, 7)
+                )
+              )
             )
             ELSE NULL
           END,
@@ -4533,29 +4548,34 @@ export const conversationPurgeExpired = defineCommand({
       if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: null });
       return { threads: 0, messages: 0, identities: left, more: false };
     }
-    // Lock YouTube connections of expired candidates BEFORE FOR UPDATE SKIP LOCKED on conversation to match eraseChannel's lock order.
+    // Snapshot expired candidate IDs first, lock only their YouTube connections, then lock/delete within that exact candidate set
+    // so SKIP LOCKED cannot pull in threads on a connection we did not lock first.
+    const candidates = await sql<{ id: string; channel_connection_id: string }>`
+      SELECT c.id, c.channel_connection_id
+      FROM ludy_kernel.conversation c
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)
+      ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id LIMIT ${input.limit}`.execute(ctx.trx);
+    if (candidates.rows.length === 0) {
+      const left = await deleteOrphanIdentities(ctx);
+      if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: retention.retentionMonths });
+      return { threads: 0, messages: 0, identities: left, more: false };
+    }
+    const candidateIds = candidates.rows.map((r) => r.id);
+    const candidateConnIds = [...new Set(candidates.rows.map((r) => r.channel_connection_id))];
     await sql`
       SELECT cc.id
       FROM ludy_kernel.channel_connection cc
       WHERE cc.org_id = ${ctx.orgId}::uuid
         AND cc.provider = 'youtube'
-        AND cc.id IN (
-          SELECT DISTINCT c.channel_connection_id
-          FROM (
-            SELECT c.channel_connection_id
-            FROM ludy_kernel.conversation c
-            WHERE c.org_id = ${ctx.orgId}::uuid
-              AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)
-            ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id LIMIT ${input.limit}
-          ) c
-        )
+        AND cc.id = ANY (${candidateConnIds}::uuid[])
       ORDER BY cc.id
       FOR NO KEY UPDATE`.execute(ctx.trx);
     const { rows } = await sql<{ id: string }>`
       SELECT c.id FROM ludy_kernel.conversation c
       WHERE c.org_id = ${ctx.orgId}::uuid
-        AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)
-      ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id LIMIT ${input.limit}
+        AND c.id = ANY (${candidateIds}::uuid[])
+      ORDER BY COALESCE(c.last_message_at, c.opened_at), c.id
       FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
     if (rows.length === 0) {
       const left = await deleteOrphanIdentities(ctx);
@@ -4565,7 +4585,7 @@ export const conversationPurgeExpired = defineCommand({
     const erased = await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`);
     const identities = await deleteOrphanIdentities(ctx);
     ctx.audit({ threads: erased.threads, messages: erased.messages, identities, retention_months: retention.retentionMonths });
-    return { ...erased, identities, more: rows.length >= input.limit };
+    return { ...erased, identities, more: candidates.rows.length >= input.limit };
   },
 });
 
@@ -4574,13 +4594,24 @@ export const conversationPurgeExpired = defineCommand({
 // the identities left with no thread. Meta's data deletion callback (the worker, as the system) and a person's "delete too" choice (#3299)
 // both run it, so there is no second delete path. Idempotent: a second run finds nothing and returns zeros.
 async function eraseConnectionConversations(ctx: CommandContext, connectionId: string): Promise<{ threads: number; messages: number; identities: number }> {
-  const erased = await deleteThreads(ctx, sql`c.channel_connection_id = ${connectionId}::uuid`);
-  await ctx.trx
-    .updateTable('ludy_kernel.channel_connection')
-    .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
+  // Lock YouTube connections BEFORE deleteThreads so channel_connection -> conversation lock order matches erase_channel,
+  // and skip updating hide_uncertain_* on non-YouTube (Meta/Zalo/etc.) connections so we never contend with erase_channel.
+  const conn = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select('provider')
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', connectionId)
-    .execute();
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  const erased = await deleteThreads(ctx, sql`c.channel_connection_id = ${connectionId}::uuid`);
+  if (conn?.provider === 'youtube') {
+    await ctx.trx
+      .updateTable('ludy_kernel.channel_connection')
+      .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', connectionId)
+      .execute();
+  }
   const identities = await deleteOrphanIdentities(ctx);
   return { ...erased, identities };
 }

@@ -363,11 +363,10 @@ export class YouTubeConversations implements ConversationAdapter {
     const refreshCap = Math.min(YOUTUBE_REPLY_REFRESH_MAX, Math.max(0, pollBudget - units - (hasUnconfirmed() ? 1 : 0)));
     const refreshQueue: Array<{ threadId: string; videoId: string; replySinceMs: number; replySinceIso: string }> = [];
     const seenRefreshQueue = new Set<string>();
-    const sinceIso = new Date(Math.max(sinceMs, floorMs)).toISOString();
-    const clampedSinceMs = Math.max(sinceMs, floorMs);
+    const sinceIso = input.since.toISOString();
     for (const d of deferredById.values()) {
       seenRefreshQueue.add(d.id);
-      const boundedMs = Math.max(floorMs, Math.min(clampedSinceMs, d.sinceMs));
+      const boundedMs = Math.max(floorMs, Math.min(sinceMs, d.sinceMs));
       refreshQueue.push({
         threadId: d.id,
         videoId: d.videoId,
@@ -380,7 +379,7 @@ export class YouTubeConversations implements ConversationAdapter {
       const videoId = thread.snippet?.videoId as string;
       if (seenRefreshQueue.has(threadId)) continue;
       seenRefreshQueue.add(threadId);
-      refreshQueue.push({ threadId, videoId, replySinceMs: clampedSinceMs, replySinceIso: sinceIso });
+      refreshQueue.push({ threadId, videoId, replySinceMs: sinceMs, replySinceIso: sinceIso });
     }
     const exhaustedRefreshThreads = new Set<string>();
     const nullBodyDeferred: Array<{ threadId: string; videoId: string; replySinceMs: number; replySinceIso: string }> = [];
@@ -470,7 +469,7 @@ export class YouTubeConversations implements ConversationAdapter {
     if (refreshQueue.length > refreshCap) complete = false;
 
     let heldRanThisPass = false;
-    const runHeldPage = async (): Promise<{ quotaUntil?: Date; retryError?: boolean }> => {
+    const runHeldPage = async (): Promise<{ quotaUntil?: Date; authErrorCode?: string; retryError?: boolean }> => {
       heldRanThisPass = true;
       const heldQuery = `part=snippet,replies&allThreadsRelatedToChannelId=${input.externalAccountId}&moderationStatus=heldForReview&order=time&maxResults=100&textFormat=plainText${nextHeldPageToken ? `&pageToken=${encodeURIComponent(nextHeldPageToken)}` : ''}`;
       try {
@@ -494,6 +493,7 @@ export class YouTubeConversations implements ConversationAdapter {
         const c = classify(this.api, error);
         units += 1;
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
+        if (c.result.code === 'YOUTUBE_TOKEN' || c.result.code === 'YOUTUBE_RECONNECT') return { authErrorCode: c.result.code };
         if (!isRetryablePageError(c)) nextHeldPageToken = undefined;
         return { retryError: isRetryablePageError(c) };
       }
@@ -504,7 +504,7 @@ export class YouTubeConversations implements ConversationAdapter {
     for (const u of uncertain) {
       if (u.postId && VIDEO_ID.test(u.postId) && !videoByThread.has(u.threadId)) videoByThread.set(u.threadId, u.postId);
     }
-    const fetchTargetPage = async (key: string): Promise<{ quotaUntil?: Date; retryError?: boolean }> => {
+    const fetchTargetPage = async (key: string): Promise<{ quotaUntil?: Date; authErrorCode?: string; retryError?: boolean }> => {
       const tok = nextTargets.get(key) ?? null;
       const tokSuffix = tok ? `&pageToken=${encodeURIComponent(tok)}` : '';
       try {
@@ -547,6 +547,7 @@ export class YouTubeConversations implements ConversationAdapter {
         const c = classify(this.api, error);
         units += 1;
         if (c.quota) return { quotaUntil: quotaUntilOf(c) };
+        if (c.result.code === 'YOUTUBE_TOKEN' || c.result.code === 'YOUTUBE_RECONNECT') return { authErrorCode: c.result.code };
         if (!isRetryablePageError(c)) nextTargets.delete(key);
         return { retryError: isRetryablePageError(c) };
       }
@@ -558,6 +559,8 @@ export class YouTubeConversations implements ConversationAdapter {
     if (uncertain.length > 0) {
       let heldRetryBlocked = false;
       const retryBlockedTargets = new Set<string>();
+      const stopForAuth = (code: string): ConversationHistoryResult =>
+        events.length > 0 || complete ? buildOk(complete) : { kind: 'failed', retry: false, code, units };
       const hasTargetedWork = (): boolean =>
         uncertain.some((u) => {
           if (confirmedUncertainIds.has(u.messageId)) return false;
@@ -573,6 +576,7 @@ export class YouTubeConversations implements ConversationAdapter {
             ? buildOk(complete, heldRes.quotaUntil)
             : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
         }
+        if (heldRes.authErrorCode) return stopForAuth(heldRes.authErrorCode);
         if (heldRes.retryError) heldRetryBlocked = true;
       }
 
@@ -606,6 +610,7 @@ export class YouTubeConversations implements ConversationAdapter {
             ? buildOk(complete, res.quotaUntil)
             : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: res.quotaUntil };
         }
+        if (res.authErrorCode) return stopForAuth(res.authErrorCode);
         if (res.retryError) retryBlockedTargets.add(key);
         checkedTargetsThisPass.add(key);
         lastCheckedMessageId = u.messageId;
@@ -626,6 +631,7 @@ export class YouTubeConversations implements ConversationAdapter {
               ? buildOk(complete, heldRes.quotaUntil)
               : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
           }
+          if (heldRes.authErrorCode) return stopForAuth(heldRes.authErrorCode);
           if (heldRes.retryError) heldRetryBlocked = true;
           else progressed = true;
         }
@@ -640,6 +646,7 @@ export class YouTubeConversations implements ConversationAdapter {
               ? buildOk(complete, res.quotaUntil)
               : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: res.quotaUntil };
           }
+          if (res.authErrorCode) return stopForAuth(res.authErrorCode);
           if (res.retryError) retryBlockedTargets.add(key);
           else progressed = true;
         }
@@ -650,6 +657,7 @@ export class YouTubeConversations implements ConversationAdapter {
               ? buildOk(complete, heldRes.quotaUntil)
               : { kind: 'failed', retry: false, code: 'YOUTUBE_QUOTA', units, quotaUntil: heldRes.quotaUntil };
           }
+          if (heldRes.authErrorCode) return stopForAuth(heldRes.authErrorCode);
           if (heldRes.retryError) heldRetryBlocked = true;
           else progressed = true;
         }

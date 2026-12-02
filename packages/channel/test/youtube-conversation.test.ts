@@ -259,6 +259,7 @@ describe('YouTubeConversations.history (#3134)', () => {
       maxChats: 25,
       uncertainComments: [
         { messageId: tHeld, threadId: tHeld, postId: VIDEO },
+        { messageId: tHeldReply, threadId: tHeldParent, postId: VIDEO },
         { messageId: tOldTop, threadId: tOldTop, postId: VIDEO },
         { messageId: tMissing, threadId: tMissing, postId: VIDEO },
         { messageId: tUncertainReply, threadId: tUncertainReplyThread, postId: VIDEO },
@@ -583,6 +584,8 @@ describe('YouTubeConversations.history (#3134)', () => {
   });
 
   it('defers reply refreshes displaced by heldForReview reservation and reads them on the next poll (#2331)', async () => {
+    const fixedNow = () => new Date('2026-11-14T00:00:00Z');
+    const poll1Since = new Date('2026-11-12T00:00:00Z');
     const fiveThreads = Array.from({ length: 5 }, (_, i) =>
       thread(`UgxDEF${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, comment(`UgxDEF${String(i).padStart(2, '0')}AAAAAAAAAAAAAAAAAAAA`, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }), [], 5),
     );
@@ -599,17 +602,17 @@ describe('YouTubeConversations.history (#3134)', () => {
         body: { items: [comment(`${t.id}.AAAAAAAAAAA`, { parentId: t.id, at: '2026-11-13T10:00:00Z' })] },
       })),
     });
-    const p1 = await adapter(g1.fetchImpl).history({
+    const p1 = await new YouTubePublisher(APP, g1.fetchImpl, fixedNow).conversations.history({
       externalAccountId: CHANNEL,
       secret: SECRET,
-      since: SINCE,
+      since: poll1Since,
       maxChats: 25,
       uncertainComments: [{ messageId: tHeldOnly, threadId: tHeldOnly, postId: null }],
     });
     expect(p1.kind).toBe('ok');
     if (p1.kind !== 'ok') return;
     expect(p1.uncertainPages?.deferredThreads).toEqual([
-      { id: fiveThreads[4]!.id, videoId: VIDEO, since: SINCE.toISOString() },
+      { id: fiveThreads[4]!.id, videoId: VIDEO, since: poll1Since.toISOString() },
     ]);
 
     // Poll 2 starts with a later `since` and empty main channel pages; still refreshes fiveThreads[4] back to Poll 1's `since` and clears deferredThreads.
@@ -620,7 +623,7 @@ describe('YouTubeConversations.history (#3134)', () => {
         { body: { items: [comment(deferredReplyId, { parentId: fiveThreads[4]!.id, at: '2026-11-13T10:30:00Z' })] } },
       ],
     });
-    const p2 = await adapter(g2.fetchImpl).history({
+    const p2 = await new YouTubePublisher(APP, g2.fetchImpl, fixedNow).conversations.history({
       externalAccountId: CHANNEL,
       secret: SECRET,
       since: new Date('2026-11-14T00:00:00Z'),
@@ -701,13 +704,15 @@ describe('YouTubeConversations.history (#3134)', () => {
   });
 
   it('drops permanently deleted/forbidden deferredThreads (404/403) without blocking subsequent threads, and frees slots before adding newly deferred threads (#2331)', async () => {
+    const fixedNow = () => new Date('2026-11-14T00:00:00Z');
+    const pollSince = new Date('2026-11-12T00:00:00Z');
     const goneId = 'UgxDEFGONE404AAAAAAAAAAAAAAA';
     const forbiddenId = 'UgxDEFFORB403AAAAAAAAAAAAAAA';
     const goodDeferred = 'UgxDEFGOOD200AAAAAAAAAAAAAAA';
     const fullDeferred = Array.from({ length: 17 }, (_, i) => ({
       id: `UgxDEFFULL${String(i).padStart(2, '0')}AAAAAAAAAAAAAA`,
       videoId: VIDEO,
-      since: SINCE.toISOString(),
+      since: pollSince.toISOString(),
     }));
     const sixNew = Array.from({ length: 6 }, (_, i) =>
       thread(`UgxNEWINC${String(i).padStart(2, '0')}AAAAAAAAAAAAAAA`, comment(`UgxNEWINC${String(i).padStart(2, '0')}AAAAAAAAAAAAAAA`, { moderationStatus: 'published', at: '2026-11-13T09:05:00Z' }), [], 5),
@@ -725,16 +730,16 @@ describe('YouTubeConversations.history (#3134)', () => {
         { body: { items: [] } },
       ],
     });
-    const res = await adapter(fetchImpl).history({
+    const res = await new YouTubePublisher(APP, fetchImpl, fixedNow).conversations.history({
       externalAccountId: CHANNEL,
       secret: SECRET,
-      since: SINCE,
+      since: pollSince,
       maxChats: 25,
       uncertainPages: {
         deferredThreads: [
-          { id: goneId, videoId: VIDEO, since: SINCE.toISOString() },
-          { id: forbiddenId, videoId: VIDEO, since: SINCE.toISOString() },
-          { id: goodDeferred, videoId: VIDEO, since: SINCE.toISOString() },
+          { id: goneId, videoId: VIDEO, since: pollSince.toISOString() },
+          { id: forbiddenId, videoId: VIDEO, since: pollSince.toISOString() },
+          { id: goodDeferred, videoId: VIDEO, since: pollSince.toISOString() },
           ...fullDeferred,
         ],
       },
@@ -756,15 +761,15 @@ describe('YouTubeConversations.history (#3134)', () => {
       [LIST]: [{ body: { items: [] } }],
       'GET /youtube/v3/comments': [refusal(503, 'backendError')],
     });
-    const transientRes = await adapter(gTransient.fetchImpl).history({
+    const transientRes = await new YouTubePublisher(APP, gTransient.fetchImpl, fixedNow).conversations.history({
       externalAccountId: CHANNEL,
       secret: SECRET,
-      since: SINCE,
+      since: pollSince,
       maxChats: 25,
       uncertainPages: {
         deferredThreads: [
-          { id: d1, videoId: VIDEO, since: SINCE.toISOString() },
-          { id: d2, videoId: VIDEO, since: SINCE.toISOString() },
+          { id: d1, videoId: VIDEO, since: pollSince.toISOString() },
+          { id: d2, videoId: VIDEO, since: pollSince.toISOString() },
         ],
       },
     });
@@ -858,6 +863,22 @@ describe('YouTubeConversations.history (#3134)', () => {
     if (pinnedRes.kind !== 'ok') return;
     expect(pinnedRes.uncertainPages?.heldPageToken).toBe('HELD_PAGE_5');
     expect(pinnedRes.uncertainCheckedUntil).toBeNull();
+
+    // 401 during heldForReview also stops immediately without spending units on fetchTargetPage.
+    const gHeldAuth = google({
+      [LIST]: [{ body: { items: [] } }, refusal(401, 'authError')],
+    });
+    const heldAuthRes = await new YouTubePublisher(APP, gHeldAuth.fetchImpl, fixedNow).conversations.history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: new Date('2026-11-19T00:00:00Z'),
+      maxChats: 25,
+      uncertainComments: [{ messageId: tPinned, threadId: tPinned, postId: VIDEO }],
+    });
+    expect(heldAuthRes.kind).toBe('ok');
+    if (heldAuthRes.kind !== 'ok') return;
+    expect(heldAuthRes.units).toBe(2);
+    expect(gHeldAuth.calls.filter((c) => c.route === LIST)).toHaveLength(2);
   });
 });
 
