@@ -11,6 +11,9 @@ import {
   zMeetingLinkRemove,
   zMeetingRef,
   zMeetingsOfTargetInput,
+  zProjectMeetingsInput,
+  PROJECT_MEETINGS_MAX,
+  type ProjectMeeting,
   MEETING_LINK_PAGE,
   MEETING_LINK_SUGGEST_MAX,
   type MeetingLinkSuggested,
@@ -24,6 +27,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vnDay } from './retention.ts';
 import { readingStage } from './reading-stage.ts';
+import { openItemsOf } from './series.ts';
 import { openMeeting } from './transcript.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -35,19 +39,22 @@ interface LinkRow {
   party_id: string | null;
   deal_id: string | null;
   calendar_event_id: string | null;
+  project_id: string | null;
   created_by: string;
   created_at: Date | string;
 }
 
-const COLUMN: Record<MeetingLinkKind, 'party_id' | 'deal_id' | 'calendar_event_id'> = {
+const COLUMN: Record<MeetingLinkKind, 'party_id' | 'deal_id' | 'calendar_event_id' | 'project_id'> = {
   party: 'party_id',
   deal: 'deal_id',
   calendar_event: 'calendar_event_id',
+  project: 'project_id',
 };
 
 function kindOf(row: LinkRow): MeetingLinkKind {
   if (row.party_id !== null) return 'party';
   if (row.deal_id !== null) return 'deal';
+  if (row.project_id !== null) return 'project';
   return 'calendar_event';
 }
 
@@ -76,10 +83,11 @@ async function recordedMeeting(ctx: CommandContext, meetingId: string, userId: s
   if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can change its links');
 }
 
-const targetMissing = () => new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal or calendar event to link was not found');
+const targetMissing = () => new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
 
 // The target exists and the caller may read it: a party by the caller's own read (its policy decides), a calendar event only the caller's own and of kind manual or
-// booking (a synced busy block is deleted and rewritten by every calendar sync, and would take the link with it), a deal by the CRM module's query.
+// booking (a synced busy block is deleted and rewritten by every calendar sync, and would take the link with it), a deal by the CRM module's query and a project by the Projects module's query
+// (as the caller: the project's own policies and role rules decide, so a project the caller cannot open is not found).
 async function checkTarget(ctx: CommandContext, kind: MeetingLinkKind, targetId: string, userId: string): Promise<void> {
   if (kind === 'party') {
     const found = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', targetId).executeTakeFirst();
@@ -89,6 +97,19 @@ async function checkTarget(ctx: CommandContext, kind: MeetingLinkKind, targetId:
   if (kind === 'calendar_event') {
     const found = await ctx.trx.selectFrom('ludy_kernel.calendar_event').select('id').where('org_id', '=', ctx.orgId).where('id', '=', targetId).where('status', '=', 'active').where('user_id', '=', userId).where('kind', 'in', ['manual', 'booking']).executeTakeFirst();
     if (!found) throw targetMissing();
+    return;
+  }
+  if (kind === 'project') {
+    let found;
+    try {
+      found = await ctx.query<{ id: string }>('projects.project.get', { id: targetId });
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'PROJECT_NOT_FOUND') throw targetMissing();
+      throw error;
+    }
+    if (found.status === 'not_installed') {
+      throw new DomainError('PROJECT_LINK_UNAVAILABLE', 400, 'This deployment has no Projects module, so a meeting cannot be linked to a project');
+    }
     return;
   }
   let answer;
@@ -113,6 +134,29 @@ async function dealIsGone(ctx: CommandContext, dealId: string): Promise<boolean>
   }
 }
 
+// Whether the recorder can no longer open a project: the Projects module answers that it does not have it, as the recorder. That is a project deleted or one the recorder lost access to (the module does not
+// say which), so it is named as that and never as a deletion. Any other answer (found, no Projects module, another error) is not "gone".
+async function projectIsGone(ctx: CommandContext, projectId: string): Promise<boolean> {
+  try {
+    await ctx.query('projects.project.get', { id: projectId });
+    return false;
+  } catch (error) {
+    return error instanceof DomainError && error.code === 'PROJECT_NOT_FOUND';
+  }
+}
+
+// Whether the caller may open a project, for a read that must say nothing about a project they cannot open (a private project of others, one that is gone, a deployment without Projects): it is the same
+// answer as for a project with no meetings, so a read never confirms that a project exists or which meetings are linked to it.
+async function projectIsOpen(ctx: QueryContext, projectId: string): Promise<boolean> {
+  try {
+    const project = await ctx.query<{ id: string }>('projects.project.get', { id: projectId });
+    return project.status === 'ok';
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'PROJECT_NOT_FOUND') return false;
+    throw error;
+  }
+}
+
 export const meetingLinkAdd = defineCommand({
   name: 'meetings.link.add',
   input: zMeetingLinkAdd,
@@ -132,12 +176,25 @@ export const meetingLinkAdd = defineCommand({
     if (input.kind === 'deal') {
       const other = await ctx.trx.selectFrom('ludy_meetings.meeting_link').select(['id', 'deal_id']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('deal_id', 'is not', null).executeTakeFirst();
       if (other) {
-        // A deal that was deleted left its link behind (a deal has no foreign key): such a link is dropped, not a reason to refuse the new one.
+        // A deal that was deleted left its link behind (a deal has no foreign key): such a link is dropped, not a reason to refuse the new one. The dropped link's ids get their own names: a command's audit calls merge into one detail and a later field wins, so linkId and targetId are the new link's (#5933).
         if (await dealIsGone(ctx, other.deal_id as string)) {
           await ctx.trx.deleteFrom('ludy_meetings.meeting_link').where('org_id', '=', ctx.orgId).where('id', '=', other.id).execute();
-          ctx.audit({ meetingId: input.meetingId, linkId: other.id, kind: 'deal', targetId: other.deal_id, removed: true, reason: 'DEAL_DELETED' });
+          ctx.audit({ meetingId: input.meetingId, droppedLinkId: other.id, droppedTargetId: other.deal_id, kind: 'deal', removed: true, reason: 'DEAL_DELETED' });
         } else {
           throw new DomainError('MEETING_HAS_DEAL', 409, 'This meeting is already linked to a deal; remove that link first');
+        }
+      }
+    }
+
+    if (input.kind === 'project') {
+      const other = await ctx.trx.selectFrom('ludy_meetings.meeting_link').select(['id', 'project_id']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('project_id', 'is not', null).executeTakeFirst();
+      if (other) {
+        // A project the recorder can no longer open (deleted, or access lost; a project has no foreign key, so the link stayed): such a link is dropped, not a reason to refuse the new one.
+        if (await projectIsGone(ctx, other.project_id as string)) {
+          await ctx.trx.deleteFrom('ludy_meetings.meeting_link').where('org_id', '=', ctx.orgId).where('id', '=', other.id).execute();
+          ctx.audit({ meetingId: input.meetingId, droppedLinkId: other.id, droppedTargetId: other.project_id, kind: 'project', removed: true, reason: 'PROJECT_NOT_OPEN' });
+        } else {
+          throw new DomainError('MEETING_HAS_PROJECT', 409, 'This meeting is already linked to a project; remove that link first');
         }
       }
     }
@@ -200,6 +257,8 @@ export const meetingsOfTarget = defineQuery({
   access: READERS,
   handler: async (ctx: QueryContext, input): Promise<MeetingOfTarget[]> => {
     const column = COLUMN[input.kind];
+    // A project the caller cannot open lists nothing, as the project's card does: the meetings linked to a private project are not told to a non-member (see projectIsOpen).
+    if (input.kind === 'project' && !(await projectIsOpen(ctx, input.targetId))) return [];
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link as l')
       .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
@@ -221,6 +280,49 @@ export const meetingsOfTarget = defineQuery({
       visibility: r.visibility as MeetingVisibility,
       recorderUserId: r.recorder_user_id,
     }));
+  },
+});
+
+// The card of a project's meetings (#5887): the meetings linked to the project that the caller may read (the join runs under the policies of both tables, as meetingsOfTarget does, so a meeting the
+// caller does not read is not a row and neither is its title), newest first, each with the number of its published decisions and of its published action items still open (the same open-items read
+// as the series and the week's card, so the three agree). Counts and a title: no decision and no item text. A meeting past its text date is gone from its day. Nothing is written or audited.
+export const meetingLinkProjectCard = defineQuery({
+  name: 'meetings.link.project_card',
+  input: zProjectMeetingsInput,
+  access: READERS,
+  handler: async (ctx: QueryContext, input): Promise<ProjectMeeting[]> => {
+    // A project the caller cannot open has no card (see projectIsOpen).
+    if (!(await projectIsOpen(ctx, input.projectId))) return [];
+    const rows = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_link as l')
+      .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
+      .select(['m.id as meeting_id', 'm.title', 'm.started_at', 'm.visibility'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.project_id', '=', input.projectId)
+      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]))
+      .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
+      .orderBy('m.id', 'desc')
+      .limit(PROJECT_MEETINGS_MAX)
+      .execute();
+    if (rows.length === 0) return [];
+    const ids = rows.map((r) => r.meeting_id);
+    // Published decisions only, read under the caller's own row security (a published result is read by the readers of its meeting).
+    const results = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select(['meeting_id', 'decisions']).where('org_id', '=', ctx.orgId).where('stage', '=', 'published').where('meeting_id', 'in', ids).execute();
+    const decisionsOf = new Map(results.map((r) => [r.meeting_id, (Array.isArray(r.decisions) ? (r.decisions as unknown[]) : []).filter((d): d is string => typeof d === 'string' && d.trim() !== '').length] as const));
+    // Only a meeting that has a published item is asked for its open items (one read each, at most PROJECT_MEETINGS_MAX).
+    const withItems = new Set((await ctx.trx.selectFrom('ludy_meetings.action_item').select('meeting_id').distinct().where('org_id', '=', ctx.orgId).where('stage', '=', 'published').where('meeting_id', 'in', ids).execute()).map((r) => r.meeting_id));
+    const out: ProjectMeeting[] = [];
+    for (const r of rows) {
+      out.push({
+        meetingId: r.meeting_id,
+        title: r.title,
+        startedAt: r.started_at ? new Date(r.started_at as Date | string).toISOString() : null,
+        visibility: r.visibility as MeetingVisibility,
+        decisions: decisionsOf.get(r.meeting_id) ?? 0,
+        openItems: withItems.has(r.meeting_id) ? (await openItemsOf(ctx.trx, ctx.orgId, r.meeting_id)).length : 0,
+      });
+    }
+    return out;
   },
 });
 
@@ -302,4 +404,4 @@ export const meetingLinkSuggest = defineQuery({
 });
 
 export const linkCommands = [meetingLinkAdd, meetingLinkRemove];
-export const linkQueries = [meetingLinkList, meetingsOfTarget, meetingLinkSuggest];
+export const linkQueries = [meetingLinkList, meetingsOfTarget, meetingLinkProjectCard, meetingLinkSuggest];

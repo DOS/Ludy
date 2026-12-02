@@ -8,19 +8,24 @@ import { zAdsManageSlot } from './ads-manage.ts';
 import { zTimeZone } from './calendar.ts';
 import { zAccountCode, zId, zLocalDate, zMoney } from './schemas.ts';
 
-// An ad account's connection names its provider as a channel connection does (ADR-0025). The ad platforms' ids end in
-// `_ads` (`sandbox_ads`, later `meta_ads`, `google_ads`, `tiktok_ads`), which is how the Social screens leave them out.
-const AD_PROVIDER_ID = /^[a-z][a-z0-9]{0,26}_ads$/;
-export const isAdProviderId = (provider: string): boolean => AD_PROVIDER_ID.test(provider);
+// An ad account's connection names its provider as a channel connection does (ADR-0025). Read providers are listed
+// explicitly (kept equal to `@ludy/ad-platform` `AD_PLATFORM_PROVIDERS` by `ads-providers.test.ts`), alongside their
+// write twins below, so a future Social provider whose id ends in `_ads` is not mistaken for an ad platform or hidden
+// by Social screens (#2249).
+export const AD_READ_PROVIDERS = ['sandbox_ads', 'meta_ads', 'google_ads'] as const;
+export type AdReadProviderId = (typeof AD_READ_PROVIDERS)[number];
 
 // Running ads (ADR-0043, #2294, W0b): a second connection of an ad account, with its own sealed token, that can change campaigns. Its
-// provider id is the read provider's own kind with a write twin (the ids match the pattern above, so the Social screens leave them
-// out too): `metawrite_ads` beside `meta_ads`, `sandboxwrite_ads` beside `sandbox_ads`. A write connection is never an ad account of
-// its own: it hangs off the account the read connection linked (`ad_account.write_connection_id`), and it never goes through
-// `ads.account.link`. The readers (@ludy/ad-platform adPlatforms) never see these ids.
+// provider id is the read provider's own kind with a write twin: `metawrite_ads` beside `meta_ads`, `sandboxwrite_ads` beside `sandbox_ads`.
+// A write connection is never an ad account of its own: it hangs off the account the read connection linked (`ad_account.write_connection_id`),
+// and it never goes through `ads.account.link`. The readers (@ludy/ad-platform adPlatforms) never see these ids.
 export const AD_WRITE_PROVIDERS = ['metawrite_ads', 'sandboxwrite_ads'] as const;
 export type AdWriteProviderId = (typeof AD_WRITE_PROVIDERS)[number];
 export const isAdWriteProviderId = (provider: string): provider is AdWriteProviderId => (AD_WRITE_PROVIDERS as readonly string[]).includes(provider);
+
+export const AD_PROVIDERS = [...AD_READ_PROVIDERS, ...AD_WRITE_PROVIDERS] as const;
+export type AdProviderId = (typeof AD_PROVIDERS)[number];
+export const isAdProviderId = (provider: string): provider is AdProviderId => (AD_PROVIDERS as readonly string[]).includes(provider);
 // The read provider whose accounts a write provider's connections belong to.
 export const READ_PROVIDER_OF_WRITE: Readonly<Record<AdWriteProviderId, string>> = { metawrite_ads: 'meta_ads', sandboxwrite_ads: 'sandbox_ads' };
 // The permissions that can change campaigns or the business behind them: a connection whose recorded scopes hold one is spend-capable.
@@ -172,7 +177,14 @@ export const ADS_ACCOUNT_ENABLE_KIND = 'ads.account_enable';
 export const ADS_CAP_SET_KIND = 'ads.cap_set';
 export const ADS_LAUNCHES_UNBLOCK_KIND = 'ads.launches_unblock';
 export const zAdsWriteEnablePayload = z.strictObject({});
-export const zAdsAccountEnablePayload = z.strictObject({ adAccountId: zId, adAccountName: z.string().max(200) });
+export const zAdsAccountEnablePayload = z.strictObject({
+  adAccountId: zId,
+  adAccountName: z.string().max(200),
+  // The moment of the last change of the org switches when the request was made (as text, with its microseconds): the approval
+  // refuses when the switches changed since, so an org-level stop made after the request is not undone even if reopened later.
+  // Optional so proposals created before this field was added still parse.
+  settingUpdatedAt: z.string().min(1).max(64).optional(),
+});
 export const zAdsCapSetPayload = z
   .strictObject({
     scope: z.enum(ADS_CAP_SCOPES),
@@ -183,6 +195,9 @@ export const zAdsCapSetPayload = z
     currency: zCapCurrency,
     // The cap in force when it was asked for, for the approver to compare with; null when there was none.
     previous: z.string().nullable(),
+    // The id of that cap row (null when none was in force; optional so older proposals still parse): compared at approval so
+    // lowering and raising back to the same amount still detects a newer cap.
+    previousId: zId.nullable().optional(),
     previousCurrency: z.string().nullable(),
   })
   .refine(capNamesAccount, capNamesAccountIssue);
@@ -275,7 +290,8 @@ export type AdsChange = z.infer<typeof zAdsChange>;
 // It holds no secret and no provider id.
 export const zAdsProposalView = z.object({ change: zAdsChange.nullable(), canLaunch: z.boolean().nullable() });
 
-// Asking for one of those changes (the API call: owners and admins; it makes a proposal in the Inbox, never the change).
+// Asking for one of those changes (the API call: owners for switches and caps, owners and admins for launches and running-ad
+// changes; it makes a proposal in the Inbox, never the change).
 export const zAdsChangeRequest = z.discriminatedUnion('change', [
   z.strictObject({ change: z.literal('write_enable'), idempotencyKey: zId }),
   z.strictObject({ change: z.literal('account_enable'), adAccountId: zId, idempotencyKey: zId }),

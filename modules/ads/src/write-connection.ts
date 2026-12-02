@@ -15,7 +15,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_SPEND_SCOPES, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdWriteProviderId, zAdsAccountLinkWrite, zId } from '@ludy/kernel-contract';
+import { ADS_SPEND_SCOPES, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdWriteProviderId, zAdsAccountLinkWrite, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { cancelQueuedLaunches, stopStartedLaunches } from './launch-ledger.ts';
 
@@ -93,8 +93,8 @@ export async function closeSpendCapableReadConnections(ctx: CommandContext, opti
     .selectFrom('ludy_kernel.channel_connection as c')
     .select('c.id')
     .where('c.org_id', '=', ctx.orgId)
-    .where('c.provider', 'like', '%\\_ads')
-    .where('c.provider', 'not in', [...AD_WRITE_PROVIDERS])
+    // Explicit ad read-provider list instead of `%\_ads`, so a Social provider ending in `_ads` is never disconnected (#2249).
+    .where('c.provider', 'in', [...AD_READ_PROVIDERS])
     .where('c.status', '<>', 'revoked')
     .where((eb) => eb.or([sql<boolean>`c.scopes && ${spend}::text[]`, ...(sharedApp.length > 0 ? [eb('c.provider', 'in', sharedApp)] : [])]))
     .orderBy('c.id')
