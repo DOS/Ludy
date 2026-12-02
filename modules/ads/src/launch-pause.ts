@@ -132,6 +132,23 @@ export const adsPauseBegin = defineCommand({
       .where('id', '=', launchId)
       .executeTakeFirst();
     if (!launch) return none('not_found');
+    // Check provider support before stopping or settling anything so a worker without a pauser for this provider leaves the launch unclaimed (#2622 item 3).
+    if (input.via === 'connection' && input.providers) {
+      const targetAccount = await ctx.trx
+        .selectFrom('ludy_ads.ad_account')
+        .select(['provider', 'write_connection_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', launch.ad_account_id)
+        .executeTakeFirst();
+      if (!targetAccount) return none('not_found');
+      const targetConn = targetAccount.write_connection_id
+        ? await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('provider').where('org_id', '=', ctx.orgId).where('id', '=', targetAccount.write_connection_id).executeTakeFirst()
+        : undefined;
+      const writeProvider = targetConn?.provider ?? AD_WRITE_PROVIDERS.find((write) => READ_PROVIDER_OF_WRITE[write] === targetAccount.provider);
+      if (!writeProvider || !input.providers.includes(writeProvider)) {
+        return none('no_pauser');
+      }
+    }
     // A launch that has started whose write connection was closed by any path (the platform's deletion of the grant, the orphan sweep, an expired token, a replacement) is
     // stopped here, before anything else, with the commitment kept to at least today and what it made paused: the closers that are not the stop commands never visited it
     // (W2-4b, #2622 item 1). The revoke sweep lists such launches (`ads.pause.pending`) and pauses before it revokes.
@@ -217,9 +234,6 @@ export const adsPauseBegin = defineCommand({
       await settleWindDown(ctx, launchId, false, null, 'no_token');
       ctx.audit({ launchId, adAccountId: launch.ad_account_id, via: input.via, outcome: 'gave_up', code: 'no_token' });
       return none('gave_up');
-    }
-    if (input.via === 'connection' && input.providers && (!connection || !input.providers.includes(connection.provider))) {
-      return none('no_pauser');
     }
 
     // The claim: a lease, and the run is counted. Another run that holds the launch, or one that is not due yet, leaves nothing to do now.
@@ -468,6 +482,9 @@ export const adsPausePending = defineQuery({
             .limit(1)
             .executeTakeFirst();
           connectionClosed = Boolean(closedTwin);
+        } else {
+          // A provider without a mapped write twin has no live twin connection to check, so treat NULL write_connection_id as closed.
+          connectionClosed = true;
         }
       }
       const rows = await ctx.trx

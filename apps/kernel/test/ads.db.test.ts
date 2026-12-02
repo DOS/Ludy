@@ -2896,7 +2896,13 @@ suite('ads on PostgreSQL (#2217)', () => {
             it('does not claim a wind-down run when the deployment has no pauser for the provider (#2622 item 3)', async () => {
               const w = new SandboxAdWriter();
               const { launch, account } = await startedNow('Thiếu pauser', w);
+              // Closed write connection + started launch, or stopped launch past age/no_token/nothing_to_pause: none must stop or settle when the worker lacks a pauser.
+              await worker.execute('ads.account.forget_write', { adAccountId: account }, { actor: SYSTEM, orgId });
+              expect(await runAdsPause({ runtime: worker, broker: vault, pausers: {} }, { orgId, launchId: launch.id })).toEqual({ ran: false, ended: 'no_pauser' });
+              expect(await launchNow(launch.id)).toMatchObject({ state: 'launching' });
               await stopAs(owner, launch.id);
+              await admin((c) => c.query(`DELETE FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2`, [orgId, launch.id]));
+              await edit(`UPDATE ludy_ads.ad_launch SET finished_at = now() - interval '8 days' WHERE org_id = $1 AND id = $2`, [orgId, launch.id]);
               expect(await runAdsPause({ runtime: worker, broker: vault, pausers: {} }, { orgId, launchId: launch.id })).toEqual({ ran: false, ended: 'no_pauser' });
               expect(await windDown(launch.id)).toMatchObject({ wind_down_tries: 0, wound_down_at: null, wind_down_code: null });
               expect(await pauseCalls(launch.id)).toEqual([]);
@@ -2904,6 +2910,38 @@ suite('ads on PostgreSQL (#2217)', () => {
               await callAs(owner, 'channels/disconnect', { connectionId: conn, idempotencyKey: key() });
               await edit(`UPDATE ludy_ads.ad_launch SET wound_down_at = now(), start_on = $3, end_on = $4, amount = '500000', commit_until = $4 WHERE org_id = $1 AND id = $2`, [orgId, launch.id, inDays(-5), inDays(-1)]);
               expect(await callAs(owner, 'ads/deleteHistory', { adAccountId: account, idempotencyKey: key() })).toMatchObject({ status: 200, body: { removed: true } });
+
+              // Unmapped provider without a twin mapping still counts started launches in ads.pause.pending when write_connection_id is NULL.
+              const unmappedConn = randomUUID();
+              const unmappedAcc = randomUUID();
+              const unmappedDraft = randomUUID();
+              const unmappedLaunch = randomUUID();
+              const unmappedRevoke = randomUUID();
+              await admin(async (c) => {
+                await c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, status, connected_by) VALUES ($1, $2, 'google_ads', 'gads-notwin-1', 'Google NoTwin', '{}', 'active', $3)`, [orgId, unmappedConn, owner.userId]);
+                await c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency) VALUES ($1, $2, $3, 'google_ads', 'gads-notwin-1', 'Google NoTwin', '2025-10-01', 'VND')`, [orgId, unmappedAcc, unmappedConn]);
+                await c.query(`INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Google NoTwin', 'traffic', $4)`, [orgId, unmappedDraft, unmappedAcc, owner.userId]);
+                await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+                try {
+                  await c.query(`INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, started_at) VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7, $8, '300000', $8, $9, 'live', now() - interval '1 hour')`, [orgId, unmappedLaunch, unmappedAcc, unmappedDraft, randomUUID(), `sha256:${'c'.repeat(64)}`, inDays(0), inDays(2), owner.userId]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+                }
+                await c.query(`INSERT INTO ludy_ads.ad_token_revoke (org_id, id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by) VALUES ($1, $2, $3, $4, 'googlewrite_ads', 'gads-notwin-1', 'write', 'disconnected', NULL, $5)`, [orgId, unmappedRevoke, randomUUID(), unmappedAcc, owner.userId]);
+              });
+              expect(await worker.query('ads.pause.pending', { revokeId: unmappedRevoke }, { actor: SYSTEM, orgId })).toEqual({ launches: [unmappedLaunch], blocked: false, lastChance: false });
+              await admin(async (c) => {
+                await c.query(`DELETE FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND id = $2`, [orgId, unmappedRevoke]);
+                await c.query(`DELETE FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2`, [orgId, unmappedLaunch]);
+                await c.query(`DELETE FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND id = $2`, [orgId, unmappedDraft]);
+                await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_delete_guard');
+                try {
+                  await c.query(`DELETE FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgId, unmappedAcc]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_delete_guard');
+                }
+                await c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [orgId, unmappedConn]);
+              });
             });
 
             it('stops started launches when link_write replaces the write connection, and requeues forgotten or expired write-connection launches (#2622 item 1)', async () => {
