@@ -19810,6 +19810,7 @@ export const vi = {
       NOTES_EMPTY: 'Hãy gõ vài dòng ghi chú và lưu trước khi nhờ Vy viết lại.',
       NOTES_TOO_LONG: 'Ghi chú quá dài. Hãy rút gọn.',
       NOTES_STALE: 'Ghi chú của bạn đã thay đổi từ lúc bạn mở (ví dụ có bản tóm tắt vừa được thêm vào). Hãy tải ghi chú mới nhất rồi sửa lại.',
+      DRAFT_STALE: 'Bản nháp đã thay đổi từ lúc bạn mở (ví dụ có đoạn vừa được che hoặc đã sửa ở thẻ khác). Hãy tải lại trang rồi sửa lại.',
       TRANSLATE_OFF: 'Hệ thống này chưa bật tính năng Vy dịch.',
       ASK_OFF: 'Hệ thống này chưa bật tính năng hỏi Vy về cuộc họp.',
       ASK_BUSY: 'Vy đang bận trả lời các câu hỏi. Hãy thử lại sau vài phút.',
