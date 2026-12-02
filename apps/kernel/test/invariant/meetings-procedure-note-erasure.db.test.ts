@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Invariant for #5888 ("Viết thành quy trình", plan section 9): a note that Vy drafted from a meeting's transcript and the recorder saved is text derived from that transcript, so the
+// meeting's retention and erasure must reach it. The note is private and tainted, carries the meeting it came from (source_meeting_id, insert only), and every path that removes a meeting
+// (the recorder's delete command, an owner's delete, the text-retention purge and the archive shred replay all DELETE the meeting row) removes it through the trigger of ludy_meetings.meeting.
+// A note the member wrote or linked by hand, and a note of another meeting, stay.
+// Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { NoteWritten } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { notesCommands, notesQueries } from '@ludy/mod-notes';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const ISSUER = 'meetings-procedure-note-inv';
+const suite = ADMIN ? describe : describe.skip;
+
+suite('A note made from a meeting transcript goes with the meeting (#5888)', () => {
+  const dbName = `ludy_test_procedure_note_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let orgId = '';
+  let runtime: Runtime;
+  const USER_KEYS = ['owner', 'recorder', 'attendee'] as const;
+  type UserKey = (typeof USER_KEYS)[number];
+  const users: Record<UserKey, string> = { owner: '', recorder: '', attendee: '' };
+
+  const asUser = (who: UserKey) => ({ type: 'user' as const, userId: users[who], aal: 'aal1' as const });
+  const exec = <O = unknown>(who: UserKey, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
+  const query = <O = unknown>(who: UserKey, name: string, input: unknown) => runtime.query<O>(name, input, { actor: asUser(who), orgId });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+
+  async function seedMeeting(recorder: UserKey, readers: readonly UserKey[]): Promise<string> {
+    const meetingId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds,
+         recorder_user_id, visibility, status, consent_method, consent_confirmed_by,
+         consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date
+       )
+       VALUES (
+         $1, $2, 'Họp quy trình', 'vi', now(), now() + interval '30 minutes', 1800,
+         $3, 'attendees', 'ready', 'told_at_start', $3,
+         now(), '1.0', current_date + 30, current_date + 365
+       )`,
+      [orgId, meetingId, users[recorder]],
+    );
+    for (const reader of readers) {
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), meetingId, users[reader]]);
+    }
+    return meetingId;
+  }
+
+  const saveProcedure = (meetingId: string, title = 'Quy trình đóng sổ cuối tháng') =>
+    exec<NoteWritten>('recorder', 'notes.note.from_meeting_procedure', { meetingId, title, body: '1. Khóa sổ (00:10)\n2. Đối chiếu ngân hàng (00:42)' });
+  const noteRows = (noteId: string) =>
+    sqlAdmin<{ visibility: string; tainted: boolean; source_meeting_id: string | null; author_user_id: string }>(
+      'SELECT visibility, tainted, source_meeting_id, author_user_id FROM ludy_notes.note WHERE org_id = $1 AND id = $2',
+      [orgId, noteId],
+    ).then((r) => r.rows);
+  const linkCount = (noteId: string) =>
+    sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.link WHERE org_id = $1 AND note_id = $2', [orgId, noteId]).then((r) => Number(r.rows[0]?.n ?? '0'));
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
+
+    const url = new URL(adminUrl);
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    url.password = 'test-app-pw';
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
+    pools.push(pool);
+    const db = createDb(pool);
+
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...notesQueries],
+    });
+    for (const key of USER_KEYS) {
+      users[key] = await upsertIdentity(db, { issuer: ISSUER, subject: key, email: `${key}@procedure-note-inv.test`, name: null });
+    }
+    orgId = (await createOrg(runtime, asUser('owner'), 'Procedure Note Inv Org')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.recorder, users.attendee]);
+  }, 300_000);
+
+  afterAll(async () => {
+    for (const pool of pools) await pool.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('saves the procedure as the recorder\'s private, tainted note linked to the meeting, with its source recorded, unreadable by an attendee', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const { noteId } = await saveProcedure(meetingId);
+    expect(await noteRows(noteId)).toEqual([{ visibility: 'private', tainted: true, source_meeting_id: meetingId, author_user_id: users.recorder }]);
+    expect(await linkCount(noteId)).toBe(1);
+    // The attendee reads the meeting but not the recorder's private note.
+    await expect(query('attendee', 'notes.note.get', { noteId })).rejects.toThrow();
+    // No member context can clear or move the source: the column has no UPDATE grant.
+    const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
+    const grant = await sqlAdmin<{ ok: boolean }>(`SELECT has_column_privilege($1, 'ludy_notes.note', 'source_meeting_id', 'UPDATE') AS ok`, [tenantRole]);
+    expect(grant.rows[0]?.ok).toBe(false);
+  });
+
+  it('refuses a meeting the author cannot read, and writes nothing', async () => {
+    const meetingId = await seedMeeting('recorder', []);
+    const before = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.note WHERE org_id = $1', [orgId]);
+    await expect(exec('attendee', 'notes.note.from_meeting_procedure', { meetingId, title: 'Quy trình', body: '1. Một bước' })).rejects.toThrow();
+    const after = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.note WHERE org_id = $1', [orgId]);
+    expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
+  });
+
+  it('removes the note, with its link, when the recorder deletes the meeting, and leaves a note written by hand and the note of another meeting', async () => {
+    const goneId = await seedMeeting('recorder', ['attendee']);
+    const keptId = await seedMeeting('recorder', ['attendee']);
+    const derived = await saveProcedure(goneId);
+    const otherDerived = await saveProcedure(keptId);
+    const byHand = await exec<NoteWritten>('recorder', 'notes.note.create', {
+      title: 'Ghi chú tay về buổi họp',
+      visibility: 'private',
+      link: { targetType: 'meetings.meeting', targetId: goneId },
+    });
+
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: goneId });
+
+    expect(await noteRows(derived.noteId)).toEqual([]);
+    expect(await linkCount(derived.noteId)).toBe(0);
+    expect(await noteRows(otherDerived.noteId)).toHaveLength(1);
+    // The note the member wrote and linked by hand has no source and is theirs: it stays (its link then shows the meeting as gone).
+    expect(await noteRows(byHand.noteId)).toEqual([expect.objectContaining({ source_meeting_id: null })]);
+  });
+
+  it('removes the note on every other path that deletes the meeting row (text retention purge, archive shred replay, owner delete)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const { noteId } = await saveProcedure(meetingId);
+    // The text-retention purge, the replay shred and an owner's delete all end in this DELETE of the meeting row; the trigger runs for each.
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]);
+    expect(await noteRows(noteId)).toEqual([]);
+    expect(await linkCount(noteId)).toBe(0);
+  });
+});

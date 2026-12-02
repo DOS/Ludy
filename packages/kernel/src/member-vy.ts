@@ -68,6 +68,8 @@ export const MEMBER_VY_FEATURES = {
   'meetings.deal_update': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy listing what a meeting left open, questions asked and not answered and decisions raised and not taken, from the transcript in the foreground (#4768): one model call, the member waiting for it, the lines shown and never stored (counts only). Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments or a title (#3029).
   'meetings.open_points': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy drafting a written procedure, a title and numbered steps that each cite the transcript lines they rest on, from the transcript in the foreground (#5888): one model call, the recorder waiting for it, the proposal shown and never stored (counts only); only the recorder's explicit save writes it, as a private note. Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief, chapters, commitments, a title or the open points (#3029).
+  'meetings.procedure': { module: 'meetings', expiryMinutes: 30 },
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130, L33): one foreground model call over published minutes only, shown and never stored (counts only).
   'meetings.catch_up': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy drafting minutes (summary, cited decisions, cited action items) from typed notes when a meeting has no audio recording (#5129, L32): one foreground model call, shown as an unapplied draft proposal (counts only stored).
