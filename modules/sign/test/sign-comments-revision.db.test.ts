@@ -38,6 +38,12 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
   let ownerId = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    mfaAt: new Date(),
+  });
   const asSystem = (component: string) => ({ type: 'system' as const, component });
   const ipHash = sha256Hex('203.0.113.88');
 
@@ -391,7 +397,7 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
 
     // A -> B
     const delAB = await appPool!.query<{
-      r: { status: string; newToken: string };
+      r: { status: string; delegationCount: number };
     }>('SELECT ludy_sign.public_delegate($1, $2, $3, $4, $5, $6) AS r', [
       hashSigningToken(tokenA),
       'Delegatee B',
@@ -401,7 +407,12 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
       'Vitest/1.0',
     ]);
     expect(delAB.rows[0]?.r.status).toBe('ok');
-    const tokenB = delAB.rows[0]!.r.newToken;
+    const linkB = await runtime.execute<{ token: string }>(
+      'sign.signer.create_link',
+      { envelopeId: created.envelopeId, signerId: signer.signerId },
+      { actor: asUser(ownerId), orgId },
+    );
+    const tokenB = linkB.token;
     await verifyOtpForToken(tokenB, signer.signerId, orgId);
 
     const addB = await appPool!.query<{ r: { status: string } }>(
@@ -412,7 +423,7 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
 
     // B -> C (overwrites delegated_from_email on signer with B's email, dropping A from signer table)
     const delBC = await appPool!.query<{
-      r: { status: string; newToken: string };
+      r: { status: string; delegationCount: number };
     }>('SELECT ludy_sign.public_delegate($1, $2, $3, $4, $5, $6) AS r', [
       hashSigningToken(tokenB),
       'Delegatee C',
@@ -422,7 +433,12 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
       'Vitest/1.0',
     ]);
     expect(delBC.rows[0]?.r.status).toBe('ok');
-    const tokenC = delBC.rows[0]!.r.newToken;
+    const linkC = await runtime.execute<{ token: string }>(
+      'sign.signer.create_link',
+      { envelopeId: created.envelopeId, signerId: signer.signerId },
+      { actor: asUser(ownerId), orgId },
+    );
+    const tokenC = linkC.token;
     await verifyOtpForToken(tokenC, signer.signerId, orgId);
 
     const addC = await appPool!.query<{ r: { status: string; comment: { id: string } } }>(
@@ -520,7 +536,7 @@ suite('eSign Slice 7c-2 Clause Q&A & Tracked Revision product flows (#6022)', ()
     const eraseBResult = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>(
       'kernel.personal_data.erase',
       { value: 'delegateeb@example.com' },
-      { actor: asUser(ownerId), orgId },
+      { actor: asMfa(ownerId), orgId },
     );
     expect(eraseBResult.erased).toContainEqual({ column: 'ludy_sign.envelope_comment.body', rows: 1 });
 

@@ -111,6 +111,8 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
         return next;
       });
       void queryClient.invalidateQueries({ queryKey: ['sign', 'comments', props.envelopeId] });
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'events', props.envelopeId] });
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'verify', props.envelopeId] });
       toast(t('replySentToast'));
     },
   });
@@ -123,6 +125,8 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['sign', 'comments', props.envelopeId] });
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'events', props.envelopeId] });
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'verify', props.envelopeId] });
       toast(t('resolvedToast'));
     },
   });

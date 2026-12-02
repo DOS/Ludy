@@ -183,12 +183,15 @@ export async function extractPdfPagesText(
       const page = await doc.getPage(pageNumber);
       try {
         const textContent = await page.getTextContent();
-        const text = textContent.items
+        const rawText = textContent.items
           .map((item) => ('str' in item && typeof item.str === 'string' ? item.str : ''))
           .join(' ')
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, SIGN_AI_MAX_PAGE_CHARS);
+        const remainingChars =
+          options?.maxChars !== undefined ? Math.max(0, options.maxChars - totalChars) : rawText.length;
+        const text = rawText.slice(0, remainingChars).trimEnd();
         if (text.length > 0) {
           pages.push({ page: pageNumber, text });
           totalChars += text.length;
@@ -196,6 +199,9 @@ export async function extractPdfPagesText(
           if (usedBytes >= SIGN_AI_MAX_PAGES_JSON_BYTES || (options?.maxChars !== undefined && totalChars >= options.maxChars)) {
             break;
           }
+        }
+        if (options?.maxChars !== undefined && totalChars >= options.maxChars) {
+          break;
         }
       } finally {
         page.cleanup();
