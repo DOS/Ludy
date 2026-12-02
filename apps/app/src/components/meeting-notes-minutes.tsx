@@ -22,6 +22,7 @@ const NOTES_MINUTES_RUN_CODES = [
   'NOTES_MINUTES_HAS_TRANSCRIPT',
   'NOTES_MINUTES_NO_NOTES',
   'NOTES_MINUTES_REDACTED',
+  'NOTES_MINUTES_PUBLISHED',
   'AI_BUDGET_EXHAUSTED',
   'AI_STOPPED',
   'VY_NOT_ALLOWED',
@@ -31,17 +32,12 @@ const NOTES_MINUTES_RUN_CODES = [
 export const notesMinutesRunCodeOf = (code: string | null): (typeof NOTES_MINUTES_RUN_CODES)[number] | 'default' =>
   NOTES_MINUTES_RUN_CODES.find((c) => c === code) ?? 'default';
 
-// What the apply command takes from the proposal: the text only (the note-line citations stay on the screen). Null when the proposal holds nothing to apply.
+// What the apply command takes: the run's id only (#5884). The server copies the proposal it stored for that run, never text from the screen. Null when the run stored nothing to apply.
 export function buildApplyPayload(meetingId: string, answer: NotesMinutesAnswer, replace: boolean, draftVersion?: string): NotesMinutesApply | null {
-  const decisions = answer.decisions.map((d) => d.text.trim()).filter((d) => d !== '');
-  const summary = answer.summary.trim();
-  const items = answer.items.filter((i) => i.title.trim() !== '').map((i) => ({ title: i.title, who: i.who, when: i.when }));
-  if (summary === '' && decisions.length === 0 && items.length === 0) return null;
+  if (answer.runId === null) return null;
   return {
     meetingId,
-    summary,
-    decisions,
-    items,
+    runId: answer.runId,
     replace,
     ...(replace && draftVersion !== undefined ? { draftVersion } : {}),
   };
@@ -99,7 +95,9 @@ export function NotesMinutesBody({
             ? t('blockedPaused')
             : status.reason === 'budget'
               ? t('blockedBudget')
-              : null;
+              : status.reason === 'published'
+                ? t('blockedPublished')
+                : null;
 
   return (
     <Card data-testid="meeting-notes-minutes" data-meeting-id={meetingId}>
