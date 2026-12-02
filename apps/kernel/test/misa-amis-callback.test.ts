@@ -78,12 +78,34 @@ function message(items: Item[], over: Record<string, unknown> = {}, clientId = C
 }
 
 let logs: string[] = [];
+let warnLogs: string[] = [];
+let errorLogs: string[] = [];
 beforeEach(() => {
   logs = [];
-  for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logs.push(args.map(String).join(' ')));
+  warnLogs = [];
+  errorLogs = [];
+  for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+      const line = args.map(String).join(' ');
+      logs.push(line);
+      if (level === 'warn') warnLogs.push(line);
+      if (level === 'error') errorLogs.push(line);
+    });
+  }
 });
 afterEach(() => vi.restoreAllMocks());
 const bodyOf = async (response: Response) => (await response.json()) as Record<string, unknown>;
+function chunkedStream() {
+  const state = { pulled: 0 };
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      state.pulled += 1;
+      controller.enqueue(new TextEncoder().encode('x'.repeat(1024)));
+      if (state.pulled > 3) controller.close();
+    },
+  });
+  return { body, state };
+}
 
 describe('the MISA AMIS callback route with a ClientID per product (#4103)', () => {
   const ASP = 'asp-client-id-0123456789abcdef';
@@ -260,18 +282,11 @@ describe('the MISA AMIS callback route', () => {
     const limit = new RateLimiter({ perMinute: 1 });
     const on = fixture({ misaAmisCallbackLimit: limit });
     await on.post('not json');
-    let pulled = 0;
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        pulled += 1;
-        controller.enqueue(new TextEncoder().encode('x'.repeat(1024)));
-        if (pulled > 3) controller.close();
-      },
-    });
-    const response = await on.http.request(PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: stream, duplex: 'half' } as RequestInit);
+    const { body, state } = chunkedStream();
+    const response = await on.http.request(PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half' } as RequestInit);
     expect(response.status).toBe(429);
     // A stream is primed with one chunk when it is made; a refused address must not read on from there.
-    expect(pulled).toBeLessThanOrEqual(1);
+    expect(state.pulled).toBeLessThanOrEqual(1);
   });
 
   it('puts nothing of a body, a signature, MISA text or the ClientID in a log line', async () => {
@@ -333,11 +348,100 @@ describe('the MISA AMIS callback route', () => {
       expect(bankFeedLimiter.size).toBe(0);
       expect(bankFeedLimiter.take('v4:198.51.100.1').allowed).toBe(true);
       expect(bankFeedLimiter.take('v4:192.0.2.201').allowed).toBe(true);
+      expect(warnLogs.filter((line) => line.includes('CALLBACK_UNAVAILABLE'))).toHaveLength(1);
+      expect(errorLogs).toEqual([]);
       expect(logs.join('\n')).toContain('CALLBACK_UNAVAILABLE');
       expect(logs.join('\n')).not.toContain(REASON_TEXT);
       expect(logs.join('\n')).not.toContain(CLIENT);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('sheds a chunked body with 503 before reading when the global unsigned budget is exhausted', async () => {
+    const nowMs = 1_000_000;
+    const unsignedLimit = new RateLimiter({ perMinute: 1, now: () => nowMs });
+    const on = fixture({ misaAmisCallbackUnsignedLimit: unsignedLimit });
+    expect((await on.post('not json')).status).toBe(400);
+
+    const { body, state } = chunkedStream();
+    const response = await on.http.request(PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half' } as RequestInit);
+    expect(response.status).toBe(503);
+    expect(await bodyOf(response)).toEqual({ code: 'CALLBACK_UNAVAILABLE' });
+    // A stream is primed with one chunk when it is made; an overloaded budget must shed before reading more.
+    expect(state.pulled).toBeLessThanOrEqual(1);
+    expect(on.sqlSeen).toEqual([]);
+  });
+
+  it('throttles 503 overload warn logs to a 60s cooldown with zero console.error noise or secret leaks', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const on = fixture({
+        misaAmisCallbackLimit: new RateLimiter({ perMinute: 100 }),
+        misaAmisCallbackUnsignedLimit: new RateLimiter({ perMinute: 2 }),
+      });
+      expect((await on.post('not json')).status).toBe(400);
+      expect((await on.post('not json')).status).toBe(400);
+
+      for (let i = 0; i < 3; i++) {
+        const res = await on.post(JSON.stringify({ secret: REASON_TEXT, client: CLIENT }));
+        expect(res.status).toBe(503);
+        expect(await bodyOf(res)).toEqual({ code: 'CALLBACK_UNAVAILABLE' });
+      }
+      expect(warnLogs.filter((line) => line.includes('CALLBACK_UNAVAILABLE'))).toHaveLength(1);
+      expect(errorLogs).toEqual([]);
+      expect(logs.join('\n')).not.toContain(REASON_TEXT);
+      expect(logs.join('\n')).not.toContain(CLIENT);
+
+      vi.advanceTimersByTime(60_000);
+      expect((await on.post('not json')).status).toBe(400);
+      expect((await on.post('not json')).status).toBe(400);
+      const resAfter = await on.post('not json');
+      expect(resAfter.status).toBe(503);
+      expect((await on.post('not json')).status).toBe(503);
+      expect(warnLogs.filter((line) => line.includes('CALLBACK_UNAVAILABLE'))).toHaveLength(2);
+      expect(errorLogs).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not spend global unsigned budget on single-IP 429 rate-limit rejections', async () => {
+    const nowMs = 1_000_000;
+    const on = fixture(
+      {
+        misaAmisCallbackLimit: new RateLimiter({ perMinute: 1, now: () => nowMs }),
+        misaAmisCallbackUnsignedLimit: new RateLimiter({ perMinute: 2, now: () => nowMs }),
+      },
+      ['kernel', 'finance'],
+      undefined,
+      { TRUSTED_PROXY_HOPS: '1' },
+    );
+    expect((await on.postFrom('198.51.100.10', 'not json')).status).toBe(400);
+    for (let i = 0; i < 4; i++) expect((await on.postFrom('198.51.100.10', 'not json')).status).toBe(429);
+    // The second global unsigned token remains available for a different IP.
+    expect((await on.postFrom('198.51.100.11', 'not json')).status).toBe(400);
+    const shed = await on.postFrom('198.51.100.12', 'not json');
+    expect(shed.status).toBe(503);
+    expect(await bodyOf(shed)).toEqual({ code: 'CALLBACK_UNAVAILABLE' });
+  });
+
+  it('refunds the global unsigned token on verified signed deliveries over HTTP', async () => {
+    const nowMs = 1_000_000;
+    const on = fixture({
+      misaAmisCallbackLimit: new RateLimiter({ perMinute: 100, now: () => nowMs }),
+      misaAmisCallbackUnsignedLimit: new RateLimiter({ perMinute: 2, now: () => nowMs }),
+    });
+    const good = message([item()]);
+    for (let i = 0; i < 5; i++) expect((await on.post(good)).status).toBe(200);
+    expect(on.sqlSeen).toHaveLength(5);
+
+    expect((await on.post('not json')).status).toBe(400);
+    expect((await on.post('not json')).status).toBe(400);
+    const shed = await on.post(good);
+    expect(shed.status).toBe(503);
+    expect(await bodyOf(shed)).toEqual({ code: 'CALLBACK_UNAVAILABLE' });
+    expect(on.sqlSeen).toHaveLength(5);
   });
 });

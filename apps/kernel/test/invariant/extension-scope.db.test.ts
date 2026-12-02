@@ -16,7 +16,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -47,6 +47,10 @@ const REACHABLE = [
   'meetings.meeting.recording_stopped:meetings',
   // The heartbeat (and the end) of a running capture, ADR-0055 slice 1 (#4123, #4335): keeps the one-meeting rule's record alive from the extension; pinned exactly like the rest.
   'meetings.capture.heartbeat:meetings',
+  // Ludy Desktop's confirmed calendar event (#5830, ADR-0055 section 3.1 item 3): the start window reads the member's own near events (agenda scope; refused to a browser extension token in the handler), and the recorder takes a
+  // wrong event off their own open capture (meetings scope, only a meeting this token created). Step 2 of 2: listed pending by #5841 first.
+  'meetings.capture.suggest:agenda',
+  'meetings.capture.detach_event:meetings',
   'notes.note.clip:notes',
   'notes.todo.quick_capture:notes',
   'notes.extension.exchanged:notes',
@@ -55,10 +59,7 @@ const REACHABLE = [
   'kernel.extension.token.revoke_self:null',
 ];
 
-// Step 0 of 2 (#5830, ADR-0055 section 3.1 item 3): the two definitions the confirmed calendar event of a Ludy Desktop capture adds, listed before they exist so the base's copy of this suite accepts the PR that
-// adds them. `meetings.capture.suggest` reads the member's own near events for the start window (agenda scope, refused to a browser extension token); `meetings.capture.detach_event` takes the event off the
-// recorder's own open capture (meetings scope, only a meeting this token created). The second step moves both into REACHABLE and empties this list.
-const PENDING_REACHABLE: readonly string[] = ['meetings.capture.suggest:agenda', 'meetings.capture.detach_event:meetings'];
+const PENDING_REACHABLE: readonly string[] = [];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
@@ -158,6 +159,10 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     await insertToken(orgA, users.other, tokens.other);
     await insertToken(orgB, users.memberB, tokens.memberB);
   }, 300_000);
+
+  // Every extension start is a capture, and a recorder has one live capture at a time (ADR-0055, #5917): what a test leaves live must never refuse the next test's start. Ending them touches nothing this suite asserts, and holds under the rule before and after it.
+  const endCaptures = () => admin((c) => c.query("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE ended_at IS NULL"));
+  beforeEach(endCaptures);
 
   afterAll(async () => {
     for (const pool of pools) await pool.end();
@@ -299,7 +304,10 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
   it('refuses a token on the next call when it is revoked, expired, or its member was removed, demoted or disabled', async () => {
     const standing = async (userId: string, tokenId: string, orgId = orgA) => {
       const attempt = runtime.execute('meetings.meeting.create', CREATE, { actor: ext(userId, tokenId), orgId });
-      return attempt.then(() => 'ok', (error: unknown) => (error instanceof DomainError ? `${error.status} ${error.code}` : String(error)));
+      const outcome = await attempt.then(() => 'ok', (error: unknown) => (error instanceof DomainError ? `${error.status} ${error.code}` : String(error)));
+      // A start that went through is a live capture: end it, so the next attempt of this test is judged on the token's standing alone.
+      await endCaptures();
+      return outcome;
     };
     expect(await standing(users.member, tokens.memberTwo)).toBe('ok');
     // Revoked, with the runtime already holding the token: the next call is refused.

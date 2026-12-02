@@ -114,7 +114,7 @@ import {
   zTodoWritten,
 } from './notes.ts';
 import {
-  zMeetingCreate,
+  zMeetingCreateCall,
   zMeetingCreated,
   zMeetingImportDiscarded,
   zMeetingImportDiscardEmpty,
@@ -123,6 +123,8 @@ import {
   zMeetingOwnerList,
   zMeetingLink,
   zMeetingLinkAdd,
+  zProjectMeeting,
+  zProjectMeetingsInput,
   zMeetingLinkRemove,
   zMeetingLinkRemoved,
   zMeetingOfTarget,
@@ -312,7 +314,7 @@ import {
   zAdherenceRef,
   zAdherenceStatus,
 } from './meeting-adherence.ts';
-import { zCaptureHeartbeat, zCaptureHeartbeatDone } from './meeting-capture.ts';
+import { zCaptureDetachEvent, zCaptureDetached, zCaptureHeartbeat, zCaptureHeartbeatDone, zCaptureSuggest, zCaptureSuggestInput } from './meeting-capture.ts';
 import {
   zAgendaLink,
   zAgendaLinked,
@@ -455,7 +457,7 @@ export const notesContract = {
 export const meetingsContract = {
   list: oc.input(zMeetingListInput).output(z.array(zMeetingListItem)),
   get: oc.input(zMeetingRef).output(zMeetingDetail),
-  create: oc.input(zMeetingCreate).output(zMeetingCreated),
+  create: oc.input(zMeetingCreateCall).output(zMeetingCreated),
   // The click on "Nhập" for a recording a meeting platform finished (C1, #3173): makes the meeting with its consent record and starts the download. The app then claims the staged bytes through the media route.
   importStart: oc.input(zMeetingImportStart).output(zMeetingCreated),
   // The app calls it after a failed import is dismissed and before its platform connection is disconnected: the empty meeting of the failed try goes (#3587).
@@ -468,6 +470,8 @@ export const meetingsContract = {
   recordingStopped: oc.input(zMeetingRecordingStopped).output(zMeetingRecordingStoppedDone),
   // The heartbeat of a running capture, from the extension and the app's recorder every 30 seconds, and its end when the person stops (ADR-0055 slice 1, #4123).
   captureHeartbeat: oc.input(zCaptureHeartbeat).output(zCaptureHeartbeatDone),
+  captureSuggest: oc.input(zCaptureSuggestInput).output(zCaptureSuggest),
+  captureDetachEvent: oc.input(zCaptureDetachEvent).output(zCaptureDetached),
   // The calling member's meeting the extension is recording right now, for the app's recording chip (A1, #3159).
   recordingNow: oc.input(zMeetingRecordingNowInput).output(zMeetingRecordingNow),
   // The recorder's own new title for a meeting (#3947): a pick from Vy's suggestions or a title they typed; audited, ids only.
@@ -492,6 +496,8 @@ export const meetingsContract = {
     remove: oc.input(zMeetingLinkRemove).output(zMeetingLinkRemoved),
     list: oc.input(zMeetingRef).output(z.array(zMeetingLink)),
     byTarget: oc.input(zMeetingsOfTargetInput).output(z.array(zMeetingOfTarget)),
+    // The meetings of a project, with the counts of its published decisions and still-open action items (#5887): only the meetings the viewer reads.
+    projectCard: oc.input(zProjectMeetingsInput).output(z.array(zProjectMeeting)),
     // Vy's tainted suggestion for the recorder (L1, #2587): contacts and deals the transcript names. Nothing is linked by it.
     suggest: oc.input(zMeetingRef).output(zMeetingLinkSuggested),
   },

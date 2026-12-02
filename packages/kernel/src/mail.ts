@@ -144,6 +144,11 @@ const zSource = z
   .max(100)
   .regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/);
 
+// The source a caller of the two generic queue commands below may name (#5798). The Meetings mail sources (`meetings.morning`, `meetings.weekly`, the follow-up, summary-ready and tracked-word alert
+// mails) are written only by their own commands: the morning briefing's render-time context takes a row with source `meetings.morning` and a member as proof that the mail is that member's briefing,
+// so a generic command must not be able to mint one. Neither command has a route today; the refusal keeps it so if one is ever added.
+const zCallerSource = zSource.refine((value) => !value.startsWith('meetings.'), 'reserved source');
+
 export interface DirectMail {
   messageId: string;
   status: 'queued' | 'sending' | 'sent' | 'delivered' | 'bounced' | 'complained' | 'suppressed' | 'failed' | 'ambiguous';
@@ -625,7 +630,7 @@ export const MAIL_PAYLOAD_MAX_BYTES = 64 * 1024;
 export const queueContactMail = defineCommand({
   name: 'kernel.mail.contact.queue',
   input: z.object({
-    source: zSource,
+    source: zCallerSource,
     sourceId: zId.optional(),
     templateKey: zSource,
     // One line: a subject never carries a line break or a control character.
@@ -668,7 +673,7 @@ export const queueMemberMail = defineCommand({
   name: 'kernel.mail.members.queue',
   input: z.object({
     userIds: z.array(zId).min(1).max(200),
-    source: zSource,
+    source: zCallerSource,
     sourceId: zId.optional(),
     templateKey: zSource,
     subject: z

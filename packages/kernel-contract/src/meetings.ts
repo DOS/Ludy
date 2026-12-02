@@ -192,6 +192,12 @@ export const zMeetingCreate = z.strictObject({
 });
 export type MeetingCreate = z.infer<typeof zMeetingCreate>;
 
+// The call of the API: the same input, and the caller's own key for a repeat of the call. A phone whose answer was lost sends the call again with the same key and gets the
+// meeting the first one made, not a second empty one (the runtime keeps the answer per org and member for its retention days, and refuses the key for another input).
+// Optional: a caller that sends none makes a new meeting at each call, as before. The key is the runtime's; it is never part of the command's input.
+export const zMeetingCreateCall = zMeetingCreate.extend({ idempotencyKey: zId.optional() });
+export type MeetingCreateCall = z.infer<typeof zMeetingCreateCall>;
+
 // The click on "Nhập" for a recording a meeting platform finished (C1, #3173; strict-org written route, #3289): one command makes the meeting with its consent record and links the recording.
 // By default (`standard` policy) the consent is `platform_notice`; under `strict` (or when the importer chooses it), the importer confirms a written method (`in_invite` or `in_writing`).
 // The notice text shown is the import one; nothing else is accepted here. Audio first: no video, no live notes.
@@ -1051,7 +1057,8 @@ export type LiveStatus = z.infer<typeof zLiveStatus>;
 
 // Links of a meeting (L1, #2587, ADR-0024): to a party, to at most one deal, and to the calendar event it came from. Set and removed by the meeting's
 // recorder; read only by the readers of the meeting.
-export const MEETING_LINK_KINDS = ['party', 'deal', 'calendar_event'] as const;
+// A project is the Projects module's (#5887): the target is checked through that module's query, like a deal through the CRM's; a meeting has at most one project.
+export const MEETING_LINK_KINDS = ['party', 'deal', 'calendar_event', 'project'] as const;
 export type MeetingLinkKind = (typeof MEETING_LINK_KINDS)[number];
 export const zMeetingLinkKind = z.enum(MEETING_LINK_KINDS);
 
@@ -1102,6 +1109,21 @@ export const zMeetingOfTarget = z.strictObject({
   recorderUserId: zId,
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
+
+// The card of a project's meetings (#5887): the meetings linked to the project that the viewer may read, newest first, with how many decisions are published and how many published action items
+// are still open. Counts and a title only: no decision and no item text reaches the card, and a meeting the viewer does not read is not a row.
+export const PROJECT_MEETINGS_MAX = 20;
+export const zProjectMeetingsInput = z.strictObject({ projectId: zId });
+export type ProjectMeetingsInput = z.infer<typeof zProjectMeetingsInput>;
+export const zProjectMeeting = z.strictObject({
+  meetingId: zId,
+  title: z.string(),
+  startedAt: z.string().nullable(),
+  visibility: zMeetingVisibility,
+  decisions: z.number().int().min(0),
+  openItems: z.number().int().min(0),
+});
+export type ProjectMeeting = z.infer<typeof zProjectMeeting>;
 
 // Vy's suggestion of what a meeting may be linked to (L1, #2587): read only, for the recorder. A suggestion is TAINTED (computed from the transcript text, which can
 // say anything): it names a contact whose name the transcript says, and a deal whose title it says, and links nothing. The recorder links with a click on links.add,

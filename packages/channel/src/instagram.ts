@@ -6,9 +6,10 @@
 // a carousel container for several (images and videos mixed), a wait until
 // Meta has fetched and processed them (status_code FINISHED), then media_publish, the one visible step. A container
 // whose status_code is PUBLISHED went out already, so a check after a lost answer finds the post instead of posting
-// again. Meta fetches each image from a public URL: deployments whose storage hands out presigned URLs (S3) can post
-// images; others get MEDIA_URL_UNAVAILABLE with nothing posted. A Reel or a video Story goes up without one: its bytes
-// are uploaded to the container (upload_type=resumable, #772).
+// again. Meta fetches each image (and pinned videos) from a public URL: deployments whose storage hands out presigned URLs
+// (S3) can pass URLs; others get MEDIA_URL_UNAVAILABLE with nothing posted. A Reel or a video Story on an unpinned
+// store (local disk, or R2 with S3_VERSIONING=off) keeps the resumable byte upload (upload_type=resumable, #772, #2201)
+// so Ludy verifies and uploads the bytes once instead of streaming and hashing up to 100 MB only for Meta to fetch it again.
 import { createHash } from 'node:crypto';
 import type {
   CommentInput,
@@ -254,11 +255,16 @@ export class InstagramPublisher implements Publisher {
       .call<Parameters<typeof quotaExhausted>[0]>('GET', `${input.externalAccountId}/content_publishing_limit`, { token: s.accessToken, params: { fields: 'quota_usage,config' } })
       .catch(() => null);
     if (quotaExhausted(quota)) return { kind: 'rejected', error: 'rate_limited', code: 'QUOTA_EXHAUSTED', retryAt: new Date(Date.now() + QUOTA_RETRY_MS) };
-    const first = await input.mediaUrl((media[0] as { fileId: string }).fileId).catch(() => null);
-    // Without a URL, a Reel or a video Story still goes: its bytes are uploaded to the container (#772). A cover image
-    // is fetched by URL, so it still needs one.
-    const uploaded = !first && reel && !(cover && !('atMs' in cover));
+    const first = await input.mediaUrl((media[0] as { fileId: string }).fileId, reel ? { pinnedOnly: true } : undefined).catch(() => null);
+    // Without a pinned URL, a Reel or a video Story takes the resumable byte upload (#772, #2201) instead of
+    // reading and hashing up to 100 MB only for Meta to fetch it again. A cover image is still fetched by URL.
+    const uploaded = !first && reel;
     if (!first && !uploaded) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
+    const coverImage = reel && !story && cover && !('atMs' in cover) ? cover : null;
+    // Check before reading up to 100 MB of video so an unavailable cover fails early; on resumable uploads we ask
+    // again right before container create (#5847) so a slow video read cannot leave cover_url with an expired URL.
+    const coverUrl = coverImage ? await input.mediaUrl(coverImage.fileId).catch(() => null) : null;
+    if (coverImage && !coverUrl) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
     // Read before anything is created: a file that cannot be read posts nothing.
     const bytes = uploaded ? await input.readMedia((media[0] as { fileId: string }).fileId).catch(() => null) : null;
     if (uploaded && !bytes) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
@@ -270,12 +276,13 @@ export class InstagramPublisher implements Publisher {
     let container: string;
     try {
       if (story) {
-        // A Story: Meta fetches the image or video from the URL; it takes no caption.
+        // A Story: Meta fetches the image or video from the URL (or takes a resumable video upload); it takes no caption.
         container = await this.create(input.externalAccountId, s.accessToken, { media_type: 'STORIES', ...source(reel) });
       } else if (media.length === 1) {
         // One video is a Reel, shown in the feed too unless the variant keeps it to the Reels tab or makes it a trial
-        // (#1019); Meta fetches it from the URL and processes it before publishing.
-        const coverForm = !cover ? {} : 'atMs' in cover ? { thumb_offset: String(cover.atMs) } : { cover_url: await urlOf(cover.fileId) };
+        // (#1019); Meta fetches it from a pinned URL or takes a resumable upload, and processes it before publishing.
+        const freshCoverUrl = uploaded && coverImage ? await urlOf(coverImage.fileId) : coverUrl;
+        const coverForm = !cover ? {} : 'atMs' in cover ? { thumb_offset: String(cover.atMs) } : { cover_url: freshCoverUrl as string };
         const single = reel ? { media_type: 'REELS', ...source(true), ...(reelForm ?? { share_to_feed: 'true' }), ...coverForm } : { ...source(false), ...altOf(media[0] as { mime: string; altText?: string | null }), ...userTagsForm(tagged) };
         container = await this.create(input.externalAccountId, s.accessToken, { ...single, caption, ...collaboratorsForm(collaborators) });
       } else {

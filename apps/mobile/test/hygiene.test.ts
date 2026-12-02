@@ -12,13 +12,32 @@ const sources = ['index.ts', 'app.config.ts', ...files('src')].map((path) => ({ 
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { dependencies: Record<string, string>; devDependencies?: Record<string, string> };
 
 describe('token hygiene', () => {
-  it('keeps tokens only in the secure storage: one file imports it, and nothing else stores anything', () => {
+  it('keeps tokens only in the secure storage: one file imports it, expo-file-system stays confined to audio-file-port, and nothing else stores anything', () => {
+    const audioFilePortPath = join('src', 'platform', 'audio-file-port.ts');
+    const codeOf = (text: string): string =>
+      text
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('//'))
+        .join('\n');
+
     expect(sources.filter((s) => /from 'expo-secure-store'/.test(s.text)).map((s) => s.path)).toEqual([join('src', 'platform', 'secure-store.ts')]);
+    expect(sources.filter((s) => /expo-file-system/.test(codeOf(s.text))).map((s) => s.path)).toEqual([audioFilePortPath]);
+
     for (const s of sources) {
-      const code = s.text.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n');
-      expect(code, s.path).not.toMatch(/AsyncStorage|async-storage|localStorage|sessionStorage|expo-file-system|expo-sqlite|MMKV/);
+      const code = codeOf(s.text);
+      expect(code, s.path).not.toMatch(/AsyncStorage|async-storage|localStorage|sessionStorage|expo-sqlite|MMKV/);
+      if (s.path !== audioFilePortPath) {
+        expect(code, s.path).not.toMatch(/expo-file-system/);
+      }
     }
+
+    const audioFilePortSource = sources.find((s) => s.path === audioFilePortPath)?.text ?? '';
+    expect(audioFilePortSource).not.toMatch(
+      /writeAsStringAsync|readAsStringAsync|\.write\(|\.writeSync\(|\.create\(|\.createFile\(|expo-secure-store/,
+    );
+
     for (const name of Object.keys({ ...manifest.dependencies, ...manifest.devDependencies })) {
+      if (name === 'expo-file-system') continue;
       expect(name).not.toMatch(/async-storage|mmkv|sqlite|file-system|webview|auth-session/);
     }
   });

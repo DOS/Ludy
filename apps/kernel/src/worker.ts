@@ -15,7 +15,7 @@ import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credent
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
-import { ACCOUNT_SWEEP_MS, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
+import { ACCOUNT_SWEEP_MS, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { sweepFeeds } from './feeds.ts';
 import { SECURITY_SWEEP_MS, sweepSecuritySignals, type SecurityThresholds } from './security-signals.ts';
 import { BACK_PRESSURE_CHECK_MS, DEFAULT_OUTBOX_LAG_PAUSE_SECONDS, PausableWork, checkBackPressure, outboxLagSeconds } from './back-pressure.ts';
@@ -68,6 +68,7 @@ import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNote
 import { createShredRefSync, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
 import { CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepCrmImports } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
+import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { MCP_WAKE_SWEEP_CRON, MCP_WAKE_SWEEP_EXPIRE_SECONDS, runWakeSweep } from './mcp-wake-sweep.ts';
@@ -84,7 +85,6 @@ import {
   type MeetingsBriefWriter,
 } from './meetings-brief-daily.ts';
 import { MEETINGS_SERIES_NUDGE_CRON, runMeetingsSeriesNudgeSweep } from './meetings-series-nudge.ts';
-import { MEETINGS_SUMMARY_SWEEP_CRON, runMeetingsSummarySweep } from './meetings-summary-sweep.ts';
 import { MEETING_HOOK_SWEEP_CRON, MEETING_HOOK_SWEEP_EXPIRE_SECONDS, runMeetingHookSweep } from './meeting-hook-sweep.ts';
 import type { MediaAudioExtractor } from './meetings-extract.ts';
 import { MEETINGS_IMPORT_CONCURRENCY, MEETINGS_IMPORT_EXPIRE_SECONDS, MEETINGS_IMPORT_RETRY_LIMIT, runMeetingsImport, type MeetingsImportJob } from './meetings-import.ts';
@@ -1915,6 +1915,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (failure) throw failure;
   });
   await boss.schedule(QUEUES.memberVySweep, MEMBER_VY_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MEMBER_VY_SWEEP_EXPIRE_SECONDS });
+  // Stale member-Vy run sweep (#2906, #5817, #5822): every 5 minutes, closes expired runs of any member-Vy feature still stuck in running via kernel.member_vy.run.finish, unconditionally.
+  await boss.work(QUEUES.memberVyRunsSweep, { batchSize: 1 }, async () => {
+    const done = await runMemberVyRunsSweep({ runtime: deps.runtime, workerDb: deps.workerDb });
+    if (done.closed + done.failures > 0) console.log(`[member-vy-runs-sweep] closed ${done.closed}, failures ${done.failures}`);
+  });
+  await boss.schedule(QUEUES.memberVyRunsSweep, MEMBER_VY_RUNS_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
+  // Unschedule the legacy Meetings-named sweep queue on rollout while keeping the queue/definer in DB for rollback safety (#5822).
+  await dropCron('meetings-summary-sweep');
 
   // The wake-up webhook of an MCP grant (ADR-0051 decision 4, #3024): a sweep every minute stores and hands over what is due (mcp-wake-sweep.ts), and one job per delivery posts
   // it to the receiver the org set (mcp-wake.ts). Without a credential key no secret can be opened, so neither runs and nothing is sent; the queue's retries are bounded.
@@ -2017,16 +2025,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.meetingsBriefDaily, MEETINGS_BRIEF_DAILY_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
   } else {
     await dropCron(QUEUES.meetingsBriefDaily);
-  }
-  // Stale member-Vy run sweep (#2906, every feature since #5817): every 5 minutes, closes expired runs of a member's Vy still stuck in running via kernel.member_vy.run.finish.
-  if (deps.runtime.installed('meetings')) {
-    await boss.work(QUEUES.meetingsSummarySweep, { batchSize: 1 }, async () => {
-      const done = await runMeetingsSummarySweep({ runtime: deps.runtime, workerDb: deps.workerDb });
-      if (done.closed + done.failures > 0) console.log(`[meetings-summary-sweep] closed ${done.closed}, failures ${done.failures}`);
-    });
-    await boss.schedule(QUEUES.meetingsSummarySweep, MEETINGS_SUMMARY_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
-  } else {
-    await dropCron(QUEUES.meetingsSummarySweep);
   }
   // A member's minutes webhook (meetings integrations A6, #3164): a sweep every minute hands over the deliveries stored at publish (meeting-hook-sweep.ts), and one job per delivery posts it to the
   // address the member set (meeting-hook.ts, through the signing helper of mcp-wake.ts). The same rule as the wake-up (without a credential key no secret can be opened, so neither runs), and only when the meetings module is installed: its commands are what the sweep and the job run.
@@ -2869,6 +2867,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const { orgId, variantId, provider, after } = job.data;
       const done = await runEditJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, integrityAlert: opsAlert, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider, after);
       console.log(`[social-edit] ${provider.slice(0, 32)} variant ${variantId.slice(0, 8)}: ${done.action} -> ${done.state ?? done.reason}`);
+      // Transient pre-call failure (for example a store outage signing a media URL, #2201): pg-boss retries with backoff.
+      if (done.retryAfterSeconds !== undefined) throw new Error('EDIT_TRANSIENT_RETRY');
     });
     // A channel's options for the composer (#1120): the token is opened here and goes to the adapter only. A few lists
     // are read at once (#1131), so one slow platform or site, within the list's deadline, does not hold every other
@@ -3654,13 +3654,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 ]);
               }
               // A person asked for a published post's text to be corrected (#1223): one job per ask, keyed by the call it saw.
+              // Transient pre-call failures (for example a store outage signing a media URL, #2201) retry with backoff.
               if (social && row.type === 'social.variant.edit_requested') {
                 const provider = String(row.payload.provider);
                 const variantId = String(row.payload.variant_id);
                 const after = typeof row.payload.after === 'string' ? row.payload.after : null;
                 return boss.send(QUEUES.socialEdit, { orgId: row.org_id, variantId, provider, after } satisfies SocialEditJob, {
                   singletonKey: jobKey(row.org_id, QUEUES.socialEdit, `${variantId}:edit:${after ?? '-'}`),
-                  retryLimit: 0,
+                  retryLimit: MAX_EDIT_AUTO_ATTEMPTS - 1,
+                  retryDelay: 15,
+                  retryBackoff: true,
                 });
               }
               // A channel's options for the composer (#1120): read by the worker with the channel's token.

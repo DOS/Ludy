@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { SAVED_VIEW_LIMIT, socialCommands, socialManifest, socialQueries, type SavedView } from '@ludy/mod-social';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './context-token.ts';
@@ -179,6 +179,52 @@ suite('social saved views on PostgreSQL (#1300)', () => {
     expect(await exec(o, o.admin, 'social.saved_view.delete', { viewId: again.viewId })).toEqual({ viewId: again.viewId });
     expect(await exec(o, o.lan, 'social.saved_view.delete', { viewId: mine.viewId })).toEqual({ viewId: mine.viewId });
     expect((await list(o, o.lan)).map((v) => v.name)).toEqual(['Nhóm Lan (tuần)']);
+  });
+
+  it('answers the same SAVED_VIEW_NAME_TAKEN when an admin update collides with a hidden private view as with an ordinary taken name (#5832)', async () => {
+    const o = await org();
+    const sharedA = await save(o, o.lan, { name: 'Chung A', shared: true });
+    const target = await save(o, o.lan, { name: 'Bí mật', shared: true });
+    const snapshot = (err: unknown) => {
+      expect(err).toBeInstanceOf(DomainError);
+      const d = err as DomainError;
+      return { code: d.code, status: d.status, message: d.message, details: d.details };
+    };
+    const capture = async (fn: () => Promise<unknown>) => {
+      try {
+        await fn();
+      } catch (err) {
+        return snapshot(err);
+      }
+      throw new Error('expected save update to fail');
+    };
+
+    // Ordinary collision: target is shared and visible under RLS.
+    const adminOrdinary = await capture(() => save(o, o.admin, { viewId: sharedA.viewId, name: 'Bí mật', shared: true }));
+    const ownerOrdinary = await capture(() => save(o, o.owner, { viewId: sharedA.viewId, name: 'Bí mật', shared: true }));
+    expect(adminOrdinary).toEqual({ code: 'SAVED_VIEW_NAME_TAKEN', status: 409, message: 'Đã có chế độ xem cùng tên', details: { name: 'Bí mật' } });
+    expect(ownerOrdinary).toEqual(adminOrdinary);
+
+    // Private-name collision: Lan turns target private so RLS hides it from admin/owner, hitting saved_view_member_name_uq.
+    await save(o, o.lan, { viewId: target.viewId, name: 'Bí mật', shared: false });
+    expect((await list(o, o.admin)).map((v) => v.name)).toEqual(['Chung A']);
+    expect(await raw(o, o.admin)).toEqual(['Chung A']);
+
+    const adminPrivate = await capture(() => save(o, o.admin, { viewId: sharedA.viewId, name: 'Bí mật', shared: true }));
+    const adminPrivateNfd = await capture(() => save(o, o.admin, { viewId: sharedA.viewId, name: '  Bí mật '.normalize('NFD'), shared: true }));
+    const ownerPrivate = await capture(() => save(o, o.owner, { viewId: sharedA.viewId, name: 'Bí mật', shared: true }));
+    expect(adminPrivate).toEqual(adminOrdinary);
+    expect(adminPrivateNfd).toEqual(adminOrdinary);
+    expect(ownerPrivate).toEqual(ownerOrdinary);
+
+    // Neither view changed, and another member's own view with the same name does not collide across owners.
+    expect((await list(o, o.lan)).map((v) => [v.name, v.shared])).toEqual([
+      ['Bí mật', false],
+      ['Chung A', true],
+    ]);
+    await save(o, o.admin, { name: 'Riêng của admin' });
+    await save(o, o.admin, { viewId: sharedA.viewId, name: 'Riêng của admin', shared: true });
+    expect((await list(o, o.admin)).map((v) => v.name)).toEqual(['Riêng của admin', 'Riêng của admin']);
   });
 
   it('keeps one name per member, at most 20 views per member under a lock, and drops a member’s views with them', async () => {

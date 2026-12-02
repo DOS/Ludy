@@ -146,7 +146,10 @@ describe('note-ai-model adapters (#1677)', () => {
           expect(typeof msg.content).toBe('string');
         }
       }
-      expect(logLines).toEqual([]);
+      // The only line allowed is the meter's one warning for a call cut off with nothing to settle at (#5816): it names the feature key, never a prompt or an answer.
+      expect(logLines.filter((line) => !line.startsWith('[ai-meter] a notes.summary call was cut off'))).toEqual([]);
+      expect(logLines.length).toBeLessThanOrEqual(1);
+      for (const line of logLines) expect(line).not.toMatch(/CANARY|Bí mật/);
     } finally {
       for (const spy of spies) spy.mockRestore();
     }

@@ -125,6 +125,14 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/portal/view':
+    'public Projects client portal view (#2603 / #5892 Step 0 / #5893 Slice 1, ADR-0062): 43-char 256-bit capability token in POST JSON body (stored only as SHA-256 token_hash), enforces org_app_on + entitlement opaque 404, optional HttpOnly signed OTP session cookie when allowed_emails is set, rate limit, no-store/no-referrer headers, and strict allowlisted portal_task projection',
+  '/api/projects/portal/otp/request':
+    'public Projects client portal email OTP request (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): zero CAPTCHA per #203; checks org_app_on + entitlement opaque 404, mail_suppression, edge IP/token/email rate limits, 2 KB body cap, DB hourly caps in MACHINERY portal_otp, and uniform opaque response to prevent allowed_emails enumeration',
+  '/api/projects/portal/otp/verify':
+    'public Projects client portal email OTP verify (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, rate limit, 2 KB body cap, constant-time SHA-256 match locked after 5 failed attempts, and mints HttpOnly HMAC-signed session cookie scoped to /api/projects/portal',
+  '/api/projects/portal/feedback':
+    'public Projects client portal deliverable feedback submit (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): checks org_app_on + entitlement opaque 404, allow_client_feedback = true, optional OTP cookie when allowed_emails is set, rate limit, 8 KB body cap, max 200 entries per link, forces tainted = true (ADR-0018), and never mutates ludy_kernel.task.status',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

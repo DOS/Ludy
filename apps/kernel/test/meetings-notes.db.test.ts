@@ -180,6 +180,32 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: 'cũng vậy' })).toMatchObject({ saved: true });
   });
 
+  it('holds a save on the meeting lock a put holds, and refuses it as stale when the note changed meanwhile, so the put is not lost (#5881)', async () => {
+    setSummaryEnabled(false);
+    const meetingId = await seedMeeting('recorder');
+    const first = await exec<{ updatedAt: string | null }>('recorder', 'meetings.notes.save', { meetingId, body: 'một', basedOn: null });
+    await admin(async (c) => {
+      // What put_to_notes does (brief-draft.ts): the meeting row first, then the note, in one transaction.
+      await c.query('BEGIN');
+      await c.query('SELECT 1 FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, meetingId]);
+      let settled = false;
+      const save = refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'một (sửa của người ghi)', basedOn: first.updatedAt })).finally(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      // The save waits on the lock: it has neither written nor refused. Without the lock it would read the stamp of the note as it was, pass, and replace the put after the commit.
+      expect(settled).toBe(false);
+      await c.query('UPDATE ludy_meetings.meeting_note SET body = $3, updated_at = now() + interval \'1 second\' WHERE org_id = $1 AND meeting_id = $2', [
+        orgId,
+        meetingId,
+        'một\n\nbản tóm tắt thêm vào',
+      ]);
+      await c.query('COMMIT');
+      expect(await save).toBe('NOTES_STALE');
+    });
+    expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['một\n\nbản tóm tắt thêm vào']);
+  });
+
   it('shows the notes to no one but the recorder: an attendee, an owner, a member outside the meeting, and the table itself', async () => {
     const meetingId = await seedMeeting('recorder');
     await exec('recorder', 'meetings.notes.save', { meetingId, body: NOTES });
