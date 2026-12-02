@@ -53,7 +53,9 @@ export const titleStatus = defineQuery({
   },
 });
 
-// The recorder gives the meeting a new title: a pick from Vy's suggestions or one typed by hand. The recorder only. The title is the recorder's own text, so it is cleaned (control, bidi, zero-width and
+// The recorder gives the meeting a new title: a pick from Vy's suggestions or one typed by hand. The recorder only. The title is the recorder's own text whatever it came from (#5925): it claims no
+// provenance (no AI mark, no source key), the suggestions are never stored, and the recorder could type the same words, so a suggestion that went out of date in a tab (a name erased in another session) is
+// not re-checked here: the rule is that the recorder owns the title. The same tab's redaction drops the suggestions on screen (the component remounts on `redactedEpoch`). The title is the recorder's own text, so it is cleaned (control, bidi, zero-width and
 // separator characters out, spaces folded, one line) and kept to 1 to 200 characters, the bounds of a title at creation, but not held to the checks of a suggestion (a figure the transcript does not say is
 // the recorder's to write). The audit row holds the meeting's id only: never the old or the new title.
 export const meetingRename = defineCommand({
