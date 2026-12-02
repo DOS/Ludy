@@ -7169,6 +7169,15 @@ export const vi = {
       greeting: 'Chào anh/chị,',
       line: 'Bên em xin nhắc về việc "{title}", hạn {date}, hiện vẫn chưa xong.',
       closing: 'Anh/chị cho bên em biết khi nào xong nhé. Em cảm ơn.',
+      vy: 'Để Vy viết lời chào và lời kết',
+      vyUndo: 'Dùng lời có sẵn',
+      wording: {
+        used: 'Vy đã viết lời chào và lời kết; việc và hạn là của Ludy. Hãy đọc tin dưới đây, rồi đọc lại trong Hộp thư trước khi gửi.',
+        off: 'Vy chưa được bật ở đây nên giữ lời có sẵn.',
+        busy: 'Bạn nhờ Vy khá nhiều lần trong một phút. Giữ lời có sẵn; thử lại sau vài phút.',
+        budget: 'Vy đã dùng hết ngân sách AI tháng này hoặc đang tạm dừng. Giữ lời có sẵn.',
+        failed: 'Vy chưa viết được lời đủ tốt. Giữ lời có sẵn.',
+      },
     },
     // A series of meetings (#3542): the open items of the previous meeting, and the recorder's click that says a meeting follows an earlier one.
     series: {

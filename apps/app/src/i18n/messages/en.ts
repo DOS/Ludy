@@ -7170,6 +7170,15 @@ export const en = {
       greeting: 'Hello,',
       line: 'We would like to remind you about "{title}", due on {date}, which is still open.',
       closing: 'Please let us know when it will be done. Thank you.',
+      vy: 'Let Vy word the greeting and closing',
+      vyUndo: 'Use the fixed words',
+      wording: {
+        used: 'Vy wrote the greeting and the closing; the item and its due day are Ludy\'s. Read the message below, then again in the Inbox, before you send it.',
+        off: 'Vy is not switched on here, so the fixed words stay.',
+        busy: 'You asked Vy quite often in a minute. The fixed words stay; try again in a few minutes.',
+        budget: 'Vy has used this month\'s AI budget or is paused. The fixed words stay.',
+        failed: 'Vy could not word it well enough. The fixed words stay.',
+      },
     },
     // A series of meetings (#3542): the open items of the previous meeting, and the recorder's click that says a meeting follows an earlier one.
     series: {

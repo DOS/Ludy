@@ -5,7 +5,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildMeetingReminderDraft } from '@ludy/kernel-contract';
+import { buildMeetingReminderDraft, reminderLateOf } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog, translatorFor } from '../src/i18n/runtime.ts';
@@ -38,7 +38,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
   useNavigate: () => () => Promise.resolve(),
 }));
 
-const { MeetingReminder } = await import('../src/components/meeting-reminder.tsx');
+const { MeetingReminder, ReminderVy, WORDING, daysOverdue } = await import('../src/components/meeting-reminder.tsx');
 
 const thread = (id: string, provider = 'zalo_oa', kind = 'direct') => ({ id, kind, status: 'new', channel: { connectionId: 'cc1', provider, displayName: 'OA Cửa hàng' }, lastMessageAt: '2026-11-14T08:00:00.000Z' });
 const OVERDUE = { meetingId: 'm1', items: [{ itemId: 'i1', title: 'Gửi báo giá đợt hai', dueOn: '2026-12-01' }, { itemId: 'i2', title: 'Chuyển khoản tiền cọc', dueOn: '2026-11-20' }] };
@@ -126,4 +126,53 @@ describe('the reminder text in the two languages', () => {
       expect(draft.text).not.toMatch(/\b(Vy|Ly|Dy|Uy)\b/u);
     });
   }
+});
+
+describe('Vy words the greeting and the closing (#6055 step 2)', () => {
+  const words = { greeting: 'Chào anh/chị, em nhắn nhắc nhẹ về công việc ạ.', closing: 'Anh/chị cho bên em biết khi nào xong nhé.' };
+  const box = (given: typeof words | null, locale: 'en' | 'vi' = 'en'): string =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={client.current}>
+        <IntlProvider locale={locale} messages={catalog(locale)}>
+          <ReminderVy dueOn="2026-12-01" words={given} onWords={() => undefined} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+  it('offers one button, no state before the click, and the way back to the fixed words only once Vy has written', () => {
+    const before = box(null);
+    expect(before).toContain('data-testid="meeting-reminder-vy"');
+    expect(before).toContain(en.meetings.reminder.vy);
+    expect(before).not.toContain('data-testid="meeting-reminder-vy-state"');
+    expect(before).not.toContain('data-testid="meeting-reminder-vy-undo"');
+    const after = box(words, 'vi');
+    expect(after).toContain(viMessages.meetings.reminder.vy);
+    expect(after).toContain('data-testid="meeting-reminder-vy-undo"');
+    expect(after).toContain(viMessages.meetings.reminder.vyUndo);
+  });
+
+  it('says every state in both languages, with the same keys, and the used state says to read it twice', () => {
+    for (const key of Object.values(WORDING)) {
+      const path = key.split('.') as ['wording', 'used'];
+      const enText = (en.meetings.reminder as Record<string, Record<string, string>>)[path[0]]?.[path[1]];
+      const viText = (viMessages.meetings.reminder as Record<string, Record<string, string>>)[path[0]]?.[path[1]];
+      expect(enText, `en ${key}`).toBeTruthy();
+      expect(viText, `vi ${key}`).toBeTruthy();
+    }
+    expect(Object.keys(en.meetings.reminder.wording).sort()).toEqual(Object.keys(viMessages.meetings.reminder.wording).sort());
+    expect(en.meetings.reminder.wording.used).toContain('Inbox');
+    expect(viMessages.meetings.reminder.wording.used).toContain('Hộp thư');
+  });
+
+  it('counts the days since the due day began in Vietnam, and only a bucket of them is ever sent', () => {
+    const at = (iso: string) => new Date(iso);
+    // 2026-12-01 begins at 2026-11-30T17:00:00Z.
+    expect(daysOverdue('2026-12-01', at('2026-11-30T16:59:59Z'))).toBe(0);
+    expect(daysOverdue('2026-12-01', at('2026-12-02T17:00:00Z'))).toBe(2);
+    expect(daysOverdue('2026-12-01', at('2026-12-11T16:59:59Z'))).toBe(10);
+    expect(daysOverdue('not a day', at('2026-12-12T00:00:00Z'))).toBe(0);
+    expect(reminderLateOf(daysOverdue('2026-12-01', at('2026-12-02T17:00:00Z')))).toBe('days');
+    expect(reminderLateOf(daysOverdue('2026-12-01', at('2026-12-09T00:00:00Z')))).toBe('week');
+    expect(reminderLateOf(daysOverdue('2026-11-01', at('2026-12-09T00:00:00Z')))).toBe('weeks');
+  });
 });
