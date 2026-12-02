@@ -6,7 +6,12 @@ export interface PillViewPayload {
   title: string;
   elapsedMs: number;
   warning: string | null;
+  eventTitle?: string | null;
+  eventDetached?: boolean;
 }
+
+export const PILL_DETACHED_TEXT = 'Đã gỡ sự kiện lịch';
+export const PILL_DETACH_FAILED_TEXT = 'Chưa gỡ được, thử lại';
 
 export function formatPillClock(elapsedMs: number): string {
   const total = Math.floor(Math.max(0, elapsedMs) / 1000);
@@ -22,6 +27,7 @@ export function bootPillUi(): void {
     ludyDesktopBridge?: {
       pillInit(): Promise<PillViewPayload | null>;
       pillStop(): Promise<void>;
+      pillDetachEvent(): Promise<{ ok: boolean }>;
       onPillUpdate(cb: (state: PillViewPayload) => void): () => void;
     };
   }).ludyDesktopBridge;
@@ -31,6 +37,12 @@ export function bootPillUi(): void {
   const clockEl = document.getElementById('pill-clock')!;
   const warningEl = document.getElementById('pill-warning')!;
   const stopBtn = document.getElementById('pill-stop') as HTMLButtonElement;
+  const eventRow = document.getElementById('pill-event')!;
+  const eventTitleEl = document.getElementById('pill-event-title')!;
+  const detachBtn = document.getElementById('pill-detach') as HTMLButtonElement;
+  const detachStatus = document.getElementById('pill-detach-status')!;
+
+  let detaching = false;
 
   const render = (state: PillViewPayload | null) => {
     if (!state) return;
@@ -42,11 +54,47 @@ export function bootPillUi(): void {
     } else {
       warningEl.classList.add('hidden');
     }
+    if (state.eventTitle) {
+      eventRow.classList.remove('hidden');
+      eventTitleEl.textContent = state.eventTitle;
+      if (state.eventDetached) {
+        // The old title is not shown beside "removed": it is no longer the call of this recording.
+        eventTitleEl.textContent = '';
+        detachBtn.classList.add('hidden');
+        detachStatus.textContent = PILL_DETACHED_TEXT;
+      } else {
+        detachBtn.classList.remove('hidden');
+        if (!detaching) detachBtn.disabled = false;
+        // Keep a failure message across the elapsed-time updates until the next try.
+      }
+    } else {
+      eventRow.classList.add('hidden');
+    }
   };
 
   stopBtn.addEventListener('click', () => {
     stopBtn.disabled = true;
     void bridge.pillStop();
+  });
+
+  detachBtn.addEventListener('click', () => {
+    if (detaching) return;
+    detaching = true;
+    detachBtn.disabled = true;
+    detachStatus.textContent = '';
+    void bridge
+      .pillDetachEvent()
+      .catch(() => ({ ok: false }))
+      .then((res) => {
+        detaching = false;
+        if (res.ok) {
+          detachBtn.classList.add('hidden');
+          detachStatus.textContent = PILL_DETACHED_TEXT;
+        } else {
+          detachBtn.disabled = false;
+          detachStatus.textContent = PILL_DETACH_FAILED_TEXT;
+        }
+      });
   });
 
   bridge.onPillUpdate(render);

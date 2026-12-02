@@ -10,7 +10,8 @@
 // consumer (an 8 MiB part on a slow uplink to the bucket) or a long computation may take. Bytes that arrived but wait for a consumer
 // are not a stall either: the stall timer only fires when the request has nothing buffered. A request without a body, a response that
 // streams for hours and a handler that works long after the body are not affected. The stall guard is not a minimum rate: a client
-// that sends a byte every 59 seconds is not cut by it, only by the deadline (non-media) or the request timeout (media).
+// that sends a byte every 59 seconds is not cut by it, only by the deadline (non-media) or the request timeout (media). Silence is looked for on a
+// tick of a quarter of the stall time, so a body is cut after between stallMs and stallMs plus one tick (60 to 75 s by default) without a byte.
 import type { IncomingMessage, Server } from 'node:http';
 
 export const DEFAULT_MEDIA_REQUEST_TIMEOUT_S = 2700;
@@ -40,7 +41,8 @@ export function guardBody(req: IncomingMessage, options: BodyGuardOptions): void
   const media = isMediaUpload(req);
   const tickMs = Math.max(1, Math.min(options.stallMs, Math.floor(options.stallMs / 4)));
   let lastBytesRead = socket.bytesRead;
-  let lastProgressAt = Date.now();
+  // The monotonic clock, like the timers the guard replaced: a step of the wall clock (a VM resumed, an NTP step) must not read as silence (#5871).
+  let lastProgressAt = performance.now();
   let closed = false;
   // `complete`: the parser has the whole message. The consumer may not have taken it all (the web stream's queue, a slow handler),
   // and 'end' waits for it, but the client has done its part.
@@ -55,8 +57,8 @@ export function guardBody(req: IncomingMessage, options: BodyGuardOptions): void
     // Bytes are waiting for the handler to take them or new wire bytes arrived: the client is not the one that is slow.
     if (currentBytes !== lastBytesRead || req.readableLength > 0) {
       lastBytesRead = currentBytes;
-      lastProgressAt = Date.now();
-    } else if (Date.now() - lastProgressAt >= options.stallMs) {
+      lastProgressAt = performance.now();
+    } else if (performance.now() - lastProgressAt >= options.stallMs) {
       socket.destroy();
       done();
     }

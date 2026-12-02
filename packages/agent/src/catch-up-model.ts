@@ -26,15 +26,17 @@ export async function generateMeetingCatchUpText(
   try {
     const { text, usage } = await metered(
       'meetings.catch_up',
-      () =>
-        generateText({
+      (sent) => {
+        sent();
+        return generateText({
           model: chatModel(config),
           system: prompt.system,
           prompt: prompt.user,
           abortSignal: AbortSignal.timeout(timeoutMs),
           maxRetries: 0,
           maxOutputTokens: CATCH_UP_MAX_OUTPUT_TOKENS,
-        }),
+        });
+      },
       undefined,
       prompt.expected,
     );

@@ -135,6 +135,35 @@ describe('TikTokPublisher', () => {
     });
   });
 
+  it('caps concurrent mediaUrl reads and deduplicates repeated photo fileIds (#2201)', async () => {
+    const { fetchImpl, calls } = tiktok({
+      'POST open.tiktokapis.com/v2/post/publish/creator_info/query/': [creator()],
+      'POST open.tiktokapis.com/v2/post/publish/content/init/': [{ body: { data: { publish_id: 'p_pub_cap~v2.1' }, error: ok } }],
+    });
+    const img = (fileId: string) => ({ fileId, mime: 'image/jpeg', sizeBytes: 4, altText: null });
+    const photos = [img('f-1'), img('f-2'), img('f-1'), img('f-3'), img('f-4'), img('f-5'), img('f-6'), img('f-7'), img('f-8'), img('f-2')];
+    let inFlight = 0;
+    let peak = 0;
+    const seen: string[] = [];
+    const mediaUrl = async (fileId: string) => {
+      seen.push(fileId);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight -= 1;
+      return `https://media.ludy.example/${fileId}`;
+    };
+    const content = { body: 'Bộ ảnh', title: null, linkUrl: null, media: photos };
+    expect(await new TikTokPublisher(APP, fetchImpl).publish(input({ content, mediaUrl, settings: { privacyLevel: 'PUBLIC_TO_EVERYONE', allowComments: true } }))).toEqual({
+      kind: 'pending',
+      externalRef: 'p_pub_cap~v2.1',
+      checkAfterSeconds: 30,
+    });
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(seen).toEqual(['f-1', 'f-2', 'f-3', 'f-4', 'f-5', 'f-6', 'f-7', 'f-8']);
+    expect((calls[1]?.body as { source_info?: { photo_images: string[] } } | undefined)?.source_info?.photo_images).toHaveLength(10);
+  });
+
   it('refuses photos it cannot send before any call, and explains an unverified media domain (#710)', async () => {
     const none = tiktok({});
     const publisher = new TikTokPublisher(APP, none.fetchImpl);

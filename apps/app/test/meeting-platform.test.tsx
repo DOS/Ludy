@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { MEETING_PLATFORM_ERROR_CODES, type MeetingPlatformConnectionView, type MeetingPlatformRecordingView } from '@ludy/kernel-contract';
-import { IMPORT_NOTICE } from '@ludy/meeting-recorder';
+import { IMPORT_NOTICE, IMPORT_WRITTEN_NOTICE } from '@ludy/meeting-recorder';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -624,6 +624,9 @@ describe('ImportForm (the "Nhập" dialog)', () => {
       expect(select, locale).toContain('value="in_writing"');
       expect(select, locale).toContain(esc(messages.meetings.form.selectConsentMethod));
       expect(html, locale).toContain(esc(messages.meetings.platform.dialog.consentWritten));
+      // The notice shown is the written text, whose version the server records (#5824): not the platform's text, which says the platform showed a notice.
+      expect(html, locale).toContain(esc(IMPORT_WRITTEN_NOTICE.text[locale]));
+      expect(html, locale).not.toContain(esc(IMPORT_NOTICE.text[locale]));
       expect(disabledSubmit(html), locale).toMatch(/ disabled=/);
       expect(/<[^>]*data-slot="checkbox"[^>]*>/.exec(html)?.[0], locale).not.toMatch(/ data-disabled| disabled=/);
       expect(html, locale).toContain('max-md:min-h-11');
