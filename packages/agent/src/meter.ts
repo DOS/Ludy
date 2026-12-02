@@ -344,7 +344,7 @@ function isCutOff(error: unknown, depth = 0): boolean {
   if (!(error instanceof Error)) return false;
   if (CUT_OFF_NAMES.has(error.name)) return true;
   if ((error as { kind?: unknown }).kind === 'timeout') return true;
-  return depth < 2 && error.cause !== undefined && isCutOff(error.cause, depth + 1);
+  return depth < 2 && error.cause instanceof Error && isCutOff(error.cause, depth + 1);
 }
 
 // The one door to the model: `call` is the generateText call, made only once the meter admitted it. The caller's own
@@ -400,6 +400,8 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
     } else if (cutOffUsage) {
       await settle(cutOffUsage);
     } else {
+      // A call cut off with nothing to settle at is released to zero: named here (the feature key only, never a prompt or an answer) so a feature that still passes neither `cutOff` nor `expected` shows up (#5816).
+      if (isCutOff(error)) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
       await release();
     }
     throw error;
