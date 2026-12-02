@@ -3165,7 +3165,7 @@ export const personalDataErase = defineCommand({
            AND a.actor_type = 'system'
            AND a.detail ->> 'format' = ${EXPORT_FORMAT}
            AND NULLIF(a.detail ->> 'manifest_key', '') IS NOT NULL
-           AND a.detail ->> 'expires_at' ~ '^\d{4}-\d{2}-\d{2}'
+           AND a.detail ->> 'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
       ), live_exports AS (
         SELECT manifest_key,
                pg_catalog.max(expires_at_text::timestamptz) AS expires_at
