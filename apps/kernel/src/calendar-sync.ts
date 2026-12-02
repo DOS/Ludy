@@ -13,6 +13,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { CredentialError, DomainError, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { busyPieces, type SealedCalendarCredential, type WriteBackAction } from '@ludy/kernel';
+import { caldavUrlHashFromSecret } from './caldav-url-hash.ts';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.calendar.sync' };
 export const CALENDAR_SYNC_SWEEP_MS = 15 * 60_000;
@@ -259,7 +260,14 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
     if ('refused' in result) return expire(result.refused);
     if ('failed' in result) return retry(result.failed);
     const next = deps.broker.seal(result.secret, binding);
-    const command = { connectionId: job.connectionId, ifVersion: version, expiresAt: result.expiresAt?.toISOString() ?? null, credential: { keyId: next.keyId, envelope: next.envelope.toString('base64') } };
+    const urlHash = caldavUrlHashFromSecret(deps.broker, job.orgId, state.provider, result.secret);
+    const command = {
+      connectionId: job.connectionId,
+      ifVersion: version,
+      expiresAt: result.expiresAt?.toISOString() ?? null,
+      credential: { keyId: next.keyId, envelope: next.envelope.toString('base64') },
+      ...(urlHash ? { urlHash } : {}),
+    };
     // The provider may have rotated the refresh token: this write is the only copy of the new pair, so a passing
     // database error is retried.
     let stored: { refreshed: boolean; updatedAt?: string } | null = null;

@@ -16,7 +16,41 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { CALENDAR_LINK_MAX_ATTEMPTS, CALENDAR_PROVIDERS, CALDAV_WRITE_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, canReadEventsWith, canWriteBackWith, zCalendarOAuthProvider, zId, type CalendarConnectionView } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, keyedHash, sha256Hex, type CommandContext, type CredentialBroker } from '@ludy/kernel-runtime';
+
+const KEYED_HASH_ROOT_INFO = 'crove.keyed-hash.root.v1';
+const CALDAV_URL_HASH_PURPOSE = 'calendar_connection.url';
+
+// Org-scoped keyed HMAC-SHA256 of the normalized CalDAV calendar URL.
+// Pre-hashes the normalized URL with SHA-256 so valid Unicode URLs (<= 500 chars before percent-encoding) never exceed
+// KEYED_HASH_MAX_VALUE_BYTES, and returns all active/previous-key HMACs plus the legacy unsalted SHA-256 for matching.
+export function caldavUrlHashes(
+  broker: Pick<CredentialBroker, 'deriveKeys' | 'derive'>,
+  orgId: string,
+  url: string,
+): { current: string; matchSet: string[] } {
+  const scopedOrgId = orgId.toLowerCase();
+  const urlDigest = sha256Hex(url);
+  const roots = broker.deriveKeys?.(KEYED_HASH_ROOT_INFO);
+  if (roots && roots.length > 0) {
+    try {
+      const hashes = roots.map((r) => keyedHash(r.key, scopedOrgId, CALDAV_URL_HASH_PURPOSE, urlDigest));
+      return { current: hashes[0]!, matchSet: [...new Set([...hashes, urlDigest])] };
+    } finally {
+      for (const r of roots) r.key.fill(0);
+    }
+  }
+  const single = broker.derive?.(KEYED_HASH_ROOT_INFO);
+  if (single) {
+    try {
+      const hash = keyedHash(single, scopedOrgId, CALDAV_URL_HASH_PURPOSE, urlDigest);
+      return { current: hash, matchSet: [...new Set([hash, urlDigest])] };
+    } finally {
+      single.fill(0);
+    }
+  }
+  throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+}
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -109,15 +143,22 @@ export const calendarOAuthConsume = defineCommand({
   },
 });
 
-export const zCalendarConnect = z.strictObject({
-  provider: z.enum(CALENDAR_PROVIDERS),
-  externalAccount: z.string().trim().toLowerCase().min(1).max(200),
-  displayName: z.string().trim().min(1).max(200),
-  scopes: z.array(z.string().min(1).max(200)).max(20),
-  expiresAt: zInstant.nullable(),
-  credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
-  urlHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
-});
+export const zCalendarConnect = z
+  .strictObject({
+    provider: z.enum(CALENDAR_PROVIDERS),
+    externalAccount: z.string().trim().toLowerCase().min(1).max(200),
+    displayName: z.string().trim().min(1).max(200),
+    scopes: z.array(z.string().min(1).max(200)).max(20),
+    expiresAt: zInstant.nullable(),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+    urlHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    // Additional keyed (or legacy SHA-256) hashes accepted during key rotation or pre-upgrade migration.
+    urlHashMatches: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(16).optional(),
+  })
+  .refine((v) => v.urlHashMatches === undefined || v.urlHash !== undefined, {
+    message: 'urlHashMatches requires urlHash',
+    path: ['urlHashMatches'],
+  });
 
 export const calendarConnect = defineCommand({
   name: 'kernel.calendar.connect',
@@ -180,11 +221,15 @@ export const calendarConnect = defineCommand({
       // reconnect without deleting existing events on a password rotation). Whenever the URL did change, always retire
       // the old connection to disconnecting (never reuse connectionId, even if no link is committed yet so an in-flight
       // PUT cannot record onto the new URL's row).
+      const acceptedHashes =
+        input.urlHash !== undefined
+          ? [...new Set([input.urlHash, ...(input.urlHashMatches ?? [])])]
+          : [];
       const urlChanged =
         input.provider === 'caldav' &&
         input.urlHash !== undefined &&
         existing.url_hash !== null &&
-        existing.url_hash !== input.urlHash;
+        !acceptedHashes.includes(existing.url_hash);
       if (urlChanged) {
         await ctx.trx.deleteFrom('ludy_kernel.calendar_event').where('org_id', '=', ctx.orgId).where('source_id', '=', existing.id).execute();
         await ctx.trx
@@ -397,7 +442,13 @@ export const calendarMarkFailed = defineCommand({
 // answer says so: the caller then drops the new tokens.
 export const calendarRefresh = defineCommand({
   name: 'kernel.calendar.refresh',
-  input: z.strictObject({ connectionId: zId, ifVersion: zInstant, expiresAt: zInstant.nullable(), credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }) }),
+  input: z.strictObject({
+    connectionId: zId,
+    ifVersion: zInstant,
+    expiresAt: zInstant.nullable(),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+    urlHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -419,7 +470,11 @@ export const calendarRefresh = defineCommand({
       .catch(calendarError);
     await ctx.trx
       .updateTable('ludy_kernel.calendar_connection')
-      .set({ expires_at: input.expiresAt, updated_at: ctx.now })
+      .set({
+        expires_at: input.expiresAt,
+        updated_at: ctx.now,
+        ...(row.provider === 'caldav' && input.urlHash !== undefined ? { url_hash: input.urlHash } : {}),
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .execute();
@@ -440,6 +495,7 @@ export const calendarReseal = defineCommand({
     fromKeyId: zKeyId,
     fromEnvelopeSha256: z.string().regex(/^[0-9a-f]{64}$/),
     credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+    urlHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -469,6 +525,14 @@ export const calendarReseal = defineCommand({
     await sql`SELECT ludy_kernel.calendar_credential_put(${input.connectionId}::uuid, ${input.credential.keyId}, pg_catalog.decode(${input.credential.envelope}, 'base64'))`
       .execute(ctx.trx)
       .catch(calendarError);
+    if (row.provider === 'caldav' && input.urlHash !== undefined) {
+      await ctx.trx
+        .updateTable('ludy_kernel.calendar_connection')
+        .set({ url_hash: input.urlHash })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.connectionId)
+        .execute();
+    }
     // Key ids only: they name a key without revealing it.
     ctx.audit({ connection_id: input.connectionId, provider: row.provider, from_key_id: input.fromKeyId, key_id: input.credential.keyId });
     return { connectionId: input.connectionId, resealed: true };
