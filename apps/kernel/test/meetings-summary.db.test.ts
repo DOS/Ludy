@@ -198,7 +198,8 @@ suite('the recorder\'s Vy summary copied into the draft (#2580, M6 part B1)', ()
     const { meetingId, summary, chapters, expansion } = await threeRunsOf('nguoi.sua@summary.test');
     // A correction that leaves the results stored (the erasure drops them, see the next test): the lines and the notes are other words now, and the keys of the runs are of the words that were.
     await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET text = $3 WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId, 'Liên hệ lại để gửi báo giá']);
-    await exec('owner', 'meetings.notes.save', { meetingId, body: 'Hẹn lại' });
+    // The notes as another words: a raw update, since the save command asks for the version the notes were opened at (#5926) and this test is about the keys, not that guard.
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_note SET body = $3 WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId, 'Hẹn lại']);
     expect(await refuses(exec('owner', 'meetings.summary.copy_result', { meetingId, runId: summary }))).toBe('SUMMARY_SOURCE_CHANGED');
     expect(await refuses(exec('owner', 'meetings.chapters.copy_result', { meetingId, runId: chapters }))).toBe('CHAPTERS_STALE');
     expect(await refuses(query('owner', 'meetings.notes.preview', { meetingId, runId: expansion }))).toBe('SUMMARY_SOURCE_CHANGED');
