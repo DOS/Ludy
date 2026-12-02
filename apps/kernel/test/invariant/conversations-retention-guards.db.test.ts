@@ -791,14 +791,14 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
     expect(await readIdentity(legacyPrefixedId)).toMatchObject({ external_user_id: legacyHash, display_name: null, party_id: null });
 
     // System actor can clear erased_at (30-day retention purge) while leaving external_user_id unchanged, then delete the orphan tombstone;
-    // un-tombstoning or re-erasing that cleared erased:% row remains refused.
+    // un-tombstoning or repopulating PII on that cleared erased:% row remains refused.
     await expect(
       runAsSystem("UPDATE ludy_kernel.conversation_identity SET erased_at = NULL, display_name = 'Leak' WHERE org_id = $1 AND id = $2", [o.orgId, returnedId]),
     ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     await runAsSystem('UPDATE ludy_kernel.conversation_identity SET erased_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, returnedId]);
     expect(await readIdentity(returnedId)).toMatchObject({ external_user_id: expectedHash, display_name: null, party_id: null, erased_at: null });
     await expect(
-      runAsSystem('UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, returnedId]),
+      runAsSystem("UPDATE ludy_kernel.conversation_identity SET display_name = 'Leak' WHERE org_id = $1 AND id = $2", [o.orgId, returnedId]),
     ).rejects.toThrow(/CONVERSATION_ERASE_FORBIDDEN/);
     await expect(
       runAsSystem("UPDATE ludy_kernel.conversation_identity SET external_user_id = 'u-restored' WHERE org_id = $1 AND id = $2", [o.orgId, returnedId]),

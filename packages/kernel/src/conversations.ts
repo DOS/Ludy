@@ -3325,7 +3325,7 @@ export const conversationEraseContact = defineCommand({
       const who = subjectRow;
       if (who) {
         if (TOMBSTONE_KEY_RE.test(who.external_user_id)) {
-          if (who.display_name !== null || who.party_id !== null) {
+          if (who.display_name !== null || who.party_id !== null || who.erased_at === null) {
             await ctx.trx
               .updateTable('ludy_kernel.conversation_identity')
               .set({
@@ -3341,12 +3341,35 @@ export const conversationEraseContact = defineCommand({
         } else {
           const h = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${who.provider}, ${who.external_user_id}) AS h`.execute(ctx.trx);
           const key = `erased:${h.rows[0]?.h ?? ''}`;
-          // A customer erased before, who came back and is erased again within the tombstone's 30 days: the old tombstone is replaced by
-          // this one (the key is unique), which carries the later erasure time.
-          await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('external_user_id', '=', key).where('id', '<>', subject).execute();
+          // A customer erased before, who came back and is erased again within the tombstone's 30 days: scrub any leftover references on the
+          // prior tombstone first, preserve its erased_at watermark if later, and replace it cleanly with this one.
+          const priorTomb = await ctx.trx
+            .selectFrom('ludy_kernel.conversation_identity')
+            .select(['id', 'erased_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('provider', '=', who.provider)
+            .where('external_user_id', '=', key)
+            .where('id', '<>', subject)
+            .executeTakeFirst();
+          if (priorTomb) {
+            const priorErased = await deleteThreads(ctx, sql`c.identity_id = ${priorTomb.id}::uuid`);
+            erased.threads += priorErased.threads;
+            erased.messages += priorErased.messages;
+            const priorOthers = await sql<{ conversation_id: string }>`
+              DELETE FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ${priorTomb.id}::uuid RETURNING m.conversation_id`.execute(ctx.trx);
+            erased.messages += priorOthers.rows.length;
+            if (priorOthers.rows.length > 0) {
+              await eraseGoneProposals(ctx);
+              await staleDrafts(ctx, [...new Set(priorOthers.rows.map((r) => r.conversation_id))]);
+            }
+            await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', priorTomb.id).execute();
+          }
+          const nextErasedAt = priorTomb?.erased_at
+            ? sql<Date>`GREATEST(pg_catalog.clock_timestamp(), ${priorTomb.erased_at}::timestamptz)`
+            : sql<Date>`pg_catalog.clock_timestamp()`;
           await ctx.trx
             .updateTable('ludy_kernel.conversation_identity')
-            .set({ display_name: null, party_id: null, external_user_id: key, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+            .set({ display_name: null, party_id: null, external_user_id: key, erased_at: nextErasedAt, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', subject)
             .execute();

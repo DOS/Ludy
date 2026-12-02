@@ -954,14 +954,17 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect(scrubbed).toMatchObject({ external_user_id: legHash, display_name: null, party_id: null });
     expect(scrubbed?.erased_at).toBeInstanceOf(Date);
 
-    // A pre-migration conversation whose k1 identity already has NULL display_name, party_id, and erased_at still erases its threads/messages cleanly,
-    // and a platform removal notice for an already-stored message with a k1 contact id still scrubs its body without creating a new thread/identity.
+    // A pre-migration conversation whose k1 identity already holds the real hash with NULL display_name, party_id, and erased_at still gets erased_at
+    // recorded on erase_contact (blocking replayed old messages), and a platform removal notice for an already-stored message with a k1 contact id still
+    // scrubs its body without creating a new thread/identity.
     const cleanK1ConvId = await thread(o, 'clean-k1-conv', 'Cần gỡ khi xóa', 'u-clean-k1');
     const cleanK1IdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, cleanK1ConvId]))[0]?.identity_id as string;
     const cleanK1MsgId = (
       await rows<{ external_message_id: string }>('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2', [o.orgId, cleanK1ConvId])
     )[0]?.external_message_id as string;
-    const cleanK1Hash = `erased:k1:${'c'.repeat(64)}`;
+    const cleanK1Hash = (
+      await rows<{ k: string }>("SELECT 'erased:' || ludy_kernel.conversation_identity_hash('sandbox', 'u-clean-k1') AS k")
+    )[0]?.k as string;
     await rows('UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = NULL WHERE org_id = $2 AND id = $3', [
       cleanK1Hash,
       o.orgId,
@@ -982,6 +985,37 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     expect((await rows<{ body: string; platform_removed_at: Date | null }>('SELECT body, platform_removed_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [o.orgId, cleanK1MsgId]))[0]).toMatchObject({ body: '', platform_removed_at: expect.any(Date) });
     const cleanK1Erased = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: cleanK1ConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(cleanK1Erased).toEqual({ threads: 1, messages: 1 });
+    const cleanK1After = (await rows<{ erased_at: Date | null }>('SELECT erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, cleanK1IdentId]))[0];
+    expect(cleanK1After?.erased_at).toBeInstanceOf(Date);
+    const cleanK1Replay = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.connectionId,
+        events: [{ kind: 'comment_thread', threadId: 't-clean-replay', postId: 'p-1', messageId: 'm-clean-replay', direction: 'in', contact: { id: 'u-clean-k1', name: 'Cũ' }, text: 'Lặp lại', at: pastIso }],
+      },
+      { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId },
+    );
+    expect(cleanK1Replay).toEqual({ stored: 0, duplicates: 0, ignored: 1 });
+
+    // Re-erasing a returned customer whose prior k1 tombstone still has a legacy thread and a slightly-ahead erased_at cleans up the prior references and preserves the watermark.
+    const priorReeraseHash = (
+      await rows<{ k: string }>("SELECT 'erased:' || ludy_kernel.conversation_identity_hash('sandbox', 'u-reerase-ref') AS k")
+    )[0]?.k as string;
+    const priorReeraseConvId = await thread(o, 'prior-reerase-ref', 'Tin cũ', 'u-reerase-placeholder');
+    const priorReeraseIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, priorReeraseConvId]))[0]?.identity_id as string;
+    const returnedConvId = await thread(o, 'returned-reerase-ref', 'Tin mới', 'u-reerase-ref');
+    const returnedIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, returnedConvId]))[0]?.identity_id as string;
+    await rows("UPDATE ludy_kernel.conversation_identity SET external_user_id = $1, display_name = NULL, party_id = NULL, erased_at = now() + interval '2 minutes' WHERE org_id = $2 AND id = $3", [
+      priorReeraseHash,
+      o.orgId,
+      priorReeraseIdentId,
+    ]);
+    const reEraseRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: returnedConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(reEraseRes).toEqual({ threads: 2, messages: 2 });
+    expect((await rows('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, priorReeraseIdentId])).length).toBe(0);
+    const finalReerase = (await rows<{ external_user_id: string; erased_at: Date }>('SELECT external_user_id, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [o.orgId, returnedIdentId]))[0];
+    expect(finalReerase?.external_user_id).toBe(priorReeraseHash);
+    expect(finalReerase?.erased_at.getTime()).toBeGreaterThan(Date.now() + 60_000);
 
     // Completing a partial erased_at row whose erased_at is slightly ahead of now() preserves that later replay-block boundary.
     const futurePartialRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: convExisting, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });

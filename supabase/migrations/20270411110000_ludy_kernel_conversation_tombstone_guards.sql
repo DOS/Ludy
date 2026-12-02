@@ -144,7 +144,7 @@ BEGIN
        ) THEN
       RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-    NEW.erased_at := GREATEST(v_now, COALESCE(OLD.erased_at, v_now));
+    NEW.erased_at := GREATEST(v_now, NEW.erased_at, COALESCE(OLD.erased_at, v_now));
   ELSIF OLD.erased_at IS DISTINCT FROM NEW.erased_at THEN
     IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL THEN
       IF (
@@ -152,7 +152,6 @@ BEGIN
            AND (
              NEW.display_name IS NOT NULL
              OR NEW.party_id IS NOT NULL
-             OR (OLD.display_name IS NULL AND OLD.party_id IS NULL)
              OR EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = OLD.org_id AND c.identity_id = OLD.id)
              OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = OLD.org_id AND m.author_identity_id = OLD.id)
            )
