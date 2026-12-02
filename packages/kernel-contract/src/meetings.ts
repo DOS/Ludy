@@ -933,6 +933,8 @@ export const zSummaryResult = z.strictObject({
   // A hash of the text the run was made from (the recorder's transcript lines, and their notes for an expansion of them), set by the route that stores the result (#5922). The copy refuses a run whose
   // key is not the key of the text as it is now, so text an erase or a correction has changed since is never copied back into a draft. A body stored before the key existed has none and is refused too (a private result lives 30 days).
   sourceKey: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  // The live notes only (#5932): the last live line (its seq) the run read, so the copy keys the same lines and not the ones written while the model was working. Absent for every other summary.
+  sourceThrough: z.number().int().min(-1).optional(),
 });
 export type SummaryResult = z.infer<typeof zSummaryResult>;
 
@@ -940,6 +942,13 @@ export type SummaryResult = z.infer<typeof zSummaryResult>;
  * with the body, and the copy hashes the text of the lines the recorder reads now, so an erase, a redaction or a correction in between makes the keys differ. */
 export function transcriptSourceText(segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>, notes: string | null = null): string {
   return JSON.stringify(['transcript_source', segments.map((s) => [s.startSeconds, s.endSeconds, s.speakerLabel, s.text]), notes]);
+}
+
+/** `body` with the live notes' source key and the last live line the run read (#5932). */
+export function withLiveSource(body: string, sourceKey: string, sourceThrough: number): string {
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('SOURCE_KEY_BODY');
+  return JSON.stringify({ ...(parsed as Record<string, unknown>), sourceKey, sourceThrough });
 }
 
 /** `body` (the JSON of a checked result) with its source key set. Throws when the body is not a JSON object, so a result that cannot carry a key is never stored. */
@@ -1029,6 +1038,10 @@ export const zLiveNotesInput = z.strictObject({
   language: zMeetingLanguage,
   previous: z.strictObject({ summary: z.string(), decisions: z.array(z.string()), items: z.array(z.string()) }).nullable(),
   lines: z.array(z.strictObject({ startSeconds: z.number().int().min(0), endSeconds: z.number().int().min(0), text: z.string() })),
+  // A hash of what the run is given (the previous notes and these lines) and the last line it reads (#5932): the route stores both with the result, and the copy keys the same lines again, so words an erase
+  // changed in a line or in the notes meanwhile are not copied back. Present on every answer of the module; optional so an older reader still parses one.
+  sourceKey: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  sourceThrough: z.number().int().min(-1).optional(),
 });
 export type LiveNotesInput = z.infer<typeof zLiveNotesInput>;
 export const zLiveNotesAsk = z.strictObject({ meetingId: zId });
@@ -1165,8 +1178,9 @@ export const MEETING_LINK_SUGGEST_AI = ['off', 'used', 'budget', 'busy', 'failed
 export const zMeetingLinkSuggested = z.strictObject({
   tainted: z.literal(true),
   ai: z.enum(MEETING_LINK_SUGGEST_AI),
-  parties: z.array(z.strictObject({ partyId: zId, name: z.string(), mentions: z.number().int() })).max(MEETING_LINK_SUGGEST_MAX),
-  deals: z.array(z.strictObject({ dealId: zId, title: z.string(), partyId: zId, partyName: z.string() })).max(MEETING_LINK_SUGGEST_MAX),
+  // `invited` is true for a contact (or a deal of one) whose email is among the invitees of the calendar event the meeting is linked to (#6057); `mentions` counts how often the transcript names it (0 when it does not).
+  parties: z.array(z.strictObject({ partyId: zId, name: z.string(), mentions: z.number().int(), invited: z.boolean() })).max(MEETING_LINK_SUGGEST_MAX),
+  deals: z.array(z.strictObject({ dealId: zId, title: z.string(), partyId: zId, partyName: z.string(), invited: z.boolean() })).max(MEETING_LINK_SUGGEST_MAX),
 });
 export type MeetingLinkSuggested = z.infer<typeof zMeetingLinkSuggested>;
 

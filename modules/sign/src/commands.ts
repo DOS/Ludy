@@ -17,6 +17,7 @@ import {
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
   SIGN_FOLLOWUP_RELATIONSHIP_KINDS,
+  SIGN_MAX_PAGES,
   SIGN_SHA256_HEX_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
   tableWrite,
@@ -49,6 +50,11 @@ import {
   assertMeetingMinutesCurrent,
 } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
+import {
+  ENVELOPE_PAGE_TEXT_WRITE_COLS,
+  signPageTextCommands,
+  upsertEnvelopeDocumentPageTexts,
+} from './page-text.ts';
 import { signPublicCommands } from './public-commands.ts';
 import { generateRawSigningToken, hashSigningToken, maskEmail } from './sealing.ts';
 import {
@@ -554,6 +560,11 @@ const zPageDimension = z.strictObject({
   rotation: z.number().int(),
 });
 
+const zInspectPageText = z.strictObject({
+  page: z.number().int().min(1).max(SIGN_MAX_PAGES),
+  text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+});
+
 const zEnvelopeInspectComplete = z.discriminatedUnion('outcome', [
   z.strictObject({
     envelopeId: zId,
@@ -562,6 +573,7 @@ const zEnvelopeInspectComplete = z.discriminatedUnion('outcome', [
     pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     pageDimensions: z.array(zPageDimension).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     detectedTags: zSignInspectDetectedTags,
+    pages: z.array(zInspectPageText).min(1).max(EXTRACT_LIMITS.maxPdfSignPages).optional(),
   }),
   z.strictObject({
     envelopeId: zId,
@@ -596,6 +608,7 @@ export const envelopeInspectComplete = defineCommand({
       'detected_tags_json',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_page_text', ENVELOPE_PAGE_TEXT_WRITE_COLS),
     SIGNING_EVENT_WRITE,
   ],
   handler: async (ctx, input) => {
@@ -699,6 +712,17 @@ export const envelopeInspectComplete = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', doc.id)
           .execute();
+        if (input.pages && input.pages.length > 0) {
+          await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+            orgId: ctx.orgId,
+            envelopeId: row.id,
+            documentId: doc.id,
+            docIndex: doc.doc_index,
+            sourceSha256: doc.source_sha256,
+            pages: input.pages,
+            now: ctx.now,
+          });
+        }
         const synced = await ctx.trx
           .selectFrom('ludy_sign.envelope')
           .select(['inspect_status', 'page_count', 'version'])
@@ -820,6 +844,17 @@ export const envelopeInspectComplete = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.id)
         .execute();
+      if (input.pages && input.pages.length > 0) {
+        await upsertEnvelopeDocumentPageTexts(ctx.trx, {
+          orgId: ctx.orgId,
+          envelopeId: row.id,
+          documentId: null,
+          docIndex: 1,
+          sourceSha256: row.source_sha256,
+          pages: input.pages,
+          now: ctx.now,
+        });
+      }
       await appendSigningEvent(ctx.trx, {
         orgId: ctx.orgId,
         envelopeId: row.id,
@@ -2670,5 +2705,6 @@ export const signCommands = [
   ...signEnvelopeDocumentCommands,
   ...signDepositCommands,
   ...signDossierCommands,
+  ...signPageTextCommands,
   ...signCommentCommands,
 ];

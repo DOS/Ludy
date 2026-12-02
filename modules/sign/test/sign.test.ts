@@ -375,6 +375,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'envelope_deposit',
       'envelope_document',
       'envelope_obligation',
+      'envelope_page_text',
       'field',
       'kyc_check',
       'member_signature',

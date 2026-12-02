@@ -59,6 +59,7 @@ describe('which events wait', () => {
     expect(heldAppOf('hr.recruiting.cv_extract_queued')).toBe('hr');
     expect(heldAppOf('notes.attachment.extract_queued')).toBe('notes');
     expect(heldAppOf('sign.kyc.inspect_queued')).toBe('sign');
+    expect(heldAppOf('sign.vault.page_index_queued')).toBe('sign');
     expect(SELF_RECOVERING_EVENTS.has('sign.docx_convert_queued')).toBe(true);
     expect(heldAppOf('sign.docx_convert_queued')).toBeNull();
     expect(SELF_RECOVERING_EVENTS.has('sign.envelope.document_inspect_queued')).toBe(true);

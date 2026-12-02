@@ -62,6 +62,7 @@ import {
   resolvePrimaryEnvelopeDocMap,
 } from './shared.ts';
 import { signVaultQueries } from './vault.ts';
+import { signPageTextQueries } from './page-text.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -1596,6 +1597,7 @@ export const signQueries = [
   ...signObligationQueries,
   ...signProfileQueries,
   ...signVaultQueries,
+  ...signPageTextQueries,
   ...signWebhookQueries,
   ...signPlaybookQueries,
   ...signApiKeyQueries,

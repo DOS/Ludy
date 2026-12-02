@@ -325,6 +325,7 @@ export interface LudySignSchema {
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
+  'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
   'ludy_sign.field': SignFieldTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
@@ -5277,6 +5278,22 @@ export interface SignEnvelopeObligationTable {
   next_pending_due_date: string | null;
   superseded_by_envelope_id: string | null;
   superseded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_sign.envelope_page_text */
+export interface SignEnvelopePageTextTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  document_id: string | null;
+  doc_index: Generated<number>;
+  page_number: number;
+  global_page_number: Generated<number>;
+  source_sha256: string | null;
+  page_text: Generated<string>;
+  search: ColumnType<string | null, never, never>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.envelope */

@@ -145,6 +145,10 @@ export const vi = {
     // The names the Tài chính menu gives its jobs (lean nav F2, #4792): Bán hàng opens the sales invoices, Mua hàng the vendors; the screens keep their own names for tabs and Ctrl K.
     sellMenu: 'Bán hàng',
     buyMenu: 'Mua hàng',
+    // Cộng tác (lean nav F4, #4794): the menu item that holds the tasks and its two tabs.
+    tasksMenu: 'Việc',
+    myWorkTab: 'Của tôi',
+    tasksTab: 'Cả nhóm',
     agents: 'Đội ngũ AI',
     bookings: 'Lịch hẹn',
     deals: 'Cơ hội',
@@ -461,6 +465,11 @@ export const vi = {
         deptBusinessTrips: '{count, plural, other {# đơn công tác của bộ phận đang chờ bạn duyệt cấp 1}}',
         teamBirthdays: '{count, plural, other {# đồng nghiệp có sinh nhật sắp tới (gần nhất ngày {date})}}',
         teamAnniversaries: '{count, plural, other {# đồng nghiệp tròn kỷ niệm làm việc từ 1 năm trở lên (gần nhất ngày {date})}}',
+      },
+      meetings: {
+        draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
+        unrecordedEvents: '{count, plural, other {# cuộc họp trong lịch hôm nay}} chưa có bản ghi nào',
+        nextToday: 'Cuộc họp tiếp theo của bạn hôm nay lúc {time}, hôm nay còn {count} cuộc',
       },
       ads: {
         paceOrg:'Với tốc độ này, tổ chức sẽ vượt hạn mức chi tiêu tháng',
@@ -6268,6 +6277,14 @@ export const vi = {
       },
       chip: '{title}, {date}, {time}',
     },
+    // Ô trên trang liên hệ và trang thương vụ (#5980): cùng Vy với "hỏi về các cuộc họp", chỉ trong các cuộc họp gắn với khách này mà bạn được đọc.
+    askCustomer: {
+      label: 'Hỏi về các cuộc họp của khách này',
+      placeholder: 'Ví dụ: Họ đã hỏi gì về giá?',
+      hint: 'Vy chỉ đọc các dòng bản ghi của những cuộc họp gắn ở đây mà bạn được đọc (tối đa 40 dòng từ 8 cuộc họp), gửi tới nhà cung cấp AI của hệ thống. Câu trả lời chỉ mình bạn thấy và không được lưu.',
+      plainNote: 'Không có Vy, ô này liệt kê những dòng của các cuộc họp gắn ở đây có các từ chính của câu hỏi.',
+      none: 'Không thấy gì trong các cuộc họp gắn ở đây mà bạn được đọc',
+    },
     askThis: {
       label: 'Hỏi về cuộc họp này',
       placeholder: 'Ví dụ: Khách A chốt giá bao nhiêu?',
@@ -7983,8 +8000,9 @@ export const vi = {
       forTarget: 'Cuộc họp',
       forTargetEmpty: 'Chưa có cuộc họp nào được ghi lại cho mục này.',
       suggestTitle: 'Vy gợi ý liên kết',
-      suggestNote: 'Vy đọc bản ghi lời và gợi ý, có thể chưa đúng. Chỉ khi bạn bấm thì cuộc họp mới được liên kết.',
+      suggestNote: 'Vy gợi ý từ lời mời lịch và bản ghi lời, có thể chưa đúng. Chỉ khi bạn bấm thì cuộc họp mới được liên kết.',
       suggestMentions: 'được nhắc: {count}',
+      suggestInvited: 'có trong lời mời lịch',
       prefillFailed: 'Không lưu được liên kết với lịch hẹn. Hãy liên kết trên trang cuộc họp.',
     },
   },
@@ -16102,7 +16120,8 @@ export const vi = {
     shortcuts: 'Phím tắt: N thêm việc, J và K chọn việc sau hoặc trước, E sửa việc đã chọn.',
     shortcutsReadOnly: 'Phím tắt: J và K chọn việc sau hoặc trước.',
     filterAll: 'Tất cả',
-    filterMine: 'Của tôi',
+    // Not "Của tôi": that is the tab of Việc that opens My work (lean nav F4, #4794); this filter keeps the team tasks assigned to the member.
+    filterMine: 'Giao cho tôi',
     filterOpen: 'Đang mở',
     empty: 'Chưa có việc nào',
     emptyHint: 'Bấm Thêm việc để ghi việc đầu tiên. Việc cũng hiện ở đây khi đồng nghiệp AI cần bạn xem lại.',
@@ -19913,6 +19932,7 @@ export const vi = {
       SUMMARY_OFF: 'Hệ thống này chưa bật tính năng Vy tóm tắt. Hãy tự viết bản tóm tắt.',
       SUMMARY_RESULT_INVALID: 'Không đọc được kết quả tóm tắt. Hãy nhờ Vy tóm tắt lại.',
       SUMMARY_SOURCE_CHANGED: 'Bản ghi lời nói hoặc ghi chú đã đổi từ lúc Vy viết. Hãy nhờ Vy viết lại.',
+      LIVE_NOTES_STALE: 'Các dòng trực tiếp đã đổi từ lúc Vy viết ghi chú này (ví dụ có tên vừa bị xóa). Hãy nhờ Vy viết lại.',
       TRANSCRIPT_ALREADY_COPIED: 'Bản ghi lời nói này đã được chép vào bản nháp. Hãy nhờ Vy ghi lại lần nữa.',
       SUMMARY_RESULT_NOT_FOUND: 'Cuộc họp này chưa có kết quả tóm tắt.',
       SUMMARY_RESULT_NOT_READY: 'Vy chưa tóm tắt xong.',
@@ -23093,6 +23113,7 @@ export const vi = {
       },
       today: {
         facts: 'Xem các cuộc họp hôm nay trong lịch của bạn, kèm những gì đã chốt lần trước, việc còn dở và cơ hội đang mở của khách cho từng cuộc',
+        home: 'Liệt kê việc cần bạn trong Cuộc họp hôm nay cho trang chủ: biên bản nháp chờ công bố, cuộc họp trong lịch chưa có bản ghi và cuộc họp tiếp theo',
       },
       morning: {
         get: 'Xem cài đặt thông báo buổi sáng về các cuộc họp trong ngày của bạn',
@@ -23885,6 +23906,9 @@ export const vi = {
       },
       today: 'Xem hồ sơ ký kết cần bạn hôm nay',
       vault: {
+        backfill_page_text: 'Lưu văn bản theo trang để lập chỉ mục toàn văn cho hồ sơ ký (hệ thống)',
+        page_index_job_data: 'Đọc thông tin lưu trữ tệp để lập chỉ mục văn bản theo trang (hệ thống)',
+        portfolio_summary: 'Tổng hợp giá trị, hạn hợp đồng và rủi ro trong phạm vi được phân quyền',
         search: 'Tìm kiếm hợp đồng, nghĩa vụ và điều khoản trong phạm vi được phân quyền',
       },
       webhook: {
@@ -25432,6 +25456,7 @@ export const vi = {
       matchesHeading: 'Hợp đồng phù hợp ({count})',
       openEnvelopeLink: 'Mở hợp đồng',
       pageBadge: 'Trang {page}',
+      docPageBadge: 'Tài liệu {doc}, Trang {page}',
       counterpartyChip: 'Đối tác: {name}',
       expiryChip: 'Hết hạn {date}',
       autoRenewChip: 'Tự động gia hạn',
@@ -25442,6 +25467,24 @@ export const vi = {
       aiFailedNotice: 'Câu trả lời của Vy chưa đạt kiểm tra trích dẫn nguyên văn. Hãy xem các hợp đồng phù hợp bên dưới.',
       noMatchesTitle: 'Không tìm thấy hợp đồng phù hợp',
       noMatchesHint: 'Thử tìm theo tên đối tác, tiêu đề hợp đồng, nghĩa vụ thực hiện hoặc từ khóa điều khoản.',
+      portfolio: {
+        title: 'Tổng quan danh mục hợp đồng (tính đến {date})',
+        empty: 'Chưa có hợp đồng nào trong phạm vi kho của bạn.',
+        totalLabel: 'Hợp đồng ({total})',
+        statusBreakdown: '{active} đang ký / {completed} hoàn tất / {draft} nháp / {closed} đã đóng',
+        valueLabel: 'Giá trị đã xác nhận ({currency})',
+        valueBreakdown: 'Đang ký: {active} · Hoàn tất: {completed}',
+        noValues: 'Chưa có giá trị hợp đồng đã xác nhận',
+        expiringLabel: 'Sắp hết hạn',
+        expiring30: '30 ngày: {count}',
+        expiring60: '60 ngày: {count}',
+        expiring90: '90 ngày: {count}',
+        overdueLabel: 'Quá hạn: {count}',
+        riskLabel: 'Rà soát Playbook & KYC',
+        playbookRisk: 'Hồ sơ cần lưu ý: {count} ({fail} lỗi, {warn} cảnh báo)',
+        kycRisk: 'KYC: {pending} chờ, {mismatch} lệch, {review} cần xem lại',
+        allClear: 'Chưa ghi nhận cảnh báo Playbook hoặc KYC',
+      },
       snippetKind: {
         title: 'Tiêu đề',
         counterparty: 'Đối tác',
@@ -25449,6 +25492,8 @@ export const vi = {
         clause: 'Trích dẫn điều khoản',
         summary: 'Tóm tắt',
         shared_summary: 'Điều khoản chính',
+        page_text: 'Nội dung trang',
+        playbook: 'Playbook / KYC',
       },
     },
     webhooks: {

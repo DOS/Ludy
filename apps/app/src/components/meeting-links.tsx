@@ -171,7 +171,10 @@ function Suggested({ meetingId, onError }: { meetingId: string; onError: (messag
         {parties.map((p) => (
           <li key={p.partyId} className="flex items-center justify-between gap-2 py-1" data-testid="suggested-party">
             <span>
-              {p.name} <span className="text-muted-foreground">({t('links.suggestMentions', { count: String(p.mentions) })})</span>
+              {p.name}{' '}
+              <span className="text-muted-foreground">
+                ({[p.invited ? t('links.suggestInvited') : null, p.mentions > 0 ? t('links.suggestMentions', { count: String(p.mentions) }) : null].filter(Boolean).join(', ')})
+              </span>
             </span>
             <Button size="sm" variant="outline" disabled={add.isPending} onClick={() => add.mutate({ kind: 'party', targetId: p.partyId })}>
               {t('links.addParty')}
@@ -181,7 +184,7 @@ function Suggested({ meetingId, onError }: { meetingId: string; onError: (messag
         {deals.map((d) => (
           <li key={d.dealId} className="flex items-center justify-between gap-2 py-1" data-testid="suggested-deal">
             <span>
-              {d.title} <span className="text-muted-foreground">({d.partyName})</span>
+              {d.title} <span className="text-muted-foreground">({d.invited ? `${d.partyName}, ${t('links.suggestInvited')}` : d.partyName})</span>
             </span>
             <Button size="sm" variant="outline" disabled={add.isPending} onClick={() => add.mutate({ kind: 'deal', targetId: d.dealId })}>
               {t('links.addDeal')}
