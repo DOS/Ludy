@@ -22644,6 +22644,7 @@ export const vi = {
         status: 'Xem việc của bạn và trạng thái tạo bản cập nhật nhanh cho cuộc họp',
       },
       notes_minutes: {
+        apply: 'Đưa biên bản Vy đã soạn từ ghi chú vào bản nháp, dưới dạng nội dung do Vy viết để bạn đọc trước khi chia sẻ',
         facts: 'Đọc ghi chú đã gõ của cuộc họp không ghi âm để đề xuất biên bản',
         start: 'Nhờ Vy soạn đề xuất biên bản từ ghi chú đã gõ của cuộc họp không ghi âm',
         status: 'Xem Vy có thể soạn biên bản từ ghi chú cho cuộc họp không',

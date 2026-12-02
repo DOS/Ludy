@@ -22644,6 +22644,7 @@ export const en = {
         status: 'See your action items and whether Vy can write a catch-up for a meeting',
       },
       notes_minutes: {
+        apply: 'Put the minutes Vy drafted from typed notes into the draft, as Vy\'s text to read before sharing',
         facts: 'Read typed meeting notes for an unrecorded meeting to draft minutes',
         start: 'Ask Vy to draft suggested minutes from typed notes for an unrecorded meeting',
         status: 'See whether Vy can draft minutes from typed notes for a meeting',
