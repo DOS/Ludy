@@ -319,8 +319,9 @@ export const signCommentList = defineQuery({
       .orderBy('c.id', 'asc')
       .limit(200)
       .execute();
+    const now = new Date();
     return {
-      comments: rows.map((row) => formatCommentRow(row, env, ctx.now)),
+      comments: rows.map((row) => formatCommentRow(row, env, now)),
     };
   },
 });
@@ -377,7 +378,7 @@ export const signCommentDraftSource = defineQuery({
     assertThreadCanAcceptReply({
       envStatus: env.status,
       envExpiresAt: env.expires_at,
-      now: ctx.now,
+      now: new Date(),
       parentCommentId: commentRow.parent_comment_id,
       authorType: commentRow.author_type,
       commentStatus: commentRow.status,
