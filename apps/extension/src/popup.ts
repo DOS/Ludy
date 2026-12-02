@@ -1046,7 +1046,7 @@ async function startRecording(): Promise<void> {
         const since = reply.held ? new Date(reply.held.since) : null;
         notice =
           reply.held && since && !Number.isNaN(since.getTime())
-            ? T.blockers.captureRunning.replace('{kind}', T.captureKinds[reply.held.kind]).replace('{time}', since.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+            ? (reply.held.own === true ? T.blockers.captureRunningOwn : T.blockers.captureRunning).replace('{kind}', T.captureKinds[reply.held.kind]).replace('{time}', since.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
             : T.blockers.captureRunningUnknown;
       }
       if (reply.reason === 'consentPolicy') {

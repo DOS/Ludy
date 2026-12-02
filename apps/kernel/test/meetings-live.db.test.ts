@@ -559,8 +559,10 @@ suite('meetings live notes capture on PostgreSQL (#3109)', () => {
       expect(res.status).toBe(200);
       return String(((await res.json()) as { json: { meetingId: string } }).json.meetingId);
     };
-    const live = await create(mine.bearer, true);
+    // One recorder is one call at a time (#5917): the meeting without live notes is over before the live one starts.
     const notLive = await create(mine.bearer, false);
+    await rows("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE recorder_user_id = $1 AND ended_at IS NULL", [recorder]);
+    const live = await create(mine.bearer, true);
     expect((await sendChunk('recorder', live, 0, piece('t', 0), { bearer: mine.bearer })).status).toBe(200);
     expect((await sendChunk('recorder', live, 1, piece('t', 1), { bearer: mine.bearer })).status).toBe(200);
     expect(await chunkCount(live)).toBe(2);

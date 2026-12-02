@@ -68,8 +68,8 @@ export type Failure = 'title' | 'consentMethod' | 'consentAgreed' | 'consentPoli
 // What the refusal says of the capture that holds the call: a kind and a time, or null when it says something else.
 export function heldOf(details: unknown): CaptureHeld | null {
   if (typeof details !== 'object' || details === null) return null;
-  const { kind, since } = details as { kind?: unknown; since?: unknown };
-  return (kind === 'extension' || kind === 'app' || kind === 'desktop') && typeof since === 'string' && !Number.isNaN(new Date(since).getTime()) ? { kind, since } : null;
+  const { kind, since, own } = details as { kind?: unknown; since?: unknown; own?: unknown };
+  return (kind === 'extension' || kind === 'app' || kind === 'desktop') && typeof since === 'string' && !Number.isNaN(new Date(since).getTime()) ? { kind, since, ...(own === true ? { own: true as const } : {}) } : null;
 }
 
 export interface Running {
