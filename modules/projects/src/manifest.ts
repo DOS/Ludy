@@ -127,6 +127,35 @@ export const projectsManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      portal_link: columns(
+        [
+          'org_id',
+          'id',
+          'project_id',
+          'allow_client_feedback',
+          'show_due_date',
+          'expires_at',
+          'revoked_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { label: 'pii', token_hash: 'sensitive', allowed_emails: 'contact' },
+      ),
+      portal_task: columns(
+        [
+          'org_id',
+          'id',
+          'portal_link_id',
+          'project_id',
+          'task_id',
+          'sort_order',
+          'added_by',
+          'created_at',
+          'updated_at',
+        ],
+        { client_title: 'pii', client_summary: 'pii' },
+      ),
       project: columns(
         [
           'org_id',

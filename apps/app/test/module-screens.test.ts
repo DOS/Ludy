@@ -93,6 +93,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/extension/connect',
       '/-/invite',
       '/-/minutes',
+      '/-/portal/$token',
       '/-/quote',
       '/-/report',
       '/-/review',
@@ -125,6 +126,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/b/$org/$type': 'crm',
       '/-/quote': 'crm',
       '/-/minutes': 'meetings',
+      '/-/portal/$token': 'projects',
       '/careers/$orgSlug': 'hr',
       '/login': 'kernel',
     });

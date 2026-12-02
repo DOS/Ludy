@@ -6939,6 +6939,17 @@ export function createRpcHandler(
           }),
         ),
       },
+      portal: {
+        linkList: os.projects.portal.linkList.handler(projectsQuery('projects.portal.link.list')),
+        linkCreate: os.projects.portal.linkCreate.handler(projectsCommand('projects.portal.link.create')),
+        linkUpdate: os.projects.portal.linkUpdate.handler(projectsCommand('projects.portal.link.update')),
+        linkRotate: os.projects.portal.linkRotate.handler(projectsCommand('projects.portal.link.rotate')),
+        linkRevoke: os.projects.portal.linkRevoke.handler(projectsCommand('projects.portal.link.revoke')),
+        taskAdd: os.projects.portal.taskAdd.handler(projectsCommand('projects.portal.task.add')),
+        taskUpdate: os.projects.portal.taskUpdate.handler(projectsCommand('projects.portal.task.update')),
+        taskRemove: os.projects.portal.taskRemove.handler(projectsCommand('projects.portal.task.remove')),
+        taskReorder: os.projects.portal.taskReorder.handler(projectsCommand('projects.portal.task.reorder')),
+      },
     },
     sign: {
       envelope: {

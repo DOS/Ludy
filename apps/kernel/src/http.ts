@@ -281,6 +281,7 @@ import {
   runPublicRoadmapVote,
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
+import { PORTAL_PUBLIC_VIEWS_PER_MINUTE, portalView } from './projects-portal.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_ATTACHMENT_UPLOADS_MAX,
@@ -554,6 +555,10 @@ export interface HttpDeps {
     otpVerify: RateLimiter;
     ideas: RateLimiter;
     votes: RateLimiter;
+  }>;
+  // Per-client rate limiter for Projects Client Portal public routes (#5893).
+  portalLimits?: Partial<{
+    views: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
   careersLimits?: Partial<{
@@ -3208,6 +3213,42 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'not_found') return roadmapOpaqueNotFound(c);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    // Orgless public Projects Client Portal view (#5893, ADR-0062, ADR-0053):
+    // 43-char capability token in POST JSON body only, SHA-256 lookup, uniform 404, 60/min IP rate limit,
+    // 2 KB body cap, and no-store/no-referrer/noindex headers.
+    const portalViewLimit = deps.portalLimits?.views ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_VIEWS_PER_MINUTE });
+    app.post('/api/projects/portal/view', roadmapBodyLimit(2048), async (c) => {
+      setRoadmapSecurityHeaders(c);
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = portalViewLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      try {
+        const view = await portalView(runtime, await c.req.json().catch(() => null));
+        return view
+          ? c.json(view)
+          : c.json(
+              {
+                code: 'PORTAL_LINK_INVALID',
+                message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+              },
+              404,
+            );
       } catch (error) {
         return problem(c, error);
       }

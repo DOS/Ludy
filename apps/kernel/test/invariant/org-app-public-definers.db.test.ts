@@ -81,6 +81,8 @@ const CHECKED: ReadonlyArray<readonly [string, string]> = [
   ['ludy_projects.public_roadmap_vote(text,text,uuid,text,text,text,boolean,text,text)', 'projects'],
   ['ludy_projects.public_roadmap_subscribe(text,text,boolean,text,text,text,text,text)', 'projects'],
   ['ludy_projects.public_roadmap_unsubscribe(text,text,text)', 'projects'],
+  ['ludy_projects.public_page_org(text,text)', 'projects'],
+  ['ludy_projects.portal_link_view(text)', 'projects'],
   ['ludy_hr.public_careers_resolve_opening(text,uuid)', 'hr'],
   ['ludy_hr.public_careers_list_openings(text)', 'hr'],
   ['ludy_hr.public_careers_submit_application(text,uuid,text,text,text,integer,text[],numeric,text,uuid,timestamptz,text,text,text,integer,text,text,text)', 'hr'],

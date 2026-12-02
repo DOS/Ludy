@@ -25,6 +25,8 @@ import type {
   ProjectBoard,
   ProjectCandidateTask,
   ProjectListResult,
+  ProjectPortalLinkCreateResult,
+  ProjectPortalLinkListResult,
   ProjectTaskProjectEntry,
   ProjectWorkloadExportCsvResult,
   ProjectWorkloadSummary,
@@ -38,6 +40,7 @@ import { projectsCommands, projectsQueries, type ProjectWorkloadRebalanceAssistS
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from '../../src/project-workload-ai.ts';
+import { portalView } from '../../src/projects-portal.ts';
 import { aiRunFeature } from './fixtures/ai-run-feature.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -558,6 +561,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'github_project_repo',
           'github_sync_delivery',
           'github_task_link',
+          'portal_link',
+          'portal_task',
           'project',
           'project_column',
           'project_cycle',
@@ -2033,5 +2038,111 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         expect(res).toEqual({ ai: 'refused', proposals: [] });
       }
     }
+  });
+
+  it('#2604 Client Portal links and allowlisted tasks isolate private projects, Vy, agents, and fail closed on member removal', async () => {
+    const createdByInvited = await appRt.execute<ProjectPortalLinkCreateResult>(
+      'projects.portal.link.create',
+      {
+        projectId: privateProjectId,
+        label: 'Private Client Snapshot',
+        expiresInDays: 7,
+      },
+      { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const addedTask = await appRt.execute<{ portalTask: { id: string } }>(
+      'projects.portal.task.add',
+      {
+        portalLinkId: createdByInvited.link.id,
+        taskId: privateTaskId,
+        clientTitle: 'External Milestone',
+      },
+      { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(addedTask.portalTask.id).toBeTruthy();
+
+    // Invited viewer can list the private portal link; non-members are denied with PROJECT_NOT_FOUND.
+    const viewerList = await appRt.execute<ProjectPortalLinkListResult>(
+      'projects.portal.link.list',
+      { projectId: privateProjectId },
+      { actor: asUser(users.invitedViewer), orgId },
+    );
+    expect(viewerList.links.some((l) => l.id === createdByInvited.link.id)).toBe(true);
+
+    for (const outsiderId of [users.nonMemberMember, users.nonMemberViewer]) {
+      await expect(
+        appRt.execute(
+          'projects.portal.link.list',
+          { projectId: privateProjectId },
+          { actor: asUser(outsiderId), orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+      await expect(
+        appRt.execute(
+          'projects.portal.link.create',
+          { projectId: privateProjectId, label: 'Should Fail' },
+          { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+      await expect(
+        appRt.execute(
+          'projects.portal.task.add',
+          { portalLinkId: createdByInvited.link.id, taskId: privateTaskId },
+          { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'PORTAL_LINK_NOT_FOUND' });
+    }
+
+    // Direct SQL RLS returns 0 rows for non-members, Vy (MEMBER_VY_READS = false), and org-chart agents.
+    const sqlActors = [
+      userActor('nonMemberMember', () => orgId, () => users.nonMemberMember),
+      userActor('nonMemberViewer', () => orgId, () => users.nonMemberViewer),
+      vyActor('vyInvited', () => orgId, () => vyInvited),
+      vyActor('vyNonMember', () => orgId, () => vyNonMember),
+      orgAgentActor('assignedAgent', () => orgId, () => assignedAgent),
+      orgAgentActor('unassignedAgent', () => orgId, () => unassignedAgent),
+      mcpActor('mcpInvited', () => orgId, () => mcpInvitedGrantId),
+      mcpActor('mcpNonMember', () => orgId, () => mcpNonMemberGrantId),
+    ];
+    for (const actor of sqlActors) {
+      const linkRows = await inContext(actor, (c) =>
+        c.query(`SELECT id FROM ludy_projects.portal_link WHERE id = $1`, [createdByInvited.link.id]),
+      );
+      expect(linkRows.rowCount, `${actor.name} portal_link`).toBe(0);
+      const taskRows = await inContext(actor, (c) =>
+        c.query(`SELECT id FROM ludy_projects.portal_task WHERE portal_link_id = $1`, [createdByInvited.link.id]),
+      );
+      expect(taskRows.rowCount, `${actor.name} portal_task`).toBe(0);
+    }
+
+    // Remove invitedMember from project_member and verify public portalView fails closed (uniform null).
+    const beforeRemoval = await portalView(appRt, { token: createdByInvited.token });
+    expect(beforeRemoval).toMatchObject({
+      requiresEmailOtp: false,
+      portalLabel: 'Private Client Snapshot',
+      tasks: [expect.objectContaining({ title: 'External Milestone' })],
+    });
+
+    await appRt.execute(
+      'projects.member.remove',
+      { projectId: privateProjectId, userId: users.invitedMember },
+      { actor: asUser(users.creator), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const afterRemoval = await portalView(appRt, { token: createdByInvited.token });
+    expect(afterRemoval).toBeNull();
+
+    // Restore invitedMember and revoke the test portal link to leave shared fixtures intact.
+    await appRt.execute(
+      'projects.member.add',
+      { projectId: privateProjectId, userId: users.invitedMember },
+      { actor: asUser(users.creator), orgId, idempotencyKey: randomUUID() },
+    );
+    await appRt.execute(
+      'projects.portal.link.revoke',
+      { portalLinkId: createdByInvited.link.id },
+      { actor: asUser(users.creator), orgId, idempotencyKey: randomUUID() },
+    );
   });
 });

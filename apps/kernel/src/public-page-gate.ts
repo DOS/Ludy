@@ -7,11 +7,13 @@ import type { Runtime } from '@ludy/kernel-runtime';
 export type SocialPublicPageKind = 'review_link' | 'report_link' | 'short_link' | 'bio' | 'calendar_feed';
 export type CrmPublicPageKind = 'booking_page' | 'booking_manage' | 'booking_feed' | 'quote_link';
 export type MeetingsPublicPageKind = 'minutes_link';
+export type ProjectsPublicPageKind = 'portal_link';
 
 type PublicPageSpec =
   | { module: 'social'; kind: SocialPublicPageKind }
   | { module: 'crm'; kind: CrmPublicPageKind }
-  | { module: 'meetings'; kind: MeetingsPublicPageKind };
+  | { module: 'meetings'; kind: MeetingsPublicPageKind }
+  | { module: 'projects'; kind: ProjectsPublicPageKind };
 
 export async function publicPageAllowed(runtime: Runtime, spec: PublicPageSpec, key: string): Promise<boolean> {
   const orgId = await runtime.orgless(async (db) => {
@@ -21,6 +23,10 @@ export async function publicPageAllowed(runtime: Runtime, spec: PublicPageSpec, 
     }
     if (spec.module === 'crm') {
       const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_crm.public_page_org(${spec.kind}, ${key}) AS org_id`.execute(db);
+      return rows[0]?.org_id ?? null;
+    }
+    if (spec.module === 'projects') {
+      const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_projects.public_page_org(${spec.kind}, ${key}) AS org_id`.execute(db);
       return rows[0]?.org_id ?? null;
     }
     const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_meetings.public_page_org(${spec.kind}, ${key}) AS org_id`.execute(db);
