@@ -202,6 +202,43 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect(await view(link.token)).toBeNull();
   });
 
+  it('a revoke that is still open when a reader arrives is waited for: the reader gets no page and no open is counted (#5850)', async () => {
+    await setSwitch(true);
+    const id = await published();
+    const link = await makeLink(id);
+    // A revoke in a second connection, not yet committed: it holds the link row.
+    const revoker = new pg.Client({ connectionString: adminUrl });
+    await revoker.connect();
+    try {
+      await revoker.query('BEGIN');
+      await revoker.query('UPDATE ludy_meetings.minutes_link SET revoked_at = now() WHERE org_id = $1 AND id = $2', [orgId, link.linkId]);
+      const reading = view(link.token);
+      // The reader is blocked on that row (a lock wait of the definer's own statement), not answered from a stale read.
+      let blocked = 0;
+      for (let i = 0; i < 100 && blocked < 1; i++) {
+        blocked = Number(
+          (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() AND query ILIKE '%minutes_link_view%'")).rows[0]!.n,
+        );
+        if (blocked < 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(blocked).toBeGreaterThanOrEqual(1);
+      await revoker.query('COMMIT');
+      // The revoke committed first: the reader sees it. Before the fix the reader read the old row, waited on the count's update, and still returned the page.
+      expect(await reading).toBeNull();
+    } finally {
+      await revoker.query('ROLLBACK').catch(() => undefined);
+      await revoker.end();
+    }
+    const row = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>('SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId]);
+    expect(row.rows[0]).toEqual({ views: 0, first_viewed_at: null });
+    // And the other way round: a reader that holds the row first makes a revoke wait, so the page it served is the last one; two readers at once do not deadlock.
+    const second = await makeLink(id);
+    const [a, b] = await Promise.all([view(second.token), view(second.token)]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect((await sqlAdmin<{ views: number }>('SELECT views FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, second.linkId])).rows[0]?.views).toBe(2);
+  });
+
   it('revokes with the switch off, by the recorder or an owner, not by another member, and a link cannot live longer than 30 days', async () => {
     await setSwitch(true);
     const id = await published();
