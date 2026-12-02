@@ -597,7 +597,7 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       const started = await app.execute<{ runId: string | null }>('meetings.live.notes_start', { meetingId }, as);
       const runId = started.runId as string;
       const input = await app.query<{ sourceKey?: string; sourceThrough?: number }>('meetings.live.notes_input', { meetingId }, as);
-      const body = JSON.stringify({ ...notes, sourceKey: input.sourceKey, sourceThrough: input.sourceThrough });
+      const body = JSON.stringify({ dropped: 0, ...notes, sourceKey: input.sourceKey, sourceThrough: input.sourceThrough });
       await app.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
       return runId;
     };
@@ -651,6 +651,9 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       // Line 90 is past every piece, so the preview has reached the end and no tick starts another window while the commands race.
       await sql(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 90, 0, 10, 'Một dòng để ghi chú')`, [orgId, randomUUID(), meetingId]);
       const as = { actor: asUser('recorder'), orgId };
+      // The finished window's lines are copied once before the notes are keyed: the key covers the lines up to the last one, so a tick that copied the window's lines after the key was taken would change what the key names
+      // (the copy is then refused as stale, #5932). With them already copied the two ticks below copy nothing new, and the race is between the ticks and the copies, as intended.
+      await tick('recorder', meetingId);
       const notes = await app.execute<{ runId: string | null }>('meetings.live.notes_start', { meetingId }, as);
       // The result carries the key the route stores (a result with no key is stale): the input names the lines it reads.
       const input = await app.query<{ sourceKey?: string; sourceThrough?: number }>('meetings.live.notes_input', { meetingId }, as);
