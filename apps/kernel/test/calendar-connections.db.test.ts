@@ -761,6 +761,22 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     // After the backoff window passes, e1..e3 become eligible again along with e4.
     const later = new Date(Date.now() + writeBackBackoffMs(1) + 1000);
     expect((await plan(o, c.connectionId, later)).map((a) => a.eventId)).toEqual([e1, e2, e3, e4]);
+    // Clear active events and verify backed-off old cancelled deletes do not block eligible owed deletes.
+    for (const id of [e1, e2, e3, e4]) await record(o, c.connectionId, planned.find((a) => a.eventId === id) as WriteBackAction, 'written');
+    const owedBackedOff = await bookingEvent(o, o.member, day, 780, 810);
+    const owedReady = await bookingEvent(o, o.member, day, 840, 870);
+    for (const act of await plan(o, c.connectionId)) await record(o, c.connectionId, act, 'written');
+    await admin((cl) =>
+      cl.query(
+        "UPDATE ludy_kernel.calendar_event SET status = 'cancelled', cancelled_at = now(), starts_at = now() - interval '4 days 1 hour', ends_at = now() - interval '4 days' WHERE org_id = $1 AND id = ANY($2::uuid[])",
+        [o.orgId, [owedBackedOff, owedReady]],
+      ),
+    );
+    const owedActions = await plan(o, c.connectionId);
+    const owedFail = owedActions.find((a) => a.eventId === owedBackedOff) as WriteBackAction;
+    await record(o, c.connectionId, owedFail, 'error', 'forbidden');
+    expect((await plan(o, c.connectionId)).map((a) => a.eventId)).toEqual([owedReady]);
+    expect((await plan(o, c.connectionId, new Date(Date.now() + writeBackBackoffMs(1) + 1000))).map((a) => a.eventId)).toEqual([owedBackedOff, owedReady]);
   });
 
   it('deletes by the derived id a booking cancelled before its link was stored, once, and records that nothing was there', async () => {

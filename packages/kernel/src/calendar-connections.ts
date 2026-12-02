@@ -878,8 +878,8 @@ export const calendarWriteBackPlan = defineQuery({
         .execute();
       return new Map(rows.map((l) => [l.event_id, l]));
     };
-    const inBackoff = (link: PlanLink | undefined, sameWork: boolean): boolean => {
-      if (!link || link.state !== 'error' || !sameWork || link.attempts <= 0) return false;
+    const inBackoff = (link: PlanLink | undefined): boolean => {
+      if (!link || link.state !== 'error' || link.attempts <= 0) return false;
       const updatedMs = new Date(link.updated_at).getTime();
       return nowMs - updatedMs < writeBackBackoffMs(link.attempts);
     };
@@ -891,7 +891,7 @@ export const calendarWriteBackPlan = defineQuery({
       if (link.state === 'written') return true;
       if (link.state === 'error') {
         if (link.synced_hash !== DELETED_HASH) return true;
-        return link.attempts < CALENDAR_LINK_MAX_ATTEMPTS && !inBackoff(link, true);
+        return link.attempts < CALENDAR_LINK_MAX_ATTEMPTS && !inBackoff(link);
       }
       return false;
     };
@@ -911,7 +911,7 @@ export const calendarWriteBackPlan = defineQuery({
         // the event without (the first one went away), or Google had not finished the Meet. The request names the event, so a repeat makes no second Meet, and the settle clears the
         // flag (a settled booking is never asked again).
         const wantsMeet = e.conference && asksForMeet;
-        if (unchanged && link.state === 'error' && (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS || inBackoff(link, true))) continue;
+        if (unchanged && link.state === 'error' && (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS || inBackoff(link))) continue;
         if (unchanged && !wantsMeet && (link.state === 'written' || link.state === 'removed')) continue;
         actions.push({ eventId: e.id, externalId, kind: 'upsert', summary: e.title ?? 'Lịch hẹn', startsAt: new Date(e.starts_at).toISOString(), endsAt: new Date(e.ends_at).toISOString(), conference: e.conference && asksForMeet, hash });
       }
@@ -940,21 +940,30 @@ export const calendarWriteBackPlan = defineQuery({
       if (events.length < PLAN_PAGE) break;
     }
     // A written event whose booking was cancelled and whose delete is still open, however long ago the booking ended
-    // (a sweep that did not run for days): the delete is owed whatever the window says.
-    if (actions.length < PLAN_LIMIT) {
+    // (a sweep that did not run for days): paginate by (ends_at, id) so backed-off deletes never hide eligible ones.
+    let owedCursor: { endsAt: Date; id: string } | null = null;
+    for (let page = 0; page < PLAN_MAX_PAGES && actions.length < PLAN_LIMIT; page++) {
+      const after: { endsAt: Date; id: string } | null = owedCursor;
       const owed = await ctx.trx
         .selectFrom('ludy_kernel.calendar_event_link as l')
         .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
-        .select(['e.id', 'e.starts_at', 'e.ends_at', 'e.title', 'e.status', 'e.conference'])
+        .select(['e.id', 'e.starts_at', 'e.ends_at', 'e.title', 'e.status', 'e.conference', 'l.external_id', 'l.state', 'l.synced_hash', 'l.attempts', 'l.updated_at'])
         .where('l.org_id', '=', ctx.orgId)
         .where('l.connection_id', '=', input.connectionId)
         .where('e.status', '=', 'cancelled')
         .where('e.ends_at', '<=', since)
         .where((eb) => eb.or([eb('l.state', '=', 'written'), eb.and([eb('l.state', '=', 'error'), eb.or([eb('l.synced_hash', '<>', DELETED_HASH), eb('l.attempts', '<', CALENDAR_LINK_MAX_ATTEMPTS)])])]))
+        .$if(after !== null, (q) => q.where((eb) => eb.or([eb('e.ends_at', '>', (after as { endsAt: Date }).endsAt), eb.and([eb('e.ends_at', '=', (after as { endsAt: Date }).endsAt), eb('e.id', '>', (after as { id: string }).id)])])))
         .orderBy('e.ends_at')
+        .orderBy('e.id')
         .limit(PLAN_PAGE)
         .execute();
-      planEvents(owed, await linksOf(owed.map((e) => e.id)), false);
+      if (owed.length === 0) break;
+      const owedLinks = new Map<string, PlanLink>(owed.map((r) => [r.id, { event_id: r.id, external_id: r.external_id, state: r.state, synced_hash: r.synced_hash, attempts: r.attempts, updated_at: r.updated_at }]));
+      planEvents(owed, owedLinks, false);
+      const last = owed[owed.length - 1];
+      if (!last || owed.length < PLAN_PAGE) break;
+      owedCursor = { endsAt: new Date(last.ends_at), id: last.id };
     }
     return { actions: actions.slice(0, PLAN_LIMIT) };
   },
