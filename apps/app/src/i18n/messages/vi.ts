@@ -23339,6 +23339,9 @@ export const vi = {
       speaking_style: {
         get: 'Xem cách nói của từng người trong cuộc họp: tốc độ, từ đệm và đoạn nói liền dài nhất',
       },
+      bot: {
+        start: 'Cho bot vào một cuộc họp Zoom của bạn để ghi âm (người ghi biên bản xác nhận, mỗi lần một cuộc họp)',
+      },
       deal_update: {
         confirm: 'Lưu phần cập nhật cơ hội của người ghi biên bản cuộc họp',
         facts: 'Đọc biên bản đã chia sẻ và cơ hội được liên kết để đề xuất cập nhật cơ hội',

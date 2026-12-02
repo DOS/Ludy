@@ -23336,6 +23336,9 @@ export const en = {
       speaking_style: {
         get: 'See how each speaker spoke in a meeting: pace, filler words and longest stretch',
       },
+      bot: {
+        start: 'Send the bot into one of your Zoom meetings to record it (the recorder confirms, one meeting at a time)',
+      },
       deal_update: {
         confirm: 'Save the recorder\'s update of the deal a meeting is linked to',
         facts: 'Read the published minutes and the linked deal to propose a deal update',
