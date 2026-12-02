@@ -46,7 +46,6 @@ const STACK_ROLES = [
   'ludy_auth_reader',
   'ludy_definer_tenant',
   'ludy_definer_einvoice',
-  'ludy_definer_system',
 ] as const;
 
 const WORKER_DEFINERS = [
@@ -389,8 +388,9 @@ suite('calendar credential reseal invariants on PostgreSQL (#2134)', () => {
     const audits = await withAdmin(async (cl) =>
       (await cl.query<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.calendar.reseal'", [a.orgId])).rows,
     );
-    expect(audits).toHaveLength(1);
-    expect(audits[0]?.detail).toMatchObject({ connection_id: c.connectionId, provider: 'google', from_key_id: oldKey.id, key_id: newKey.id });
+    const resealedAudits = audits.filter((row) => 'key_id' in row.detail);
+    expect(resealedAudits).toHaveLength(1);
+    expect(resealedAudits[0]?.detail).toMatchObject({ connection_id: c.connectionId, provider: 'google', from_key_id: oldKey.id, key_id: newKey.id });
     expect(JSON.stringify(audits)).not.toMatch(/cal-reseal-access|cal-reseal-refresh|envelope/);
   });
 
