@@ -11,11 +11,8 @@ export const HR_MINUTES_COPY_NOTICE_VERSION = '2026-12-hrm-v1';
 
 export const HR_MINUTES_APPROVED_NOTICE_VERSIONS: readonly string[] = Object.freeze([] as const);
 
-export function isHrMinutesNoticeVersionApproved(
-  version: string,
-  approved: readonly string[] = HR_MINUTES_APPROVED_NOTICE_VERSIONS,
-): boolean {
-  return approved.includes(version);
+export function isHrMinutesNoticeVersionApproved(version: string): boolean {
+  return HR_MINUTES_APPROVED_NOTICE_VERSIONS.includes(version);
 }
 
 export const HR_MINUTES_COPY_KINDS = ['interview', 'one_on_one'] as const;

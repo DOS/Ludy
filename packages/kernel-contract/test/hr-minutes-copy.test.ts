@@ -20,10 +20,10 @@ describe('HR minutes copy O1 legal sign-off gate (#5914)', () => {
     expect(isHrMinutesNoticeVersionApproved('')).toBe(false);
   });
 
-  it('approves a version only when explicitly supplied in an injected list', () => {
+  it('rejects notice versions until HR_MINUTES_APPROVED_NOTICE_VERSIONS adds a lawyer sign-off', () => {
     expect(HR_MINUTES_COPY_NOTICE_VERSION.length).toBeLessThanOrEqual(20);
-    expect(isHrMinutesNoticeVersionApproved(HR_MINUTES_COPY_NOTICE_VERSION, [HR_MINUTES_COPY_NOTICE_VERSION])).toBe(true);
-    expect(isHrMinutesNoticeVersionApproved('2026-12-hrm-v2', [HR_MINUTES_COPY_NOTICE_VERSION])).toBe(false);
+    expect(isHrMinutesNoticeVersionApproved(HR_MINUTES_COPY_NOTICE_VERSION)).toBe(false);
+    expect(isHrMinutesNoticeVersionApproved('2026-12-hrm-v2')).toBe(false);
     expect(HR_MINUTES_COPY_KINDS).toEqual(['interview', 'one_on_one']);
     expect(HR_MINUTES_COPY_LANGUAGES).toEqual(['vi', 'en']);
     expect(HR_MINUTES_COPY_FEATURES).toEqual(['manual', 'meetings.summary', 'meetings.live_notes']);

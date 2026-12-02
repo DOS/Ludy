@@ -36,6 +36,26 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_hr.record_minutes_legal_entity_fill()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
+-- Bind consent_confirmed_by to the attaching user in user context (ADR-0063 decision 3) so a row
+-- preserved past meeting deletion can never attribute consent confirmation to another person.
+CREATE OR REPLACE FUNCTION ludy_hr.record_minutes_stamp_consent()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_user uuid := ludy_kernel.ctx_user_id();
+BEGIN
+  IF ludy_kernel.ctx_actor_type() = 'user' AND v_user IS NOT NULL THEN
+    NEW.consent_confirmed_by := v_user;
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_hr.record_minutes_stamp_consent()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
 CREATE TABLE IF NOT EXISTS ludy_hr.record_minutes (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
@@ -105,6 +125,12 @@ CREATE TRIGGER b_legal_entity
   BEFORE INSERT ON ludy_hr.record_minutes
   FOR EACH ROW EXECUTE FUNCTION ludy_hr.record_minutes_legal_entity_fill();
 ALTER TABLE ludy_hr.record_minutes ENABLE ALWAYS TRIGGER b_legal_entity;
+
+DROP TRIGGER IF EXISTS c_stamp_consent ON ludy_hr.record_minutes;
+CREATE TRIGGER c_stamp_consent
+  BEFORE INSERT ON ludy_hr.record_minutes
+  FOR EACH ROW EXECUTE FUNCTION ludy_hr.record_minutes_stamp_consent();
+ALTER TABLE ludy_hr.record_minutes ENABLE ALWAYS TRIGGER c_stamp_consent;
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_hr.record_minutes');
 SELECT ludy_kernel.agent_write_guard_install('ludy_hr.record_minutes');

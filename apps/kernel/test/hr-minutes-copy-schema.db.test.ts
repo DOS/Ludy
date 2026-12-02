@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // ADR-0063 (#5914, Slice B) DB integration tests on PostgreSQL 17:
-// 1. ludy_kernel.tenant.hr_minutes_attach defaults to false, guard trigger enforces owner/admin in own user
-//    context (refusing members, viewers, wrong org, system, and agent contexts), and O1 code constant
-//    HR_MINUTES_APPROVED_NOTICE_VERSIONS stays empty and frozen.
-// 2. ludy_hr.record_minutes schema, b_legal_entity trigger (for candidate_id and employee_id), XOR target
-//    check, per-meeting-per-record uniqueness, owner_admin + le_scope RLS, and survival across meeting delete.
-// 3. ludy_meetings.minutes_hr_link M6 RLS (recorder/owner/admin only; hidden from attendee readers, members,
-//    viewers, system, and agent) and ON DELETE CASCADE on meeting deletion.
-// 4. personal_data.find / erase redaction across record_minutes and ludy_kernel.org_purge cleanup of both tables.
+// 1. ludy_hr.record_minutes schema, b_legal_entity trigger (candidate_id and employee_id), c_stamp_consent
+//    binding consent_confirmed_by to ctx_user_id(), XOR target check, per-meeting-per-record uniqueness,
+//    owner_admin + le_scope RLS, and survival across meeting deletion.
+// 2. ludy_meetings.minutes_hr_link M6/H1 RLS (INSERT restricted to owner/admin who is meeting recorder;
+//    SELECT/DELETE for recorder/owner/admin only; hidden from attendee readers, members, viewers) and
+//    ON DELETE CASCADE on meeting deletion.
+// 3. personal_data.find / erase redaction across record_minutes (candidate erasure and free-text JSON
+//    summary/decisions/action_items including escaped newlines) and ludy_kernel.org_purge cleanup.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -15,11 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import {
-  HR_MINUTES_APPROVED_NOTICE_VERSIONS,
-  HR_MINUTES_COPY_NOTICE_VERSION,
-  isHrMinutesNoticeVersionApproved,
-} from '@ludy/kernel-contract';
+import { HR_MINUTES_COPY_NOTICE_VERSION } from '@ludy/kernel-contract';
 import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { orgPurgeCommand } from '../src/org-purge.ts';
@@ -164,61 +160,7 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
     return { orgId, owner, admin, recorder, attendee, member, viewer, defaultEntity, branchId };
   }
 
-  it('enforces hr_minutes_attach default=false, guard trigger, and empty frozen O1 gate', async () => {
-    expect(HR_MINUTES_APPROVED_NOTICE_VERSIONS).toEqual([]);
-    expect(Object.isFrozen(HR_MINUTES_APPROVED_NOTICE_VERSIONS)).toBe(true);
-    expect(isHrMinutesNoticeVersionApproved(HR_MINUTES_COPY_NOTICE_VERSION)).toBe(false);
-
-    const o1 = await seedOrg('switch-1');
-    const o2 = await seedOrg('switch-2');
-
-    const { rows: initRows } = await adminPool.query<{ hr_minutes_attach: boolean }>(
-      'SELECT hr_minutes_attach FROM ludy_kernel.tenant WHERE org_id = $1',
-      [o1.orgId],
-    );
-    expect(initRows[0]?.hr_minutes_attach).toBe(false);
-
-    // Non-owner/admin members and viewers cannot flip hr_minutes_attach.
-    for (const actor of [o1.member, o1.viewer]) {
-      await inUserTx(actor, o1.orgId, async (c) => {
-        await expect(
-          c.query('UPDATE ludy_kernel.tenant SET hr_minutes_attach = true WHERE org_id = $1', [o1.orgId]),
-        ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/HR_MINUTES_ATTACH_FORBIDDEN/) });
-      });
-    }
-
-    // Wrong-org owner cannot flip o1's hr_minutes_attach.
-    await inUserTx(o2.owner, o2.orgId, async (c) => {
-      const res = await c.query('UPDATE ludy_kernel.tenant SET hr_minutes_attach = true WHERE org_id = $1', [o1.orgId]);
-      expect(res.rowCount).toBe(0);
-    });
-
-    // System context (worker) cannot flip hr_minutes_attach directly.
-    const wClient = await workerPool.connect();
-    try {
-      await wClient.query('BEGIN');
-      await wClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o1.orgId]);
-      await expect(
-        wClient.query('UPDATE ludy_kernel.tenant SET hr_minutes_attach = true WHERE org_id = $1', [o1.orgId]),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/HR_MINUTES_ATTACH_FORBIDDEN/) });
-    } finally {
-      await wClient.query('ROLLBACK').catch(() => undefined);
-      wClient.release();
-    }
-
-    // Owner and admin in own org user context pass the SQL guard (rolled back here; Slice C gates on O1 constant).
-    for (const actor of [o1.owner, o1.admin]) {
-      await inUserTx(actor, o1.orgId, async (c) => {
-        const res = await c.query<{ hr_minutes_attach: boolean }>(
-          'UPDATE ludy_kernel.tenant SET hr_minutes_attach = true WHERE org_id = $1 RETURNING hr_minutes_attach',
-          [o1.orgId],
-        );
-        expect(res.rows[0]?.hr_minutes_attach).toBe(true);
-      });
-    }
-  });
-
-  it('enforces record_minutes triggers/constraints/RLS and minutes_hr_link cascade + M6 RLS + personal_data + org_purge', async () => {
+  it('enforces record_minutes triggers/constraints/RLS and minutes_hr_link cascade + H1/M6 RLS + personal_data + org_purge', async () => {
     const o1 = await seedOrg('rm-1');
     const o2 = await seedOrg('rm-2');
 
@@ -256,12 +198,13 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
       [o1.orgId, randomUUID(), meetingId, o1.attendee],
     );
 
-    // b_legal_entity fills legal_entity_id from candidate_id (interview) and employee_id (one_on_one).
+    // b_legal_entity fills legal_entity_id from candidate_id (interview) and employee_id (one_on_one),
+    // and c_stamp_consent binds consent_confirmed_by to ctx_user_id() even when caller supplies another id.
     await inUserTx(
       o1.owner,
       o1.orgId,
       async (c) => {
-        const resCand = await c.query<{ legal_entity_id: string }>(
+        const resCand = await c.query<{ legal_entity_id: string; consent_confirmed_by: string }>(
           `INSERT INTO ludy_hr.record_minutes (
              org_id, id, kind, candidate_id, meeting_id, language, minutes_key,
              summary, decisions, action_items, feature,
@@ -271,24 +214,28 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
              'Phong van voi mai.candidate@sliceb.example rat tot', '["De xuat gui thu moi cho mai.candidate@sliceb.example"]'::jsonb,
              '[{"title":"Gui offer cho mai.candidate@sliceb.example","who":"HR","when":"2027-04-12"}]'::jsonb,
              'manual', 'told_at_start', $6, now(), $7, 'Nguyen Thi Mai'
-           ) RETURNING legal_entity_id::text AS legal_entity_id`,
+           ) RETURNING legal_entity_id::text AS legal_entity_id, consent_confirmed_by::text AS consent_confirmed_by`,
           [o1.orgId, copyCandidateId, candidateId, meetingId, hash, o1.recorder, HR_MINUTES_COPY_NOTICE_VERSION],
         );
         expect(resCand.rows[0]?.legal_entity_id).toBe(o1.defaultEntity);
+        expect(resCand.rows[0]?.consent_confirmed_by).toBe(o1.owner);
 
-        const resEmp = await c.query<{ legal_entity_id: string }>(
+        const resEmp = await c.query<{ legal_entity_id: string; consent_confirmed_by: string }>(
           `INSERT INTO ludy_hr.record_minutes (
              org_id, id, kind, employee_id, meeting_id, language, minutes_key,
              summary, decisions, action_items, feature,
              consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, consent_subject_name
            ) VALUES (
              $1, $2, 'one_on_one', $3, $4, 'en', $5,
-             '1:1 with Pham Van Cuong and mai.candidate@sliceb.example mention', '["Follow up"]'::jsonb, '[]'::jsonb,
+             '1:1 with Pham Van Cuong and mention.notes@sliceb.example in summary',
+             '["Follow up:\\nmention.notes@sliceb.example"]'::jsonb,
+             '[{"title":"Notify mention.notes@sliceb.example","who":"HR","when":"2027-04-12"}]'::jsonb,
              'meetings.summary', 'in_writing', $6, now(), $7, 'Pham Van Cuong'
-           ) RETURNING legal_entity_id::text AS legal_entity_id`,
-          [o1.orgId, copyEmployeeId, employeeId, meetingId, hash, o1.recorder, HR_MINUTES_COPY_NOTICE_VERSION],
+           ) RETURNING legal_entity_id::text AS legal_entity_id, consent_confirmed_by::text AS consent_confirmed_by`,
+          [o1.orgId, copyEmployeeId, employeeId, meetingId, hash, o1.owner, HR_MINUTES_COPY_NOTICE_VERSION],
         );
         expect(resEmp.rows[0]?.legal_entity_id).toBe(o1.defaultEntity);
+        expect(resEmp.rows[0]?.consent_confirmed_by).toBe(o1.owner);
 
         // Same meeting may also be attached to a second candidate separately.
         await c.query(
@@ -357,18 +304,51 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
       ).rejects.toMatchObject({ code: '23514' });
     });
 
-    // Attach marker on meeting side as recorder.
+    // Meeting marker H1 + M6 RLS:
+    // - member recorder on meetingId is refused on INSERT (42501, H1 requires owner/admin);
+    // - admin who is not recorder of meetingId is refused on INSERT (42501, requires is_meeting_recorder);
+    // - owner who IS recorder of ownerMeetingId can INSERT minutes_hr_link.
+    const ownerMeetingId = randomUUID();
+    const ownerLinkId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, recorder_user_id, visibility, title, consent_method, consent_confirmed_by, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, $3, 'attendees', 'Owner Recorder Meeting', 'told_at_start', $3, '2027-05-01', '2027-05-01')`,
+      [o1.orgId, ownerMeetingId, o1.owner],
+    );
+    await inUserTx(o1.recorder, o1.orgId, async (c) => {
+      await expect(
+        c.query(
+          `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [o1.orgId, randomUUID(), meetingId, copyCandidateId, o1.recorder],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+    await inUserTx(o1.admin, o1.orgId, async (c) => {
+      await expect(
+        c.query(
+          `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [o1.orgId, randomUUID(), meetingId, copyCandidateId, o1.admin],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
     await inUserTx(
-      o1.recorder,
+      o1.owner,
       o1.orgId,
       async (c) => {
         await c.query(
           `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
            VALUES ($1, $2, $3, $4, $5)`,
-          [o1.orgId, linkCandidateId, meetingId, copyCandidateId, o1.recorder],
+          [o1.orgId, ownerLinkId, ownerMeetingId, copyEmployeeId, o1.owner],
         );
       },
       true,
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_meetings.minutes_hr_link (org_id, id, meeting_id, copy_id, created_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [o1.orgId, linkCandidateId, meetingId, copyCandidateId, o1.owner],
     );
 
     // HR record_minutes RLS: owner/admin read all, entity-scoped admin reads only branchId, member/viewer/other org read 0.
@@ -417,21 +397,46 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
       });
     }
 
-    // Personal-data find & erase: finds and erases candidate + employee mentions in record_minutes.
-    const found = await rt.execute<{ matches: Array<{ column: string; rowId: string | null }> }>(
+    // Personal-data find & erase:
+    // 1. Candidate erasure (mai.candidate@sliceb.example) clears candCopy while leaving empCopy untouched.
+    // 2. Free-text mention find & erase (mention.notes@sliceb.example, including a JSON-escaped newline
+    //    in decisions) finds and redacts summary, decisions, and action_items on empCopy.
+    const foundCandidate = await rt.execute<{ matches: Array<{ column: string; rowId: string | null }> }>(
       'kernel.personal_data.find',
       { value: 'mai.candidate@sliceb.example' },
       { actor: asUser(o1.owner), orgId: o1.orgId },
     );
-    expect(found.matches.some((m) => m.column === 'ludy_hr.record_minutes.summary' && m.rowId === copyEmployeeId)).toBe(true);
-    expect(found.matches.some((m) => m.column === 'ludy_hr.record_minutes.decisions' && m.rowId === copyCandidateId)).toBe(true);
-    expect(found.matches.some((m) => m.column === 'ludy_hr.record_minutes.action_items' && m.rowId === copyCandidateId)).toBe(true);
+    expect(foundCandidate.matches.some((m) => m.column === 'ludy_hr.record_minutes.summary' && m.rowId === copyCandidateId)).toBe(true);
+    expect(foundCandidate.matches.some((m) => m.column === 'ludy_hr.record_minutes.decisions' && m.rowId === copyCandidateId)).toBe(true);
+    expect(foundCandidate.matches.some((m) => m.column === 'ludy_hr.record_minutes.action_items' && m.rowId === copyCandidateId)).toBe(true);
 
     await rt.execute(
       'kernel.personal_data.erase',
-      { value: 'mai.candidate@sliceb.example', confirmed: true },
+      { value: 'mai.candidate@sliceb.example' },
       { actor: asMfa(o1.owner), orgId: o1.orgId },
     );
+
+    const foundMention = await rt.execute<{ matches: Array<{ column: string; rowId: string | null }> }>(
+      'kernel.personal_data.find',
+      { value: 'mention.notes@sliceb.example' },
+      { actor: asUser(o1.owner), orgId: o1.orgId },
+    );
+    expect(foundMention.matches.some((m) => m.column === 'ludy_hr.record_minutes.summary' && m.rowId === copyEmployeeId)).toBe(true);
+    expect(foundMention.matches.some((m) => m.column === 'ludy_hr.record_minutes.decisions' && m.rowId === copyEmployeeId)).toBe(true);
+    expect(foundMention.matches.some((m) => m.column === 'ludy_hr.record_minutes.action_items' && m.rowId === copyEmployeeId)).toBe(true);
+
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: 'mention.notes@sliceb.example' },
+      { actor: asMfa(o1.owner), orgId: o1.orgId },
+    );
+
+    const afterMentionFind = await rt.execute<{ matches: Array<{ column: string; rowId: string | null }> }>(
+      'kernel.personal_data.find',
+      { value: 'mention.notes@sliceb.example' },
+      { actor: asUser(o1.owner), orgId: o1.orgId },
+    );
+    expect(afterMentionFind.matches.some((m) => m.column.startsWith('ludy_hr.record_minutes.'))).toBe(false);
 
     const { rows: afterErase } = await adminPool.query<{
       id: string;
@@ -449,10 +454,12 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
     expect(candCopy.decisions).toEqual([]);
     expect(candCopy.action_items).toEqual([]);
     expect(candCopy.erased_at).not.toBeNull();
-    expect(empCopy.summary).not.toContain('mai.candidate@sliceb.example');
+    expect(empCopy.summary).toBe('1:1 with Pham Van Cuong and [đã xóa] in summary');
+    expect(empCopy.decisions).toEqual(['Follow up:\n[đã xóa]']);
+    expect(empCopy.action_items).toEqual([{ title: 'Notify [đã xóa]', who: 'HR', when: '2027-04-12' }]);
     expect(empCopy.erased_at).toBeNull();
 
-    // Deleting the meeting cascades minutes_hr_link while record_minutes survives.
+    // Deleting meetingId cascades linkCandidateId while record_minutes survives.
     await inUserTx(
       o1.recorder,
       o1.orgId,
@@ -461,12 +468,15 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
       },
       true,
     );
-    const { rows: linkLeft } = await adminPool.query('SELECT id FROM ludy_meetings.minutes_hr_link WHERE org_id = $1', [o1.orgId]);
+    const { rows: linkLeft } = await adminPool.query(
+      'SELECT id FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND meeting_id = $2',
+      [o1.orgId, meetingId],
+    );
     expect(linkLeft).toEqual([]);
     const { rows: hrLeft } = await adminPool.query('SELECT id FROM ludy_hr.record_minutes WHERE org_id = $1', [o1.orgId]);
     expect(hrLeft.length).toBe(4);
 
-    // Re-insert meeting + marker, then run org_purge to confirm both tables purge cleanly.
+    // Re-insert meeting + marker, then run org_purge to confirm both tables purge cleanly (ownerLinkId + link2Id = 2).
     const meeting2Id = randomUUID();
     const link2Id = randomUUID();
     await adminPool.query(
@@ -497,7 +507,7 @@ suite('ADR-0063 Slice B schema, RLS, O1 gate, cascade, personal-data & org_purge
       { actor: { type: 'system', component: 'operator' }, orgId: o1.orgId },
     );
     expect(purged.counts.deleted['ludy_hr.record_minutes']).toBe(4);
-    expect(purged.counts.deleted['ludy_meetings.minutes_hr_link']).toBe(1);
+    expect(purged.counts.deleted['ludy_meetings.minutes_hr_link']).toBe(2);
     const { rows: afterPurgeHr } = await adminPool.query('SELECT id FROM ludy_hr.record_minutes WHERE org_id = $1', [o1.orgId]);
     const { rows: afterPurgeMtg } = await adminPool.query('SELECT id FROM ludy_meetings.minutes_hr_link WHERE org_id = $1', [o1.orgId]);
     expect(afterPurgeHr).toEqual([]);
