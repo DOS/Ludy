@@ -937,9 +937,11 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     }
     // The rough notes: the stamp moves, so a save of the notes from an editor opened before this redaction is refused (NOTES_STALE) and cannot put the old text back.
     for (const [noteId] of noteGroups) {
+      // The value is taken out of the template first: a template inside a template hides the write from the static write-path check.
+      const nextBody = redactedByKey.get(`note.body:${noteId}`)!;
       await sql`
         UPDATE ludy_meetings.meeting_note
-        SET body = ${redactedByKey.get(`note.body:${noteId}`)!},
+        SET body = ${nextBody},
             updated_at = pg_catalog.now()
         WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND id = ${noteId}::uuid`.execute(ctx.trx);
     }
@@ -947,9 +949,10 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // another label of the meeting by the table's unique index (the same text in any case) is simply not put back twice.
     for (const [labelId] of labelGroups) {
       const taken = labelMap.get(labelId) as TakenLabel;
+      const nextLabel = redactedByKey.get(`label:${labelId}`)!;
       await sql`
         INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by, created_at)
-        VALUES (${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${redactedByKey.get(`label:${labelId}`)!}, ${userId}::uuid, ${taken.created_at}::timestamptz)
+        VALUES (${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${nextLabel}, ${userId}::uuid, ${taken.created_at}::timestamptz)
         ON CONFLICT DO NOTHING`.execute(ctx.trx);
     }
     if (segmentUpdates.size > 0) {
