@@ -38,6 +38,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 const { MeetingLinks } = await import('../src/components/meeting-links.tsx');
 const { LinkedMeetings } = await import('../src/components/linked-meetings.tsx');
 const { ProjectMeetingsCard } = await import('../src/components/project-meetings-card.tsx');
+const { MeetingAskThread } = await import('../src/components/meeting-ask-customer.tsx');
 
 const link = (over: Partial<MeetingLink>): MeetingLink => ({ id: 'l1', meetingId: 'm1', kind: 'party', targetId: 'p1', label: 'Công ty Acme', createdBy: 'u1', createdAt: '2026-11-11T08:00:00.000Z', ...over });
 const wrap = (node: ReactNode) => (
@@ -152,6 +153,24 @@ describe('LinkedMeetings', () => {
     const blocked = renderToStaticMarkup(wrap(<LinkedMeetings kind="party" targetId="x1" />));
     expect(blocked).toContain(en.meetings.ask.blocked.paused);
     expect(blocked).toContain(`>${en.meetings.ask.submitSearch}<`);
+    client.current.removeQueries({ queryKey: ['meetings', 'ask', 'status'] });
+  });
+
+  it('offers the box in an Inbox thread only when the thread\'s customer has a meeting the member reads, and not to a viewer (#5980 step 2)', () => {
+    const status = { enabled: true, reason: null, estimate: { inputTokens: 6800, outputTokens: 600, cost: '0.0294' } };
+    asRole('member');
+    client.current.setQueryData(['meetings', 'ask', 'status'], status);
+    client.current.setQueryData(['meetings', 'links', 'byTarget'], [row({})]);
+    const html = renderToStaticMarkup(wrap(<MeetingAskThread conversationId="c1" partyId="p1" />));
+    expect(html).toContain('data-testid="meeting-ask-customer"');
+    expect(html).toContain(en.meetings.askCustomer.hint);
+    // No meeting of the customer that this member reads: no box.
+    client.current.setQueryData(['meetings', 'links', 'byTarget'], []);
+    expect(renderToStaticMarkup(wrap(<MeetingAskThread conversationId="c1" partyId="p1" />))).not.toContain('data-testid="meeting-ask-customer"');
+    // The server answers owners, admins and members only: a viewer sees no box.
+    client.current.setQueryData(['meetings', 'links', 'byTarget'], [row({})]);
+    asRole('viewer');
+    expect(renderToStaticMarkup(wrap(<MeetingAskThread conversationId="c1" partyId="p1" />))).not.toContain('data-testid="meeting-ask-customer"');
     client.current.removeQueries({ queryKey: ['meetings', 'ask', 'status'] });
   });
 
