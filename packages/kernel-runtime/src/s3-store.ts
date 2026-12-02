@@ -396,7 +396,7 @@ export class S3BlobStore implements BlobStore {
 
   // A streamed create-only write (see StagedWrite). The content address is the sha256 of the whole object, known only at the
   // end, so the pieces go to a multipart upload under a random staging key (parts of MULTIPART_PART_BYTES, each sent with its
-  // own SHA-256 checksum, which S3 verifies), and commit() completes it, checks the stored size, and copies the object to
+  // own SHA-256 checksum, which S3 verifies; on GCS none is sent and digestCurrent() is the check, #5870), and commit() completes it, checks the stored size, and copies the object to
   // its org key (CopyObject, one request for the 2 GB the caps allow) before the staging key is deleted. A key that already
   // exists is accepted only if its bytes hash to the same sha256 (digestCurrent streams them), as put does. CopyObject has no
   // create-only condition, so two identical writes racing may each copy once: the same bytes, one more version. Memory is one
