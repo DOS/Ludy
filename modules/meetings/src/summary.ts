@@ -357,9 +357,8 @@ export const procedureSave = defineCommand({
     // Ids and counts only, computed before the call (a fact that reads a classified column by name is refused by the audit-facts scan). The note's id is left out so the audit never pairs a private note with the
     // meeting it came from (the note's own audit row has it).
     const stepCount = steps.length;
-    const headingChars = Array.from(heading).length;
     const noteChars = note.length;
-    ctx.audit({ meetingId: input.meetingId, sourceRunId: input.runId, tainted: true, steps: stepCount, headingChars, noteChars });
+    ctx.audit({ meetingId: input.meetingId, sourceRunId: input.runId, tainted: true, steps: stepCount, noteChars });
     return zProcedureSaved.parse({ meetingId: input.meetingId, noteId: written.noteId, revision: written.revision });
   },
 });
