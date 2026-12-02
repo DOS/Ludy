@@ -835,6 +835,8 @@ export const zTranscriptRedacted = z.strictObject({
   // Those tasks the recorder may open (their own row security decides, so a task of a private project or another legal entity they are not part of is not here), at most REDACTION_TASK_LINKS_MAX, for the screen to
   // link so the recorder edits each title by hand (#6090). Ids only: a title holds the value that was redacted. The tasks that are not listed are tasksKeepTitle minus the length of this list, as a number only.
   taskIds: z.array(zId).max(REDACTION_TASK_LINKS_MAX),
+  // How many of those tasks the recorder may open in all (at least taskIds.length): the screen words "and N more you can open" for the ones past the list, and "cannot open" only for tasksKeepTitle minus this.
+  tasksOpenable: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 
