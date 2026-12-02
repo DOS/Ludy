@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Landing page visual guardrails (DESIGN.md 3.5, 3.7, 10; #4518): no colored rounded icon tiles above headings
-// in AppCards, and no border-line combined with shadow-2xl on the AppShell command palette.
+// Landing page visual guardrails (DESIGN.md 3.5, 3.7, 10; #4518, #5807): no colored rounded icon tiles above headings
+// in AppCards, Hero renders OrgChart (not AppShell), and OrgChart avoids shadow-2xl.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -17,9 +17,12 @@ describe('landing component design rules (DESIGN.md 3.5, 3.7, 10)', () => {
     }
   });
 
-  it('uses shadow-sm instead of shadow-2xl alongside border-line in app-shell', () => {
-    const source = readFileSync(join(LANDING, 'app-shell.tsx'), 'utf8');
-    expect(source).not.toContain('shadow-2xl');
-    expect(source).toContain('border-line bg-surface shadow-sm');
+  it('renders OrgChart in hero instead of AppShell and avoids shadow-2xl in org-chart', () => {
+    const heroSource = readFileSync(join(LANDING, 'hero.tsx'), 'utf8');
+    expect(heroSource).toContain('OrgChart');
+    expect(heroSource).not.toContain('AppShell');
+
+    const orgChartSource = readFileSync(join(LANDING, 'org-chart.tsx'), 'utf8');
+    expect(orgChartSource).not.toContain('shadow-2xl');
   });
 });

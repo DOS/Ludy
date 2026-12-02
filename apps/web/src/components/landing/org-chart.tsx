@@ -20,7 +20,7 @@ function NodeCard({ node, selected, onSelect, a }: { node: Node; selected: boole
       aria-pressed={selected}
       // Opaque and stacked over the connector lines behind it; test/a11y.spec.ts reads this name (#1657).
       data-org-node=""
-      className={`relative z-10 mx-auto flex w-full max-w-[210px] min-w-0 flex-col gap-2 rounded-lg border bg-surface p-2.5 text-left transition-colors sm:p-3 ${
+      className={`relative z-10 mx-auto flex w-full max-w-[210px] min-w-0 flex-col gap-2 rounded-lg border bg-surface p-2.5 text-left transition-colors sm:p-3 lg:p-2 ${
         isAgent ? 'border-dashed border-accent/70' : 'border-line-strong/50'
       } ${selected ? 'outline-2 outline-offset-2 outline-accent' : 'hover:bg-surface-2'}`}
     >
@@ -87,7 +87,7 @@ export function OrgChart({ dict }: { dict: Dictionary }) {
   return (
     <div className="grid overflow-hidden rounded-lg border border-line bg-surface lg:grid-cols-[minmax(0,1fr)_360px]">
       <div className="flex min-w-0 flex-col border-b border-line lg:border-r lg:border-b-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 lg:px-4 lg:py-2.5">
           <div className="text-sm">
             <span className="font-semibold">{a.chartTitle}</span> <span className="text-subtle">{a.chartSub}</span>
           </div>
@@ -104,12 +104,12 @@ export function OrgChart({ dict }: { dict: Dictionary }) {
         </div>
         {/* Text on the dot grid sits on the card's own surface (#1657): a dot never falls behind a letter, so the
             contrast is text-subtle on surface, as everywhere else on the card. */}
-        <div className="canvas-dots flex flex-1 flex-col justify-center px-2 py-6 sm:px-6 sm:py-8 lg:py-5">
-          <p className="mx-auto mb-5 w-fit bg-surface px-2 text-center text-xs text-subtle lg:mb-3">{a.hint}</p>
+        <div className="canvas-dots flex flex-1 flex-col justify-center px-2 py-6 sm:px-6 sm:py-8 lg:py-3.5">
+          <p className="mx-auto mb-5 w-fit bg-surface px-2 text-center text-xs text-subtle lg:mb-2">{a.hint}</p>
           <div className="grid grid-cols-3 gap-x-2 sm:gap-x-4">
             <div className="col-span-3">{node('tuan')}</div>
             {/* Director to the two managers */}
-            <div className="relative col-span-3 h-8 lg:h-6" aria-hidden="true">
+            <div className="relative col-span-3 h-8 lg:h-5" aria-hidden="true">
               <span className="absolute top-0 left-1/2 h-1/2 w-px bg-line-strong" />
               <span className="absolute top-1/2 right-[16.667%] left-[16.667%] h-px bg-line-strong" />
               <span className="absolute top-1/2 left-[16.667%] h-1/2 w-px bg-line-strong" />
@@ -119,7 +119,7 @@ export function OrgChart({ dict }: { dict: Dictionary }) {
             <div />
             {node('minh')}
             {/* Managers to their agents: dashed, the path a proposal travels up */}
-            <div className="relative col-span-3 h-14 lg:h-11" aria-hidden="true">
+            <div className="relative col-span-3 h-14 lg:h-9" aria-hidden="true">
               <span className="absolute top-0 left-[16.667%] h-full border-l border-dashed border-accent/70" />
               <span className="absolute top-0 right-[16.667%] h-full border-l border-dashed border-accent/70" />
               <span className="travel-up absolute top-0 left-[16.667%] size-2 rounded-full bg-accent ring-4 ring-accent/20" />
@@ -136,7 +136,7 @@ export function OrgChart({ dict }: { dict: Dictionary }) {
         </div>
       </div>
 
-      <div className="min-w-0 p-5 lg:p-4" aria-live="polite">
+      <div className="min-w-0 p-5 lg:p-3.5" aria-live="polite">
         <div className="text-xs text-subtle lg:-mb-0.5">{panel.kicker}</div>
         {/* A panel of the product, not a section of the page: a heading here broke the page's outline (h1 then h3). */}
         <p className="font-display text-xl font-semibold lg:text-lg">{panel.title}</p>

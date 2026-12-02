@@ -19,12 +19,14 @@ import { createCaptureQueueStore, type CaptureQueueStore } from './screens/captu
 import { createCaptureQueueController, type CaptureQueueController } from './screens/capture/uploader.ts';
 import { createContactsCache, type ContactsCache } from './screens/contacts/cache.ts';
 import { createConversationsCache, type ConversationsCache } from './screens/conversations/cache.ts';
+import { createMeetingsCache, type MeetingsCache } from './screens/meetings/cache.ts';
 
 export const locale = deviceLocale();
 export const t = createTranslator(locale);
 export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValue);
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
+export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
 
 // Inlined by Expo at build time; public settings, never secrets (config.ts serverPolicy).
