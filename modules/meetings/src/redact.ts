@@ -19,7 +19,7 @@ import {
   zTranscriptRedacted,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { dropFollowupPayloads, lockFollowup } from './followup-erase.ts';
+import { countUnsentFollowupMails, dropFollowupPayloads, lockFollowup } from './followup-erase.ts';
 import { flagsAfterEdit } from './results.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -774,6 +774,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // The follow-up mails hold a copy of the text (the shared summary, decisions and owners, or the note the recorder wrote from them; #3016): a number redacted from the draft would stay in a mail sent from it,
     // and go out with a mail still queued. They go with the redaction, as they go with a meeting's delete and an erasure (the mail guard lets only the payload and subject be dropped; a queued mail then
     // fails to render, rather than send the text).
+    const droppedQueuedMails = await countUnsentFollowupMails(ctx, input.meetingId);
     const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
 
     if (nextMeetingTitle !== null) {
@@ -890,6 +891,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       droppedTranslations,
       clearedLiveLines,
       mailPayloads,
+      droppedQueuedMails,
     });
 
     const countsByKind: RedactionCountsByKind = {
@@ -907,6 +909,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       droppedVyResults: droppedVy.removed,
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
+      droppedQueuedMails,
     });
   },
   });

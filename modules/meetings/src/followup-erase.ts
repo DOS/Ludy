@@ -33,3 +33,22 @@ export async function dropFollowupPayloads(ctx: Ctx, meetingId: string): Promise
     .executeTakeFirst();
   return Number(result.numUpdatedRows);
 }
+
+// The statuses of a follow-up mail that has not gone out: it is queued, being sent, or of an unknown outcome (the queue may still try it again). Dropping its payload makes it fail to render rather than send.
+const UNSENT_MAIL_STATUSES = ['queued', 'sending', 'ambiguous'];
+
+/** How many follow-up mails of the meeting have not gone out and still hold their text: the mails a redaction or a purge is about to turn into render failures (#5945). Counted before the drop, under the same lock,
+ * so the person is told that a mail they wrote will not leave (a mail already sent keeps nothing the drop could stop, so it is not counted). */
+export async function countUnsentFollowupMails(ctx: Ctx, meetingId: string): Promise<number> {
+  await lockFollowup(ctx, meetingId);
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.mail_message')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where('org_id', '=', ctx.orgId)
+    .where('source', '=', FOLLOWUP_MAIL_SOURCE)
+    .where('source_id', '=', meetingId)
+    .where('status', 'in', UNSENT_MAIL_STATUSES)
+    .where((eb) => eb.or([eb('payload', 'is not', null), eb('subject', 'is not', null)]))
+    .executeTakeFirst();
+  return Number(row?.n ?? 0);
+}

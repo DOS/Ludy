@@ -736,6 +736,8 @@ export const zTranscriptRedacted = z.strictObject({
   droppedVyResults: z.number().int().min(0),
   cancelledVyRuns: z.number().int().min(0),
   droppedTranslations: z.number().int().min(0),
+  // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
+  droppedQueuedMails: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 

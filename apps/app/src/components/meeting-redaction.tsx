@@ -312,6 +312,7 @@ export function RedactionNudge({
               {lastRedacted.droppedVyResults > 0 && <p>{t('doneVy', { count: lastRedacted.droppedVyResults })}</p>}
               {lastRedacted.cancelledVyRuns > 0 && <p>{t('doneVyCancelled', { count: lastRedacted.cancelledVyRuns })}</p>}
               {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
+              {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
             </div>
           </Notice>
         </div>
