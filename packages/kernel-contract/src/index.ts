@@ -207,6 +207,7 @@ export * from './meeting-place.ts';
 export * from './meeting-commitments.ts';
 export * from './meeting-voice-cue.ts';
 export * from './meeting-open-points.ts';
+export * from './meeting-procedure.ts';
 export * from './meeting-catch-up.ts';
 export * from './meeting-notes-minutes.ts';
 export * from './meeting-sales-insight.ts';

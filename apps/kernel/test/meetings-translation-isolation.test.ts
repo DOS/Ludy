@@ -186,6 +186,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage7f_careers_offers.sql',
       // #5425 (HR Stage 8D): org_purge restates the full table list with ludy_hr.offboarding_task, ludy_hr.one_on_one_note, ludy_hr.pulse_participation, ludy_hr.pulse_response, ludy_hr.pulse_survey_secret, and ludy_hr.pulse_survey added.
       'ludy_kernel_org_purge_stage8d_offboarding_pulse.sql',
+      // #5888 (a procedure saved as a note from a meeting): ludy_meetings.personal_erase is restated with the one call that drops the notes made from the meeting's transcript, so the migration names the table in its translation DELETE; its body is the previous one, never read as a source.
+      'ludy_meetings_procedure_note_derived_erasure.sql',
       // #5893 (Projects Client Portals Slice 1): org_purge restates the full table list with ludy_projects.portal_task and ludy_projects.portal_link added.
       'ludy_projects_client_portal.sql',
     ]);
