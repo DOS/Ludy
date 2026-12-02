@@ -35,6 +35,10 @@ export const EDIT_STEP = 'edit';
 // recorded (the worker died mid-call): either way a person may ask again.
 export const EDIT_STALE_MS = COMMENT_STALE_MS;
 export const EDIT_BODY_MAX = 100_000;
+// Automatic retries for a transient pre-call rejection (for example a store outage signing a media URL, #2201),
+// spaced so all retries fit comfortably inside EDIT_STALE_MS.
+export const MAX_EDIT_AUTO_ATTEMPTS = 5;
+const EDIT_RETRY_DELAYS_SECONDS = [15, 30, 60, 120] as const;
 
 export type EditWork =
   | { action: 'none'; reason: string }
@@ -78,6 +82,11 @@ export function editState(calls: readonly CommentCall[], v: { edit_state: string
   if (v.edit_state === 'failed') return { state: 'failed', code: v.edit_error_code ?? asked?.error_code ?? null };
   if (v.edit_state === 'unknown') return { state: 'unknown', code: v.edit_error_code ?? asked?.error_code ?? 'OUTCOME_UNKNOWN' };
   if (!asked) return now.getTime() - v.edit_requested_at.getTime() > EDIT_STALE_MS ? { state: 'failed', code: 'EDIT_NOT_RUN' } : { state: 'pending', code: null };
+  if (asked.state === 'failed') {
+    return now.getTime() - asked.started_at.getTime() > EDIT_STALE_MS
+      ? { state: 'failed', code: v.edit_error_code ?? asked.error_code ?? 'EDIT_NOT_RUN' }
+      : { state: 'pending', code: null };
+  }
   return now.getTime() - asked.started_at.getTime() > EDIT_STALE_MS ? { state: 'unknown', code: 'OUTCOME_UNKNOWN' } : { state: 'pending', code: null };
 }
 
@@ -380,6 +389,12 @@ export const editRecord = defineCommand({
         }
         await confirm(ctx, post, v, v.edit_body as string, by);
         return { recorded: true as const, state, status: v.status, revision: v.revision + 1 };
+      }
+      const askCalls = calls.filter((c) => c.request_hash === v.edit_content_hash && c.started_at.getTime() >= (v.edit_requested_at as Date).getTime());
+      if (r.kind === 'rejected' && r.error === 'transient' && askCalls.length < MAX_EDIT_AUTO_ATTEMPTS && ctx.now.getTime() - (v.edit_requested_at as Date).getTime() <= EDIT_STALE_MS) {
+        const retryAfterSeconds = EDIT_RETRY_DELAYS_SECONDS[Math.min(askCalls.length - 1, EDIT_RETRY_DELAYS_SECONDS.length - 1)] ?? 60;
+        await setVariant(ctx, v.id, { edit_state: 'pending', edit_error_code: errorCode });
+        return { recorded: true as const, state: 'pending' as const, status: v.status, retryAfterSeconds };
       }
       await setVariant(ctx, v.id, { edit_state: r.kind === 'unknown' ? 'unknown' : 'failed', edit_error_code: errorCode });
       await ctx.emit('social.variant.edit_failed', { post_id: post.id, variant_id: v.id, provider: v.provider, code: errorCode, unclear: r.kind === 'unknown', by });

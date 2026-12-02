@@ -165,6 +165,38 @@ describe('ZaloOaPublisher', () => {
     });
   });
 
+  it('caps concurrent mediaUrl reads and deduplicates repeated fileIds in one publish or edit call (#2201)', async () => {
+    const { fetchImpl } = zalo({
+      'POST openapi.zalo.me/v2.0/article/create': [{ body: { error: 0, data: { token: 'tok-cap' } } }],
+      'POST openapi.zalo.me/v2.0/article/verify': [{ body: { error: 0, data: { id: 'art-cap' } } }],
+      'POST openapi.zalo.me/v2.0/article/update': [{ body: { error: 0, data: { token: 'tok-edit-cap' } } }],
+    });
+    const publisher = new ZaloOaPublisher(APP, fetchImpl, { pollMs: 0, editWaitMs: 50 });
+    const img = (fileId: string) => ({ fileId, mime: 'image/jpeg', sizeBytes: 100_000, altText: null });
+    // 10 images with duplicate fileIds: at most 4 in flight at once, and each unique fileId fetched once.
+    const media = [img('f-1'), img('f-2'), img('f-1'), img('f-3'), img('f-4'), img('f-5'), img('f-6'), img('f-2'), img('f-7'), img('f-8')];
+    let inFlight = 0;
+    let peak = 0;
+    const seen: string[] = [];
+    const mediaUrl = async (fileId: string) => {
+      seen.push(fileId);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight -= 1;
+      return `https://bucket.example/${fileId}?sig=1`;
+    };
+    expect(await publisher.publish(input({ content: { ...input().content, media }, mediaUrl }))).toEqual({ kind: 'accepted', externalId: 'art-cap', url: null });
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(seen).toEqual(['f-1', 'f-2', 'f-3', 'f-4', 'f-5', 'f-6', 'f-7', 'f-8']);
+
+    seen.length = 0;
+    peak = 0;
+    expect(await publisher.edit({ externalAccountId: '579745863508352884', secret: SECRET, externalId: 'art-cap', content: { ...input().content, media }, settings: {}, mediaUrl, callKey: 'edit-1' })).toEqual({ kind: 'edited' });
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(seen).toEqual(['f-1', 'f-2', 'f-3', 'f-4', 'f-5', 'f-6', 'f-7', 'f-8']);
+  });
+
   it('turns comments off when settings.comments is false, and keeps them on otherwise (#943)', async () => {
     const { fetchImpl, calls } = zalo({
       'POST openapi.zalo.me/v2.0/article/create': [{ body: { error: 0, data: { token: 'tok-5' } } }, { body: { error: 0, data: { token: 'tok-6' } } }],

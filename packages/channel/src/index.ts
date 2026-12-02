@@ -49,6 +49,7 @@ export * from './recent.ts';
 export * from './audience.ts';
 export * from './options.ts';
 export * from './performance.ts';
+export * from './media-urls.ts';
 
 export const CHANNEL_PROVIDERS = [
   'sandbox',
@@ -146,6 +147,12 @@ export interface PublishContent {
   media: readonly PublishMedia[];
 }
 
+export interface MediaUrlOptions {
+  // When true, return a URL only if the store can pin the exact object version without streaming and hashing the
+  // bytes first (#2201). Used by Instagram Reels and video Stories so unpinned stores (R2) stay on resumable upload.
+  pinnedOnly?: boolean;
+}
+
 export interface PublishInput {
   externalAccountId: string;
   // The opened credential (the provider's own JSON); never logged or stored by the adapter.
@@ -155,8 +162,8 @@ export interface PublishInput {
   // first visible call, so a read failure is a rejection with nothing posted.
   readMedia(fileId: string): Promise<Uint8Array>;
   // A short-lived public URL for one of content.media, for platforms that fetch images themselves (Instagram); null
-  // when the deployment's storage cannot hand one out (local disk).
-  mediaUrl(fileId: string): Promise<string | null>;
+  // when the deployment's storage cannot hand one out (local disk) or when pinnedOnly is set on an unpinned store.
+  mediaUrl(fileId: string, options?: MediaUrlOptions): Promise<string | null>;
   // The name one of content.media was uploaded under, for a platform that shows it (a LinkedIn document's title when
   // the post gives none, #1119); null when unknown. Absent in callers that have no names.
   mediaName?(fileId: string): Promise<string | null>;

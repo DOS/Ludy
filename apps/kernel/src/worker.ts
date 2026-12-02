@@ -2868,6 +2868,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (!job || !channels) return;
       const { orgId, variantId, provider, after } = job.data;
       const done = await runEditJob({ runtime: deps.runtime, broker: channels.broker, publishers, store: deps.store, integrityAlert: opsAlert, ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}) }, orgId, variantId, provider, after);
+      if (done.retryAfterSeconds !== undefined && done.callKey) {
+        await boss.send(
+          QUEUES.socialEdit,
+          { orgId, variantId, provider, after: done.callKey } satisfies SocialEditJob,
+          {
+            singletonKey: jobKey(orgId, QUEUES.socialEdit, `${variantId}:edit:${done.callKey}`),
+            startAfter: new Date(Date.now() + done.retryAfterSeconds * 1000),
+            retryLimit: 0,
+          },
+        );
+      }
       console.log(`[social-edit] ${provider.slice(0, 32)} variant ${variantId.slice(0, 8)}: ${done.action} -> ${done.state ?? done.reason}`);
     });
     // A channel's options for the composer (#1120): the token is opened here and goes to the adapter only. A few lists
