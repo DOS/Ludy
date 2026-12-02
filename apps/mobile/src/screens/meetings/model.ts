@@ -306,6 +306,7 @@ export function safeMeetingErrorKey(
     | 'not-found'
     | 'already-accepted'
     | 'invalid-input'
+    | 'stale'
     | 'rate-limited'
     | 'kernel-step-up'
     | 'auth'
@@ -317,6 +318,7 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.error.notFound'
   | 'meetings.detail.alreadyAccepted'
   | 'meetings.detail.error.invalidInput'
+  | 'meetings.detail.error.stale'
   | 'meetings.detail.error.rateLimited'
   | 'stepUp.kernel'
   | 'meetings.detail.error.forbidden'
@@ -334,6 +336,8 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.alreadyAccepted';
     case 'invalid-input':
       return 'meetings.detail.error.invalidInput';
+    case 'stale':
+      return 'meetings.detail.error.stale';
     case 'rate-limited':
       return 'meetings.detail.error.rateLimited';
     case 'kernel-step-up':
