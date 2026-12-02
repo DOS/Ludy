@@ -242,8 +242,9 @@ export const actionItemEdit = defineCommand({
     if (meeting.recorder_user_id !== userId) throw itemNotFound();
     if (input.whoUserId !== undefined) await checkAttendee(ctx.trx, ctx.orgId, item.meeting_id, userId, input.whoUserId);
     const title = input.title ?? item.title;
-    // Code looks at the title again on every edit.
-    await ctx.trx
+    // Code looks at the title again on every edit. The update says how many rows it changed: a line another transaction deleted since the read above (a confirmed replace of
+    // the draft, a delete) is gone, and the edit then answers "not found" instead of reporting a success it did not do (#5884).
+    const updated = await ctx.trx
       .updateTable('ludy_meetings.action_item')
       .set({
         ...(input.title === undefined ? {} : { title: input.title }),
@@ -257,7 +258,8 @@ export const actionItemEdit = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
-      .execute();
+      .executeTakeFirst();
+    if (Number(updated.numUpdatedRows) === 0) throw itemNotFound();
     // Only a changed title is the recorder's own text; fixing a date or an attendee leaves the model's title tainted. The mark is cleared by the recorder's
     // review (a definer: the tenant context cannot change it), here for this one item.
     if (input.title !== undefined && input.title !== item.title) {
