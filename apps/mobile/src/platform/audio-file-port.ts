@@ -45,6 +45,8 @@ export type ExpoFileSystemLoader = () => Promise<ExpoFileSystemModuleLike | null
 const DEFAULT_RECORDING_SUBDIRS = ['ExpoAudio', 'Audio'] as const;
 const SAFE_FILE_URI_RE = /^file:\/\/(?:localhost)?\//i;
 const AUDIO_FILE_EXT_RE = /^[^/\\]+\.(?:m4a|mp4|caf|aac|3gp|wav|ogg|webm|mp3)$/i;
+// oxlint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 function defaultExpoFileSystemLoader(): Promise<ExpoFileSystemModuleLike | null> {
   return import('expo-file-system')
@@ -125,7 +127,14 @@ function parseSafeFileSegments(uri: string, options: { allowTrailingSlash: boole
     } catch {
       return null;
     }
-    if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+    if (
+      !decoded ||
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      CONTROL_CHAR_RE.test(decoded)
+    ) {
       return null;
     }
     decodedSegments.push(decoded);
@@ -198,8 +207,7 @@ export function createExpoAudioFilePort(options?: {
   recordingSubdirs?: readonly string[];
 }): LocalAudioFilePort {
   const loadModule = options?.loadModule ?? defaultExpoFileSystemLoader;
-  const sanitizedSubdirs = sanitizeRecordingSubdirs(options?.recordingSubdirs ?? DEFAULT_RECORDING_SUBDIRS);
-  const allowedSubdirSet = new Set(sanitizedSubdirs);
+  const allowedSubdirSet = new Set(sanitizeRecordingSubdirs(options?.recordingSubdirs ?? DEFAULT_RECORDING_SUBDIRS));
   let cachedModule: ExpoFileSystemModuleLike | null | undefined;
 
   async function resolveModule(): Promise<ExpoFileSystemModuleLike | null> {
@@ -251,7 +259,7 @@ export function createExpoAudioFilePort(options?: {
     async deleteFile(uri: string): Promise<void> {
       if (typeof uri !== 'string') return;
       const trimmedUri = uri.trim();
-      if (!isSafeLocalReceiptUri(trimmedUri)) return;
+      if (!SAFE_FILE_URI_RE.test(trimmedUri) || !isSafeLocalReceiptUri(trimmedUri)) return;
       const mod = await resolveModule();
       if (!mod) return;
 
@@ -273,8 +281,8 @@ export function createExpoAudioFilePort(options?: {
       if (typeof mod.deleteAsync === 'function' && typeof mod.getInfoAsync === 'function') {
         try {
           const info = await mod.getInfoAsync(trimmedUri);
-          // Never invoke legacy recursive deleteAsync on a directory (e.g. a folder named `*.m4a`).
-          if (!info?.exists || info.isDirectory === true) return;
+          // Fail closed unless getInfoAsync confirms the target exists and is not a directory (legacy deleteAsync is recursive).
+          if (info?.exists !== true || info.isDirectory !== false) return;
           await mod.deleteAsync(trimmedUri, { idempotent: true });
         } catch {
           // Idempotent cleanup: ignore missing, unreadable, or already-removed files.
@@ -297,7 +305,7 @@ export function createExpoAudioFilePort(options?: {
       const dirsToScan: ExpoDirectoryLike[] = [];
       try {
         dirsToScan.push(new mod.Directory(cacheBase));
-        for (const subdir of sanitizedSubdirs) {
+        for (const subdir of allowedSubdirSet) {
           dirsToScan.push(new mod.Directory(cacheBase, subdir));
         }
       } catch {
