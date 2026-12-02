@@ -43,6 +43,9 @@ describe('meeting grounding checks', () => {
     expect(dayWordsIn('Send it by Friday, next week or tomorrow.')).toEqual(['friday', 'next week', 'tomorrow']);
     // "thứ tự" (an order) is not "thứ tư" (Wednesday); a plain "tuần" or "tháng 12" says no day.
     expect(dayWordsIn('Theo thứ tự ưu tiên của tuần và tháng 12.')).toEqual([]);
+    // Mixed accents and any white space between the words are one day word.
+    expect(dayWordsIn('thu Sáu, thứ Sau, thứ  Sáu, thứ\u00a0Sáu, thứ  tư')).toEqual(['thu sau', 'thu sau', 'thu sau', 'thu sau', 'thu tu']);
+    expect(dayWordsIn('thu tu')).toEqual([]);
     expect(dayWordsGrounded('Gui truoc thứ Sáu.', 'Viec nay han thu sau.')).toBe(true);
     expect(dayWordsGrounded('Gui truoc thu nam.', 'Viec nay han thu sau.')).toBe(false);
     expect(dayWordsGrounded('Hop lai ngay mai.', 'Viec nay han thu sau.')).toBe(false);

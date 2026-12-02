@@ -261,6 +261,7 @@ export async function writeCatchUp(
     'Keep at most 5 lines total, prioritizing what affects the reader first (items with isYours: true, key decisions, and open action items).',
     'Each line must cite either one decision by its 1-based index ({"kind":"decision","index":1}) or one action item by its UUID ({"kind":"item","itemId":"..."}).',
     'Do not invent any number, amount, deadline, person, contact detail, URL, email, phone number, or autonomous action. Only use numbers that appear verbatim in the cited decision or item.',
+    'Put a phrase in quotation marks only when it appears word for word in the cited text. Write a number as digits, as the cited text does. Name a weekday or a relative date ("Friday", "next week", "thứ Sáu", "tuần sau") only exactly as the cited text writes it.',
     'Reply ONLY with JSON in this exact shape: {"lines":[{"text":"...","cite":{"kind":"decision","index":1}}]} or {"lines":[]} when nothing actionable is present.',
   ].join('\n');
 

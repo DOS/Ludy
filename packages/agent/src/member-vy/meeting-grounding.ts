@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The checks the member's Vy features that write sentences about a meeting's text share (L7 brief, L32 minutes from notes, L33 catch-up; #5791, #5793, #5794): one place for
+// The checks the member's Vy features that write sentences about one cited text share (L32 minutes from notes, L33 catch-up; #5791, #5793, #5794; the L7 brief and the answers across meetings
+// keep their own checkSentence, whose quotation rule is the model for quotesGrounded here): one place for
 // what a sentence may say beyond the digits (which each feature already compares): a phone number or address that is not a figure, a quoted phrase, a number written in words
 // and a weekday or relative date. Each check compares a sentence with the one text it cites, so a feature cannot invent a quote, a duration or a deadline the text does not hold.
 // Pure and linear: no model, no I/O.
@@ -48,8 +49,8 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
 const DAY_WORD_RE = new RegExp(
   '(?<![\\p{L}\\p{N}])(?:' +
     [
-      'thứ (?:hai|ba|tư|năm|sáu|bảy)',
-      'thu (?:hai|ba|nam|sau|bay)',
+      // "thứ" and "thu" are one word here, and so are the accented and bare forms of the day after it, in any mix; only "tư" needs its accent ("thu tu" would also read "thứ tự", an order).
+      'th[ứu] (?:hai|ba|tư|n[ăa]m|s[áa]u|b[ảa]y)',
       'chủ nhật|chu nhat',
       'cuối tuần|cuoi tuan',
       'hôm nay|hom nay|hôm qua|hom qua|ngày mai|ngay mai|ngày kia|ngay kia',
@@ -61,7 +62,10 @@ const DAY_WORD_RE = new RegExp(
       'monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|yesterday|tonight',
       '(?:next|last|this) (?:week|month|quarter|year)',
       'end of (?:the )?(?:week|month|quarter|year)',
-    ].join('|') +
+    ]
+      .join('|')
+      // Any run of white space (two spaces, a no-break space) between the words of a day word.
+      .replace(/ /g, '\\s+') +
     ')(?![\\p{L}\\p{N}])',
   'giu',
 );

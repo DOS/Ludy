@@ -132,7 +132,7 @@ describe('meeting notes minutes agent (#5129)', () => {
   it('drops a quotation, a number in words and a weekday or relative date the notes do not hold, and blanks a deadline in words (#5791)', () => {
     const out = checkNotesMinutes(
       JSON.stringify({
-        summary: 'Minh noi "toi se nghi viec". Lan gui bao gia truoc thu Sau. Hop lai vao thu Hai tuan sau. Hoàn thành trong hai ngày.',
+        summary: 'Lan gui bao gia truoc thu Sau. Hop lai vao thu Hai tuan sau. Hoàn thành trong hai ngày.',
         decisions: [
           { text: 'Chot goi khuyen mai 10% den ngay 25/11.', noteLine: 2 },
           { text: 'Chot goi khuyen mai 10% den thu Sau.', noteLine: 2 },
@@ -154,8 +154,13 @@ describe('meeting notes minutes agent (#5129)', () => {
       { title: 'Gui bao gia cho khach', who: 'Lan', when: 'thu Sau', noteLine: 3 },
       { title: 'Chuan bi tai lieu LudyApp', who: 'Minh', when: '', noteLine: 4 },
     ]);
-    // 3 summary sentences, 2 decisions, the weekday on an item and an item whose title says a number in words.
-    expect(out.dropped).toBe(7);
+    // 2 summary sentences, 2 decisions, the weekday on an item and an item whose title says a number in words.
+    expect(out.dropped).toBe(6);
+
+    // A quotation the notes do not hold drops the whole summary, even when it holds sentence punctuation that a split would cut in two.
+    const quoted = checkNotesMinutes(JSON.stringify({ summary: 'Lan gui bao gia truoc thu Sau. Minh noi "xong. roi".', decisions: [], items: [] }), NOTES);
+    expect(quoted.summary).toBe('');
+    expect(quoted.dropped).toBe(1);
   });
 
   it('prevents common Vietnamese family/middle tokens from matching unrelated note phrases', () => {

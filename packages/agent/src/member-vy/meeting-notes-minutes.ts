@@ -18,7 +18,7 @@ import {
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { GLOSSARY_LINE, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { claimsGrounded, hasShownContact as hasNotesContact } from './meeting-grounding.ts';
+import { claimsGrounded, hasShownContact as hasNotesContact, quotesGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -305,6 +305,7 @@ function buildInstruction(language: 'vi' | 'en', lineCount: number, hasAttendees
     `Every decision and action item MUST include "noteLine": the 1-based integer line number (1 to ${lineCount}) from "noteLines" that directly states it.`,
     'Only include facts, numbers, dates, and monetary amounts written in the notes; never invent numbers, amounts, deadlines, speakers, transcripts, audio timestamps, CRM deals, or next meetings.',
     'Keep numbers and currency amounts exact as written in the notes.',
+    'Put a phrase in quotation marks only when it appears word for word in the notes. Write a number as digits, as the notes do. Name a weekday or a relative date ("Friday", "next week", "thứ Sáu", "tuần sau") only exactly as the notes write it.',
     'Never output URLs, links, email addresses, handles, or phone numbers.',
     'For action items, fill "who" with the assignee name only if named on that note line or among the meeting attendees; otherwise set "who" to "". Set "when" to "" if no timing is stated.',
     `Limits: summary <= ${NOTES_MINUTES_LIMITS.summaryMax} chars, at most ${NOTES_MINUTES_LIMITS.decisionsMax} decisions, at most ${NOTES_MINUTES_LIMITS.itemsMax} items. If the notes have nothing substantive for a field, leave summary "" or the array [].`,
@@ -372,7 +373,10 @@ export function checkNotesMinutes(
   const allNotesHasMoneyScale = hasUngroundedMoneyOrScaleWords(allNotesText);
 
   let summary = '';
-  if (typeof parsed.summary === 'string') {
+  if (typeof parsed.summary === 'string' && !quotesGrounded(parsed.summary, [allNotesText])) {
+    // A quotation the notes do not hold, read over the whole summary (a sentence split could cut it in two): the model's quote is not the recorder's words, so no summary at all.
+    dropped += 1;
+  } else if (typeof parsed.summary === 'string') {
     const seenSentences = new Set<string>();
     const keptSentences: string[] = [];
     let summaryLen = 0;
