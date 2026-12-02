@@ -24,6 +24,7 @@ import {
   MAX_SOCIAL_VIDEO_MS,
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
+  PROJECT_PORTAL_PAGE_PREFIX,
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
@@ -6804,8 +6805,11 @@ export function createHttpApp(deps: HttpDeps) {
       const isCareersPage =
         c.req.path === CAREERS_PAGE_PREFIX ||
         c.req.path.startsWith(`${CAREERS_PAGE_PREFIX}/`);
+      const isPortalPage =
+        c.req.path === PROJECT_PORTAL_PAGE_PREFIX ||
+        c.req.path.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`);
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage || isCareersPage ? signCsp : csp;
+      let pageCsp = isSignPage || isCareersPage || isPortalPage ? signCsp : csp;
       if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
@@ -6814,10 +6818,13 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
+      }
+      if (isPortalPage) {
+        c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');
       return c.html(indexHtml);
