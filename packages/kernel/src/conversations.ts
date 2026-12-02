@@ -622,7 +622,7 @@ async function ingestEvents(
   const events = inputEvents
     .map((event, i) => ({ event, i, eventNanos: isoToEpochNanos(event.at) }))
     .sort((a, b) => (a.eventNanos !== null && b.eventNanos !== null ? (a.eventNanos < b.eventNanos ? -1 : a.eventNanos > b.eventNanos ? 1 : a.i - b.i) : Date.parse(a.event.at) - Date.parse(b.event.at) || a.i - b.i));
-  for (const { event, eventNanos } of events) {
+  const isEventBlocked = (event: ConversationEvent, eventNanos: bigint | null): boolean => {
     // A Telegram business thread (`b:<chat>:<business connection id>`) is stored only through the gate above, and only for the connection that gate
     // checked: a thread of that shape with no business connection, or of another one, is refused whatever the notice parser said.
     const businessThread = connection.provider === 'telegram' && event.threadId.startsWith('b:');
@@ -642,11 +642,31 @@ async function ingestEvents(
         eventNanos < notBeforeNanos ||
         receivedAtNanos < notBeforeNanos ||
         eventNanos > receivedAtNanos + WHATSAPP_CLOCK_SKEW_NANOS);
-    if (!rules.kinds.includes(event.kind) || businessMismatch || (ownerUserId !== null && event.contact.id === ownerUserId) || whatsappBlocked) {
+    return !rules.kinds.includes(event.kind) || businessMismatch || (ownerUserId !== null && event.contact.id === ownerUserId) || whatsappBlocked;
+  };
+  // Acquire all customer advisory locks for the entire batch upfront in deterministic sorted order before locking any conversation or
+  // identity row, preventing intra-batch lock inversion with concurrent erase_contact transactions.
+  const batchContactIds = [
+    ...new Set(
+      events
+        .filter(({ event, eventNanos }) => !isEventBlocked(event, eventNanos) && !event.deliveryFailed && !TOMBSTONE_KEY_RE.test(event.contact.id))
+        .map(({ event }) => event.contact.id),
+    ),
+  ];
+  const tombstoneKeyByContact = new Map<string, string>();
+  if (batchContactIds.length > 0) {
+    const hashedBatch = await sql<{ u: string; h: string }>`
+      SELECT u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, u) AS h
+      FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
+    for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
+    await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values()]);
+  }
+  for (const { event, eventNanos } of events) {
+    if (isEventBlocked(event, eventNanos)) {
       out.ignored++;
       continue;
     }
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, tombstoneKeyByContact);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -916,6 +936,7 @@ async function ingestEvent(
   windowHours: number | null,
   original: ConversationEvent,
   reserved: MailImageSlot[],
+  tombstoneKeyByContact: ReadonlyMap<string, string>,
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
@@ -943,7 +964,7 @@ async function ingestEvent(
       'm.author_identity_id',
       'm.sender_verified',
       'i.external_user_id as author_external_user_id',
-      sql<string>`pg_catalog.to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('sent_at_iso'),
+      sql<string>`pg_catalog.to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US+00:00') || CASE WHEN m.sent_at < '0001-01-01 00:00:00+00'::timestamptz THEN ' BC' ELSE '' END`.as('sent_at_iso'),
       sql<boolean>`i.erased_at IS NOT NULL AND (${normalizedAt}::timestamptz <= i.erased_at OR m.sent_at <= i.erased_at)`.as('author_erased_blocked'),
     ])
     .where('m.org_id', '=', ctx.orgId)
@@ -1053,11 +1074,12 @@ async function ingestEvent(
   // An edit of a Telegram message the core does not hold stores nothing: it would be a message the org never took in (one that came before its account was
   // allowed, or that was purged with its thread), brought back by a replayed or late edit that carries the first date of the message.
   if (event.edited && provider === 'telegram') return 'ignored';
-  // One customer's intake and erasure take turns: lock both the normalized k1 tombstone key and the raw contact id in deterministic sorted
-  // order so rolling deploys (where API and worker temporarily differ) and pre-migration k1 rows always contend without deadlocking.
-  const hashed = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${original.contact.id}) AS h`.execute(ctx.trx);
-  const tombstoneKey = `erased:${hashed.rows[0]?.h ?? ''}`;
-  await lockCustomerKeys(ctx, provider, [tombstoneKey, original.contact.id]);
+  let tombstoneKey = tombstoneKeyByContact.get(original.contact.id);
+  if (!tombstoneKey) {
+    const hashed = await sql<{ h: string }>`SELECT ludy_kernel.conversation_identity_hash(${provider}, ${original.contact.id}) AS h`.execute(ctx.trx);
+    tombstoneKey = `erased:${hashed.rows[0]?.h ?? ''}`;
+    await lockCustomerKeys(ctx, provider, [tombstoneKey, original.contact.id]);
+  }
   // The thread is found again under the lock: a mail of this customer that was in flight at the same time (the first mail, as this one answers it) has
   // committed by now, and the first lookup may have missed it.
   if (original.kind === 'email') event = { ...original, threadId: await emailThreadId(ctx, connectionId, original) };
@@ -3456,31 +3478,36 @@ export const conversationEraseContact = defineCommand({
     const k1Row = lockedIdentities.find((row) => TOMBSTONE_KEY_RE.test(row.external_user_id));
     const plainRow = !isPeekK1 ? lockedIdentities.find((row) => row.id === subjectRowPeek?.id && !TOMBSTONE_KEY_RE.test(row.external_user_id)) : undefined;
     const targetIds = [...new Set([k1Row?.id, plainRow?.id, subjectPeek].filter((id): id is string => Boolean(id)))];
-    // Lock the target conversation, all customer-owned threads, and any other threads holding comments by targetIds in deterministic
-    // id order before deleting so openDraft cannot race with deleteAuthoredMessages or invert lock order with concurrent erasures.
-    const lockedConversations = await ctx.trx
-      .selectFrom('ludy_kernel.conversation')
-      .select(CONVERSATION_COLUMNS)
-      .where('org_id', '=', ctx.orgId)
-      .where((eb) => {
-        const branches = [eb('id', '=', input.conversationId)];
-        if (targetIds.length > 0) {
-          branches.push(eb('identity_id', 'in', targetIds));
-          branches.push(
-            sql<boolean>`EXISTS (
-              SELECT 1 FROM ludy_kernel.conversation_message m
-              WHERE m.org_id = ludy_kernel.conversation.org_id
-                AND m.conversation_id = ludy_kernel.conversation.id
-                AND m.author_identity_id = ANY(${targetIds}::uuid[])
-            )`,
-          );
-        }
-        return eb.or(branches);
-      })
-      .orderBy('id')
-      .forUpdate()
-      .execute();
-    const conversation = lockedConversations.find((c) => c.id === input.conversationId) as ConversationRow | undefined;
+    // Lock the target conversation, all customer-owned threads, and any other threads holding comments by targetIds via three indexed
+    // UNION branches before taking FOR UPDATE OF c in deterministic id order, returning only the single target conversation row.
+    const lockedConvs = await sql<ConversationRow>`
+      WITH target_convs AS (
+        SELECT ${convPeek.id}::uuid AS id
+        UNION
+        SELECT c.id
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND ${targetIds.length > 0}
+          AND c.identity_id = ANY(${targetIds}::uuid[])
+        UNION
+        SELECT m.conversation_id AS id
+        FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND ${targetIds.length > 0}
+          AND m.author_identity_id = ANY(${targetIds}::uuid[])
+      ),
+      locked AS MATERIALIZED (
+        SELECT c.*
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.id IN (SELECT id FROM target_convs)
+        ORDER BY c.id
+        FOR UPDATE OF c
+      )
+      SELECT ${sql.raw(CONVERSATION_COLUMNS.join(', '))}
+      FROM locked
+      WHERE id = ${convPeek.id}::uuid`.execute(ctx.trx);
+    const conversation = lockedConvs.rows[0];
     if (!conversation) throw notFound();
     let subject = conversation.identity_id;
     if (input.messageId) {
