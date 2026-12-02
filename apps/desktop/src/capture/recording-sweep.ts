@@ -66,11 +66,12 @@ export interface RecordingSweeper {
   deleteAll(): Promise<{ skipped: boolean; deleted: number }>;
 }
 
-// The same account as the one that recorded it: the same deployment, the same org (known), and the same user: both unknown, or both the same.
+// The same account as the one that recorded it: the same deployment, and the same org and the same user, both known.
 export function sameAccount(meta: RecordingMeta, session: SweepSession): boolean {
   if (meta.ludyUrl !== session.ludyUrl) return false;
   if (meta.orgId === null || session.orgId === null || meta.orgId !== session.orgId) return false;
-  return meta.userId === session.userId;
+  // A user that is not known on either side is not "the same user": the recording is kept (until the age limit), never sent to whoever is signed in.
+  return meta.userId !== null && session.userId !== null && meta.userId === session.userId;
 }
 
 // A recording the app never stopped says 'unknown'; one that was stopped says why, when the file holds a reason the server knows.
@@ -127,20 +128,25 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
       uploads: meta.uploads,
       ...(stopReasonOf(meta) !== null ? { stopReason: stopReasonOf(meta) as RecordingStopReason } : {}),
     };
-    for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
-      try {
-        await deps.upload(session, input);
-        return 'uploaded';
-      } catch (error) {
-        if (statusOf(error) === 401) return 'signed-out';
-        const code = codeOf(error);
-        if (code !== null && GONE_CODES.includes(code)) return 'gone';
-        // The network, a 429, a 5xx or any other answer: another try, then it waits.
-        const wait = UPLOAD_BACKOFF_MS[attempt];
-        if (attempt < UPLOAD_ATTEMPTS - 1 && wait !== undefined) await sleep(wait);
+    try {
+      for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
+        try {
+          await deps.upload(session, input);
+          return 'uploaded';
+        } catch (error) {
+          if (statusOf(error) === 401) return 'signed-out';
+          const code = codeOf(error);
+          if (code !== null && GONE_CODES.includes(code)) return 'gone';
+          // The network, a 429, a 5xx or any other answer: another try, then it waits.
+          const wait = UPLOAD_BACKOFF_MS[attempt];
+          if (attempt < UPLOAD_ATTEMPTS - 1 && wait !== undefined) await sleep(wait);
+        }
       }
+      return 'waiting';
+    } finally {
+      // The decrypted audio is wiped once the attempts are over, where the runtime lets it be.
+      bytes.fill(0);
     }
-    return 'waiting';
   }
 
   return {
@@ -155,6 +161,8 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
         for (const entry of entries) {
           // A recording is made or sent while the sweep waits on the network: stop the moment one starts.
           if (deps.isBusy()) break;
+          // A meta that cannot be read or opened now (a lock, no permission, the key store) is not "no meta": the folder is kept and asked again at the next sweep.
+          if (entry.metaStatus === 'unavailable') continue;
           const meta = entry.meta;
           const startedAt = meta?.startedAtMs ?? entry.modifiedMs;
           if (meta === null || now() - startedAt > RECORDING_MAX_AGE_MS || startedAt - now() > FUTURE_SLACK_MS) {

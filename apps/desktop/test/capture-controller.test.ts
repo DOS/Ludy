@@ -605,6 +605,60 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
     }
   });
 
+  it('writes an empty org or user id as unknown, so the recording is kept for the sweep and never judged invalid (#5863)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-emptyid-'));
+    try {
+      const store = createDiskRecordingStore(root, testBox());
+      let piecesStopped = false;
+      let wakePieces: (() => void) | null = null;
+      const controller = createCaptureController({
+        capture: {
+          async start() {},
+          async stop() {
+            piecesStopped = true;
+            wakePieces?.();
+            wakePieces = null;
+          },
+          pieces: {
+            async *[Symbol.asyncIterator]() {
+              yield { sequence: 0, offsetMs: 0, mimeType: 'audio/webm', data: new Uint8Array([1]) };
+              if (!piecesStopped) {
+                await new Promise<void>((resolve) => {
+                  wakePieces = resolve;
+                });
+              }
+            },
+          },
+        },
+        recordingStore: store,
+        fetch: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-empty' } });
+          if (u.includes('/media')) return json(500, { code: 'INTERNAL_ERROR' });
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ uploads: 'direct', orgId: '', userId: '' }),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+      await controller.startCapture(makeDraft());
+      const listed = await store.list();
+      expect(listed[0]).toMatchObject({ metaStatus: 'ok' });
+      expect(listed[0]?.meta).toMatchObject({ orgId: null, userId: null });
+      await controller.stopCapture('user');
+      expect((await store.list())[0]).toMatchObject({ metaStatus: 'ok', meta: { state: 'pending', orgId: null, userId: null } });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('releases a recording held in memory only when its upload fails: nothing waits, nothing is counted (#5860)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-memory-'));
     try {

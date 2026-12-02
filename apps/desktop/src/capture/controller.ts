@@ -199,8 +199,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       v: 1,
       meetingId: input.meetingId,
       ludyUrl: input.session.ludyUrl,
-      orgId: input.session.orgId ?? null,
-      userId: input.session.userId ?? null,
+      // An empty id is not an id: it is written as unknown, and the recording is kept (never sent to anyone) rather than judged invalid.
+      orgId: input.session.orgId || null,
+      userId: input.session.userId || null,
       startedAtMs: input.startedAtMs,
       mimeType: input.mimeType,
       uploads: input.session.uploads,

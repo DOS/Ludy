@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The sweep of the recordings kept on the disk (#5860): uploaded again as the account that made them, within a bounded number of tries, or deleted when too old, when the
 // server has no meeting for them, or when they can never be read; never sent to another org, never while a recording is made.
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -59,7 +59,8 @@ async function withHarness(
         store: over.box ? createDiskRecordingStore(root, over.box) : store,
         getSession: () => (over.session === undefined ? SESSION : over.session),
         upload: async (_session, input) => {
-          h.uploads.push(input);
+          // A copy: the sweep wipes the bytes it was given when the attempts are over.
+          h.uploads.push({ ...input, bytes: Uint8Array.from(input.bytes) });
           return over.upload ? over.upload(input) : { fileId: 'f' };
         },
         isBusy: over.busy ?? (() => false),
@@ -284,9 +285,9 @@ describe('recording sweep', () => {
     });
   });
 
-  it('sameAccount needs the same deployment, a known and equal org, and the same user (both unknown, or equal)', () => {
+  it('sameAccount needs the same deployment and the same org and user, all known: an unknown user is not the same user', () => {
     expect(sameAccount(metaOf(), SESSION)).toBe(true);
-    expect(sameAccount(metaOf({ userId: null }), { ...SESSION, userId: null })).toBe(true);
+    expect(sameAccount(metaOf({ userId: null }), { ...SESSION, userId: null })).toBe(false);
     expect(sameAccount(metaOf({ userId: null }), SESSION)).toBe(false);
     expect(sameAccount(metaOf(), { ...SESSION, userId: null })).toBe(false);
     expect(sameAccount(metaOf({ userId: 'user-2' }), SESSION)).toBe(false);
@@ -294,6 +295,52 @@ describe('recording sweep', () => {
     expect(sameAccount(metaOf({ orgId: null }), SESSION)).toBe(false);
     expect(sameAccount(metaOf(), { ...SESSION, orgId: null })).toBe(false);
     expect(sameAccount(metaOf({ ludyUrl: 'https://other.example.vn' }), SESSION)).toBe(false);
+  });
+
+  it('keeps a recording whose user is unknown on either side, and sends nothing (the age limit ends it)', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-unknown', metaOf({ userId: null }));
+      expect(await make().run()).toEqual({ skipped: false, uploaded: 0, deleted: 0, pending: 1 });
+      expect(await make({ session: { ...SESSION, userId: null } }).run()).toMatchObject({ uploaded: 0, deleted: 0, pending: 1 });
+      await keep(h.store, 'rec-known', metaOf());
+      await make({ session: { ...SESSION, userId: null } }).run();
+      expect(h.uploads).toEqual([]);
+      expect(await folders(h.root)).toEqual(['rec-known', 'rec-unknown']);
+    });
+  });
+
+  it('deletes a recording whose sealed meta was changed (it cannot be redirected to another meeting) and keeps one whose meta cannot be read now', async () => {
+    await withHarness(async (h, make) => {
+      await keep(h.store, 'rec-tampered', metaOf({ meetingId: 'mtg-a' }));
+      await keep(h.store, 'rec-locked', metaOf({ meetingId: 'mtg-b' }));
+      await keep(h.store, 'rec-fine', metaOf({ meetingId: 'mtg-c' }));
+      const tampered = join(h.root, 'recordings', 'rec-tampered', 'meta.seal');
+      const bytes = await readFile(tampered);
+      bytes[bytes.length - 20] = (bytes[bytes.length - 20] ?? 0) ^ 0xff;
+      await writeFile(tampered, bytes);
+      // A lock, no permission: a read of the meta that fails with a code other than ENOENT (a directory stands where the file is).
+      await rm(join(h.root, 'recordings', 'rec-locked', 'meta.seal'));
+      await mkdir(join(h.root, 'recordings', 'rec-locked', 'meta.seal'));
+      const result = await make().run();
+      expect(h.uploads.map((u) => u.meetingId)).toEqual(['mtg-c']);
+      expect(result).toEqual({ skipped: false, uploaded: 1, deleted: 1, pending: 1 });
+      expect(await folders(h.root)).toEqual(['rec-locked']);
+    });
+  });
+
+  it('never follows a symlink in the recordings folder: what it points at is not read, sent or removed', async () => {
+    await withHarness(async (h, make) => {
+      const outside = join(h.root, 'outside');
+      await mkdir(outside, { recursive: true });
+      await writeFile(join(outside, 'precious.txt'), 'not a recording');
+      await keep(h.store, 'rec-real', metaOf());
+      await symlink(outside, join(h.root, 'recordings', 'rec-link'), process.platform === 'win32' ? 'junction' : 'dir');
+      const result = await make({ session: null }).run();
+      expect(result).toMatchObject({ uploaded: 0, deleted: 0, pending: 1 });
+      expect(await readFile(join(outside, 'precious.txt'), 'utf8')).toBe('not a recording');
+      expect(await make().deleteAll()).toEqual({ skipped: false, deleted: 1 });
+      expect(await readFile(join(outside, 'precious.txt'), 'utf8')).toBe('not a recording');
+    });
   });
 
   it('sends the recording the way it was made (direct or presigned), not the session default', async () => {

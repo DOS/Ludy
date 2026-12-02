@@ -169,7 +169,9 @@ export interface RecordingMeta {
 
 export interface StoredRecording {
   recordingId: string;
-  // Null when there is none, or it is not a valid one (the recording never reached the server).
+  // The meta, when it opened: 'ok'. 'absent': there is none (the file is not there: the recording never reached the server, or an older build made it). 'invalid': it does not open with the
+  // recording's key, or is not a meta (not vouched for). 'unavailable': it cannot be read or opened now (a lock, no permission, the OS key store): keep the folder and ask again later.
+  metaStatus: 'ok' | 'absent' | 'invalid' | 'unavailable';
   meta: RecordingMeta | null;
   modifiedMs: number;
   lastPieceMs: number | null;
